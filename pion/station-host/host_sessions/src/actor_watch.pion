@@ -18,6 +18,8 @@ struct ActorWatch {
   // On `STEP_REQUEST`: which request it took (`request_kind_of`), 0 until it is known; cleared as each step begins.
   req_kind : AtomicInt
   sub_step : AtomicInt
+  // What it does within that step or request (`PHASE_*`), 0 for nothing said.
+  phase : AtomicInt
   quit : Channel[Bool]
 }
 
@@ -42,10 +44,19 @@ let SUB_AWAKE_PROCS : Int = 9
 let SUB_ARCHIVE : Int = 10
 let SUB_AUX_EVENTS : Int = 11
 let SUB_TIMERS : Int = 12
+let SUB_PROFILES_HANDOFF : Int = 13
+let SUB_PROFILES_LEASES : Int = 14
+let SUB_PROFILES_LENGTHS : Int = 15
+let SUB_PROFILES_COUNTS : Int = 16
+let SUB_PROFILES_STATUS_FLUSH : Int = 17
+let SUB_PROFILES_PROCS : Int = 18
+let SUB_PROFILES_ROUND : Int = 19
 let SUB_REMOTING_DRAIN : Int = 20
 let SUB_DRAIN_ARCHIVED : Int = 21
 let SUB_BORROW_WAKE : Int = 22
 let SUB_MEMBERS_IN : Int = 23
+let SUB_PROFILES_PUBLISH : Int = 24
+let SUB_PROFILES_KIMI : Int = 25
 let SUB_STOP_SETTLE : Int = 30
 let SUB_STOP_LENGTHS_FLUSH : Int = 31
 let SUB_STOP_HANDOVER : Int = 32
@@ -67,6 +78,25 @@ let SUB_STOP_POOLS_EVENTS_DRAIN : Int = 47
 let SUB_STOP_POOLS_EVENTS_WRITE : Int = 48
 let SUB_STOP_POOLS_WORKERS : Int = 49
 let SUB_STOP_POOLS_JOBS_TRACES : Int = 50
+
+// The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent).
+let PHASE_PUBLISH_FLUSH : Int = 1
+let PHASE_PUBLISH_FILES : Int = 2
+let PHASE_PUBLISH_STORE : Int = 3
+let PHASE_PUBLISH_BUILD : Int = 4
+let PHASE_PUBLISH_MEMBERS : Int = 5
+let PHASE_ROUND_CLOUD : Int = 6
+let PHASE_ROUND_FILES : Int = 7
+let PHASE_ROUND_STORE : Int = 8
+let PHASE_ROUND_MODELS : Int = 9
+let PHASE_ROUND_LENT : Int = 10
+let PHASE_ROUND_QUOTAS : Int = 11
+let PHASE_BORROW_RENEW : Int = 12
+let PHASE_BORROW_HOMES : Int = 13
+let PHASE_BORROW_STATUSES : Int = 14
+let PHASE_BORROW_EVENTS : Int = 15
+let PHASE_BORROW_DRAIN : Int = 16
+let PHASE_BORROW_REPLAY : Int = 17
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
@@ -111,6 +141,15 @@ fn sub_step_name(step : Int, sub : Int) -> String {
     if sub == SUB_CMFT { return "cmft" }
     if sub == SUB_CARDS_SHOWN { return "cards_shown" }
     if sub == SUB_PROFILES { return "profiles" }
+    if sub == SUB_PROFILES_HANDOFF { return "profiles:handoff" }
+    if sub == SUB_PROFILES_LEASES { return "profiles:leases" }
+    if sub == SUB_PROFILES_LENGTHS { return "profiles:lengths" }
+    if sub == SUB_PROFILES_COUNTS { return "profiles:counts" }
+    if sub == SUB_PROFILES_STATUS_FLUSH { return "profiles:status_flush" }
+    if sub == SUB_PROFILES_PROCS { return "profiles:procs" }
+    if sub == SUB_PROFILES_ROUND { return "profiles:round" }
+    if sub == SUB_PROFILES_PUBLISH { return "profiles:publish" }
+    if sub == SUB_PROFILES_KIMI { return "profiles:kimi_renew" }
     if sub == SUB_AWAKE_PROCS { return "awake_procs" }
     if sub == SUB_ARCHIVE { return "archive" }
     if sub == SUB_AUX_EVENTS { return "aux_events" }
@@ -146,8 +185,36 @@ fn sub_step_name(step : Int, sub : Int) -> String {
   ""
 }
 
-fn step_label(step : Int, req_kind : Int, sub_step : Int = 0) -> String {
-  let detail = if step == STEP_REQUEST && req_kind > 0 { request_kind_name(req_kind) } else { sub_step_name(step, sub_step) }
+fn phase_name(phase : Int) -> String {
+  if phase == PHASE_PUBLISH_FLUSH { "overview_flush" }
+  else if phase == PHASE_PUBLISH_FILES { "overview_files" }
+  else if phase == PHASE_PUBLISH_STORE { "overview_store" }
+  else if phase == PHASE_PUBLISH_BUILD { "overview_build" }
+  else if phase == PHASE_PUBLISH_MEMBERS { "overview_members" }
+  else if phase == PHASE_ROUND_CLOUD { "cloud_notify" }
+  else if phase == PHASE_ROUND_FILES { "files" }
+  else if phase == PHASE_ROUND_STORE { "store" }
+  else if phase == PHASE_ROUND_MODELS { "models" }
+  else if phase == PHASE_ROUND_LENT { "lent_health" }
+  else if phase == PHASE_ROUND_QUOTAS { "quotas" }
+  else if phase == PHASE_BORROW_RENEW { "renew" }
+  else if phase == PHASE_BORROW_HOMES { "homes" }
+  else if phase == PHASE_BORROW_STATUSES { "statuses" }
+  else if phase == PHASE_BORROW_EVENTS { "events" }
+  else if phase == PHASE_BORROW_DRAIN { "drain" }
+  else if phase == PHASE_BORROW_REPLAY { "replay" }
+  else { "" }
+}
+
+// Which part of the step it is on, the phase after it ("" where neither is known).
+fn detail_name(step : Int, req_kind : Int, sub_step : Int, phase : Int) -> String {
+  let part = if step == STEP_REQUEST && req_kind > 0 { request_kind_name(req_kind) } else { sub_step_name(step, sub_step) }
+  let within = if step == STEP_WAITING || step == STEP_STARTING { "" } else { phase_name(phase) }
+  if part == "" || within == "" { part + within } else { part + ":" + within }
+}
+
+fn step_label(step : Int, req_kind : Int, sub_step : Int = 0, phase : Int = 0) -> String {
+  let detail = detail_name(step, req_kind, sub_step, phase)
   if detail == "" { step_name(step) } else { step_name(step) + " (" + detail + ")" }
 }
 
@@ -224,19 +291,26 @@ fn request_kind_name(kind : Int) -> String {
 }
 
 fn ActorWatch::new() -> ActorWatch {
-  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_STARTING), req_kind: AtomicInt::new(0), sub_step: AtomicInt::new(0), quit: Channel::new(1) }
+  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_STARTING), req_kind: AtomicInt::new(0), sub_step: AtomicInt::new(0), phase: AtomicInt::new(0), quit: Channel::new(1) }
 }
 
 fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
   let _ = self.rounds.fetch_add(1)
   self.req_kind.store(0)
   self.sub_step.store(0)
+  self.phase.store(0)
   self.step.store(step)
 }
 
 // A sub-step identifies the work without restarting the stall clock.
 fn ActorWatch::at_sub(self : ActorWatch, sub : Int) -> Unit {
   self.sub_step.store(sub)
+  self.phase.store(0)
+}
+
+// The part of a long call it is on (`PHASE_*`; 0: past it), within whatever step or request made the call.
+fn ActorWatch::at_phase(self : ActorWatch, phase : Int) -> Unit {
+  self.phase.store(phase)
 }
 
 // The request the actor took on this `STEP_REQUEST` (`request_kind_of`), said with the step should it stall on it.
@@ -414,14 +488,15 @@ fn end_sample(w : World, sampling : Option[(proc::Child, String)]) -> Unit {
   }
 }
 
-fn watch_fields(step : Int, req_kind : Int, elapsed_ms : Int64, pressure : String, sub_step : Int = 0, still : Array[String] = []) -> Array[(String, base_codec::Json)] {
+fn watch_fields(step : Int, req_kind : Int, elapsed_ms : Int64, pressure : String, sub_step : Int = 0, phase : Int = 0, still : Array[String] = []) -> Array[(String, base_codec::Json)] {
   let fields = [
     ("elapsedSec", base_codec::json_int64(elapsed_ms / 1000L)),
-    ("step", base_codec::json_str(step_label(step, req_kind, sub_step=sub_step))),
+    ("step", base_codec::json_str(step_label(step, req_kind, sub_step=sub_step, phase=phase))),
     ("stepCode", base_codec::json_int(step)),
     ("reqKind", base_codec::json_str(if step == STEP_REQUEST && req_kind > 0 { request_kind_name(req_kind) } else { "" })),
   ]
-  let sub_name = sub_step_name(step, sub_step)
+  let within = phase_name(phase)
+  let sub_name = if step == STEP_REQUEST { if within == "" { "" } else { detail_name(step, req_kind, sub_step, phase) } } else { detail_name(step, req_kind, sub_step, phase) }
   if sub_name != "" { fields.push(("subStep", base_codec::json_str(sub_name))) }
   if still.length() > 0 { fields.push(("stillRunning", host_upkeep::names_json(still))) }
   if pressure != "" { fields.push(("pressure", base_codec::json_str(pressure))) }
@@ -521,10 +596,11 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       match stop_overdue(step, shutdown_ms, enter_ms) {
         Some(why) => {
           let sub_step = self.sub_step.load()
+          let phase = self.phase.load()
           let pressure_suffix = watch_pressure(since_pressure)
           let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
-          let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step), still), "the next station taking over", pressure_suffix)
-          report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, still=still), still=still)
+          let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still), "the next station taking over", pressure_suffix)
+          report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, phase=phase, still=still), still=still)
           end_sample(w, sampling)
           host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
         }
@@ -550,29 +626,31 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
         None => ""
       }
       let sub_step = self.sub_step.load()
+      let phase = self.phase.load()
       let (next_since, next_renewed, granted) = io_grace(since, renewed, delta, now)
       if granted {
         since = next_since
         renewed = next_renewed
         since_pressure = now_pressure
         said = true
-        io_eprintln(w, "sessions actor: no round for " + (elapsed_ms / 1000L).to_string() + " s, on " + step_label(step, req_kind, sub_step=sub_step) + "; extending grace once under host IO starvation" + pressure_suffix)
-        host_upkeep::station_log_warn(w, "sessions", "sessions actor stall grace extended under host IO starvation", watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step))
+        io_eprintln(w, "sessions actor: no round for " + (elapsed_ms / 1000L).to_string() + " s, on " + step_label(step, req_kind, sub_step=sub_step, phase=phase) + "; extending grace once under host IO starvation" + pressure_suffix)
+        host_upkeep::station_log_warn(w, "sessions", "sessions actor stall grace extended under host IO starvation", watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
         continue
       }
-      let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step), "the launcher starting the next station", pressure_suffix)
-      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step))
+      let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step, phase=phase), "the launcher starting the next station", pressure_suffix)
+      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
       end_sample(w, sampling)
       host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
     }
     if said || !stalled(step, now - since) { continue }
     said = true
     let sub_step = self.sub_step.load()
+    let phase = self.phase.load()
     let pressure_suffix = watch_pressure(since_pressure)
     let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
     // (said first: a sample takes seconds, and may not be had at all)
-    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + joining_label(step_label(step, req_kind, sub_step=sub_step), still) + pressure_suffix)
-    host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step, still=still))
+    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still) + pressure_suffix)
+    host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step, phase=phase, still=still))
     if sampling is None { sampling = start_sample(w, data, host_shim::pid()) }
   }
   end_sample(w, sampling)

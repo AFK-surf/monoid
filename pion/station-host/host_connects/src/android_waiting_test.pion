@@ -1,0 +1,122 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// What members are told of the phones that wait, as it goes out.
+fn android_waiting_said(screens : AndroidScreens) -> String {
+  let s = screens.state_now()
+  android_waiting_key(s.waiting,s.entries)
+}
+
+// One list of adb's comes, whole.
+fn android_waiting_hears(screens : AndroidScreens, rows : String) -> Unit {
+  screens.heard(android_device_serials(rows),waiting=android_waiting_of(rows,clock_monotonic_us()))
+}
+
+// As if they had been in their state for `us` more.
+fn android_waiting_older(screens : AndroidScreens, us : Int64) -> Unit {
+  screens.change(fn(s : AndroidState) -> AndroidState {
+    let waiting : Array[AndroidWaitingPhone] = []
+    for one in s.waiting { waiting.push(AndroidWaitingPhone::{..one,since:one.since-us}) }
+    AndroidState::{..s,waiting:waiting.to_imm()}
+  })
+  screens.expire()
+}
+
+test "Android phones that wait: USB alone, unauthorized or offline, with the model adb says" {
+  let rows = [
+    "R5CT1\tunauthorized usb:1-1 transport_id:3",
+    "R5CT2                  offline usb:1-2 product:x model:Pixel_8_Pro device:husky transport_id:4",
+    "R5CT3\tdevice usb:1-3 model:Pixel_8",
+    "R5CT4\tauthorizing usb:1-4",
+    "R5CT5\tno permissions (user in plugdev group); see [http://developer.android.com/tools/device.html]",
+    "emulator-5554\toffline",
+    "192.168.1.20:5555\toffline",
+    "127.0.0.1:37715\tunauthorized",
+    "adb-R5CT1-KLb58I._adb-tls-connect._tcp\toffline",
+    "R5CT1\toffline",
+    "",
+  ].join("\n")
+  let found : Array[String] = []
+  for one in android_waiting_of(rows,7L) { found.push(one.serial+"|"+one.state+"|"+one.model+"|"+one.since.to_string()+"|"+one.told.to_string()) }
+  debug_assert(found == ["R5CT1|unauthorized||7|false","R5CT2|offline|Pixel 8 Pro|7|false"],found.join(" "))
+}
+
+test "Android phones that wait: told once their state lasted in a row, offline longer; counted anew as it changes" {
+  let one = android_waiting_of("A unauthorized\nB offline",1000L)
+  let waiting = android_waiting_heard([],one)
+  debug_assert(!android_waiting_due(waiting,1000L+ANDROID_UNAUTHORIZED_TOLD_US-1L),"for a moment: not told")
+  let asked = android_waiting_lasted(waiting,1000L+ANDROID_UNAUTHORIZED_TOLD_US)
+  debug_assert(asked[0].told && !asked[1].told,"the one to allow debugging on; one offline may still be coming")
+  debug_assert(!android_waiting_due(asked,1000L+ANDROID_OFFLINE_TOLD_US-1L) && android_waiting_due(asked,1000L+ANDROID_OFFLINE_TOLD_US),"offline: after its own while")
+  // The same list again: since when, and told, as they were. Another state of it: anew.
+  let again = android_waiting_heard(asked,android_waiting_of("A offline\nB offline",9000L))
+  debug_assert(again[0].since == 9000L && !again[0].told && again[1].since == 1000L,"each by its own state")
+}
+
+test "Android phones that wait: told beside the screens, never a serial or a screen, and gone by themselves" (w : World) {
+  station_sys::set_world(w)
+  let screens = android_follow_screens()
+  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
+    let field = fn() -> String {
+      match handle.screen_listing([]) {
+        Obj(fields) => {
+          for pair in fields { if pair.0 == "phones" { return base_codec::json_stringify(pair.1) } }
+          ""
+        }
+        _ => "no list"
+      }
+    }
+    android_waiting_hears(screens,"R5CT1 unauthorized usb:1-1\nR5CT2 offline usb:1-2 model:Pixel_8")
+    debug_assert(field() == "","not at once")
+    let quiet = screens.views.change.load()
+    android_waiting_older(screens,ANDROID_UNAUTHORIZED_TOLD_US)
+    debug_assert(field() == "[{\"state\":\"unauthorized\"}]" && screens.views.change.load() > quiet,field())
+    let told = screens.views.change.load()
+    android_waiting_hears(screens,"R5CT1 unauthorized usb:1-1\nR5CT2 offline usb:1-2 model:Pixel_8")
+    screens.expire()
+    debug_assert(screens.views.change.load() == told,"the same again: nobody told")
+    android_waiting_older(screens,ANDROID_OFFLINE_TOLD_US)
+    debug_assert(field() == "[{\"state\":\"unauthorized\"},{\"state\":\"offline\",\"model\":\"Pixel 8\"}]",field())
+    debug_assert(handle.android_listing().length() == 0,"no screen")
+    android_waiting_hears(screens,"R5CT1 device usb:1-1")
+    debug_assert(field() == "","let in, and unplugged: gone")
+  })
+  android_follow_close(screens)
+}
+
+test "Android phones that wait: a device away for the moment is its screen alone, then told as it is let go of" {
+  let screens = android_follow_screens()
+  let look = android_follow_claimed(screens,["USB"])[0]
+  let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+  android_waiting_hears(screens,"USB offline usb:1-1")
+  android_waiting_older(screens,ANDROID_OFFLINE_TOLD_US)
+  debug_assert(android_waiting_said(screens) == "[]" && screens.shown().length() == 1,"its screen is in the list still")
+  screens.update(fn(_entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] { [] })
+  debug_assert(android_waiting_said(screens) == "[{\"state\":\"offline\"}]",android_waiting_said(screens))
+  android_follow_close(screens)
+}
+
+test "Android phones that wait: adb is followed while one does, and a while after it is unplugged" {
+  let screens = android_follow_screens()
+  let long_after = fn() -> Unit {
+    let _ = screens.until.lock()
+    screens.until.set(clock_monotonic_us()-1L)
+    screens.until.unlock()
+  }
+  screens.asked()
+  android_waiting_hears(screens,"R5CT1 unauthorized")
+  long_after()
+  debug_assert(screens.interested(),"while it waits")
+  android_waiting_hears(screens,"")
+  debug_assert(screens.interested() && android_answer_until(screens) > clock_monotonic_us(),"plugged in again, it is heard of")
+  android_waiting_hears(screens,"")
+  long_after()
+  debug_assert(!screens.interested(),"at rest a while after, as ever")
+  // adb's tracking ends while one waits: nothing is known of it, and adb is followed again.
+  android_waiting_hears(screens,"R5CT1 unauthorized")
+  long_after()
+  screens.lost()
+  debug_assert(screens.state_now().waiting.length() == 0 && screens.interested(),"followed again")
+  android_follow_close(screens)
+}

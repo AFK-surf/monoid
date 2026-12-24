@@ -758,23 +758,19 @@ fn project_sse_piece(compat : RuntimeCompat, text : String) -> String {
       text
     }
   }
+  // (a member's stream opens with all it missed in one piece, thousands of frames: read through once, never the rest
+  // of it copied again for each frame)
   let sb = StringBuilder::new()
-  let mut at = 0
-  while at < text.length() {
-    let rest = text.slice(at, text.length())
-    let end = rest.index_of("\n\n")
-    if end < 0 {
-      let tail = rest
-      if sse_frame_needs_projection(tail) {
-        let proj = sse_frame_once(compat, tail)
-        sb.write_string(proj.slice(0, proj.length() - 2))
-      } else {
-        sb.write_string(tail)
-      }
-      break
-    }
-    sb.write_string(sse_frame_once(compat, rest.slice(0, end)))
-    at = at + end + 2
+  let frames = text.split("\n\n")
+  let last = frames.length() - 1
+  for i in 0..<last { sb.write_string(sse_frame_once(compat, frames[i])) }
+  // (what stands after the last frame's end: none, or one not ended yet)
+  let tail = frames[last]
+  if sse_frame_needs_projection(tail) {
+    let proj = sse_frame_once(compat, tail)
+    sb.write_string(proj.slice(0, proj.length() - 2))
+  } else {
+    sb.write_string(tail)
   }
   sb.to_string()
 }

@@ -435,7 +435,7 @@ fn ClientCore::station_memory_kept(self : ClientCore, kind : String, st : String
   if kept.digest != Some(now) || kept.cap_rev != Some(rev) {
     return None
   }
-  Some(MemoryList::{ list: kept.list, outdated: kept.outdated, browser: kept.browser, gen: self.station_gen(st) })
+  Some(MemoryList::{ list: kept.list, outdated: kept.outdated, browser: kept.browser, phones: [], gen: self.station_gen(st) })
 }
 
 /// A list kept on the disk as `station_memory_keep` (or the TypeScript core) wrote it; none where it is not one.

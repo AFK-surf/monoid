@@ -175,12 +175,12 @@ fn android_hex(digit : Int) -> Int {
   else { -1 }
 }
 
-// What `adb track-devices -l` has said so far, as the devices of each whole list (`<four hex digits of length><lines>`),
+// What `adb track-devices -l` has said so far, as the lines of each whole list (`<four hex digits of length><lines>`),
 // what stays to be said, how many lines were no list (adb's `* daemon not running; starting now` before the first), and
 // whether a line too long to keep is still being dropped (`discarding`, given back in the next call): such a line is
 // dropped up to its real end, so its tail is never read as a header, and the lists after it are read as ever.
-fn android_track_blocks(input : Bytes, discarding : Bool) -> (Array[Array[String]],Bytes,Int,Bool) {
-  let lists : Array[Array[String]] = []
+fn android_track_blocks(input : Bytes, discarding : Bool) -> (Array[String],Bytes,Int,Bool) {
+  let lists : Array[String] = []
   let mut carry = input
   let mut junk = 0
   let mut dropping = discarding
@@ -212,7 +212,7 @@ fn android_track_blocks(input : Bytes, discarding : Bool) -> (Array[Array[String
     let mut size = 0
     for i in 0..<4 { size = size*16+android_hex(carry[i].to_int()) }
     if carry.length() < size+4 { break }
-    lists.push(android_device_serials(carry.slice(4,size+4).to_string()))
+    lists.push(carry.slice(4,size+4).to_string())
     carry = carry.slice(size+4,carry.length())
   }
   (lists,carry,junk,false)

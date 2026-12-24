@@ -360,7 +360,7 @@ test "parity(instructions): acp.pion lazily reads resume_lost on session/load er
     }
   })
   // Case 1: session/load fails -> retries session/new -> lazily attaches stillfail.db via input.data and prepends resume_lost.
-  let input = RunnerInput::{ ..warm_input("stale-conv"), data: dir, profile_home: dir, key: "chat:rl" }
+  let input = RunnerInput::{ ..warm_input("stale-conv"), data: dir, data_slot: data_slot_of(dir), profile_home: dir, key: "chat:rl" }
   let p = AcpProcess::new(script.io(), spec, input, AgyState::unwatched())
   let res = acp_exchange(None, p, spec, user_line("continue please"), input, host_runtime::CancelToken::new())
   debug_assert(res.is_ok(), "acp_exchange should succeed after session/new fallback: " + match res { Err(e) => e; Ok(_) => "ok" })
@@ -399,7 +399,7 @@ test "parity(instructions): acp.pion lazily reads resume_lost on session/load er
       _ => None
     }
   })
-  let missing_in = RunnerInput::{ ..warm_input("absent-conv"), data: dir, profile_home: dir, key: "chat:rl" }
+  let missing_in = RunnerInput::{ ..warm_input("absent-conv"), data: dir, data_slot: data_slot_of(dir), profile_home: dir, key: "chat:rl" }
   let p_miss = AcpProcess::new(missing_script.io(), spec, missing_in, AgyState::unwatched())
   let res_miss = acp_exchange(None, p_miss, spec, user_line("continue missing"), missing_in, host_runtime::CancelToken::new())
   debug_assert(res_miss.is_ok(), "unresumable fallback ok")

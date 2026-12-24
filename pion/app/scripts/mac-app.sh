@@ -363,7 +363,10 @@ else
     } | shasum -a 256 | cut -c1-12)
     UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"
     if [ ! -x "$UPDATER_BIN" ]; then
-      bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
+      # The updater has its own compiler (pion/station/TOOLCHAIN): the app's, which CI exports, refuses its natives.
+      env -u PIONC -u PION_QBE -u PION_RT_SRC -u PION_RT_DIR -u PION_RT_LIB -u PION_TOOLCHAIN_DIR -u PION_TOOLCHAIN_FILE \
+        PION_REQUIRE_PINNED=1 \
+        bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
         || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
       mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
     fi
@@ -384,6 +387,8 @@ else
   # Bundle pinned Skydive helper (v0.1.0) anonymously into Contents/Helpers unless opted out.
   if [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ]; then
     bash "$D/fetch-skydive.sh" darwin-arm64 "$APPDIR/Contents/Helpers" || exit 1
+    # (its release keeps their local symbols, 2.2 MB; both are signed again below)
+    strip -S -x "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" "$APPDIR/Contents/Helpers/SkydiveHost"
   fi
   # Built in the Electron app's place: what that app's updater runs out of the app it has put in place to open it
   # (pion/app/macos/shipit.c), where it runs it: Frameworks/Squirrel.framework/Resources/ShipIt, here the framework's program

@@ -1073,7 +1073,8 @@ let TIMED_BATCH : Int = 64
 /// the file's at `upto`, answering the earliest call whose time changed (`+inf`: none). Up to `TIMED_BATCH` calls a
 /// transaction, those whose row already has their time left out as read before its lock (taken anyway when another
 /// connection wrote since: the statement itself keeps a larger time), and the file's speed with the last; one holding
-/// the lock past `pace.budget_ms` commits, and the rest go in the next after `pace.on_yield`.
+/// the lock past `pace.budget_ms` commits, and the rest go in the next after `pace.on_yield`. `going` is asked before
+/// each transaction: what is left once it fails is timed again by a later pass, the speed not being written.
 pub fn record_timed(
   db : sql_db::Db,
   timed : Array[(String, Double, Double)],
@@ -1082,10 +1083,12 @@ pub fn record_timed(
   was_path : String,
   upto : Double,
   pace : TxPace,
+  going : () -> Result[Unit, String] = fn() -> Result[Unit, String] { Ok(()) },
 ) -> Result[Double, String] {
   let mut earliest = 1.0 / 0.0
   let mut i = 0
   while true {
+    going()?
     let end = if i + TIMED_BATCH < timed.length() { i + TIMED_BATCH } else { timed.length() }
     let is_last = end >= timed.length()
     let ver = match db.data_version() {

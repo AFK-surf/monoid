@@ -777,7 +777,7 @@ test "w189 13: cross-16-row station_shared_slice marks slice 1 then unmarked sli
   let seed_burst = sql::Burst::new(ev.db)
   w189_must(seed_burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for i in 0..<before.length() {
-      match ev.upsert_chat_shared_in_burst(b, before[i], viewer=Some(viewer)) {
+      match ev.upsert_chat_shared_in_burst(b, before[i], ChatWriteSource::Listed, viewer=Some(viewer)) {
         sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }

@@ -124,7 +124,7 @@ test "w195 A2a: 5-tuple shared_sidecar cache skips duplicates, writes on any fie
   // Transaction rollback invalidates cache.
   let rb_ev = w195_shared_ev("c0", "d_rb", "rb")
   let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match core.events.upsert_chat_shared_in_burst(b, cue_json(rb_ev.data), hot=true) {
+    match core.events.upsert_chat_shared_in_burst(b, cue_json(rb_ev.data), ChatWriteSource::Live, hot=true) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "abort" })
     }
@@ -151,7 +151,7 @@ test "w195 A2a: 5-tuple shared_sidecar cache skips duplicates, writes on any fie
   sh.dispose()
 }
 
-test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap, survives clear, multi-station drain" {
+test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 128-bucket cap with rest, survives clear, multi-station drain" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = csb_core(rt, sh, "w195-diff")
@@ -183,17 +183,165 @@ test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap,
   w195_must(!out.contains("secretToken") && !out.contains("secretFoo") && !out.contains("tok-123"), "no raw key leak: " + out)
   w195_must(out.contains("summary=1/") && out.contains("last:multi=1/") && out.contains("last:seq+text=1/") && out.contains("last:text=1/") && out.contains("other=1/"), "expected diff buckets: " + out)
   w195_must(take_chat_json_diffs_all([core]) == "", "drained empty")
-  // 32-bucket cap and multi-station merge.
+  // The cap and the merge of stations.
   let hot = core.events.rd.hot_chats
-  for i in 0..<40 {
+  for i in 0..<140 {
     bump_diff_bucket(hot.json_diffs, "b" + i.to_string(), 1, 10L)
   }
-  w195_must(hot.json_diffs.length() == 32 && hot.json_diffs.contains("other"), "capped at 32 with other")
+  w195_must(hot.json_diffs.length() == 128 && hot.json_diffs.get("rest") == Some((13, 130L)) && !hot.json_diffs.contains("other"), "capped at 128 with rest")
   let ev2 = StationEvents::new(CO_WS, ch_st("st2"), core.db, core.outbox, core.events.transport)
   bump_diff_bucket(ev2.rd.hot_chats.json_diffs, "other", 2, 50L)
   core.extra_events.set(ch_st("st2"), ev2)
   let merged = take_chat_json_diffs_all([core, core])
-  w195_must(merged.starts_with("other=11/140,"), "dedup core + merge extra_events: " + merged)
+  w195_must(merged.starts_with("b0=1/10,") && merged.ends_with(",rest=130/1330") && w195_diff_sum(merged) == (13, 142, 1450L), "dedup core + merge extra_events: " + merged)
   w195_must(ev2.rd.hot_chats.json_diffs.length() == 0 && hot.json_diffs.length() == 0, "all stations cleared")
+  sh.dispose()
+}
+
+/// How many labels a `chat.json_diff` says, and its rows and bytes summed.
+fn w195_diff_sum(said : String) -> (Int, Int, Int64) {
+  let mut labels = 0
+  let mut rows = 0
+  let mut bytes = 0L
+  for part in said.split(",") {
+    let counts = part.split("=")[1].split("/")
+    labels += 1
+    rows += base_codec::parse_int64_str(counts[0]).unwrap_or(-1L).to_int()
+    bytes += base_codec::parse_int64_str(counts[1]).unwrap_or(-1L)
+  }
+  (labels, rows, bytes)
+}
+
+test "chat.json_diff leaves nothing out: what is past its 12 labels is said as rest, across cores and stations" {
+  let rt = effect::Runtime::new()
+  let (sh, sh2) = (sqlite_shell::SqliteShell::new(rt), sqlite_shell::SqliteShell::new(rt))
+  let core = csb_core(rt, sh, "w195-rest")
+  let core2 = csb_core(rt, sh2, "w195-rest2")
+  let _ = take_chat_json_diffs_all([core, core2])
+  let ev2 = StationEvents::new(CO_WS, ch_st("st2"), core.db, core.outbox, core.events.transport)
+  core.extra_events.set(ch_st("st2"), ev2)
+  let (one, other_station, other_core) = (core.events.rd.hot_chats.json_diffs, ev2.rd.hot_chats.json_diffs, core2.events.rd.hot_chats.json_diffs)
+  let put = fn(m : Map[String, (Int, Int64)], from : Int, to : Int) -> Unit {
+    for i in from..<to { bump_diff_bucket(m, "l" + i.to_string(), i + 1, (i.to_int64() + 1L) * 100L) }
+  }
+  // Twelve labels are each said, with no `rest`.
+  put(one, 0, 12)
+  let twelve = take_chat_json_diffs_all([core, core2])
+  w195_must(!twelve.contains("rest") && w195_diff_sum(twelve) == (12, 78, 7800L), "twelve: " + twelve)
+  // One more: the smallest goes to `rest`, said last. A field the program does not name stays `other`.
+  put(one, 0, 12)
+  bump_diff_bucket(one, "other", 3, 5000L)
+  let thirteen = take_chat_json_diffs_all([core, core2])
+  w195_must(thirteen.starts_with("other=3/5000,") && thirteen.ends_with(",rest=1/100") && w195_diff_sum(thirteen) == (13, 81, 12800L), "thirteen: " + thirteen)
+  // Two stations and another core, each past the 128 kept once merged: `rest` is the largest and still last, and all of it is counted.
+  put(one, 0, 160)
+  put(other_station, 20, 180)
+  put(other_core, 40, 200)
+  let mut rows = 0
+  for from in [0, 20, 40] { for i in from..<(from + 160) { rows += i + 1 } }
+  let all = take_chat_json_diffs_all([core, core2, core])
+  w195_must(all.split(",")[12].starts_with("rest=") && w195_diff_sum(all) == (13, rows, rows.to_int64() * 100L), "all: " + all)
+  w195_must(take_chat_json_diffs_all([core, core2]) == "", "each drained")
+  sh.dispose()
+  sh2.dispose()
+}
+
+test "chat.json_diff counts the agents' labels apart when every other place is taken" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "w195-agents-apart")
+  let _ = take_chat_json_diffs_all([core])
+  let m = core.events.rd.hot_chats.json_diffs
+  for i in 0..<200 { bump_diff_bucket(m, "l" + i.to_string(), 1, 1L) }
+  w195_must(m.length() == CHAT_DIFF_KEPT && m.contains(CHAT_DIFF_REST) && !m.contains("l199"), "every place taken: " + m.length().to_string())
+  let late = ["agents:pending", "snapshot:agents:watch.at", "archived:agents:multi"]
+  for l in late { bump_diff_bucket(m, l, 20, 5000L) }
+  let said = take_chat_json_diffs_all([core])
+  for l in late { w195_must(said.contains(l + "=20/5000"), l + " not said apart: " + said) }
+  w195_must(w195_diff_sum(said) == (13, 260, 15200L), "all of it counted: " + said)
+  sh.dispose()
+}
+
+test "chat.json_diff names the agents' field that moved, never what it holds" {
+  let row = fn(agents : String) -> base_codec::Json { cue_json("{\"title\":\"t\",\"agents\":" + agents + "}") }
+  let says = fn(want : String, before : String, after : String) -> Unit {
+    let got = chat_json_diff_label(Some(row(before)), row(after))
+    w195_must(got == want, want + " said as " + got)
+  }
+  let a = "{\"key\":\"a\",\"process\":\"warm\",\"pending\":0,\"lastTurn\":{\"id\":\"t1\"},\"watch\":{\"names\":[\"ci\"],\"at\":1}}"
+  let b = "{\"key\":\"b\",\"process\":\"cold\"}"
+  says("agents:watch.at", "[" + a + "," + b + "]", "[" + a.replace("\"at\":1", "\"at\":2") + "," + b + "]")
+  says("agents:watch.since", "[" + a + "]", "[" + a.replace("\"at\":1", "\"since\":7,\"at\":2") + "]")
+  says("agents:watch.names", "[" + a + "]", "[" + a.replace("ci", "deploy").replace("\"at\":1", "\"at\":2") + "]")
+  says("agents:watch", "[" + b + "]", "[" + b.replace("}", ",\"watch\":{\"names\":[\"ci\"],\"at\":1}}") + "]")
+  says("agents:lastTurn.id", "[" + a + "]", "[" + a.replace("t1", "t2") + "]")
+  says("agents:lastTurn.endedAt", "[" + a + "]", "[" + a.replace("\"t1\"", "\"t1\",\"endedAt\":9,\"outcome\":\"completed\"") + "]")
+  says("agents:lastTurn.declared", "[" + a + "]", "[" + a.replace("\"t1\"", "\"t1\",\"declared\":\"final\",\"ending\":\"all_done\"") + "]")
+  says("agents:lastTurn", "[" + a + "]", "[" + a.replace("\"t1\"", "\"t1\",\"detail\":\"tok-123\"") + "]")
+  // (the same said in other words: a field left out for an empty one, keys in another order, a number's digits)
+  says("agents:shape", "[" + b + "]", "[" + b.replace("}", ",\"startFailed\":false,\"watch\":null}") + "]")
+  says("agents:shape", "[" + b + "]", "[{\"process\":\"cold\",\"key\":\"b\"}]")
+  says("agents:shape", "[" + a + "]", "[" + a.replace("\"at\":1", "\"at\":1.0") + "]")
+  says("same", "[" + a + "]", "[" + a + "]")
+  says("agents:process", "[" + a + "]", "[" + a.replace("warm", "cold") + "]")
+  says("agents:pending", "[" + a + "]", "[" + a.replace("\"pending\":0", "\"pending\":1") + "]")
+  says("agents:startFailed", "[" + b + "]", "[" + b.replace("}", ",\"startFailed\":true}") + "]")
+  says("agents:waitingAsync", "[" + b.replace("}", ",\"waitingAsync\":true}") + "]", "[" + b + "]")
+  // (one field of two agents is that field; two fields, of one agent or of two, are several)
+  says("agents:process", "[" + a + "," + b + "]", "[" + a.replace("warm", "running") + "," + b.replace("cold", "warm") + "]")
+  says("agents:multi", "[" + a + "]", "[" + a.replace("warm", "cold").replace("t1", "t2") + "]")
+  says("agents:multi", "[" + a + "," + b + "]", "[" + a.replace("t1", "t2") + "," + b.replace("cold", "warm") + "]")
+  // (matched by key wherever each stands)
+  says("agents:order", "[" + a + "," + b + "]", "[" + b + "," + a + "]")
+  says("agents:watch.names", "[" + a + "," + b + "]", "[" + b + "," + a.replace("ci", "deploy") + "]")
+  says("agents:members", "[" + a + "]", "[" + a + "," + b + "]")
+  says("agents:members", "[" + a + "]", "[" + b + "]")
+  says("agents:members", "[" + a + "," + a + "]", "[" + a + "," + a.replace("t1", "t2") + "]")
+  says("agents:members", "[{\"process\":\"warm\"}]", "[{\"process\":\"cold\"}]")
+  says("agents:other", "[" + b + "]", "[" + b.replace("}", ",\"secretFoo\":\"tok-123\"}") + "]")
+  says("agents", "[" + b + "]", "null")
+  let two = chat_json_diff_label(Some(cue_json("{\"title\":\"t\",\"agents\":[" + a + "]}")), cue_json("{\"title\":\"u\",\"agents\":[" + b + "]}"))
+  w195_must(two == "agents+title", "beside another field of the chat: " + two)
+}
+
+test "a chat's agents read of the list and told by an event are written the same, and each write says where it came from" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "w195-round")
+  csb_marks(core, 1)
+  let agent = fn(key : String, at : Int) -> String {
+    "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"model\":\"m\",\"effort\":null,\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"kind\":\"message\",\"outcome\":\"completed\",\"declared\":\"waiting\",\"ending\":\"waiting\",\"waitSeconds\":600,\"waitFor\":\"ci\",\"waitWatch\":true,\"detail\":null,\"startedAt\":1797200000000,\"endedAt\":1797200000500,\"id\":\"t1\"},\"watch\":{\"names\":[\"ci\"],\"since\":1797200000100,\"at\":" + at.to_string() + "},\"waitingAsync\":true}"
+  }
+  let row = fn(at : Int) -> String {
+    "{\"id\":\"c0\",\"mineOf\":[],\"digest\":\"d" + at.to_string() + "\",\"thread\":101,\"session\":\"c0\",\"title\":\"Chat c0\",\"lastActiveAt\":1797200001000,\"agents\":[" + agent("b", at) + "," + agent("a", 5) + "]}"
+  }
+  let told = fn(at : Int) -> Unit { let _ = csb_burst(core, [wire::Event::{ name: "chat-shared", id: None, data: row(at) }]) }
+  let read = fn(at : Int) -> Unit {
+    let viewer = SharedViewer::{ me: core.events.viewer_email, selves: [], hidden_known: true, muted_known: true }
+    let done = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match core.events.apply_shared_delta_in_burst(b, [cue_json(row(at))], [], viewer, []) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    })
+    w195_must(done is sql::SqlResult::Ok(_), "the list read is written")
+  }
+  let writes = fn(step : () -> Unit) -> Int {
+    let from = sh.ran.length()
+    step()
+    w195_count(sh.ran, from, fn(stmt : String) -> Bool { stmt == sql_chat_update_json })
+  }
+  read(1)
+  let _ = take_chat_json_diffs_all([core])
+  for i in 0..<3 {
+    let _ = i
+    w195_must(writes(fn() { told(1) }) == 0, "the row as an event tells it is the row as it was read")
+    w195_must(writes(fn() { read(1) }) == 0, "and read again")
+  }
+  w195_must(take_chat_json_diffs_all([core]) == "", "nothing was written")
+  w195_must(writes(fn() { told(2) }) == 1 && take_chat_json_diffs_all([core]).starts_with("agents:watch.at=1/"), "an event's write")
+  w195_must(writes(fn() { read(3) }) == 1, "a read's write")
+  let said = take_chat_json_diffs_all([core])
+  w195_must(said.starts_with("snapshot:agents:watch.at=1/"), "a read's write says so: " + said)
   sh.dispose()
 }

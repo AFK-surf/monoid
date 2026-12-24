@@ -227,6 +227,7 @@ enum Job {
   DeviceUse(DeviceUseJob)
   PhoneAskPrep(PhoneAskPrepJob)
   DeviceList(DeviceListJob)
+  RigAccess(RigAccessJob)
   Permission(PermissionJob)
   ComputerTree(ComputerTreeJob)
   ComputerPixels(ComputerPixelsJob)
@@ -632,6 +633,7 @@ fn WaitPool::run_worker(
       Some(DeviceUse(job)) => job.run(w, s)
       Some(PhoneAskPrep(job)) => job.run()
       Some(DeviceList(job)) => job.run(w)
+      Some(RigAccess(job)) => job.run()
       Some(Permission(job)) => job.run(w)
       Some(ComputerTree(job)) => job.run(w)
       Some(ComputerPixels(job)) => job.run(w)
@@ -947,6 +949,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     DeviceUse(j) => j.refuse()
     PhoneAskPrep(j) => j.refuse()
     DeviceList(j) => j.refuse()
+    RigAccess(j) => j.refuse()
   }
 }
 

@@ -370,7 +370,7 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   let codex_profiles : Map[String, String] = Map::new()
   for k in owner.accounts.keys() { codex_profiles.set(owner.accounts[k].id, codex_account_profile(k)) }
   let sessions : Map[String, (String, Int64)] = Map::new()
-  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, sessions~, watch~)
+  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(owner.data_slot, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, sessions~, watch~)
   let out_vibe = with_vibe_handover_refs(db, owner, handed, out)
   with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
 }
@@ -991,7 +991,7 @@ fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine,
           let _ = owner.nudging.remove(key)
           owner.failover.tools.reset_restarts(key)
           if switched || afreshed {
-            let _ = owner.active.remove(key)
+            owner.active_drop(key)
             sync_owner_read_procs(owner)
             // (a person's afresh: settled now, `afresh_at_handover`)
             let left_running = if afreshed { afresh_at_handover(w_opt, e, db, owner, key, run.turn, now_ms, now_mono_ms=owner.mono_ms()) } else { true }
@@ -1002,7 +1002,7 @@ fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine,
           } else {
             match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now_ms, say=true) {
               Ok(_) => {
-                let _ = owner.active.remove(key)
+                owner.active_drop(key)
                 sync_owner_read_procs(owner)
                 wake_turn_waiters(owner, key)
                 match w_opt { Some(w) => run.input.release(w); None => () }
@@ -1091,6 +1091,8 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       Some(req) => drain_stopping_request(owner, req)
       None => ()
     }
+  }, late=fn(keys : Array[String], hosts : Int) -> Unit {
+    match w_opt { Some(w) => host_upkeep::station_log_info(w, "station", "stop: runners not let go in their time", settle_late_fields(db, keys, hosts)); None => () }
   })
   let handed : Map[String, String] = Map::new()
   // (a place held while what was kept waits for a login is no turn under way: let go of first, claude_handed.pion)
@@ -1143,7 +1145,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       owner.failover.tools.reset_restarts(key)
       let afreshed = match owner.clearing.get(key) { Some((t, true)) => t == run.turn; _ => false }
       if switched || afreshed {
-        let _ = owner.active.remove(key)
+        owner.active_drop(key)
         sync_owner_read_procs(owner)
         // (a person's afresh: settled now, `afresh_at_handover`)
         let left_running = if afreshed { afresh_at_handover(w_opt, e, db, owner, key, run.turn, wall_now(), now_mono_ms=owner.mono_ms()) } else { true }
@@ -1155,7 +1157,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         let now = wall_now()
         match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true) {
           Ok(_) => {
-            let _ = owner.active.remove(key)
+            owner.active_drop(key)
             sync_owner_read_procs(owner)
             wake_turn_waiters(owner, key)
             match w_opt { Some(w) => run.input.release(w); None => () }
@@ -1167,7 +1169,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       continue
     }
     if is_aborted_recovery_open(db, owner, key, run, error) {
-      let _ = owner.active.remove(key)
+      owner.active_drop(key)
       sync_owner_read_procs(owner)
       wake_turn_waiters(owner, key)
       match w_opt { Some(w) => run.input.release(w); None => () }
@@ -1184,13 +1186,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     // (a compaction keeps no turn: it is ended as one, its session idle and its chat told, never handed over unended)
     if run.compact {
       match finish_compaction(w_opt, e, db, key, error, wall_now(), fail_kind=fail_kind, owner=Some(owner), data=owner.data) {
-        Ok(_) => if error.is_none() { let _ = owner.active.remove(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key) }
+        Ok(_) => if error.is_none() { owner.active_drop(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key) }
         Err(why) => log_err("handover: a compaction under way not ended: " + why)
       }
       continue
     }
     match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), ran=ran, group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind, owner=Some(owner)) {
-      Ok(_) => if error.is_none() { let _ = owner.active.remove(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
+      Ok(_) => if error.is_none() { owner.active_drop(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
       Err(why) => log_err("handover: a turn under way not ended: " + why)
     }
   }

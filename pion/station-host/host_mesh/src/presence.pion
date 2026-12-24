@@ -1025,6 +1025,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   // (what it keeps, told once a round for `stillfail heap`: plane_live.pion)
   let live = PlaneLive::new()
   let mut last_disk_poll_ms : Int64 = -1L
+  let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1
   while true {
     live.tell(p)
@@ -1063,7 +1064,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }
     p.front_drain(w)
     p.drain_mesh_logs(w)
-    pion_rt_trim_thread()
+    trim_pace.waited(host_runtime::trim_clock_ms())
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
     let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })

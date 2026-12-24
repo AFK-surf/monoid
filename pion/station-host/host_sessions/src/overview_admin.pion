@@ -439,8 +439,12 @@ fn overview_batch(
   machine_logins : Option[host_upkeep::MachineLogins],
   previous : Map[String, ProfileEmail],
   emails~ : Option[ProfileEmails] = None,
+  phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> OverviewBatch {
+  phase(PHASE_PUBLISH_FILES)
   let cloud = read_cloud_doc(w, data)
+  let state = profile_share_state(w, data)
+  phase(PHASE_PUBLISH_STORE)
   OverviewBatch::{
     cfg,
     cloud,
@@ -448,7 +452,7 @@ fn overview_batch(
     machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },
     processes: overview_processes_view(w, db, data),
     profiles: Map::new(),
-    state: profile_share_state(w, data),
+    state,
     statuses: statuses_kept(db),
     emails: match emails { Some(e) => e; None => ProfileEmails::new(previous) },
     session_ws: Map::new(),
@@ -488,10 +492,12 @@ fn publish_overview(
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> Unit {
   if is_rig_station(w, data) { return }
   let began = clock_monotonic_us()
   let publish_overview_once = fn() -> Bool {
+    phase(PHASE_PUBLISH_FILES)
     refresh_connect_bots(owner, data, connects)
     let loaded = disk_json(w, data + "/config.json")
     let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
@@ -502,8 +508,10 @@ fn publish_overview(
         _ => ()
       }
     }
+    phase(PHASE_PUBLISH_STORE)
     owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
-    let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails))
+    let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails), phase~)
+    phase(PHASE_PUBLISH_BUILD)
     let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
       Ready(j) => j
       NotReady | Err(_) => return false
@@ -512,6 +520,7 @@ fn publish_overview(
     // Publish only to the local-admin SessionEvents stream so the numbered Admin
     // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
     let sent = events.try_send(host_http::Publication::{ name: "overview", data: payload })
+    phase(PHASE_PUBLISH_MEMBERS)
     match member_events {
       Some(me) => {
         me.overviews.emails = batch.emails.current
@@ -531,11 +540,12 @@ fn publish_overview(
   }
   let shown = match owner.moves {
     Some(m) => m.shown
-    None => { let _ = publish_overview_once(); return }
+    None => { let _ = publish_overview_once(); phase(0); return }
   }
   let publish = fn() -> Bool {
     shown.begin_publish()
     let ok = publish_overview_once()
+    phase(0)
     if ok { shown.commit_publish() } else { shown.abort_publish() }
     ok
   }

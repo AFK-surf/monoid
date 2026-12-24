@@ -438,9 +438,11 @@ fn MoveHandle::whole_room_refusal(self : MoveHandle, w : World, data : String, l
     Ok(db) => {
       let check = host_upkeep::move_room_for_all(data,db,lang,home,ws,to_name,self.sizes,fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
         ask_station(lang,plane,ws,to,req,None)
-      },log_warn=Some(fn(msg : String) -> Unit { io_eprintln(w,msg) }),cancelled=Some(fn() -> Bool { self.stopping() }))
+      },log_warn=Some(fn(msg : String) -> Unit { io_eprintln(w,msg) }),cancelled=Some(fn() -> Bool { self.stopping() || host_runtime::cancelled(self.stop_token) }))
       db.close()
       match check {
+        // (not known whether it all fits: nothing goes)
+        _ if host_runtime::cancelled(self.stop_token) => failed_item("chats",ws,lang.tr("station.move.why.stopping",[]))
         Ok(Some(why)) => failed_item("chats",ws,why)
         Ok(None) => base_codec::json_null()
         Err(e) => { io_eprintln(w,"move: whole-move room check skipped: " + e); base_codec::json_null() }
