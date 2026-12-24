@@ -330,7 +330,7 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, a
       if peer == skip_peer || peer == self.rosters.station { continue }
       let other_active = idx.other_active(account_key, peer)
       // (an account pool of another workspace is told nothing of its limits)
-      let team = if pool_ws.contains(peer) { [] } else { self.slots.team.left(team_names(account_key, p), peer, now) }
+      let team = if pool_ws.contains(peer) { [] } else { self.slots.team.left(jstr(p, "id"), peer, now) }
       let sig = slot_sig(other_active, cap) + team_sig(team, now)
       let tkey = id + "\x00" + peer
       let told = self.slots.last_told.get(tkey).unwrap_or("")
