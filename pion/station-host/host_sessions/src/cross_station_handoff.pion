@@ -164,6 +164,7 @@ pub enum HandoffPoolJob {
   Recover(HandoffRecoverJob)
   VerifyPrepared(HandoffVerifyPreparedJob)
   VerifyPreparedChat(HandoffVerifyPreparedChatJob)
+  TellMoved(MovedAnswerJob)
 }
 
 fn handoff_hash(s : String) -> String {

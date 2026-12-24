@@ -11,7 +11,7 @@ import "nodepath"
 
 extern "C" fn upkeep_private_dir(parent : Ptr, size : Ptr) -> Ptr
 extern "C" fn upkeep_download(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int) -> Int
-extern "C" fn upkeep_download_status(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int, status_out : Ptr) -> Int
+extern "C" fn upkeep_download_status(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int, status_out : Ptr, err_out : Ptr, err_cap : Int) -> Int
 
 pub fn staging_temp_root_of(os : String, tmpdir_env : Option[String], temp_env : Option[String], tmp_env : Option[String], sys_tmpdir : String) -> String {
   let tmpdir = tmpdir_env.unwrap_or("").trim()
@@ -76,51 +76,62 @@ pub struct ReleaseSource {
 pub fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime::CancelToken) -> Result[base_codec::Json,String] {
   match self.feed_coded(w,token) {
     Ok(j) => Ok(j)
-    Err((e,_)) => Err(e)
+    Err((e,_,_)) => Err(e)
   }
 }
 
 // The feed, with its refusal code (`update.feedStatus`, `update.feedUnreachable`, `update.feedInvalid`) while keeping
-// the legacy error text unchanged; local/cancel/IO failures stay uncoded.
-fn ReleaseSource::feed_coded(self : ReleaseSource, w : World, token : host_runtime::CancelToken) -> Result[base_codec::Json,(String,Option[base_codec::Json])] {
-  let name = match self.channel { "stable" => "station"; "beta" => "station-beta"; _ => return Err(("unknown station channel",None)) }
-  let dir = match staging_dir(w) { Ok(d) => d; Err(e) => return Err((e,None)) }
+// the legacy error text unchanged; local/cancel/IO failures stay uncoded. Last, the log's fields for why the request
+// failed: the `status` answered, or the `cause` the shell gave (neither: a local file could not be made or written).
+pub fn ReleaseSource::feed_coded(
+  self : ReleaseSource, w : World, token : host_runtime::CancelToken, timeout_ms~ : Int = 15000,
+) -> Result[base_codec::Json,(String,Option[base_codec::Json],Array[(String,base_codec::Json)])] {
+  let name = match self.channel { "stable" => "station"; "beta" => "station-beta"; _ => return Err(("unknown station channel",None,[])) }
+  let dir = match staging_dir(w) { Ok(d) => d; Err(e) => return Err((e,None,[])) }
   let path = nodepath::join(staging_sep(), [dir, "feed.json"])
   let url = self.origin + "/releases/" + name + ".json"
   let connect_to = match host_mesh::connect_to_for(self.entry,url) {
     Ok(c) => c
     Err(e) => {
       let _ = station_sys::rmdir(dir)
-      return Err((e,None))
+      return Err((e,None,[]))
     }
   }
   let wake = host_runtime::subscribe(token)
   if wake < 0 {
     let _ = station_sys::rmdir(dir)
-    return Err(("cannot subscribe to release cancellation",None))
+    return Err(("cannot subscribe to release cancellation",None,[]))
   }
   let status_ptr = ptr_alloc(4L)
   ptr_write_i32(status_ptr,0L,0)
-  let rc = if host_runtime::cancelled(token) { 0 } else { upkeep_download_status(url.as_cstr(),path.as_cstr(),16777216L,"".as_cstr(),connect_to.as_cstr(),wake,15000,status_ptr) }
+  let cause_cap = 512
+  let cause_ptr = ptr_alloc(cause_cap.to_int64())
+  ptr_write_u8(cause_ptr,0L,0)
+  let rc = if host_runtime::cancelled(token) { 0 } else { upkeep_download_status(url.as_cstr(),path.as_cstr(),16777216L,"".as_cstr(),connect_to.as_cstr(),wake,timeout_ms,status_ptr,cause_ptr,cause_cap) }
   let http_status = ptr_read_i32(status_ptr,0L)
   ptr_free(status_ptr)
+  let cause = gc_read_cstr(cause_ptr,cause_cap)
+  ptr_free(cause_ptr)
+  let fields : Array[(String,base_codec::Json)] = []
+  if http_status > 0 { fields.push(("status",base_codec::json_int(http_status))) }
+  if cause != "" { fields.push(("cause",base_codec::json_str(cause))) }
   host_runtime::unsubscribe(w,token,wake)
-  let text : Result[String,(String,Option[base_codec::Json])] = if host_runtime::cancelled(token) {
-    Err(("release request cancelled",None))
+  let text : Result[String,(String,Option[base_codec::Json],Array[(String,base_codec::Json)])] = if host_runtime::cancelled(token) {
+    Err(("release request cancelled",None,fields))
   } else if rc == 1 {
-    match fs_read(w,path) { Ok(t) => Ok(t); Err(e) => Err((e,None)) }
+    match fs_read(w,path) { Ok(t) => Ok(t); Err(e) => Err((e,None,fields)) }
   } else if http_status > 0 {
-    Err(("release download failed or did not match its signed size and SHA-256",Some(station_ops::notice_code("station.refused.update.feedStatus",args=[("status",base_codec::json_int(http_status))]))))
+    Err(("release download failed or did not match its signed size and SHA-256",Some(station_ops::notice_code("station.refused.update.feedStatus",args=[("status",base_codec::json_int(http_status))])),fields))
   } else if rc == -1 {
-    Err(("release download failed or did not match its signed size and SHA-256",Some(station_ops::notice_code("station.refused.update.feedUnreachable"))))
+    Err(("release download failed or did not match its signed size and SHA-256",Some(station_ops::notice_code("station.refused.update.feedUnreachable")),fields))
   } else {
-    Err(("release download failed or did not match its signed size and SHA-256",None))
+    Err(("release download failed or did not match its signed size and SHA-256",None,fields))
   }
   let _ = fs_remove(w,path)
   let _ = station_sys::rmdir(dir)
   match base_codec::json_parse(match text { Ok(t) => t; Err(e) => return Err(e) }) {
     Ok(j) => Ok(j)
-    Err(_) => Err(("invalid station release feed",Some(station_ops::notice_code("station.refused.update.feedInvalid"))))
+    Err(_) => Err(("invalid station release feed",Some(station_ops::notice_code("station.refused.update.feedInvalid")),[]))
   }
 }
 
@@ -177,7 +188,7 @@ pub fn plan_back_coded(
     Some(b) => b
     None => return Err(("cannot determine the running station build",None))
   }
-  let feed = source.feed_coded(w,token)?
+  let feed = match source.feed_coded(w,token) { Ok(f) => f; Err((e,code,_)) => return Err((e,code)) }
   plan_back_from_feed(w, source, app, version, lang, current, feed, display_lang=display_lang, product=product)
 }
 

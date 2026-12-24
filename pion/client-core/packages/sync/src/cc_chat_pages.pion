@@ -444,6 +444,7 @@ struct LetterChange {
   changed : Bool
   dirty : Bool
   revised : Bool
+  counted : Bool
 }
 
 fn LetterChange::publish(self : LetterChange, ev : StationEvents) -> Unit {
@@ -452,6 +453,7 @@ fn LetterChange::publish(self : LetterChange, ev : StationEvents) -> Unit {
     ev.dirty_threads.set(self.id, true)
     (ev.on_read_partial)(self.id)
   }
+  if self.counted { (ev.on_memory_event)("letter-count", base_codec::json_obj([("id", base_codec::json_int(self.id))])) }
 }
 
 // A missing or unreadable summary cannot block the stream. A failed SQL read must roll back the cursor too.
@@ -469,7 +471,7 @@ fn keep_letters_event(b : sql::Burst, st : String, data : base_codec::Json) -> s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   guard read.rec is Some(rec) else {
-    return sql::SqlResult::Ok(Some(LetterChange::{ id, changed, dirty: false, revised: false }))
+    return sql::SqlResult::Ok(Some(LetterChange::{ id, changed, dirty: false, revised: false, counted: false }))
   }
   let held = match base_codec::json_parse(rec.json) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -484,13 +486,14 @@ fn keep_letters_event(b : sql::Burst, st : String, data : base_codec::Json) -> s
     if n > 0 { seen_n.set(n, true) }
   }
   let next = thread_after_letters(held, letters)
+  let mut counted = false
   if next is Some(summary) && !present::cj_eq(summary, held) {
     match store::put_thread_json_soon(b, st, id, base_codec::json_stringify(summary)) {
-      sql::SqlResult::Ok(_) => changed = true
+      sql::SqlResult::Ok(_) => { changed = true; counted = j_int(summary, "letters") != j_int(held, "letters") }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
-  sql::SqlResult::Ok(Some(LetterChange::{ id, changed, dirty: next.is_none(), revised }))
+  sql::SqlResult::Ok(Some(LetterChange::{ id, changed, dirty: next.is_none(), revised, counted }))
 }
 
 /// For callers outside the stream. Streamed letters are saved with the cursor by keep_letters_event.

@@ -447,15 +447,15 @@ fn test_wave7b_feishu_quoted_e2e(w : World, base : String) -> Result[Unit, Strin
           if mid == "om_t" {
             // Delay 150ms so two back-to-back concurrent replies (`om_q` + `om_r`) overlap in-flight!
             sleep_ms(w, 150)
-            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_t\",\"msg_type\":\"text\",\"body\":{\"content\":\"{\\\"text\\\":\\\"原话\\\"}\"},\"sender\":{\"id\":\"ou_bob\",\"sender_type\":\"user\"}}]}}")
+            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_t\",\"chat_id\":\"oc_g\",\"msg_type\":\"text\",\"body\":{\"content\":\"{\\\"text\\\":\\\"原话\\\"}\"},\"sender\":{\"id\":\"ou_bob\",\"sender_type\":\"user\"}}]}}")
           } else if mid == "om_bot9" {
-            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_bot9\",\"msg_type\":\"text\",\"body\":{\"content\":\"{\\\"text\\\":\\\"之前的回答\\\"}\"},\"sender\":{\"id\":\"cli_test\",\"sender_type\":\"app\"}}]}}")
+            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_bot9\",\"chat_id\":\"oc_g\",\"msg_type\":\"text\",\"body\":{\"content\":\"{\\\"text\\\":\\\"之前的回答\\\"}\"},\"sender\":{\"id\":\"cli_test\",\"sender_type\":\"app\"}}]}}")
           } else if mid == "om_gone" {
             w7b_http_send(w, cfd, 200, "{\"code\":230011,\"msg\":\"The message was recalled\"}")
           } else if mid == "om_img" {
-            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_img\",\"msg_type\":\"image\",\"body\":{\"content\":\"{\\\"image_key\\\":\\\"img_k\\\"}\"},\"sender\":{\"id\":\"ou_bob\",\"sender_type\":\"user\"}}]}}")
+            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_img\",\"chat_id\":\"oc_g\",\"msg_type\":\"image\",\"body\":{\"content\":\"{\\\"image_key\\\":\\\"img_k\\\"}\"},\"sender\":{\"id\":\"ou_bob\",\"sender_type\":\"user\"}}]}}")
           } else {
-            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"" + mid + "\",\"msg_type\":\"text\",\"body\":{\"content\":\"{\\\"text\\\":\\\"other\\\"}\"},\"sender\":{\"id\":\"ou_bob\",\"sender_type\":\"user\"}}]}}")
+            w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"" + mid + "\",\"chat_id\":\"oc_g\",\"msg_type\":\"text\",\"body\":{\"content\":\"{\\\"text\\\":\\\"other\\\"}\"},\"sender\":{\"id\":\"ou_bob\",\"sender_type\":\"user\"}}]}}")
           }
         } else {
           w7b_http_send(w, cfd, 404, "{\"code\":404}")

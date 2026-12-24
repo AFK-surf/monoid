@@ -323,6 +323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.failover.handoff_plane = plane
     owner.failover.handoff_plugins = plugins
     owner.failover.handoff_here = field(remoting.cloud_state(), "station")
+    owner.failover.tell_work = Some(fn(key : String, event : base_codec::Json) -> Unit { remoting.tell_work(key, event) })
     owner.failover.tell_live = Some(fn(name : String, payload : base_codec::Json, to : base_codec::Json) -> Unit {
       remoting.events.tell_now(name, payload, to)
     })
@@ -586,6 +587,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread("connect_inbound", fn() -> Unit {
         forward_connect_inbound_loop(connect_inbound, box, wake)
       }) })
+      let calls_back = owner.notices.bell
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("calls_back", fn() -> Unit {
+        while calls_back.bell.recv().is_some() {
+          if calls_back.take_pending() && box.send(Request::CallsBack) { wake() }
+        }
+      }) })
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread("overview_dirty", fn() -> Unit {
         forward_overview_marks(overview_dirty, fn() -> Bool { box.send(Request::PublishOverview) })
       }) })
@@ -831,6 +838,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
+        if tell_moved_calls(w, db, owner) { remoting.notified = true }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -981,6 +989,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         screens.publish(data,remoting.events,connect_pool)
         remoting.account_summary_tick(w,owner)
         watch.at_sub(SUB_TIMERS)
+        settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -1042,8 +1051,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
-        // (a deadline: a call that keeps a new message from the agent is answered early, message_first.pion)
-        let held_ms = answer_held_calls(w, owner, owner.mono_ms())
+        // (a deadline: a call that keeps a new message from the agent goes to the background, message_first.pion)
+        let held_ms = move_held_calls(w, owner, owner.mono_ms())
         if held_ms >= 0L && (wait_ms < 0L || held_ms < wait_ms) { wait_ms = held_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
         // timer: one-shot trailing data_version check after coalesced wakeups
@@ -1386,7 +1395,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let now_m = owner.mono_ms()
                 if !lengths.note_live_payload(db, session, payload, now_m, w=Some(w)) {
                   if is_live_step_refresh_payload(payload) { lengths.request_live_step_refresh(session, now_m) }
-                  remoting.events.tell_live(session, payload)
+                  remoting.tell_step(session, payload)
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
                 note_live_said(owner, session, payload)
@@ -1628,6 +1637,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = answer.send(profile_logins.pool_browser_access(owner.borrow.share_events,id,left,opening))
               }
               Some(Http(command,done)) => {
+                let done = match command { Mcp(_,_) | McpScoped(_,_,_) => done.followed(owner.notices.bell); _ => done }
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {
                   Connects(method,path,query,lang,body) => { connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
@@ -1958,6 +1968,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = handle_compacted(db,owner,key,turn,now_ms=now_ms)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
+              Some(CallsBack) => ()
               Some(MoveResult(ws,home,raw)) => {
                 if accept_move_result(db,owner,ws,home,raw,owner.wall_ms(w)) { remoting.notified = true }
               }
@@ -2030,6 +2041,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
+              Some(BackgroundTasks(key,stamp,tasks)) => { let _ = background_said(owner,key,stamp,tasks) }
               Some(SteerReceipt(key, turn, seq, receipt)) => {
                 match batch_receipt(db, owner, key, turn, seq, receipt, clock_now_ms(w)) {
                   Err(err) => io_eprintln(w, err.message)
@@ -2048,7 +2060,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(false) => ()
               }
               Some(SteerRejected(key,turn)) => {
-                io_eprintln(w, "WARN Vibe rejected mid-turn delivery. Queued messages will wait for the next turn.")
+                io_eprintln(w, "WARN " + steered_runtime(db,key) + " rejected mid-turn delivery. Queued messages will wait for the next turn.")
                 handle_turn_steer_rejected(owner,key,turn)
               }
               Some(Ended(key,turn,error,fail_kind)) => settle_ended(key,turn,error,fail_kind)
@@ -2157,6 +2169,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       host_runtime::cancel(stop)
       if !suppress_host_daemons { host_upkeep::agent_scope_prober_stop() }
       connect_inbound.close()
+      owner.notices.bell.bell.close()
       comma_bridge.rpc_in.close()
       comma_bridge.index_in.close()
       comma_bridge.relayed_out.close()

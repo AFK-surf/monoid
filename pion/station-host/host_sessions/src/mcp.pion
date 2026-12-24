@@ -403,6 +403,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         let mut call_name = raw_call.name
         let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
         done.says(mcp_call_kind(mcp_scope, call_name, call_args))
+        hold_call(owner, session, mcp_scope, call_name, call_args, id, done, owner.mono_ms())
         if mcp_scope.starts_with("x:") {
           let srv = mcp_scope.slice(2, mcp_scope.length())
           if external || srv == "" { return Some(failure(id, -32602, "unknown tool: " + call_name)) }
@@ -517,9 +518,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         let done = match (tool_span, mcp_trace_done) {
           (Some(sp), Some(obs)) => done.with_observer(obs, call_name, runtime, sp.wall_ns, sp.started_ns)
           _ => done
-        }.once()
+        }
         let out = mcp_dispatch_tool_call(w, workers, stop, db, jobs, schedule, owner, session, token, workspace, isolated, id, call_name, coerced, plane, upkeep, vault, remoting, waits, grants, connect_pool, devices, connects, moves, done, passwords=passwords, app=app, runs=runs, on_configured=on_configured, submit_settings=submit_settings, updates=updates)
-        if out is None { hold_call(owner, session, call_name, coerced, id, done, owner.mono_ms()) }
         return mcp_finish_sync_tool_call(traces, tool_span, call_name, runtime, out)
       }
     }

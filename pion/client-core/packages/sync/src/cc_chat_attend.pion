@@ -4,6 +4,7 @@
 import "base_codec"
 import "present"
 import "protocol"
+import "views"
 
 let MAX_SLOT_LIVE_SEQS : Int = 512
 
@@ -736,7 +737,7 @@ fn compute_chat_unread_line(
       Some(rs) => seq_ranges_has(rs, seq)
       None => false
     }
-    if is_live_said {
+    if is_live_said || views::is_non_unread_notice(m) {
       continue
     }
     let end = match got_notice {

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 import "station_store"
 
@@ -18,14 +19,24 @@ struct InboxNotices {
   mut serial : Int64
   // (the run the next notice pushed woke: a job's notify, as it tells its words, `job_notice_at`)
   mut waking : String
+  // The tool calls that went to the background, whose answers are told as notices (message_first.pion), how many did so
+  // far, and what each rings as it is answered.
+  mut moved : Array[MovedCall]
+  mut moves : Int
+  bell : host_runtime::WakeBell
 }
 
 fn InboxNotices::new() -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:""}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new()}
+}
+
+// Whether session `key` takes notices here: live, and not handed to another station.
+fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] {
+  Ok(db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_some())
 }
 
 fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
-  if db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_none() { return Ok(false) }
+  if !notices_live(db,key)? { return Ok(false) }
   let batch = self.pending.get(key).unwrap_or([])
   // (a run told once however often it is told: one waiting already, from a hand-over or before, is that one)
   if self.waking != "" {

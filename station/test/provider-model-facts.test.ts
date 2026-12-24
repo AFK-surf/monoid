@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { clearProviderFacts, extractProviderModelFacts, facts, learn, learnFromProvider } from "../src/accounts/catalog.ts";
+import { clearProviderFacts, extractProviderModelFacts, facts, learn, learnFromProvider, limitsAt } from "../src/accounts/catalog.ts";
 
 describe("provider /v1/models metadata ingestion", () => {
   afterEach(() => {
@@ -110,5 +110,17 @@ describe("provider /v1/models metadata ingestion", () => {
     assert.deepEqual(f?.cost, { input: 0.5, output: 1.5 }, "cloud catalog cost wins");
     assert.equal(f?.output, 32768, "missing output filled from provider metadata");
     assert.deepEqual(f?.input, ["text", "image"], "missing input filled from provider metadata");
+  });
+
+  it("holds a provider's own smaller limits on its route alone", () => {
+    const feather = "https://api.featherless.ai/v1";
+    const id = "moonshotai/Kimi-K3.1-Pro";
+    learn({ "kimi-k3.1-pro": { context: 1_048_576, output: 1_048_576 }, small: { context: 1000 } });
+    learnFromProvider({ [id]: { context: 262_144 }, "x/small": { context: 9000 }, "x/open": { context: 32_000 } }, [feather, undefined]);
+    learnFromProvider({ "y/open": { context: 8000 } }, ["https://b.example/v1"]);
+    assert.deepEqual(limitsAt(id, feather), { context: 262_144, output: 1_048_576 });
+    assert.equal(limitsAt("x/small", feather).context, 1000, "the catalog's smaller context");
+    for (const other of [undefined, "https://api.moonshot.ai/v1"]) assert.equal(limitsAt(id, other).context, 1_048_576);
+    assert.equal(limitsAt("x/open", feather).context, 32_000, "each provider keeps its own");
   });
 });

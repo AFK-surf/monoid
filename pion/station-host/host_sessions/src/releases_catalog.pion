@@ -420,14 +420,17 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   if data == "" {
     return None
   }
-  let cloud = match station_sys::read_file_strict(data + "/model-catalog.json") {
+  merge_catalog_with_provider_models(cloud_catalog_in(data), provider_models_in(data))
+}
+
+fn cloud_catalog_in(data : String) -> Option[base_codec::Json] {
+  match station_sys::read_file_strict(data + "/model-catalog.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
       Ok(doc) => base_codec::json_get(doc, "models")
       Err(_) => None
     }
     Err(_) => None
   }
-  merge_catalog_with_provider_models(cloud, provider_models_in(data))
 }
 
 // The catalog watcher replaces the file atomically. Reuse what was read (its models as JSON text, so no `Json` is kept
@@ -648,8 +651,31 @@ fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
 // a Pi or DeepSeek Harness provider is given for a model it has no entry of its own for (pi.ts `piProvider`, dsh.ts
 // `capacity`).
 fn catalog_capacity_for(data : String, model : String) -> (Option[Int], Option[Int]) {
-  let entry = match catalog_models_in(data) {
-    Some(models) => match catalog_entry_for(models, model) { Some(e) => e; None => return (None, None) }
+  capacity_in(catalog_models_in(data), model)
+}
+
+/// A model's window and most output at one provider (its route's address): the smaller of what the provider lists and
+/// the cloud's catalog says (catalog.ts `limitsAt`). Why: a provider may serve a model with less context than its maker
+/// does (Featherless's Kimi K3.1 Pro takes 262144 tokens, Kimi's 1048576), and refuses a request past its own. Another
+/// provider's list never counts against one that lists the model itself.
+fn capacity_at(data : String, model : String, base_url : Option[String]) -> (Option[Int], Option[Int]) {
+  let known = catalog_capacity_for(data, model)
+  let own = match base_url { Some(u) => provider_limits_for(data, u, model); None => return known }
+  if own.0.is_none() && own.1.is_none() { return known }
+  let cloud = capacity_in(cloud_catalog_in(data), model)
+  let least = fn(listed : Option[Int], said : Option[Int], other : Option[Int]) -> Option[Int] {
+    match (listed, said) {
+      (Some(a), Some(b)) => Some(if a < b { a } else { b })
+      (Some(a), None) => Some(a)
+      (None, _) => other
+    }
+  }
+  (least(own.0, cloud.0, known.0), least(own.1, cloud.1, known.1))
+}
+
+fn capacity_in(models : Option[base_codec::Json], model : String) -> (Option[Int], Option[Int]) {
+  let entry = match models {
+    Some(all) => match catalog_entry_for(all, model) { Some(e) => e; None => return (None, None) }
     None => return (None, None)
   }
   let whole = fn(k : String) -> Option[Int] {
@@ -797,7 +823,7 @@ fn run_catalog_and_feed_watcher(
     let init_state = parse_cloud_state_opt(init_cloud)
     let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
     match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
-      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(garden_chat, init_state)
+      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(data, garden_chat, init_state)
       ReconcileHomeOutcome::Busy => {
         pending_home_change = true
         home_retry_at = clock_monotonic_us() / 1000L + 100L
@@ -909,7 +935,7 @@ fn run_catalog_and_feed_watcher(
           pending_back = next_back
           pending_left = next_left
           last_membership = now_membership
-          publish_garden_chat_from_state(garden_chat, snap_state)
+          publish_garden_chat_from_state(data, garden_chat, snap_state)
           let _ = on_change.try_send(true)
         }
         ReconcileHomeOutcome::Busy => {
