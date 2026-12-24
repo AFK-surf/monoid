@@ -816,39 +816,86 @@ fn afloat_node(cap : view::View, f : Afloat, foot : () -> Double, lifted~ : Bool
 }
 
 ///|
+/// How many round buttons 全屏's expanded tools capsule holds now (including the toggle button itself).
+fn full_tools_count(s : ScreenSess) -> Int {
+  s.said.get() |> ignore
+  let mut n = 3
+  if s.choosable() {
+    n += 1
+  }
+  if s.driving_now() && !s.simulator() {
+    n += 1
+  }
+  if s.pastes() {
+    n += 1
+  }
+  if s.driving_now() {
+    n += 1
+  }
+  if s.mic_bar_shown() {
+    n += 1
+  }
+  if s.curtain_now() == Some(true) {
+    n += 1
+  }
+  n
+}
+
+///|
 /// 全屏's tools in `fill` (a layer over the picture), folded into one round button over the frame's corner (in the
 /// letterbox, as a screen wider than the device leaves one): open, the same as the rail's down from it — 只看/控制, 按键,
-/// pasting, the keyboard, 控制中心, 退出全屏. Its button dragged, they go where it is let go, kept inside the window (what
-/// is under the corner in sight again). Left alone a while, they fade for what is under them to be read
-/// (full_tools_fade_node).
+/// pasting, the keyboard, 控制中心, 退出全屏 — or across leftward from its top-right button when available height cannot
+/// hold the vertical stack (such as phone landscape while the soft keyboard is up). Its button dragged, they go where
+/// it is let go, kept inside the window (what is under the corner in sight again). Left alone a while, they fade for
+/// what is under them to be read (full_tools_fade_node).
 fn full_tools_node(fill : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   fill.box(fn(place) {
     place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::style_node(place, fn() { screen_corner_end(screen_top_end(), top=true) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    place.box(fn(cap) {
-      sf::style_node(cap, fn() { full_tools_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      floats_capsule_node(cap, trigger=true)
-      // a round button 4 in from the capsule's edge: its corner 20 + 4
-      let open = fn() { u.tools_open.get() }
-      let b = screen_round_node(cap, pg, fn() { if open() { "close" } else { "more" } }, fn() { sf::t(if open() { "android-misc.screen.toolsClose" } else { "android-misc.screen.tools" }) }, fn(_) { u.tools_open.set(!u.tools_open.untracked()) }, lit=open)
-      afloat_node(cap, u.tools_moved, fn() { u.tray_over() }, lifted=false)
-      full_tools_fade_node(cap, u, fn() { open() || u.tools_moved.held.get() || b.pressed() || b.pointed() || b.focus_shown() })
-      cap.show(open, fn(t) {
-        t.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-        mode_button_node(t, pg)
-        keys_button_node(t, pg)
-        paste_button_node(t, pg)
-        keyboard_button_node(t, pg)
-        mic_button_node(t, pg)
-        curtain_button_node(t, pg)
-        center_button_node(t, pg)
-        full_button_node(t, pg)
+    let open = fn() { u.tools_open.get() }
+    let horizontal = fn() {
+      guard open() else { return false }
+      let (ww0, wh0) = fill.window()
+      let ww = if u.box_w.get() > 0.0 { u.box_w.get() } else { ww0 }
+      let wh = if u.box_h.get() > 0.0 { u.box_h.get() } else { wh0 }
+      let need = 4.0 + 44.0 * full_tools_count(s).to_double()
+      let avail_h = wh - u.foot_over() - 2.0 * ui::Space::S3.px()
+      need > avail_h && ww > wh
+    }
+    place.pick(at_once=true, horizontal, fn(slot, horiz) {
+      slot.box(fn(cap) {
+        sf::style_node(cap, fn() { if horiz { full_tools_box_row() } else { full_tools_box() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        floats_capsule_node(cap, trigger=true)
+        // a round button 4 in from the capsule's edge: its corner 20 + 4
+        let tools_list = fn(t : view::View) {
+          t
+          .row(.Is(horiz), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+          mode_button_node(t, pg)
+          keys_button_node(t, pg)
+          paste_button_node(t, pg)
+          keyboard_button_node(t, pg)
+          mic_button_node(t, pg, along_row=horiz)
+          curtain_button_node(t, pg, along_row=horiz)
+          center_button_node(t, pg)
+          full_button_node(t, pg)
+        }
+        if horiz {
+          cap.show(along_row=true, open, tools_list, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        }
+        let b = screen_round_node(cap, pg, fn() { if open() { "close" } else { "more" } }, fn() { sf::t(if open() { "android-misc.screen.toolsClose" } else { "android-misc.screen.tools" }) }, fn(_) { u.tools_open.set(!u.tools_open.untracked()) }, lit=open)
+        afloat_node(cap, u.tools_moved, fn() { u.foot_over() }, lifted=false)
+        full_tools_fade_node(cap, u, fn() { open() || u.tools_moved.held.get() || b.pressed() || b.pointed() || b.focus_shown() })
+        if !horiz {
+          cap.show(open, tools_list, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        }
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      ignore(s)
+      |> ignore
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
@@ -905,38 +952,53 @@ fn screen_rail_node(p : view::View, pg : ScreenPage) -> (() -> Unit, () -> Bool)
     sf::style_node(rail, fn() { rail_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     said.v = rail.holds_for(rail_say_ms, later=true)
     let (say, saying) = said.v
-    if !pg.in_tab {
-      close_button_node(rail, pg)
-      rail.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-    }
-    let others = fn() { settings::items(s.state_now(), "others").length() }
-    rail.show(at_once=true, fn() { settings::text(s.state_now(), "line") != "" && s.open_said() && others() > 0 }, fn(people) {
-      let b = screen_round_node(people, pg, fn() { "users" }, fn() { sf::t("android-misc.screen.people") }, fn(_) { say() }, lit=saying)
-      ignore(b)
-      // the count of the others on it: over the button's top right, 4 out and 2 up
-      people.box(fn(place) {
-        sf::style_node(place, fn() { rail_badge_place() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-        place.box(fn(badge) {
-          sf::style_node(badge, fn() { rail_badge() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          badge.offset(.Is((rail_badge_out, -rail_badge_up)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-          sf::mark_words_node(badge, fn() { "\{others()}" }, fn() { rail_badge_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    // Scroll vertically when viewport height is tighter than the rail's buttons (such as phone landscape while the
+    // soft keyboard is up), keeping the full-height spacer layout unchanged whenever everything fits.
+    rail.box(fn(port) {
+      port.scrolls(view::Scroll::new(), fill=true, slop=ui::touch_slop(), fn(col) {
+        sf::style_node(col, fn() { rail_col_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        col.min_height(.By(fn() {
+          match port.laid_size_told() {
+            Some((_, h)) if h > 0.0 => Some(h)
+            _ => Option::None
+          }
+        }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+        if !pg.in_tab {
+          close_button_node(col, pg)
+          col.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+        }
+        let others = fn() { settings::items(s.state_now(), "others").length() }
+        col.show(at_once=true, fn() { settings::text(s.state_now(), "line") != "" && s.open_said() && others() > 0 }, fn(people) {
+          let b = screen_round_node(people, pg, fn() { "users" }, fn() { sf::t("android-misc.screen.people") }, fn(_) { say() }, lit=saying)
+          ignore(b)
+          // the count of the others on it: over the button's top right, 4 out and 2 up
+          people.box(fn(place) {
+            sf::style_node(place, fn() { rail_badge_place() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            place.box(fn(badge) {
+              sf::style_node(badge, fn() { rail_badge() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+              badge.offset(.Is((rail_badge_out, -rail_badge_up)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+              sf::mark_words_node(badge, fn() { "\{others()}" }, fn() { rail_badge_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        mode_button_node(col, pg)
+        keys_button_node(col, pg)
+        paste_button_node(col, pg)
+        keyboard_button_node(col, pg)
+        mic_button_node(col, pg)
+        curtain_button_node(col, pg)
+        col.show(at_once=true, fn() { s.open_said() }, fn(k) {
+          k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+          center_button_node(k, pg)
+          full_button_node(k, pg)
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      })
       |> ignore
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    mode_button_node(rail, pg)
-    keys_button_node(rail, pg)
-    paste_button_node(rail, pg)
-    keyboard_button_node(rail, pg)
-    mic_button_node(rail, pg)
-    curtain_button_node(rail, pg)
-    rail.show(at_once=true, fn() { s.open_said() }, fn(k) {
-      k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-      center_button_node(k, pg)
-      full_button_node(k, pg)
-    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
   said.v
@@ -1417,11 +1479,14 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
     let cap_ready = signals::signal(false, same=fn(a, b) { a == b })
     let beside = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(true) }
     let over_row = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(false) }
+    // In 全屏 (`sides`), the folded tools capsule sits at the top-right corner; when the stage above the soft keyboard
+    // is too short to stack the minimap below it, place the over-row minimap on the opposite (leading) side.
+    let over_start = fn() { sides && u.box_h.get() < keys_over_clear + ui::Space::S2.px() + minimap_outer(u).1 + full_tools_top_clear }
     o.box(fn(place) {
       sf::style_node(place, fn() { if sides { screen_foot_center().then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       // (the screen's map while only part of the picture is in sight: in the stage's foot corner where the row, centred
       // and never moved for it, leaves it the room (sideways); else over the row's end)
-      screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row)
+      screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row, start=over_start)
       // (as wide as its keys, no wider than the frame: the row scrolls then)
       place.box(fn(line) {
         sf::style_node(line, fn() { keys_capsule_line() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -1432,6 +1497,22 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
           cap_ready.set(true)
           floats_capsule_node(cap)
           keys_row_node(cap, pg)
+          // Pinned dismiss-keyboard key separated from the scrollable keys strip so phone landscape and 全屏 always
+          // keep a one-tap dismiss action even when the system keyboard has none (iPhone).
+          cap.box(fn(sep) {
+            sep
+            .width(.Is(Some(1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            .height(.Is(Some(20.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            .ground(.By(fn() { ui::tree_theme().color(.Line) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+          cap.box(fn(slot) {
+            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            sf::key_cap_node(slot, "", fn() { sf::t("web-pages.terminal.hideKeyboard") }, fn() { keyboard_dismiss(pg) }, icon="chevron-down", look=.Pill, steals_focus=false, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
