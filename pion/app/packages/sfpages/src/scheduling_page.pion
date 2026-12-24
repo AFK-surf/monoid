@@ -230,11 +230,15 @@ pub fn scheduling_offered(stations : Array[codec::Json]) -> Bool {
 ///|
 /// A connect of the workspace by its id, by its name as its list has it (`connects`), else the id as said.
 fn sched_connect_name(core : settings::Core, here : settings::Here, id : String) -> String {
-  let listed = settings::items((core.topic)("connects", collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("mine", codec::Json::False)])).get().value, "items")
-  match collections::arr_search_by(listed, fn(c) { settings::text(settings::field(Some(c), "connect"), "id") == id }) {
-    Some(i) => {
-      let name = settings::text(settings::field(Some(listed[i]), "connect"), "name")
-      if name != "" { name } else { id }
+  match sfbase::connects_view_of((core.topic)("connects", collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("mine", codec::Json::False)])).get().value) {
+    Some(cv) => {
+      for row in cv.items {
+        match row.connect {
+          Some(c) if c.id == id => return if c.name != "" { c.name } else { id }
+          _ => ()
+        }
+      }
+      id
     }
     Option::None => id
   }

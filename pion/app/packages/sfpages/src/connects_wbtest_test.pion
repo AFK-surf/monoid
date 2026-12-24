@@ -1,5 +1,7 @@
+import "base_codec"
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -1119,4 +1121,52 @@ test "hub model: a member sees what it runs, a redacted summary none of it" {
     if run != (scenario == "member") { panic(scenario + ": " + words.join(" | ")) }
     if t.query(.Button, label=sf::t("common.more")) is Some(_) { panic(scenario + ": a member's ⋯") }
   }
+}
+
+test "connects and connect: real TypedView::Connects and TypedView::Connect render stripped scalar heads via chats_typed_lookup" {
+  let cs_full = "{\"me\":{\"id\":\"a@example.com\",\"email\":\"a@example.com\"},\"items\":[{\"station\":\"ws1/st1\",\"stationName\":\"Mac Mini\",\"connect\":{\"id\":\"k1\",\"name\":\"Typed Slack Bot\",\"team\":\"Acme\",\"enabled\":true,\"kind\":\"slack\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\"},\"sessions\":2,\"statusText\":\"Connected\",\"presence\":\"online\",\"modeText\":\"Multi session\",\"modeShort\":\"Multi\",\"runtimeText\":\"Claude\",\"runText\":\"Claude · Opus\",\"modelName\":\"Opus\",\"modeLabel\":\"Multi\",\"modeSentence\":\"One per channel\",\"placeText\":\"Acme\"}}],\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"wait\":{\"reading\":false,\"failing\":[],\"empty\":false},\"slackApps\":[],\"noProfile\":false}"
+  let cs_base = match base_codec::json_parse(cs_full) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad typed connects fixture")
+  }
+  let cs_snap = core_bus::typed_connects_from_base(cs_base)
+  let cs_head = match codec::parse_json("{\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"noProfile\":false}") {
+    Ok(v) => v
+    Err(_) => panic("bad connects head")
+  }
+  let c_full = "{\"station\":\"ws1/st1\",\"stationName\":\"Mac Mini\",\"connect\":{\"id\":\"k1\",\"name\":\"Typed Detail Bot\",\"team\":\"Acme\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\"},\"workerBindOn\":false,\"sessions\":1,\"statusText\":\"Connected\",\"presence\":\"online\",\"modeText\":\"Multi session\",\"modeShort\":\"Multi\",\"runtimeText\":\"Claude\",\"runText\":\"Claude · Opus\",\"modelName\":\"Opus\",\"modeLabel\":\"Multi\",\"modeSentence\":\"One per task\",\"placeText\":\"Acme\"},\"runtimeChanges\":true,\"sessions\":[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"idle\",\"pending\":0,\"statusText\":\"Idle\",\"tone\":\"neutral\",\"titleText\":\"Typed Session Row\",\"agentText\":\"Claude\",\"runtimeText\":\"Claude\",\"efforts\":[],\"time\":{\"lastActiveAt\":{\"at\":1,\"ago\":\"2m\",\"full\":\"2m ago\",\"until\":\"\",\"past\":true}}}],\"running\":1,\"changes\":[]}"
+  let c_base = match base_codec::json_parse(c_full) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad typed connect fixture")
+  }
+  let c_snap = core_bus::typed_connect_from_base(c_base)
+  let c_head = match codec::parse_json("{\"station\":\"ws1/st1\",\"stationName\":\"Mac Mini\",\"runtimeChanges\":true,\"running\":1}") {
+    Ok(v) => v
+    Err(_) => panic("bad connect head")
+  }
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, cs_head) { Some(core_bus::TypedView::Connects(cs_snap)) }
+    else if physical_equal(v, c_head) { Some(core_bus::TypedView::Connect(c_snap)) }
+    else { Option::None }
+  }
+  let t1 = setting_tester(.Connects(""), 1280.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "connects" { sfbase::Topic::{ value: Some(cs_head), error: Option::None, version: 1 } }
+      else { base.topic(name, params).get().snapshot() }
+    } }
+  })
+  t1.draw()
+  let saw_list = t1.find("Typed Slack Bot") is Some(_)
+  let t2 = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "connect" { sfbase::Topic::{ value: Some(c_head), error: Option::None, version: 1 } }
+      else { base.topic(name, params).get().snapshot() }
+    } }
+  })
+  t2.draw()
+  let saw_detail = t2.find("Typed Detail Bot") is Some(_) && t2.find("Typed Session Row") is Some(_)
+  sfbase::chats_typed_lookup.v = was
+  if !saw_list { panic("connects page must render typed rows from stripped scalar head: " + cw_words(t1)) }
+  if !saw_detail { panic("connect page must render typed connect and sessions from stripped scalar head: " + cw_words(t2)) }
 }

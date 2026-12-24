@@ -410,7 +410,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "groupBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
+            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -422,7 +422,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "weixinBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
+            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -436,7 +436,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "telegramBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
+            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -451,7 +451,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "feishuBind" | "bind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
+            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), settings::flag(v, "threads"))
             }, fn(n) {

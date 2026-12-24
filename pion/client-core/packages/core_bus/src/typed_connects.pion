@@ -1,0 +1,206 @@
+// The `connects` topic (`ConnectsView`) as it crosses typed (`TypedView::Connects`),
+// keeping scalar fields and all nested rows/wait/slackApps/stationPlatforms on an immutable `Send` struct
+// while stripping heavy objects and arrays from `head`.
+
+import "base_codec"
+
+#derive(Eq)
+pub struct TypedConnectMe {
+  pub id : Option[String]
+  pub email : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedConnectRow {
+  pub station : String
+  pub station_name : String
+  pub connect : Option[TypedConnect]
+  pub hub_hosted : Option[Bool]
+  pub offline : Option[Bool]
+}
+
+#derive(Eq)
+pub struct TypedConnectFailing {
+  pub station : String
+  pub text : String
+  pub message : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedConnectWait {
+  pub reading : Bool
+  pub text : Option[String]
+  pub failing : ImmArray[TypedConnectFailing]
+  pub empty : Bool
+}
+
+#derive(Eq)
+pub struct TypedSlackAppLinks {
+  pub settings : String
+  pub install : String
+  pub app_token : String
+  pub oauth : String
+}
+
+#derive(Eq)
+pub struct TypedMadeSlackApp {
+  pub app_id : String
+  pub name : String
+  pub team_id : String
+  pub team : Option[String]
+  pub created : Int64
+  pub links : Option[TypedSlackAppLinks]
+  pub install : Option[String]
+  pub state : Option[String]
+  pub installed : Bool
+  pub installed_team : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedWaitingSlackApp {
+  pub station : String
+  pub station_name : String
+  pub app : Option[TypedMadeSlackApp]
+}
+
+#derive(Eq)
+pub struct TypedConnectStationPlatforms {
+  pub station : String
+  pub platforms : ImmArray[String]
+}
+
+#derive(Eq)
+pub struct TypedConnectsView {
+  pub me : Option[TypedConnectMe]
+  pub items : ImmArray[TypedConnectRow]
+  pub hub_connectors_available : Option[Bool]
+  pub hub_can_manage : Option[Bool]
+  pub wait : Option[TypedConnectWait]
+  pub slack_apps : ImmArray[TypedWaitingSlackApp]
+  pub no_profile : Bool
+  pub station_platforms : Option[ImmArray[TypedConnectStationPlatforms]]
+  pub head : BusJson
+}
+
+fn tcs_me_of(v : Option[base_codec::Json]) -> Option[TypedConnectMe] {
+  if !bis_obj(v) { return None }
+  Some(TypedConnectMe::{
+    id: bopt_text(v, "id"),
+    email: bopt_text(v, "email"),
+  })
+}
+
+fn tcs_items_of(v : Option[base_codec::Json]) -> ImmArray[TypedConnectRow] {
+  let rows = bitems(v, "items")
+  let out : Array[TypedConnectRow] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(TypedConnectRow::{
+      station: btext(rv, "station"),
+      station_name: btext(rv, "stationName"),
+      connect: tc_connect_of(bfield(rv, "connect")),
+      hub_hosted: tc_opt_bool(rv, "hubHosted"),
+      offline: tc_opt_bool(rv, "offline"),
+    })
+  }
+  out.take_imm()
+}
+
+fn tcs_wait_of(v : Option[base_codec::Json]) -> Option[TypedConnectWait] {
+  if !bis_obj(v) { return None }
+  let rows = bitems(v, "failing")
+  let failing : Array[TypedConnectFailing] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    failing.push(TypedConnectFailing::{
+      station: btext(rv, "station"),
+      text: btext(rv, "text"),
+      message: bopt_text(rv, "message"),
+    })
+  }
+  Some(TypedConnectWait::{
+    reading: bflag(v, "reading"),
+    text: bopt_text(v, "text"),
+    failing: failing.take_imm(),
+    empty: bflag(v, "empty"),
+  })
+}
+
+fn tcs_slack_links_of(v : Option[base_codec::Json]) -> Option[TypedSlackAppLinks] {
+  if !bis_obj(v) { return None }
+  Some(TypedSlackAppLinks::{
+    settings: btext(v, "settings"),
+    install: btext(v, "install"),
+    app_token: btext(v, "appToken"),
+    oauth: btext(v, "oauth"),
+  })
+}
+
+fn tcs_made_slack_app_of(v : Option[base_codec::Json]) -> Option[TypedMadeSlackApp] {
+  if !bis_obj(v) { return None }
+  Some(TypedMadeSlackApp::{
+    app_id: btext(v, "appId"),
+    name: btext(v, "name"),
+    team_id: btext(v, "teamId"),
+    team: bopt_text(v, "team"),
+    created: tc_i64(v, "created"),
+    links: tcs_slack_links_of(bfield(v, "links")),
+    install: bopt_text(v, "install"),
+    state: bopt_text(v, "state"),
+    installed: bflag(v, "installed"),
+    installed_team: bopt_text(v, "installedTeam"),
+  })
+}
+
+fn tcs_slack_apps_of(v : Option[base_codec::Json]) -> ImmArray[TypedWaitingSlackApp] {
+  let rows = bitems(v, "slackApps")
+  let out : Array[TypedWaitingSlackApp] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(TypedWaitingSlackApp::{
+      station: btext(rv, "station"),
+      station_name: btext(rv, "stationName"),
+      app: tcs_made_slack_app_of(bfield(rv, "app")),
+    })
+  }
+  out.take_imm()
+}
+
+fn tcs_station_platforms_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedConnectStationPlatforms]] {
+  match bfield(v, "stationPlatforms") {
+    Some(base_codec::Json::Obj(fields)) => {
+      let out : Array[TypedConnectStationPlatforms] = Array::with_capacity(fields.length())
+      for f in fields {
+        match f.1 {
+          base_codec::Json::Arr(_) => out.push(TypedConnectStationPlatforms::{ station: f.0, platforms: tc_strings_of(f.1) })
+          _ => ()
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+pub fn typed_connects_from_base(j : base_codec::Json) -> TypedConnectsView {
+  let v = Some(j)
+  TypedConnectsView::{
+    me: tcs_me_of(bfield(v, "me")),
+    items: tcs_items_of(v),
+    hub_connectors_available: tc_opt_bool(v, "hubConnectorsAvailable"),
+    hub_can_manage: tc_opt_bool(v, "hubCanManage"),
+    wait: tcs_wait_of(bfield(v, "wait")),
+    slack_apps: tcs_slack_apps_of(v),
+    no_profile: bflag(v, "noProfile"),
+    station_platforms: tcs_station_platforms_of(v),
+    head: head_of_value(j, ["me", "items", "wait", "slackApps", "stationPlatforms"]),
+  }
+}
+
+pub fn typed_connects_same(a : TypedConnectsView, b : TypedConnectsView) -> Bool {
+  a.me == b.me && a.items == b.items &&
+  a.hub_connectors_available == b.hub_connectors_available &&
+  a.hub_can_manage == b.hub_can_manage && a.wait == b.wait &&
+  a.slack_apps == b.slack_apps && a.no_profile == b.no_profile &&
+  a.station_platforms == b.station_platforms && bus_json_equal(a.head, b.head)
+}
