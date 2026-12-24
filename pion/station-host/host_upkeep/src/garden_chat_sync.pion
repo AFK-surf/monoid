@@ -128,7 +128,7 @@ pub fn GardenChatSync::start_with_debounce(
     debounce_ms: if debounce_ms < 0L { 0L } else { debounce_ms },
     memory: memory,
   }
-  spawn(s, fn() -> Unit { sync.run(w) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("garden_chat_sync", fn() -> Unit { sync.run(w) }) })
   sync
 }
 

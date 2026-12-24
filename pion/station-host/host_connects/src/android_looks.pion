@@ -135,7 +135,10 @@ fn AndroidScreens::take(self : AndroidScreens, screen : AndroidScreen, id : Int)
     let looks = if how is Duplicate { android_look_over(s,id,Some(Known)).unwrap_or(over).looks } else { over.looks }
     android_looked(AndroidState::{..s,entries:next.to_imm(),looks})
   })
-  if added { self.sticky.store(1) }
+  if added {
+    if self.sticky.load() == 0 && self.seen_file != "" { let _ = write_private_bytes(self.seen_file,Bytes::new(0)) }
+    self.sticky.store(1)
+  }
   taken
 }
 

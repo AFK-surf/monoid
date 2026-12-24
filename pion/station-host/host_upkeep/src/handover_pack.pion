@@ -62,6 +62,17 @@ fn zstd_dec_push(id : Int64, data : Bytes, most : Int) -> Result[(Bytes, Bool), 
   Ok((out, whole))
 }
 
+// As `zstd_dec_push`, `chunk` bytes of what it makes at most: the bytes, whether they end a frame, and whether more waits
+// to be asked for with no input.
+fn zstd_dec_push_piece(id : Int64, data : Bytes, chunk : Int) -> Result[(Bytes, Bool, Bool), String] {
+  let args = "{\"id\":" + id.to_string() + ",\"chunk\":" + chunk.to_string() + "}"
+  let (js, out) = host_native::shell_run("zstd.push", args, Some(data), -1, 60000)?
+  let said = match base_codec::json_parse(js) { Ok(j) => j; Err(e) => return Err(e) }
+  let whole = match base_codec::json_get(said, "whole") { Some(Bool(b)) => b; _ => false }
+  let more = match base_codec::json_get(said, "more") { Some(Bool(b)) => b; _ => false }
+  Ok((out, whole, more))
+}
+
 fn zstd_close(id : Int64) -> Unit {
   let _ = host_native::shell_run("zstd.close", "{\"id\":" + id.to_string() + "}", None, -1, 10000)
 }

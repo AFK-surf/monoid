@@ -277,7 +277,7 @@ pub fn ReadIndexBuilder::start_with_gate(
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   b.started.store(1)
   b.activate()
-  spawn(owners, fn() -> Unit { b.run(w) })
+  spawn(owners, fn() -> Unit { host_mesh::owner_thread("read_index_builder", fn() -> Unit { b.run(w) }) })
   b
 }
 

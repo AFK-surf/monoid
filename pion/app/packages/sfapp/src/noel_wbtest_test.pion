@@ -7,6 +7,7 @@ import "sfbase"
 import "sffixture"
 import "sfnoel"
 import "sfpages"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -41,7 +42,7 @@ fn noel_skill_at_reply(params : codec::Json) -> Option[codec::Json] {
 }
 
 ///|
-fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase::Source) {
+fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, newcomer? : Option[signals::Signal[Bool]]) -> (ui::Tester, sfbase::Source) {
   new_run()
   sfnoel::noel_reset()
   let base = sffixture::fixture("chat")
@@ -57,6 +58,16 @@ fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int) 
       }
     }
     (base.call)(name, params, done)
+  }, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    match (name, tp.value, newcomer) {
+      ("prefs", Some(codec::Json::Object(m)), Some(Some(on))) if on.get() => {
+        let out = m.copy()
+        out.set("newcomer", codec::Json::True)
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(out)) }
+      }
+      _ => tp
+    }
   } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
@@ -703,4 +714,36 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
     sfnoel::recap_reset()
   }
   sf::set_comma_look(false)
+}
+
+///|
+test "a newcomer sees nothing of Christmas: no recap by itself, no replay in the rail, no snow, /noel sent as words" {
+  sfnoel::recap_reset()
+  let newcomer : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
+  let calls : Array[Made] = []
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0, newcomer=Some(newcomer))
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::False)])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  if sfnoel::recap_open() || sfnoel::winter_snow_on() {
+    panic("a newcomer must see neither the recap nor the snow")
+  }
+  if t.query(.Button, label="重播 2026 圣诞回顾") is Some(_) {
+    panic("a newcomer must have no replay button")
+  }
+  desk_field_tap(t)
+  t.type_text("/noel")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  if sfnoel::noel_star_shown("ws1/st1:s-c1") || sfnoel::noel_open() {
+    panic("a newcomer's /noel must not trigger the Easter egg")
+  }
+  // Known to be here longer: all of it, with no restart
+  newcomer.set(false)
+  t.run_for(ui::move_most_ms)
+  if !sfnoel::recap_open() || !sfnoel::winter_snow_on() {
+    panic("Christmas must come once the account is no newcomer's")
+  }
+  sfnoel::recap_reset()
+  sfnoel::noel_reset()
 }

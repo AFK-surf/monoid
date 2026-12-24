@@ -9,6 +9,7 @@ import { access, chmod, copyFile, lstat, mkdtemp, readFile, readdir, readlink, r
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
+import { productName } from "../ops/i18n.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessIdentity, ProcessInfo } from "./index.ts";
 import { unixPaths } from "./paths.ts";
 import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
@@ -889,7 +890,7 @@ case "$3:$(cat "$2/update.started" 2>/dev/null)" in :*|*:|*"\\"run\\":\\"$3\\""*
   holdAwake(why) {
     if (MACOS) return holder(spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }));
     if (unix.findCommand("systemd-inhibit", process.env) === null) return null;
-    return holder(spawn("systemd-inhibit", ["--what=idle:sleep", "--who=still.fail", `--why=${why}`, "--mode=block", "cat"], { stdio: ["pipe", "ignore", "ignore"] }));
+    return holder(spawn("systemd-inhibit", ["--what=idle:sleep", `--who=${productName()}`, `--why=${why}`, "--mode=block", "cat"], { stdio: ["pipe", "ignore", "ignore"] }));
   },
 
   browsers(env) {

@@ -824,13 +824,15 @@ fn ClientCore::overlay_profile_station_parts(
 }
 
 /// A station's volatile profile readings moved in memory: invalidate only `full`, `agent`, and `pc.whole[ws]`,
-/// then refresh views reading profiles. Never refreshes `chat` (`view_work.pion` "quota six pages").
+/// then refresh views reading profiles. Of the chat pages only a stuck one's, made of the accounts it may go on with
+/// (`ChatAccounts`; `view_work.pion` "quota six pages").
 pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : String) -> Unit {
   self.overview_cache.full.remove(st)
   self.overview_cache.agent.remove(st)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   self.pc.whole.remove(ws)
   if ws.length() > 0 { self.pc.whole.remove("") }
+  self.chat_accounts_touched(st)
   let scope_matches = fn(t : protocol::Topic) -> Bool {
     let t_ws = topic_scope(self, t)
     if t_ws.length() == 0 {

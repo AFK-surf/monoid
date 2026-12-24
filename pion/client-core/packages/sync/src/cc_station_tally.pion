@@ -112,6 +112,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
         self.page_overview_changed(st)
       }
+      if changed.contains("profiles") {
+        self.chat_accounts_touched(st)
+      }
       s.overviews.push((st, changed, delta))
       s.stations = true
       if changed.contains("connects") {

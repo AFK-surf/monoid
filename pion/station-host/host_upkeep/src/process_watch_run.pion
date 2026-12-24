@@ -183,9 +183,9 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
   let h = ProcessWatchHandle::new(ASKS_MOST)
   let os_name = station_sys::os_name()
   if os_name == "linux" {
-    spawn(s, fn() -> Unit { run_kmsg_follower(w, h, token) })
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("kmsg", fn() -> Unit { run_kmsg_follower(w, h, token) }) })
   }
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("process_watch", fn() -> Unit {
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
@@ -230,7 +230,7 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     )
     // (the watch's thread alone used it: closed as the thread ends)
     lp.watch_db.close()
-  })
+  }) })
   h
 }
 
@@ -1019,11 +1019,11 @@ fn seen_now(
   let is_app = match (app_bundles, io_scope) {
     (Some(bundles), Some(io_s)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
       bundles.check_bundle(cmd, fn(path : String, bundle : String) -> Unit {
-        spawn(io_s, fn() -> Unit {
+        spawn(io_s, fn() -> Unit { host_mesh::owner_thread("app_bundle_read", fn() -> Unit {
           if let Ok(b) = station_sys::read_file_strict(path) {
             bundles.loaded(bundle, b.to_string())
           }
-        })
+        }) })
       })
     }
     _ => fn(_ : String) -> Bool { false }

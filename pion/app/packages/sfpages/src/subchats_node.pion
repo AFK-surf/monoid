@@ -702,7 +702,8 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
       if sf::comma_look_now() && !made_archived { base.then(ui::style(radius=.Exact(sf::comma_float_corner))) } else { base }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     b.box(fn(inner) {
-      sf::hover_ground_node(inner, by=b)
+      // (the title, station and agents with tips take the pointer themselves: lit by any of what the row holds)
+      sf::hover_ground_node(inner, by=b, lit=Some(fn() { sf::lit_in_node(b) }))
       subchat_row_body_node(inner, item, .Side, found=found, here?=here, now?=now, pressed=fn() { b.pressed() })
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore

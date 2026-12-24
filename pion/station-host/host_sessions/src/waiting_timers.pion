@@ -317,7 +317,7 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, 
 }
 
 fn wait_over_prompt(seconds : Int64) -> String {
-  "You said you were waiting on work you started (" + seconds.to_string() + " seconds), and nothing has brought you back yet. Check on it now.\n- If it is done: pick up its results and carry on. If nothing was watching it (you would have been told when it ended), start a watch the next time instead of waiting on a guessed duration.\n- If it is still running: make sure something will tell you when it ends or fails (a background command or agent, a job with watch, a loop polling CI that exits on the first failure), do whatever else you can meanwhile, and only then end the turn waiting again. If it truly cannot be watched, wait the shortest it could still take.\n- If it has stopped or is stuck: say so in the thread, and fix or restart it if you can."
+  "You said you were waiting on work you started (" + seconds.to_string() + " seconds), and nothing has brought you back yet. Check on it now.\n- If it is done: pick up its results and carry on. If nothing was watching it (you would have been told when it ended), start a watch the next time instead of waiting on a guessed duration.\n- If it is still running: make sure something will tell you when it ends or fails (a job_start job that polls it and exits on the first failure, not a background command: that ends with your process), do whatever else you can meanwhile, and only then end the turn waiting again. If it truly cannot be watched, wait the shortest it could still take.\n- If it has stopped or is stuck: say so in the thread, and fix or restart it if you can."
 }
 
 fn cancel_waiting(owner : TurnOwner, key : String) -> Unit {
@@ -404,15 +404,20 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     let refill_at = session_refills_at_with_config(
       db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
       eff_now, since_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, eff_now) },
-      on_capped=Some(fn(id : String) -> Unit { capped.push(id) }), owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt,
+      on_capped=Some(fn(id : String) -> Unit { capped.push(id) }), owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=text_column(srow, "speed"),
     )
     let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
     let min_at = eff_now + refill_failure_backoff_ms(prev_failures)
-    let clamped = if capped.length() == 0 && refill_at >= min_at { refill_at } else { min_at }
+    let clamped = if refill_at >= min_at { refill_at } else { min_at }
     owner.failover.refill_failures.set(key, if prev_failures < 6 { prev_failures + 1 } else { 6 })
     let wait_ms = clamped - eff_now
     let rsecs = (wait_ms + 999L) / 1000L
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: if rsecs < 1L { 1L } else { rsecs } })
+    // (another account has allowance but no free slot: queued for it at once, its own refill the fallback, as
+    // sessions_actors `refills_at_k`)
+    if capped.length() > 0 && refill_at > eff_now {
+      pause_for_alternative(w_opt, db, owner, cfg, srow, key, capped[0], eff_now, WaitingWake(row, 1L))
+    }
     return
   }
   if text_column(row, "declared") != "waiting" { return }
@@ -600,6 +605,7 @@ fn resolve_due_refill(
     ws=optional(text_column(srow, "ws")),
     home=home,
     w_opt=w_opt,
+    speed=text_column(srow, "speed"),
   )
   if refill_at > now_ms {
     // Keep the exhausted profile until a slot actually opens. The notice
@@ -672,6 +678,16 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       _ => { borrow_abandon(owner, key); continue }
     }
     if has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
+    // (an open turn nothing runs would hide the turn that waits)
+    match close_orphan_turns(db, owner, key) {
+      Err(err) => {
+        io_eprintln(w, "waiting: a turn left open not closed: " + err.message)
+        // timer: backoff. The store could not be written: the same wait, tried again.
+        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ORPHAN_RETRY_MS, seconds: timer.seconds })
+        continue
+      }
+      Ok(_) => ()
+    }
     let last = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k]) {
       Ok(Some(r)) => r
       _ => continue

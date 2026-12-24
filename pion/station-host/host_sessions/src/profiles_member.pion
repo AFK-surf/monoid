@@ -1009,7 +1009,7 @@ fn ProfileDoor::notify_profile_login_lost_with(
   }
   if workspaces.length() == 0 { return Ok(false) }
   let host_name = if is_borrowed(profile) { field(prop(profile,"share"),"hostName") } else { "" }
-  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { "still.fail" }
+  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { station_ops::product_of(field(cloud,"origin")).name }
   let info = ProfileLoginNoticeInfo::{
     workspaces: workspaces,
     profile_id: id,
@@ -1320,6 +1320,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
         self.flush_pending_profile(db, id)
         self.status_moved(id)
       }
+      if quota_text != "" { self.wake_for_reading(w, db, owner, id, prev_quota) }
       answer_json(ask,check)
       for f in followers { answer_json(Some(f),check) }
       self.settle_lent_health_for(db, id, true, owner.wall_ms(w), w_opt=Some(w))
@@ -1363,6 +1364,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       match notify_err { Some(e) => io_eprintln(w, e); None => () }
       if active { let _ = self.flush_status_writes(db, owner.mono_ms()) }
       on_quota_updated(w, db, owner, id)
+      self.wake_for_reading(w, db, owner, id, prev_q)
       self.settle_lent_health_for(db, id, false, owner.wall_ms(w))
       answer_json(ask, out)
       match self.tokens.quota_waiters.get(ticket) {
@@ -1376,7 +1378,12 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
     }
     Probed(token,id,generation,info,kind,ticket) => return self.probe_result(Some(w),db,owner,self.asker(token),id,generation,info,kind,ticket,clock_now_ms(w))
     OutsideRestrictedVerified(id,login_gen,kind,reason) => self.apply_outside_restricted_verified(Some(w),db,id,login_gen,kind,reason,owner.wall_ms(w))
-    HostSaid(token,id,as_check,text,why,recheck) => self.handle_host_said(w, db, token, id, as_check, text, why, owner.mono_ms(), !recheck)
+    HostSaid(token,id,as_check,text,why,recheck) => {
+      let kept_quota = if owner.waiting.length() == 0 { None } else { self.status_of_with_pending(db, id).1 }
+      let changed = self.handle_host_said(w, db, token, id, as_check, text, why, owner.mono_ms(), !recheck)
+      self.wake_for_reading(w, db, owner, id, kept_quota)
+      changed
+    }
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
     ProfileMoved(token,there) => self.finish_profile_move(token, Ok(there), overview_for)
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }

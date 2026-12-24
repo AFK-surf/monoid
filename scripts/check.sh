@@ -624,9 +624,9 @@ if part ts; then
     step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
   fi
   # Guarded monoid.link Worker deploy and PITR drill scripts, strict config allowlists, and real wrangler --dry-run tests.
-  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|pitr-drill-link)\.yml$)'; then
+  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|pitr-drill-link|release-link-cli)\.yml$)'; then
     prep cloud deps cloud
-    step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py'
+    step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py && python3 -m unittest cloud/monoid-link/cli_release_test.py'
   fi
   if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
     step "CI: release deployment markers" python3 scripts/test_deployed_marker.py
@@ -959,6 +959,12 @@ if part ts; then
   if touches '^pion/tui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-tui-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion tui words: no Chinese literal in pion/tui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-tui $words_args
+  fi
+  # The same code is still.fail and monoid (client/i18n/brand.ts): no literal of the app, the core or the stations writes
+  # still.fail's name out beyond scripts/brand-words.allow, which only falls.
+  if touches '^(station/src|pion/(client-core|station-main|ui)/packages|pion/(station-host|app))/|^cloud/src/install(-windows)?\.ts$|^scripts/i18n-words\.ts$|^scripts/brand-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step --inline "product name: no still.fail written out beyond the list that only falls" node scripts/i18n-words.ts --target brand $words_args
   fi
   if touches '^client/i18n/catalog/[^/]+/tui\.json$|^pion/tui/'; then
     step "TUI words_gen.pion is what the catalog generates" node pion/tui/scripts/gen-words.mjs --check

@@ -102,6 +102,25 @@ fn switch_window_applies(w : base_codec::Json, model : String, has_group_scope :
   mkey.contains(low_sc)
 }
 
+/// The windows of `quota` that `model` spends of.
+fn quota_windows_of(quota : base_codec::Json, model : String) -> Array[base_codec::Json] {
+  let wins = present::cj_arr(quota, "windows")
+  let mut has_group_scope = false
+  for w in wins {
+    let sc = cj_string(w, "scope")
+    if sc == Some("gemini") || sc == Some("3p") {
+      has_group_scope = true
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for w in wins {
+    if switch_window_applies(w, model, has_group_scope) {
+      out.push(w)
+    }
+  }
+  out
+}
+
 fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double) -> Bool {
   if !present::cj_is_obj(quota) {
     return false
@@ -112,18 +131,7 @@ fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Do
   if present::overage_credits(quota) {
     return false
   }
-  let wins = present::cj_arr(quota, "windows")
-  let mut has_group_scope = false
-  for w in wins {
-    let sc = cj_string(w, "scope")
-    if sc == Some("gemini") || sc == Some("3p") {
-      has_group_scope = true
-    }
-  }
-  for w in wins {
-    if !switch_window_applies(w, model, has_group_scope) {
-      continue
-    }
+  for w in quota_windows_of(quota, model) {
     match present::cj_num(w, "usedPercent") {
       Some(u) if u >= 100.0 =>
       match present::cj_num(w, "resetsAt") {
@@ -136,79 +144,283 @@ fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Do
   false
 }
 
-fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[(Int, String)] {
-  let mut cross_runtime_match = false
-  for p in profiles {
-    if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
-      continue
-    }
-    if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
-      continue
-    }
-    if ws != "" {
-      let wss0 = present::ch_strings(present::cj_arr(p, "workspaces"))
-      let wss = if wss0.length() > 0 { wss0 } else { present::ch_strings(present::cj_arr(present::cj_at(p, "share"), "workspaces")) }
-      if wss.length() > 0 && !wss.contains(ws) {
-        continue
+/// When `quota`, used up for `model`, is given again: the last of its used-up windows' resets, as the station waits for
+/// it (`refillOf`); none where it is not used up or one of them says no time.
+fn profile_quota_refill(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
+  if !present::cj_is_obj(quota) || present::overage_credits(quota) {
+    return None
+  }
+  let mut at = 0.0
+  for w in quota_windows_of(quota, model) {
+    match present::cj_num(w, "usedPercent") {
+      Some(u) if u >= 100.0 =>
+      match present::cj_num(w, "resetsAt") {
+        Some(ra) => if ra > now_ms && ra > at { at = ra }
+        None => return None
       }
-    }
-    let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
-    let chk_state = cj_string(chk, "state").unwrap_or("")
-    if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
-      continue
-    }
-    if present::cj_is_obj(present::cj_at(p, "trouble")) {
-      continue
-    }
-    if profile_quota_exhausted(present::cj_at(p, "quota"), model, now_ms) {
-      continue
-    }
-    if model != "" && present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) {
-      continue
-    }
-    let rts0 = present::ch_strings(present::cj_arr(p, "runtimes"))
-    let rts = if rts0.length() > 0 {
-      rts0
-    } else {
-      match cj_string(p, "runtime") {
-        Some(rt) if rt != "" => [rt]
-        _ => []
-      }
-    }
-    let models0 = present::ch_strings(present::cj_arr(p, "models"))
-    let known_models = if models0.length() > 0 { models0 } else { present::ch_strings(present::cj_arr(chk, "models")) }
-    if runtime == "" {
-      if model == "" || known_models.length() == 0 || known_models.contains(model) {
-        return Some((0, "ready"))
-      }
-      continue
-    }
-    if rts.contains(runtime) {
-      if model == "" || known_models.length() == 0 || known_models.contains(model) {
-        return Some((0, "ready"))
-      }
-      continue
-    }
-    // Cross-runtime handoff (`select_profile_across_with_config`) only admits a non-acp
-    // profile that explicitly supports the session's model.
-    if runtime != "acp" && model != "" && known_models.contains(model) {
-      let mut has_non_acp = rts.length() == 0
-      for r in rts {
-        if r != "" && r != "acp" {
-          has_non_acp = true
-          break
-        }
-      }
-      if has_non_acp {
-        cross_runtime_match = true
-      }
+      _ => ()
     }
   }
-  if cross_runtime_match {
-    Some((1, "compatible"))
+  if at > 0.0 { Some(at) } else { None }
+}
+
+/// How much of `quota` is left for `model`, in whole percent: the least of its windows' (one reset since it was read,
+/// whole again). None where it says none, or where it goes on past its windows on credits.
+fn profile_quota_left(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
+  if !present::cj_is_obj(quota) || cj_string(quota, "state") != Some("ok") {
+    return None
+  }
+  let mut left : Option[Double] = None
+  for w in quota_windows_of(quota, model) {
+    let used = match present::cj_num(w, "usedPercent") {
+      Some(u) => u
+      None => continue
+    }
+    let reset = match present::cj_num(w, "resetsAt") {
+      Some(ra) => ra <= now_ms
+      None => false
+    }
+    let here = if reset || used <= 0.0 { 100.0 } else { 100.0 - used }
+    left = match left {
+      Some(l) if l <= here => Some(l)
+      _ => Some(here)
+    }
+  }
+  match left {
+    Some(l) if l > 0.0 => {
+      let whole = l.floor()
+      Some(if whole < 1.0 { 1.0 } else { whole })
+    }
+    _ => None
+  }
+}
+
+/// How well a station's account takes a stuck chat: `rank` (`fit` in words), the account, and how much of its quota is
+/// left where that is known.
+#derive(Eq)
+struct SwitchFit {
+  rank : Int
+  fit : String
+  profile : String
+  left : Option[Double]
+}
+
+/// How account `p` of workspace `ws` ("": any) takes a chat of `model` on `runtime`, its quota aside, as the station it
+/// goes to admits it: 0 as it is, 1 on another runtime that runs the model; none where that station would refuse it.
+fn profile_runs_rank(p : base_codec::Json, runtime : String, model : String, ws~ : String = "") -> Option[Int] {
+  if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
+    return None
+  }
+  if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
+    return None
+  }
+  if ws != "" {
+    let wss0 = present::ch_strings(present::cj_arr(p, "workspaces"))
+    let wss = if wss0.length() > 0 { wss0 } else { present::ch_strings(present::cj_arr(present::cj_at(p, "share"), "workspaces")) }
+    if wss.length() > 0 && !wss.contains(ws) {
+      return None
+    }
+  }
+  let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
+  let chk_state = cj_string(chk, "state").unwrap_or("")
+  if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
+    return None
+  }
+  if present::cj_is_obj(present::cj_at(p, "trouble")) {
+    return None
+  }
+  if model != "" && present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) {
+    return None
+  }
+  let rts0 = present::ch_strings(present::cj_arr(p, "runtimes"))
+  let rts = if rts0.length() > 0 {
+    rts0
   } else {
-    None
+    match cj_string(p, "runtime") {
+      Some(rt) if rt != "" => [rt]
+      _ => []
+    }
   }
+  let models0 = present::ch_strings(present::cj_arr(p, "models"))
+  let known_models = if models0.length() > 0 { models0 } else { present::ch_strings(present::cj_arr(chk, "models")) }
+  if runtime == "" {
+    if model == "" || known_models.length() == 0 || known_models.contains(model) {
+      return Some(0)
+    }
+    return None
+  }
+  if rts.contains(runtime) {
+    if model == "" || known_models.length() == 0 || known_models.contains(model) {
+      return Some(0)
+    }
+    return None
+  }
+  // Cross-runtime handoff (`select_profile_across_with_config`) only admits a non-acp
+  // profile that explicitly supports the session's model.
+  if runtime == "acp" || model == "" || !known_models.contains(model) {
+    return None
+  }
+  if rts.length() == 0 {
+    return Some(1)
+  }
+  for r in rts {
+    if r != "" && r != "acp" { return Some(1) }
+  }
+  None
+}
+
+/// The account of `profiles` that takes the chat best: the best rank, then the most quota left (known before unknown).
+fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[SwitchFit] {
+  let mut best : Option[SwitchFit] = None
+  for p in profiles {
+    let rank = match profile_runs_rank(p, runtime, model, ws~) {
+      Some(r) => r
+      None => continue
+    }
+    let quota = present::cj_at(p, "quota")
+    if profile_quota_exhausted(quota, model, now_ms) {
+      continue
+    }
+    let left = profile_quota_left(quota, model, now_ms)
+    let better = match best {
+      Some(b) => rank < b.rank || (rank == b.rank && left.unwrap_or(-1.0) > b.left.unwrap_or(-1.0))
+      None => true
+    }
+    if better {
+      best = Some(SwitchFit::{ rank, fit: if rank == 0 { "ready" } else { "compatible" }, profile: cj_string(p, "id").unwrap_or(""), left })
+    }
+  }
+  best
+}
+
+/// Which stations' accounts and links each chat shown was made of (`chat_ident`): a stuck chat's alone, so a quota read
+/// again makes no other chat's page again (`view_work.pion` "quota six pages").
+pub struct ChatAccounts {
+  // (the page being made: `with_chat_station` begins it)
+  reading : Map[String, Bool]
+  shown : Map[String, Array[String]]
+}
+
+fn ChatAccounts::new() -> ChatAccounts {
+  ChatAccounts::{ reading: Map::new(), shown: Map::new() }
+}
+
+/// The page begun by `with_chat_station` is the chat `ident`'s.
+fn ChatAccounts::made(self : ChatAccounts, ident : String) -> Unit {
+  if self.reading.length() == 0 {
+    self.shown.remove(ident)
+  } else {
+    self.shown.set(ident, self.reading.keys())
+  }
+}
+
+fn ChatAccounts::clear(self : ChatAccounts) -> Unit {
+  self.reading.clear()
+  self.shown.clear()
+}
+
+fn ChatAccounts::drop_stations(self : ChatAccounts, stations : Array[String]) -> Unit {
+  for ident in self.shown.keys() {
+    let kept : Array[String] = []
+    for st in self.shown.get(ident).unwrap_or([]) {
+      if !stations.contains(st) { kept.push(st) }
+    }
+    if kept.length() == 0 { self.shown.remove(ident) } else { self.shown.set(ident, kept) }
+  }
+}
+
+/// Whether the chat `ident` was made of the accounts of a station in `touched`; with none, whether any chat was.
+fn ChatAccounts::reads_any(self : ChatAccounts, touched : Map[String, Bool], ident~ : Option[String] = None) -> Bool {
+  let idents = match ident { Some(i) => [i]; None => self.shown.keys() }
+  for i in idents {
+    for st in self.shown.get(i).unwrap_or([]) {
+      if touched.contains(st) { return true }
+    }
+  }
+  false
+}
+
+/// A station's accounts or link moved: the stuck chats made of them are made again (`touched_refresh`).
+fn ClientCore::chat_accounts_touched(self : ClientCore, st : String) -> Unit {
+  if self.transcripts.chat_accounts.shown.length() > 0 {
+    self.frame_touched.accounts.set(self.page_station(st), true)
+  }
+}
+
+/// `ChatView.refillsAt`: when the quota a chat's one agent is stuck on is given again. Its own account's, or, left to the
+/// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota.
+fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_codec::Json, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[Double] {
+  if present::cj_true(out, "archived") {
+    return None
+  }
+  let agents = present::cj_arr(out, "agents")
+  if agents.length() > 1 || row_agents.length() == 0 || (agents.length() == 0 && row_agents.length() > 1) {
+    return None
+  }
+  let sess = if agents.length() == 1 { present::cj_at(agents[0], "session") } else { row_agents[0] }
+  let row = match switch_find_row_agent(row_agents, cj_string(sess, "key").unwrap_or("")) {
+    Some(r) => r
+    None => return None
+  }
+  let turn = present::cj_at(row, "lastTurn")
+  match switch_station_stuck_reason(cj_string(turn, "outcome").unwrap_or(""), cj_string(turn, "detail").unwrap_or("")) {
+    Some("rate_limit") | Some("limit") => ()
+    _ => return None
+  }
+  let said = fn(key : String) -> String {
+    match cj_string(sess, key) {
+      Some(s) if s != "" => s
+      _ => cj_string(row, key).unwrap_or("")
+    }
+  }
+  let own = said("profile")
+  if own == "" {
+    return None
+  }
+  self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
+  let profiles = match self.choose_readable_profiles(station) {
+    Some(ps) => ps
+    None => return None
+  }
+  let runtime = said("runtime")
+  let model = said("model")
+  let mut at : Option[Double] = None
+  for p in profiles {
+    if cj_string(p, "id") == Some(own) {
+      at = profile_quota_refill(present::cj_at(p, "quota"), model, now_ms)
+    }
+  }
+  if at.is_none() || present::cj_true(sess, "profilePinned") || present::cj_true(row, "profilePinned") {
+    return at
+  }
+  let kept = present::ch_strings(present::cj_arr(sess, "profiles"))
+  for p in profiles {
+    let id = cj_string(p, "id").unwrap_or("")
+    if id == own || (kept.length() > 0 && !kept.contains(id)) || profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
+      continue
+    }
+    match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
+      (Some(r), Some(a)) if r < a => at = Some(r)
+      _ => ()
+    }
+  }
+  at
+}
+
+/// When the first of `profiles`, all of them used up, is given its quota again: a station to go on at from then.
+fn profile_list_refill(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[Double] {
+  let mut at : Option[Double] = None
+  for p in profiles {
+    if profile_runs_rank(p, runtime, model, ws~).is_none() {
+      continue
+    }
+    match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
+      (Some(r), Some(a)) => if r < a { at = Some(r) }
+      (Some(r), None) => at = Some(r)
+      _ => ()
+    }
+  }
+  at
 }
 
 fn switch_find_row_agent(row_agents : Array[base_codec::Json], key : String) -> Option[base_codec::Json] {
@@ -489,7 +701,7 @@ fn ClientCore::switch_station_view(
   let ws = choose_scope_of(station)
   let here_id = present::choose_station_id(station)
   let now_ms = host.now_ms.to_double()
-  let ranked : Array[(Int, String, String, String)] = []
+  let ranked : Array[(String, String, SwitchFit)] = []
   for s in self.choose_ws_stations(ws) {
     let id = cj_string(s, "id").unwrap_or("")
     if id == "" || id == here_id {
@@ -502,6 +714,7 @@ fn ClientCore::switch_station_view(
     if !self.can_read_station_key(addr, "chats:" + addr) {
       continue
     }
+    self.transcripts.chat_accounts.reading.set(self.page_station(addr), true)
     if self.station_link_shown(addr, host_link_up(host, addr)).down {
       continue
     }
@@ -509,23 +722,37 @@ fn ClientCore::switch_station_view(
       continue
     }
     let name = cj_string(s, "name").unwrap_or(id)
-    let (rank, fit) = match self.choose_readable_profiles(addr) {
+    let fit = match self.choose_readable_profiles(addr) {
       Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms, ws=ws) {
-        Some(rf) => rf
-        None => continue
+        Some(f) => f
+        None => {
+          // (offered as its quota is given again)
+          match profile_list_refill(profiles, runtime, model, now_ms, ws=ws) {
+            Some(at) => self.chat_again_in(at - now_ms, host.now_ms)
+            None => ()
+          }
+          continue
+        }
       }
       None => continue
     }
-    ranked.push((rank, name, id, fit))
+    ranked.push((name, id, fit))
   }
   if ranked.length() == 0 {
     return None
   }
-  // Stable insertion sort by (rank, name, id).
+  // Stable insertion sort: the best fit, then the most quota left (known before unknown), then by name.
+  let before = fn(a : (String, String, SwitchFit), b : (String, String, SwitchFit)) -> Bool {
+    if a.2.rank != b.2.rank {
+      return a.2.rank < b.2.rank
+    }
+    let (la, lb) = (a.2.left.unwrap_or(-1.0), b.2.left.unwrap_or(-1.0))
+    if la != lb { la > lb } else { a.0 < b.0 }
+  }
   for i in 1..<ranked.length() {
     let cur = ranked[i]
     let mut j = i
-    while j > 0 && (ranked[j - 1].0 > cur.0 || (ranked[j - 1].0 == cur.0 && ranked[j - 1].1 > cur.1)) {
+    while j > 0 && before(cur, ranked[j - 1]) {
       ranked[j] = ranked[j - 1]
       j -= 1
     }
@@ -533,11 +760,19 @@ fn ClientCore::switch_station_view(
   }
   let targets : Array[base_codec::Json] = []
   for t in ranked {
-    targets.push(base_codec::json_obj([
-      ("id", base_codec::json_str(t.2)),
-      ("name", base_codec::json_str(t.1)),
-      ("fit", base_codec::json_str(t.3)),
-    ]))
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(t.1)),
+      ("name", base_codec::json_str(t.0)),
+      ("fit", base_codec::json_str(t.2.fit)),
+    ]
+    if t.2.profile != "" {
+      fs.push(("profile", base_codec::json_str(t.2.profile)))
+    }
+    match t.2.left {
+      Some(l) => fs.push(("left", base_codec::json_num(l)))
+      None => ()
+    }
+    targets.push(base_codec::json_obj(fs))
   }
   Some(base_codec::json_obj([
     ("session", base_codec::json_str(sess_key)),

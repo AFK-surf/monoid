@@ -32,72 +32,15 @@ private let hasHardwareHEVC444: Bool = {
   return VTCompressionSessionPrepareToEncodeFrames(session) == noErr
 }()
 
-private final class ConfigRecorder: @unchecked Sendable {
-  private let lock = NSLock()
-  private var items: [Data] = []
-
-  func append(_ hvcc: Data) {
-    lock.lock()
-    items.append(hvcc)
-    lock.unlock()
-  }
-
-  var all: [Data] {
-    lock.lock()
-    defer { lock.unlock() }
-    return items
-  }
-}
-
 private func runAndCollectConfigs(
   options: [String: Any],
   body: (ScreenView) throws -> Void
 ) throws -> (full: Bool, codec: String, configs: [Data]) {
-  let pipe = Pipe()
-  let reader = Channel(fd: pipe.fileHandleForReading.fileDescriptor)
-  let recorder = ConfigRecorder()
-  let group = DispatchGroup()
-  group.enter()
-  DispatchQueue.global().async {
-    defer { group.leave() }
-    while let (kind, payload) = reader.message(limit: 16 << 20) {
-      if kind == 2, payload.count > 8 {
-        recorder.append(Data(payload.dropFirst(8)))
-      }
-    }
-    // Drain any remaining bytes to EOF so the writer never blocks even after an oversized message.
-    while reader.read(upTo: 65536) != nil {}
+  let result = try runAndCollectMessages(options: options, body: body)
+  let configs = result.messages.compactMap { kind, payload in
+    kind == 2 && payload.count > 8 ? Data(payload.dropFirst(8)) : nil
   }
-  let view = ScreenView(channel: Channel(fd: pipe.fileHandleForWriting.fileDescriptor), options: options)
-  let snapshot: (Bool, String)
-  do {
-    try body(view)
-    snapshot = view.queue.sync {
-      let s = (view.full, view.codec)
-      view.ended = true
-      if let session = view.session {
-        VTCompressionSessionInvalidate(session)
-        view.session = nil
-      }
-      return s
-    }
-  } catch {
-    view.queue.sync {
-      view.ended = true
-      if let session = view.session {
-        VTCompressionSessionInvalidate(session)
-        view.session = nil
-      }
-    }
-    try? pipe.fileHandleForWriting.close()
-    group.wait()
-    try? pipe.fileHandleForReading.close()
-    throw error
-  }
-  try? pipe.fileHandleForWriting.close()
-  group.wait()
-  try? pipe.fileHandleForReading.close()
-  return (snapshot.0, snapshot.1, recorder.all)
+  return (result.full, result.codec, configs)
 }
 
 @Test(.enabled(if: hasHardwareHEVC444))
@@ -183,4 +126,268 @@ func hevc444KeepsRangeExtensions444AfterRegionResize() throws {
   try #require(hvcc.count > 16)
   #expect((hvcc[1] & 0x1f) == 4)
   #expect((hvcc[16] & 0x03) == 3)
+}
+
+private final class MessageRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [(UInt8, Data)] = []
+
+  func append(_ kind: UInt8, _ payload: Data) {
+    lock.lock()
+    items.append((kind, payload))
+    lock.unlock()
+  }
+
+  var all: [(UInt8, Data)] {
+    lock.lock()
+    defer { lock.unlock() }
+    return items
+  }
+}
+
+private func runAndCollectMessages(
+  options: [String: Any],
+  body: (ScreenView) throws -> Void
+) throws -> (full: Bool, codec: String, encoder: String, messages: [(UInt8, Data)]) {
+  let pipe = Pipe()
+  let reader = Channel(fd: pipe.fileHandleForReading.fileDescriptor)
+  let recorder = MessageRecorder()
+  let group = DispatchGroup()
+  group.enter()
+  DispatchQueue.global().async {
+    defer { group.leave() }
+    while let (kind, payload) = reader.message(limit: 16 << 20) {
+      recorder.append(kind, payload)
+    }
+    // Drain any remaining bytes to EOF so the writer never blocks even after an oversized message.
+    while reader.read(upTo: 65536) != nil {}
+  }
+  let view = ScreenView(channel: Channel(fd: pipe.fileHandleForWriting.fileDescriptor), options: options)
+  let snapshot: (Bool, String, String)
+  do {
+    try body(view)
+    snapshot = view.queue.sync {
+      let s = (view.full, view.codec, view.encoder)
+      view.ended = true
+      if let session = view.session {
+        VTCompressionSessionInvalidate(session)
+        view.session = nil
+      }
+      return s
+    }
+  } catch {
+    view.queue.sync {
+      view.ended = true
+      if let session = view.session {
+        VTCompressionSessionInvalidate(session)
+        view.session = nil
+      }
+    }
+    try? pipe.fileHandleForWriting.close()
+    group.wait()
+    try? pipe.fileHandleForReading.close()
+    throw error
+  }
+  try? pipe.fileHandleForWriting.close()
+  group.wait()
+  try? pipe.fileHandleForReading.close()
+  return (snapshot.0, snapshot.1, snapshot.2, recorder.all)
+}
+
+private func makeSyntheticHVCC(chromaFormatIDC: UInt8) -> Data {
+  let profileIDC: UInt8 = chromaFormatIDC == 3 ? 4 : 1
+  return Data([
+    1,
+    profileIDC,
+    0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0,
+    120,
+    0xF0, 0x00,
+    0xFC,
+    0xFC | (chromaFormatIDC & 0x03),
+    0xF8, 0xF8,
+    0x00, 0x00,
+    0x0F,
+    0x00,
+  ])
+}
+
+private func makeSyntheticHEVCSample(hvcc: Data, width: Int32 = 1280, height: Int32 = 720) throws -> CMSampleBuffer {
+  let extensions: [CFString: Any] = [
+    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: ["hvcC": hvcc]
+  ]
+  var format: CMVideoFormatDescription?
+  try #require(
+    CMVideoFormatDescriptionCreate(
+      allocator: nil,
+      codecType: kCMVideoCodecType_HEVC,
+      width: width,
+      height: height,
+      extensions: extensions as CFDictionary,
+      formatDescriptionOut: &format
+    ) == noErr
+  )
+  let formatDescription = try #require(format)
+
+  let bytes: [UInt8] = [0, 0, 0, 1, 0x26, 0x01, 0x00, 0x00]
+  var block: CMBlockBuffer?
+  try #require(
+    CMBlockBufferCreateWithMemoryBlock(
+      allocator: nil,
+      memoryBlock: nil,
+      blockLength: bytes.count,
+      blockAllocator: nil,
+      customBlockSource: nil,
+      offsetToData: 0,
+      dataLength: bytes.count,
+      flags: 0,
+      blockBufferOut: &block
+    ) == noErr
+  )
+  let blockBuffer = try #require(block)
+  try #require(CMBlockBufferAssureBlockMemory(blockBuffer) == noErr)
+  try #require(
+    bytes.withUnsafeBytes { raw in
+      CMBlockBufferReplaceDataBytes(
+        with: raw.baseAddress!,
+        blockBuffer: blockBuffer,
+        offsetIntoDestination: 0,
+        dataLength: raw.count
+      )
+    } == noErr
+  )
+
+  var timing = CMSampleTimingInfo(
+    duration: CMTime(value: 1, timescale: 60),
+    presentationTimeStamp: CMTime(value: 1, timescale: 1_000_000),
+    decodeTimeStamp: .invalid
+  )
+  var sampleSize = bytes.count
+  var sample: CMSampleBuffer?
+  try #require(
+    CMSampleBufferCreateReady(
+      allocator: nil,
+      dataBuffer: blockBuffer,
+      formatDescription: formatDescription,
+      sampleCount: 1,
+      sampleTimingEntryCount: 1,
+      sampleTimingArray: &timing,
+      sampleSizeEntryCount: 1,
+      sampleSizeArray: &sampleSize,
+      sampleBufferOut: &sample
+    ) == noErr
+  )
+  return try #require(sample)
+}
+
+@Test
+func isHevc444ConfigChecksChromaFormatIDCAndSliceBounds() {
+  let hvcc444 = makeSyntheticHVCC(chromaFormatIDC: 3)
+  let hvcc422 = makeSyntheticHVCC(chromaFormatIDC: 2)
+  let hvcc420 = makeSyntheticHVCC(chromaFormatIDC: 1)
+  let hvcc400 = makeSyntheticHVCC(chromaFormatIDC: 0)
+
+  #expect(ScreenView.isHevc444Config(hvcc444))
+  let prefixed = Data([0, 0, 0, 0, 0, 0, 0, 0]) + hvcc444
+  let sliced = prefixed[8...]
+  #expect(sliced.startIndex == 8)
+  #expect(ScreenView.isHevc444Config(sliced))
+
+  #expect(!ScreenView.isHevc444Config(hvcc422))
+  #expect(!ScreenView.isHevc444Config(hvcc420))
+  #expect(!ScreenView.isHevc444Config(hvcc400))
+  #expect(!ScreenView.isHevc444Config(Data()))
+  #expect(!ScreenView.isHevc444Config(Data(repeating: 0xFF, count: 16)))
+}
+
+@Test
+func encodedClears444WhenSameOrNew420ConfigArrives() throws {
+  let hvcc420 = makeSyntheticHVCC(chromaFormatIDC: 1)
+  let sample420 = try makeSyntheticHEVCSample(hvcc: hvcc420)
+  let resultSame420 = try runAndCollectMessages(
+    options: ["codec": "h265", "chroma": "444", "synthetic": "still", "maxWidth": 1280, "maxHeight": 720]
+  ) { view in
+    view.queue.sync {
+      view.codec = "h265"
+      view.full = true
+      view.encoder = "hardware, low latency, HEVC_Main444_AutoLevel, 4:4:4, 3000000 bps"
+      view.lastConfig = hvcc420
+      view.inFlight = 1
+      view.encoded(noErr, sample420, 1, true, nil)
+      #expect(view.inFlight == 0)
+    }
+  }
+  #expect(!resultSame420.full)
+  #expect(resultSame420.messages.filter { $0.0 == 2 }.isEmpty)
+  #expect(resultSame420.messages.filter { $0.0 == 3 }.count == 1)
+
+  let resultNew420 = try runAndCollectMessages(
+    options: ["codec": "h265", "chroma": "444", "synthetic": "still", "maxWidth": 1280, "maxHeight": 720]
+  ) { view in
+    view.queue.sync {
+      view.codec = "h265"
+      view.full = true
+      view.encoder = "hardware, low latency, HEVC_Main444_AutoLevel, 4:4:4, 3000000 bps"
+      view.inFlight = 1
+      view.encoded(noErr, sample420, 1, true, nil)
+      #expect(view.inFlight == 0)
+    }
+  }
+  #expect(!resultNew420.full)
+  #expect(resultNew420.messages.filter { $0.0 == 2 }.count == 1)
+  #expect(resultNew420.messages.filter { $0.0 == 3 }.count == 1)
+
+  let hvcc444 = makeSyntheticHVCC(chromaFormatIDC: 3)
+  let sample444 = try makeSyntheticHEVCSample(hvcc: hvcc444)
+  let result444 = try runAndCollectMessages(
+    options: ["codec": "h265", "chroma": "444", "synthetic": "still", "maxWidth": 1280, "maxHeight": 720]
+  ) { view in
+    view.queue.sync {
+      view.codec = "h265"
+      view.full = true
+      view.encoder = "hardware, low latency, HEVC_Main444_AutoLevel, 4:4:4, 3000000 bps"
+      view.lastConfig = hvcc444
+      view.inFlight = 1
+      view.encoded(noErr, sample444, 1, true, nil)
+      #expect(view.inFlight == 0)
+    }
+  }
+  #expect(result444.full)
+  #expect(result444.messages.filter { $0.0 == 2 }.isEmpty)
+  #expect(result444.messages.filter { $0.0 == 3 }.count == 1)
+}
+
+@Test(.enabled(if: hasHardwareHEVC))
+func hevc444FallbackLatchesAcrossMakeSession() throws {
+  let hvcc420 = makeSyntheticHVCC(chromaFormatIDC: 1)
+  let sample420 = try makeSyntheticHEVCSample(hvcc: hvcc420)
+  let result = try runAndCollectMessages(
+    options: ["codec": "h265", "chroma": "444", "synthetic": "still", "maxWidth": 1280, "maxHeight": 720]
+  ) { view in
+    try view.queue.sync {
+      // Simulate an initial session that accepted Main444 then emitted 4:2:0, then rebuild for a resize.
+      view.codec = "h265"
+      view.full = true
+      view.encoder = "hardware, low latency, HEVC_Main444_AutoLevel, 4:4:4, 3000000 bps"
+      view.lastConfig = hvcc420
+      view.inFlight = 1
+      view.encoded(noErr, sample420, 1, true, nil)
+      try #require(!view.full)
+      try #require(view.makeSession(1280, 720))
+      let session = try #require(view.session)
+      view.wanted = 1
+      view.took(view.picture(1280, 720), 2)
+      try #require(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) == noErr)
+    }
+    view.queue.sync {
+      #expect(view.inFlight == 0)
+    }
+  }
+  #expect(result.codec == "h265")
+  #expect(!result.full)
+  #expect(!result.encoder.contains("4:4:4"))
+  let configPayload = try #require(result.messages.last { $0.0 == 2 && $0.1.count > 8 }?.1)
+  let hvcc = Data(configPayload.dropFirst(8))
+  try #require(hvcc.count > 16)
+  #expect((hvcc[16] & 0x03) == 1)
 }

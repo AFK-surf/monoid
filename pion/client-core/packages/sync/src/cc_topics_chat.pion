@@ -608,6 +608,7 @@ fn ClientCore::answer_chat_view(
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
+      if projection.for_sub { self.transcripts.chat_accounts.made(chat_ident(topic)) }
       self.spent_end("chat.station", station_from)
       let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
       let attend_from = self.spent_begin()
