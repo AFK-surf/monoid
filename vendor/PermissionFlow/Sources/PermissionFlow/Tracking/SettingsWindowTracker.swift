@@ -29,7 +29,7 @@ final class SettingsWindowTracker {
     private var hasActiveTrackingTarget = false
     private var missingAppPollCount = 0
     /// stillfail: whose windows each process has.
-    private var owners: [pid_t: String] = [:]
+    private var owners = WindowOwners()
 
     /// Starts locating the System Settings window and emitting frame updates.
     /// It can optionally prompt for Accessibility access so AX-based tracking
@@ -77,7 +77,7 @@ final class SettingsWindowTracker {
         currentFrame = nil
         hasActiveTrackingTarget = false
         missingAppPollCount = 0
-        owners = [:]
+        owners = WindowOwners()
     }
 
     /// Triggers the macOS Accessibility permission prompt when requested by
@@ -311,9 +311,7 @@ final class SettingsWindowTracker {
                   window[kCGWindowAlpha as String] as? Double ?? 1 > 0.1,
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            let owner = owners[pid] ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            owners[pid] = owner
-            guard GuideProgress.owners.contains(owner) else { return nil }
+            guard let owner = owners.owner(of: pid), GuideProgress.owners.contains(owner) else { return nil }
             return GuideWindow(owner: owner, layer: window[kCGWindowLayer as String] as? Int ?? 0, size: frame.size)
         }
     }
@@ -404,6 +402,23 @@ final class SettingsWindowTracker {
         guard missingAppPollCount >= missingAppThreshold else { return }
         stopTracking()
         onTrackingEnded?()
+    }
+}
+
+/// stillfail: whose windows each process has, by its app's bundle identifier.
+struct WindowOwners {
+    private let ask: (pid_t) -> String?
+    private var known: [pid_t: String] = [:]
+
+    init(ask: @escaping (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }) {
+        self.ask = ask
+    }
+
+    /// nil where macOS does not know it (yet: an app just started), which is asked for again at the next look.
+    mutating func owner(of pid: pid_t) -> String? {
+        if let owner = known[pid] { return owner }
+        known[pid] = ask(pid)
+        return known[pid]
     }
 }
 #endif

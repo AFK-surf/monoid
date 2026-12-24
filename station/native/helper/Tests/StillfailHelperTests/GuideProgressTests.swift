@@ -16,6 +16,10 @@ private let warnings = settings(540, 651)
 private let password = settings(260, 370)
 private let chosenApps = settings(460, 327)
 private let quit = settings(260, 190)
+/// What is said of the button the pointer rests on, of a line and of several.
+private let hints = [settings(180, 26, layer: 102), settings(240, 74, layer: 102)]
+/// Something as large as the + menu, in front of all.
+private let floating = settings(300, 260, layer: 101)
 private let message = GuideWindow(
   owner: "com.apple.accessibility.universalAccessAuthWarn", layer: 0, size: CGSize(width: 461, height: 181))
 
@@ -156,6 +160,110 @@ func aStepPickedByHandStaysUntilSomethingElseComesUp() {
   walk.progress.choose(0)
   #expect(walk.see([choice, list], for: 5) == 0)
   #expect(walk.see([warnings, list]) == 2)
+}
+
+@Test
+func aStepPickedByHandStaysAsMacOSsMessageDoesNotCome() {
+  var walk = Walk(.screenRecording)
+  walk.see([list])
+  walk.progress.asked(at: walk.now)
+  walk.progress.choose(2)
+  // The time for the message is over, and nothing came up.
+  #expect(walk.see([list], for: 5) == 2)
+  // Something does.
+  #expect(walk.see([message, list]) == 0)
+  #expect(walk.see([list, message]) == 1)
+}
+
+@Test
+func aStepPickedByHandAfterAllWasClosedStays() {
+  var walk = Walk(.accessibility)
+  for up in [[list], [choice, list], [warnings, list]] { walk.see(up) }
+  walk.see([list], for: 0.2)
+  walk.progress.choose(1)
+  walk.see([list])
+  walk.look(false)
+  #expect(walk.see([list], for: 5) == 1)
+  #expect(walk.see([warnings, list]) == 2)
+}
+
+@Test
+func whatFloatsOverADialogLeavesItsStep() {
+  for over in hints + [floating] {
+    var walk = Walk(.accessibility)
+    walk.see([list])
+    #expect(walk.see([choice, list]) == 1)
+    #expect(walk.see([over, choice, list]) == 1)
+    #expect(walk.see([warnings, list]) == 2)
+    #expect(walk.see([over, warnings, list]) == 2)
+    #expect(walk.see([over, password, warnings, list]) == 2)
+    // One picked by hand too.
+    walk.progress.choose(0)
+    #expect(walk.see([over, warnings, list]) == 0)
+    // The wrong button, and the chooser its list of apps opens.
+    walk.see([choice, list])
+    walk.see([chosenApps, list])
+    for up in [[over, chosenApps, list], [pathField, chooser, chosenApps, list], [chosenApps, list]] {
+      #expect(walk.see(up) == 1 && walk.progress.isAstray)
+    }
+    var screen = Walk(.screenRecording)
+    screen.see([message, list])
+    #expect(screen.see([quit, list, message]) == 2)
+    #expect(screen.see([over, quit, list, message]) == 2)
+  }
+}
+
+@Test
+func aHintOverTheListIsNothingUp() {
+  for hint in hints {
+    // macOS's message is still to come.
+    var screen = Walk(.screenRecording)
+    screen.see([list])
+    #expect(screen.see([hint, list]) == 0)
+    // Given: every step stays shown done.
+    screen.look(true)
+    screen.see([list])
+    #expect(screen.progress.isDone)
+    screen.see([hint, list], for: 0.1)
+    #expect(screen.progress.isDone)
+  }
+  // The + menu and the chooser are the first step's of the one page, and the list's of the other.
+  for up in [[menu, list], [chooser, list], [pathField, chooser, list]] {
+    var control = Walk(.accessibility), screen = Walk(.screenRecording)
+    control.see([choice, list])
+    #expect(control.see(up) == 0)
+    screen.see([list])
+    #expect(screen.see(up) == 1)
+  }
+}
+
+@Test
+func aLookThatFindsNothingNewChangesNothing() {
+  var walk = Walk(.accessibility)
+  for up in [[list], [choice, list], [warnings, list], [list]] { walk.see(up) }
+  walk.look(false)
+  walk.see([list])
+  let before = walk.progress
+  walk.now += 1
+  walk.look(false)
+  #expect(walk.progress == before)
+}
+
+@Test
+func anAppNotKnownYetIsAskedForAgain() {
+  var asked = 0
+  var said: String?
+  var owners = WindowOwners { _ in
+    asked += 1
+    return said
+  }
+  // Its window is there before macOS says whose it is.
+  #expect(owners.owner(of: 7) == nil)
+  said = "com.apple.systempreferences"
+  #expect(owners.owner(of: 7) == said)
+  // Once known, never asked for again.
+  #expect(owners.owner(of: 7) == said)
+  #expect(asked == 2)
 }
 
 @Test

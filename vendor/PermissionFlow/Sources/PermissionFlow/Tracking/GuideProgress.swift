@@ -33,6 +33,8 @@ struct GuideProgress: Equatable {
     private let pane: PermissionFlowPane
     /// The step what was up last stood for: only another one moves the guide.
     private var seen: Int?
+    /// The step was picked by hand, and nothing came up since.
+    private var isPicked = false
     private var granted = false
     /// When System Settings last closed what it had up, nothing being up since.
     private var quietSince: TimeInterval?
@@ -49,6 +51,9 @@ struct GuideProgress: Equatable {
     static let messageWait: TimeInterval = 2
     /// How long every step is shown done before the guide goes on to another pane.
     static let doneBeat: TimeInterval = 0.8
+
+    /// Lower than this, what floats is no + menu (267) and no chooser (448).
+    private static let hintHeight: CGFloat = 120
 
     init(pane: PermissionFlowPane) {
         self.pane = pane
@@ -74,6 +79,7 @@ struct GuideProgress: Equatable {
             isAstray = seen == 1 && choseApps
         }
         guard front.isEmpty else {
+            isPicked = false
             if front[0].owner == Self.message, pane == .screenRecording { messageCame = true }
             if let step = step(for: front) { see(step) }
             return
@@ -98,6 +104,7 @@ struct GuideProgress: Equatable {
     mutating func choose(_ step: Int) {
         guard !isDone else { return }
         self.step = max(0, step)
+        isPicked = true
     }
 
     /// macOS is asked for the grant, for which it has a message of its own.
@@ -108,7 +115,8 @@ struct GuideProgress: Equatable {
     /// The grant as a new process has it, by a look that began at `began`.
     mutating func looked(granted: Bool, began: TimeInterval) {
         self.granted = granted
-        lookedAt = began
+        // (only the first look after all was closed is asked for: a later one that finds the same changes nothing)
+        if let quietSince, lookedAt <= quietSince { lookedAt = began }
         if !granted { doneSince = nil }
     }
 
@@ -122,8 +130,9 @@ struct GuideProgress: Equatable {
     private mutating func see(_ step: Int) {
         guard step != seen else { return }
         seen = step
-        self.step = step
         isAstray = false
+        // (time alone never takes a person off the step they picked)
+        if !isPicked { self.step = step }
     }
 
     private mutating func finish(at now: TimeInterval) {
@@ -147,18 +156,24 @@ struct GuideProgress: Equatable {
     /// Whose windows are looked at.
     static let owners: Set<String> = [settings, privacyExtension, message]
 
-    /// What is up in front of System Settings' window, front to back; nil where that window is not on screen.
-    private static func front(_ windows: [GuideWindow]) -> ArraySlice<GuideWindow>? {
-        let windows = windows.filter { owners.contains($0.owner) && $0.size.width >= 80 && $0.size.height >= 24 }
+    /// What is up in front of System Settings' window, front to back; nil where that window is not on screen. What floats
+    /// over a dialog it knows is left out (the dialog says the step), as is what is said of a button the pointer rests on.
+    private static func front(_ windows: [GuideWindow]) -> [GuideWindow]? {
+        let windows = windows.filter {
+            owners.contains($0.owner) && $0.size.width >= 80 && $0.size.height >= ($0.layer == 0 ? 24 : hintHeight)
+        }
         // Its dialogs are always in front of it.
         guard let main = windows.lastIndex(where: {
             $0.owner == settings && $0.layer == 0 && $0.size.width > 600 && $0.size.height > 240
         }) else { return nil }
-        return windows[..<main]
+        let front = windows[..<main]
+        let under = front.drop { $0.layer != 0 }
+        let isKnown = under.first.map { protection($0) != nil || isChosenApps($0) || isAlert($0) } ?? false
+        return Array(isKnown ? under : front)
     }
 
     /// The step what is up stands for; nil where that is not known.
-    private func step(for front: ArraySlice<GuideWindow>) -> Int? {
+    private func step(for front: [GuideWindow]) -> Int? {
         guard let first = front.first else { return nil }
         // The + menu, and the file chooser with its path field, are not at the level of windows.
         let adding = first.layer != 0
