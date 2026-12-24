@@ -356,12 +356,14 @@ fn LocalOutbox::drop_completed_overlays(self : LocalOutbox, st : String, drop_id
   // release its acknowledgements in memory while the corresponding changes roll back on disk.
   if result is sql::SqlResult::Err(_) { return }
   // The bounded archive snapshots outlive station removal so the person can still undo.
+  let dropped : Array[ChangingOverlay] = []
   for id in drop_ids {
     if let Some(ov) = self.remove_queued_overlay(st, id) {
       if ov.done_watermark.is_some() { self.forget_restored_row(ov) }
+      dropped.push(ov)
     }
   }
-  (self.on_overlay_changed)(st)
+  self.notify_overlay_changed(st, self.merge_overlay_threads(dropped))
 }
 
 fn dov_int(j : base_codec::Json, k : String) -> Option[Int] {
@@ -512,7 +514,7 @@ pub fn LocalOutbox::activate_restore_guards(self : LocalOutbox, st : String, row
       }
       sql::SqlResult::Ok(())
     })
-    (self.on_overlay_changed)(st)
+    self.notify_overlay_changed(st, self.merge_overlay_threads(updated))
   }
   changed
 }
@@ -570,7 +572,7 @@ pub fn LocalOutbox::guard_restore(self : LocalOutbox, st : String, op_id : Int) 
       cur.raw_json = next_raw_json
       for pair in drop_older { let _ = self.remove_queued_overlay(pair.0, pair.1) }
       self.remove_archive_row(archive_row_key(st, cur.resolved_thread, cur.resolved_session, cur.chat_id))
-      (self.on_overlay_changed)(st)
+      self.notify_overlay_changed(st, None)
       true
     }
   }
@@ -611,11 +613,16 @@ pub fn LocalOutbox::apply_restore_settled(
 ) -> Unit {
   let keep : Map[Int64, Bool] = Map::new()
   for ov in kept { keep.set(ov.order, true) }
+  let removed : Array[ChangingOverlay] = []
   for ov in self.chat_overlays(st, cur.resolved_thread) {
-    if !keep.contains(ov.order) { let _ = self.remove_queued_overlay(st, ov.op_id) }
+    if !keep.contains(ov.order) {
+      if let Some(gone) = self.remove_queued_overlay(st, ov.op_id) {
+        removed.push(gone)
+      }
+    }
   }
   self.remove_archive_row(archive_row_key(st, cur.resolved_thread, cur.resolved_session, cur.chat_id))
-  (self.on_overlay_changed)(st)
+  self.notify_overlay_changed(st, self.merge_overlay_threads(removed))
 }
 
 pub fn LocalOutbox::restore_settled(self : LocalOutbox, st : String, op_id : Int) -> Bool {
@@ -891,7 +898,7 @@ pub fn LocalOutbox::apply_op(
     }
   }
   self.tell_change(ov)
-  (self.on_overlay_changed)(st)
+  self.notify_overlay_changed(st, self.verified_overlay_thread(ov))
   // (archived while its station is not reached: held for it, asked as its link comes up: local_outbox_held.pion)
   if overlay_archives(ov) && (!self.online || (self.station_down)(st)) {
     self.hold_overlay(ov)
@@ -935,7 +942,7 @@ fn LocalOutbox::undo_overlay(self : LocalOutbox, ov : ChangingOverlay, code : St
     code,
     recovery,
   ), thread)
-  (self.on_overlay_changed)(ov.station)
+  self.notify_overlay_changed(ov.station, self.verified_overlay_thread(ov))
   let done_err = match err {
     Some(e) => e
     None => protocol::CoreError::{ code: code, message: if recovery.length() > 0 { recovery } else { code } }
@@ -1017,14 +1024,20 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
         }
         w.write(ov.station, ov.op_id, if removed { None } else { Some(done_json) })
       })
+      let changed_ovs : Array[ChangingOverlay] = []
       if saved is sql::SqlResult::Ok(_) {
-        for id in older { let _ = self.remove_queued_overlay(ov.station, id) }
+        for id in older {
+          if let Some(old_ov) = self.remove_queued_overlay(ov.station, id) {
+            changed_ovs.push(old_ov)
+          }
+        }
       }
       if removed && saved is sql::SqlResult::Ok(_) {
         if watermark.is_some() { self.forget_restored_row(ov) }
         let _ = self.remove_queued_overlay(ov.station, ov.op_id)
+        changed_ovs.push(ov)
       }
-      if removed || older.length() > 0 { (self.on_overlay_changed)(ov.station) }
+      if removed || older.length() > 0 { self.notify_overlay_changed(ov.station, self.merge_overlay_threads(changed_ovs)) }
       if ov.is_restore {
         if watermark.is_none() { (self.on_restore_done)(ov.station, ov.op_id) }
         self.restore_for_send_done(rt, ov, None)
@@ -1035,7 +1048,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
         let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
           w.write(ov.station, ov.op_id, None)
         })
-        (self.on_overlay_changed)(ov.station)
+        self.notify_overlay_changed(ov.station, self.verified_overlay_thread(ov))
       }
     } else {
       let _ = self.remove_queued_overlay(ov.station, ov.op_id)
@@ -1043,7 +1056,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
         w.write(ov.station, ov.op_id, None)
       })
       self.tell_change(ov)
-      (self.on_overlay_changed)(ov.station)
+      self.notify_overlay_changed(ov.station, self.verified_overlay_thread(ov))
     }
     if ov.op_kind.starts_with("move.") {
       self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "move"))

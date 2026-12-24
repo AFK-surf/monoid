@@ -40,7 +40,7 @@ fn LocalOutbox::hold_overlay(self : LocalOutbox, ov : ChangingOverlay) -> Unit {
   let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
     w.write(ov.station, ov.op_id, Some(raw))
   })
-  (self.on_overlay_changed)(ov.station)
+  self.notify_overlay_changed(ov.station, self.verified_overlay_thread(ov))
   finish_overlay_done(ov, Ok(base_codec::json_obj([("waiting", base_codec::json_bool(true))])))
 }
 
@@ -91,7 +91,7 @@ pub fn LocalOutbox::unhold_archive(self : LocalOutbox, station : String, session
         w.write(ov.station, ov.op_id, None)
       })
       self.tell_change(ov)
-      (self.on_overlay_changed)(ov.station)
+      self.notify_overlay_changed(ov.station, self.verified_overlay_thread(ov))
       true
     }
   }

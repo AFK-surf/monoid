@@ -7,7 +7,7 @@ import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
-pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false, defer_prefs_push : Bool = false, defer_overlay_push : Bool = false) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false, defer_prefs_push : Bool = false, defer_overlay_push : Bool = false, deferred_overlays : Option[DeferredOverlayCapture] = None) -> Option[protocol::CoreEvent] {
   match req {
     protocol::CoreRequest::Call(id, call_name, params, bytes) => {
       // A synchronously dispatched call (e.g. find) can read another chat.
@@ -16,9 +16,16 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       deps.reading = None
       let defer_push = if call_name == "prefs.set" || call_name == "keys.set" { defer_prefs_push } else { defer_marks_push }
       let previous = self.defer_overlay_push
-      self.defer_overlay_push = defer_overlay_push && self.local_outbox.online
+      let prev_capture = self.deferred_overlay_capture
+      let prev_skip_hint = self.local_outbox.skip_overlay_thread_hint
+      let active = defer_overlay_push && self.local_outbox.online
+      self.defer_overlay_push = active
+      self.deferred_overlay_capture = if active { deferred_overlays } else { None }
+      self.local_outbox.skip_overlay_thread_hint = active && deferred_overlays.is_none()
       let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged, defer_push)
       self.defer_overlay_push = previous
+      self.deferred_overlay_capture = prev_capture
+      self.local_outbox.skip_overlay_thread_hint = prev_skip_hint
       deps.reading = outer
       answer
     }

@@ -350,6 +350,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => DEFAULT_CALL_POLICY
   }
   let defer_overlay_push = sess.live_sync_enabled && (refresh_info is Some(("chats", _)) || policy.defer_overlay_push)
+  let deferred_overlays : Option[sync::DeferredOverlayCapture] = if refresh_info.is_none() && defer_overlay_push {
+    Some(sync::DeferredOverlayCapture::new())
+  } else {
+    None
+  }
   if req is protocol::CoreRequest::Unsubscribe(id, _, keep) && drop_deferred(sess, id) {
     if !quiet && keep { emit_with_gen(protocol::CoreEvent::Unsubscribed(id, None), Some(protocol::WireOutGen::{ conn: sess.core.auth.conn_seq(), auth_gen: None, vault_gen: None })) }
     return
@@ -357,7 +362,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let yielding = !quiet && req is protocol::CoreRequest::Subscribe(_, t, _, _, _, _) && (t.name == "profilesOverview" || (t.name == "profiles" && t.param("rows").is_none()))
   if yielding { sess.core.set_profiles_yield(Some(profiles_yield.unwrap_or(fn() { app_waits() }))) }
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
-    sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push)
+    sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push, deferred_overlays=deferred_overlays)
   })
   if yielding {
     sess.core.set_profiles_yield(None)
@@ -637,7 +642,46 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         }
       }
     }
-    None => ()
+    None =>
+    if deferred_overlays is Some(cap) && (cap.targets.length() > 0 || cap.overflow) && epoch == sess.core.account_epoch && frame_refreshes_may(sess) {
+      let mut widen = cap.overflow
+      let mut merged_st = ""
+      let mut merged_th : Option[Int] = None
+      let mut first = true
+      for item in cap.targets {
+        let (st, th) = item
+        if st == "" || !st.contains("/") {
+          widen = true
+          break
+        }
+        if first {
+          merged_st = st
+          merged_th = match th {
+            Some(t) if t > 0 => Some(t)
+            _ => None
+          }
+          first = false
+        } else if st != merged_st {
+          widen = true
+          break
+        } else {
+          match (merged_th, th) {
+            (Some(a), Some(b)) if a == b => ()
+            _ => merged_th = None
+          }
+        }
+      }
+      for fname in ["chatRow", "chatWatch"] {
+        if widen {
+          emit_topic_refresh(sess, fname)
+          drop_queued_whole_refresh(sess, fname)
+        } else {
+          let st = merged_st
+          let th = merged_th
+          emit_topic_refresh(sess, fname, only=fn(topic) { sess.core.overlay_row_matches(topic, st, th) })
+        }
+      }
+    }
   }
 }
 

@@ -192,6 +192,8 @@ pub struct LocalOutbox {
   pub mut lang : String
   pub mut origin : String
   pub mut on_overlay_changed : (String) -> Unit
+  mut overlay_changed_thread : Option[Int]
+  mut skip_overlay_thread_hint : Bool
   mut shared_slices : Option[Map[String, Map[String, Bool]]]
   pub mut on_restore_done : (String, Int) -> Unit
   /// An archive held for its station refused by it as it was reached (station, session, why): told as a failed call is.
@@ -312,6 +314,8 @@ pub fn LocalOutbox::new(
     lang: "zh",
     origin: "https://app.still.fail",
     on_overlay_changed: fn(_st : String) -> Unit {},
+    overlay_changed_thread: None,
+    skip_overlay_thread_hint: false,
     shared_slices: None,
     on_restore_done: fn(_st : String, _op_id : Int) -> Unit {},
     on_held_refused: fn(_st : String, _session : String, _why : String) -> Unit {},
@@ -320,6 +324,13 @@ pub fn LocalOutbox::new(
   }
   let _ = ob.load_from_db()
   ob
+}
+
+fn LocalOutbox::notify_overlay_changed(self : LocalOutbox, st : String, thread : Option[Int]) -> Unit {
+  let prev = self.overlay_changed_thread
+  self.overlay_changed_thread = thread
+  (self.on_overlay_changed)(st)
+  self.overlay_changed_thread = prev
 }
 
 fn LocalOutbox::notify_outbox_db_changed(self : LocalOutbox, st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {

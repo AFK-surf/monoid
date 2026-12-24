@@ -250,26 +250,27 @@ test "w207 runtime: decision.answer close stays FrameAlone, converges on 200 ok,
 
   let reqs_err : Array[(String, String, String)] = []
   let (se, _, station_e, _) = w207_scene(kept_before=false, multiple=false, install_counter=false, requests=reqs_err)
+  let init_row_e = w196_chat_val_str(se, 66L)
+  let init_watch_e = w196_chat_val_str(se, 67L)
+  w207_must(init_watch_e.contains("\"tone\":\"busy\"") && init_watch_e.contains("Go?"), "close 500 initial chatWatch must show pending card: " + init_watch_e)
   let reqs_e_before = reqs_err.length()
   pf_send("{\"id\":720,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\",\"idem\":\"w207-close-err\"}}")
   w207_must(fus_lines(720L).length() == 0, "close reject waits for station reply")
   w207_must(reqs_err.length() == reqs_e_before, "close reject FrameAlone must not drain on fg")
+  let opt_row_e = w196_chat_val_str(se, 66L)
+  let opt_watch_e = w196_chat_val_str(se, 67L)
+  w207_must(opt_row_e != init_row_e && opt_watch_e != init_watch_e, "close 500 fg must change chatRow and chatWatch")
+  w207_must(!opt_watch_e.contains("\"tone\":\"busy\"") && !opt_watch_e.contains("Go?"), "close 500 fg chatWatch must clear pending tone/stateText: " + opt_watch_e)
   fsl_wakes(se)
   station_e.answer("/threads/43/closed-card", 500, "{\"error\":\"close rejected\"}")
   fsl_wakes(se)
   w207_must(fus_lines(720L).length() == 1 && fus_lines(720L)[0].contains("\"error\":"), "close 500 error reply: " + w207_join(fus_lines(720L)))
-  // `chatWatch` (67L) is excluded from this 500 full-refresh equality check because of preexisting
-  // `cc_station_tally.pion:177` (outside the W207 12-file whitelist); do not assert the stale state here
-  // so fixing `cc_station_tally.pion:177` later will not break this test.
-  let c500_ids = [62L, 65L, 63L, 66L]
-  let c500_names = ["chat", "chats", "workspaceMarks", "chatRow"]
-  let c500_before : Array[String] = []
-  for id in c500_ids { c500_before.push(w196_chat_val_str(se, id)) }
-  pion_rt_test_emitted_clear()
-  for name in c500_names { emit_topic_refresh(se, name) }
-  for i in 0..<c500_ids.length() {
-    w196_assert_eq_str(c500_before[i], w196_chat_val_str(se, c500_ids[i]), "decision.answer close 500 " + c500_names[i])
-  }
+  let rolled_row_e = w196_chat_val_str(se, 66L)
+  let rolled_watch_e = w196_chat_val_str(se, 67L)
+  w207_must(rolled_row_e != opt_row_e && rolled_watch_e != opt_watch_e, "close 500 rollback must change chatRow and chatWatch back")
+  w196_assert_eq_str(rolled_row_e, init_row_e, "decision.answer close 500 chatRow restored")
+  w196_assert_eq_str(rolled_watch_e, init_watch_e, "decision.answer close 500 chatWatch restored")
+  w207_assert_all_5_match_full(se, "decision.answer close 500")
   w207_cleanup(se)
 
   // Evaluator-count runs (`close` returns `reply=None`, so `dispatch.pion:421` leaves `call_accepted=false` and `defer_secondary=false`, refreshing `workspaceMarks`/`chatRow`/`chatWatch` on fg while `FrameAlone` keeps network fibers out of fg).
@@ -328,12 +329,10 @@ test "w207 runtime: decision.answer close stays FrameAlone, converges on 200 ok,
   let er_ev65_3 = w207_sub_events(65L) - er_ev65_1 - er_ev65_2
   w207_must(fus_lines(722L).length() == 1 && fus_lines(722L)[0].contains("\"error\":"), "close 500 count reply")
   let er_trace = "fg=(" + er_63_1.to_string() + "," + er_66_1.to_string() + "," + er_67_1.to_string() + ",c65=" + er_65_1.to_string() + ",ev65=" + er_ev65_1.to_string() + ") w1=(" + er_63_2.to_string() + "," + er_66_2.to_string() + "," + er_67_2.to_string() + ",c65=" + er_65_2.to_string() + ",ev65=" + er_ev65_2.to_string() + ") w2=(" + er_63_3.to_string() + "," + er_66_3.to_string() + "," + er_67_3.to_string() + ",c65=" + er_65_3.to_string() + ",ev65=" + er_ev65_3.to_string() + ")"
-  // In `w2`, intentionally do not lock `er_67_3 == 0` because of preexisting `cc_station_tally.pion:177`
-  // (outside the W207 12-file whitelist), so fixing `chatWatch` rollback refresh later will not break this test.
   w207_must(
     er_63_1 == 1 && er_66_1 == 1 && er_67_1 == 1 && er_65_1 == 0 && er_ev65_1 == 1 &&
     er_63_2 == 0 && er_66_2 == 0 && er_67_2 == 0 && er_65_2 == 0 && er_ev65_2 == 0 &&
-    er_63_3 == 2 && er_66_3 == 1 && er_65_3 == 0 && er_ev65_3 == 1,
+    er_63_3 == 2 && er_66_3 == 1 && er_67_3 == 1 && er_65_3 == 0 && er_ev65_3 == 1,
     "close 500 exact deltas mismatch: " + er_trace,
   )
   w207_cleanup(sec)

@@ -159,3 +159,684 @@ test "marks drain: nested scopes restore standalone synchronous pushes" {
   stop_runtime_session(sess)
   set_current_session(None)
 }
+
+fn overlay_sub_val(sess : RuntimeSession, id : Int64, label : String) -> String {
+  match sess.core.router.active_sub_value(id) {
+    Some(x) => base_codec::json_stringify(x)
+    None => match sess.runtime_subs.get(id) {
+      Some(sub) => match sub.last_val {
+        Some(x) => base_codec::json_stringify(x)
+        None => panic(label + ": missing runtime val for sub " + id.to_string())
+      }
+      None => panic(label + ": missing sub " + id.to_string())
+    }
+  }
+}
+
+fn overlay_json_str(raw : String, key : String) -> String {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, key) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn overlay_5_scene(name : String, online : Bool = true, count : Bool = false) -> (RuntimeSession, RlhStation, Map[Int64, Int]) {
+  let (sess, station, _key) = marks_scene(name)
+  if !online {
+    sess.core.local_outbox.set_online(false)
+  }
+  let counts : Map[Int64, Int] = Map::new()
+  let st = IT_WS1 + "/" + IT_ST1
+  pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"chat:c-43\"}}")
+  pf_send("{\"id\":67,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"chat:c-43\",\"preview\":true}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  if count { frd_install_counter(sess, counts, []) }
+  counts.clear()
+  pion_rt_test_emitted_clear()
+  (sess, station, counts)
+}
+
+fn overlay_scoped_scene(name : String, online : Bool = true, count : Bool = false) -> (RuntimeSession, RlhStation, Map[Int64, Int]) {
+  let (sess, station, _key) = marks_scene(name)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS1 + "/" + IT_ST2
+  let card = ",\"unread\":1,\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"},{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  let ev1 = match sess.core.station_events(st1) { Some(e) => e; None => panic("station 1") }
+  must_hold(ev1.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-44\",\"session\":\"chat:c-44\",\"thread\":44,\"title\":\"Other44\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-44\"}]" + card + "}")])) is sql::SqlResult::Ok(_), "st1 c-44 row")
+  must_hold(ev1.put_thread_one(rh_json("{\"id\":44,\"surface\":\"ember\",\"title\":\"Other44\",\"home\":\"chat:c-44\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-44\"}]}")), "st1 thread 44")
+  let ev2 = match sess.core.station_events(st2) { Some(e) => e; None => panic("station 2") }
+  must_hold(ev2.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-1\",\"session\":\"chat:c-1\",\"thread\":1,\"title\":\"OtherSt2\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-1\"}]" + card + "}")])) is sql::SqlResult::Ok(_), "st2 c-1 row")
+  must_hold(ev2.put_thread_one(rh_json("{\"id\":1,\"surface\":\"ember\",\"title\":\"OtherSt2\",\"home\":\"chat:c-1\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-1\"}]}")), "st2 thread 1")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  if !online {
+    sess.core.local_outbox.set_online(false)
+  }
+  let counts : Map[Int64, Int] = Map::new()
+  pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st1 + "\",\"session\":\"chat:c-43\"}}")
+  pf_send("{\"id\":67,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st1 + "\",\"session\":\"chat:c-43\",\"preview\":true}}")
+  pf_send("{\"id\":166,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st1 + "\",\"session\":\"chat:c-44\"}}")
+  pf_send("{\"id\":167,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st1 + "\",\"session\":\"chat:c-44\",\"preview\":true}}")
+  pf_send("{\"id\":266,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st2 + "\",\"session\":\"chat:c-1\"}}")
+  pf_send("{\"id\":267,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st2 + "\",\"session\":\"chat:c-1\",\"preview\":true}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  if count { frd_install_counter(sess, counts, []) }
+  counts.clear()
+  pion_rt_test_emitted_clear()
+  (sess, station, counts)
+}
+
+fn overlay_assert_all_5_match_full(sess : RuntimeSession, label : String) -> Unit {
+  let ids = [62L, 65L, 63L, 66L, 67L]
+  let names = ["chat", "chats", "workspaceMarks", "chatRow", "chatWatch"]
+  let before : Array[String] = []
+  for id in ids {
+    before.push(overlay_sub_val(sess, id, label))
+  }
+  pion_rt_test_emitted_clear()
+  for name in names { emit_topic_refresh(sess, name) }
+  for i in 0..<ids.length() {
+    let after = overlay_sub_val(sess, ids[i], label + " after")
+    must_hold(before[i] == after, label + " " + names[i] + " mismatch:\nbefore=" + before[i] + "\nafter=" + after)
+  }
+  must_hold(emitted_text() == "", label + ": unexpected delta on forced full refresh: " + emitted_text())
+}
+
+fn overlay_assert_unrelated_zero(counts : Map[Int64, Int], label : String) -> Unit {
+  let u166 = frd_count(counts, 166L)
+  let u167 = frd_count(counts, 167L)
+  let u266 = frd_count(counts, 266L)
+  let u267 = frd_count(counts, 267L)
+  must_hold(
+    u166 == 0 && u167 == 0 && u266 == 0 && u267 == 0,
+    label + ": unrelated subs refreshed: st1:44=(" + u166.to_string() + "," + u167.to_string() + ") st2:1=(" + u266.to_string() + "," + u267.to_string() + ")",
+  )
+}
+
+fn overlay_stop(sess : RuntimeSession) -> Unit {
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+test "overlay chatWatch: direct decision.close and decision.dismiss online 200 refresh chatRow/chatWatch once on fg and match full" {
+  for pair in [("decision.close", "/threads/43/closed-card"), ("decision.dismiss", "/threads/43/dismissed")] {
+    let (name, path) = pair
+    let (sc, station_c, counts) = overlay_5_scene(name, online=true, count=true)
+    pf_send("{\"id\":74,\"call\":\"" + name + "\",\"params\":" + marks_params(name, true, "") + "}")
+    let fg_63 = frd_count(counts, 63L)
+    let fg_66 = frd_count(counts, 66L)
+    let fg_67 = frd_count(counts, 67L)
+    must_hold(fus_lines(74L).length() == 0, name + " online 200 waits for reply")
+    must_hold(fg_63 == 1 && fg_66 == 1 && fg_67 == 1, name + " online 200 fg counts mismatch: 63=" + fg_63.to_string() + " 66=" + fg_66.to_string() + " 67=" + fg_67.to_string())
+    fsl_wakes(sc)
+    let w1_63 = frd_count(counts, 63L) - fg_63
+    let w1_66 = frd_count(counts, 66L) - fg_66
+    let w1_67 = frd_count(counts, 67L) - fg_67
+    must_hold(w1_63 == 0 && w1_66 == 0 && w1_67 == 0, name + " online 200 w1 counts mismatch: 63=" + w1_63.to_string() + " 66=" + w1_66.to_string() + " 67=" + w1_67.to_string())
+    station_c.answer(path, 200, "{}")
+    fsl_wakes(sc)
+    must_hold(fus_lines(74L).length() == 1 && fus_lines(74L)[0].contains("\"ok\":"), name + " online 200 ok reply")
+    let w2_63 = frd_count(counts, 63L) - fg_63 - w1_63
+    let w2_66 = frd_count(counts, 66L) - fg_66 - w1_66
+    let w2_67 = frd_count(counts, 67L) - fg_67 - w1_67
+    must_hold(w2_63 == 0 && w2_66 == 0 && w2_67 == 0, name + " online 200 w2 counts mismatch: 63=" + w2_63.to_string() + " 66=" + w2_66.to_string() + " 67=" + w2_67.to_string())
+    overlay_stop(sc)
+
+    let (sp, station_p, _) = overlay_5_scene(name, online=true, count=false)
+    let init_row = overlay_sub_val(sp, 66L, name + " init row")
+    let init_watch = overlay_sub_val(sp, 67L, name + " init watch")
+    must_hold(overlay_json_str(init_watch, "tone") == "busy" && overlay_json_str(init_watch, "stateText").contains("Go?"), name + " init watch must show pending card: " + init_watch)
+    pf_send("{\"id\":75,\"call\":\"" + name + "\",\"params\":" + marks_params(name, true, "") + "}")
+    let opt_row = overlay_sub_val(sp, 66L, name + " opt row")
+    let opt_watch = overlay_sub_val(sp, 67L, name + " opt watch")
+    must_hold(opt_row != init_row && opt_watch != init_watch, name + " online fg must change chatRow and chatWatch")
+    must_hold(overlay_json_str(opt_watch, "tone") == "done" && overlay_json_str(opt_watch, "stateText") == "", name + " online fg must clear pending state: " + opt_watch)
+    overlay_assert_all_5_match_full(sp, name + " online fg")
+    fsl_wakes(sp)
+    station_p.answer(path, 200, "{}")
+    fsl_wakes(sp)
+    must_hold(fus_lines(75L).length() == 1 && fus_lines(75L)[0].contains("\"ok\":"), name + " online 200 parity ok reply")
+    must_hold(overlay_sub_val(sp, 66L, name + " ok row") == opt_row && overlay_sub_val(sp, 67L, name + " ok watch") == opt_watch, name + " online 200 keeps optimistic row/watch")
+    overlay_assert_all_5_match_full(sp, name + " online 200")
+    overlay_stop(sp)
+  }
+}
+
+test "overlay chatWatch: direct decision.close and decision.dismiss 500 rollback refresh chatRow/chatWatch and restore init" {
+  for pair in [("decision.close", "/threads/43/closed-card"), ("decision.dismiss", "/threads/43/dismissed")] {
+    let (name, path) = pair
+    let (sc, station_c, counts) = overlay_5_scene(name, online=true, count=true)
+    pf_send("{\"id\":76,\"call\":\"" + name + "\",\"params\":" + marks_params(name, true, "") + "}")
+    let fg_63 = frd_count(counts, 63L)
+    let fg_66 = frd_count(counts, 66L)
+    let fg_67 = frd_count(counts, 67L)
+    must_hold(fg_63 == 1 && fg_66 == 1 && fg_67 == 1, name + " 500 fg counts mismatch: 63=" + fg_63.to_string() + " 66=" + fg_66.to_string() + " 67=" + fg_67.to_string())
+    fsl_wakes(sc)
+    let w1_63 = frd_count(counts, 63L) - fg_63
+    let w1_66 = frd_count(counts, 66L) - fg_66
+    let w1_67 = frd_count(counts, 67L) - fg_67
+    must_hold(w1_63 == 0 && w1_66 == 0 && w1_67 == 0, name + " 500 w1 counts mismatch: 63=" + w1_63.to_string() + " 66=" + w1_66.to_string() + " 67=" + w1_67.to_string())
+    station_c.answer(path, 500, "{\"error\":\"rejected\"}")
+    fsl_wakes(sc)
+    must_hold(fus_lines(76L).length() == 1 && fus_lines(76L)[0].contains("\"error\":"), name + " 500 err reply")
+    let w2_63 = frd_count(counts, 63L) - fg_63 - w1_63
+    let w2_66 = frd_count(counts, 66L) - fg_66 - w1_66
+    let w2_67 = frd_count(counts, 67L) - fg_67 - w1_67
+    must_hold(w2_63 == 2 && w2_66 == 1 && w2_67 == 1, name + " 500 w2 counts mismatch: 63=" + w2_63.to_string() + " 66=" + w2_66.to_string() + " 67=" + w2_67.to_string())
+    overlay_stop(sc)
+
+    let (sp, station_p, _) = overlay_5_scene(name, online=true, count=false)
+    let init_row = overlay_sub_val(sp, 66L, name + " 500 init row")
+    let init_watch = overlay_sub_val(sp, 67L, name + " 500 init watch")
+    let init_tone = overlay_json_str(init_watch, "tone")
+    let init_state = overlay_json_str(init_watch, "stateText")
+    must_hold(init_tone == "busy" && init_state.contains("Go?"), name + " 500 init watch must show pending card: " + init_watch)
+    pf_send("{\"id\":77,\"call\":\"" + name + "\",\"params\":" + marks_params(name, true, "") + "}")
+    let opt_row = overlay_sub_val(sp, 66L, name + " 500 opt row")
+    let opt_watch = overlay_sub_val(sp, 67L, name + " 500 opt watch")
+    must_hold(opt_row != init_row && opt_watch != init_watch, name + " 500 fg must change chatRow and chatWatch")
+    must_hold(overlay_json_str(opt_watch, "tone") == "done" && overlay_json_str(opt_watch, "stateText") == "", name + " 500 fg must clear pending state")
+    fsl_wakes(sp)
+    station_p.answer(path, 500, "{\"error\":\"rejected\"}")
+    fsl_wakes(sp)
+    must_hold(fus_lines(77L).length() == 1 && fus_lines(77L)[0].contains("\"error\":"), name + " 500 parity err reply")
+    let rolled_row = overlay_sub_val(sp, 66L, name + " 500 rolled row")
+    let rolled_watch = overlay_sub_val(sp, 67L, name + " 500 rolled watch")
+    must_hold(rolled_row == init_row && rolled_row != opt_row, name + " 500 chatRow must restore init")
+    must_hold(rolled_watch == init_watch && rolled_watch != opt_watch && overlay_json_str(rolled_watch, "tone") == init_tone && overlay_json_str(rolled_watch, "stateText") == init_state, name + " 500 chatWatch must restore init")
+    overlay_assert_all_5_match_full(sp, name + " 500 rollback")
+    overlay_stop(sp)
+  }
+}
+
+test "overlay chatWatch: chat.archive and chat.rename 500 rollback verify 3-stage values and exact archive w1/w2 counts" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let (sa, station_a, counts_a) = overlay_5_scene("chat.archive", online=true, count=true)
+  pf_send("{\"id\":78,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
+  let a_fg_66 = frd_count(counts_a, 66L)
+  let a_fg_67 = frd_count(counts_a, 67L)
+  fsl_wakes(sa)
+  let a_w1_66 = frd_count(counts_a, 66L) - a_fg_66
+  let a_w1_67 = frd_count(counts_a, 67L) - a_fg_67
+  station_a.answer("/threads/43/archive", 500, "{\"error\":\"archive rejected\"}")
+  fsl_wakes(sa)
+  let a_w2_66 = frd_count(counts_a, 66L) - a_fg_66 - a_w1_66
+  let a_w2_67 = frd_count(counts_a, 67L) - a_fg_67 - a_w1_67
+  must_hold(fus_lines(78L).length() == 1 && fus_lines(78L)[0].contains("\"error\":"), "chat.archive 500 err reply")
+  must_hold(
+    a_fg_66 == 0 && a_fg_67 == 0 && a_w1_66 == 1 && a_w1_67 == 1 && a_w2_66 == 1 && a_w2_67 == 1,
+    "chat.archive counts mismatch: fg=(" + a_fg_66.to_string() + "," + a_fg_67.to_string() + ") w1=(" + a_w1_66.to_string() + "," + a_w1_67.to_string() + ") w2=(" + a_w2_66.to_string() + "," + a_w2_67.to_string() + ")",
+  )
+  overlay_stop(sa)
+
+  let (sap, station_ap, _) = overlay_5_scene("chat.archive", online=true, count=false)
+  let a_init_row = overlay_sub_val(sap, 66L, "chat.archive init row")
+  let a_init_watch = overlay_sub_val(sap, 67L, "chat.archive init watch")
+  must_hold(a_init_watch.contains("\"exists\":true"), "chat.archive init watch must have exists:true: " + a_init_watch)
+  pf_send("{\"id\":79,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
+  fsl_wakes(sap)
+  let a_opt_row = overlay_sub_val(sap, 66L, "chat.archive opt row")
+  let a_opt_watch = overlay_sub_val(sap, 67L, "chat.archive opt watch")
+  must_hold(a_opt_row != a_init_row, "chat.archive w1 must change chatRow visible archive state")
+  must_hold(a_opt_watch.contains("\"exists\":false"), "chat.archive w1 watch must flip exists:false: " + a_opt_watch)
+  overlay_assert_all_5_match_full(sap, "chat.archive w1")
+  station_ap.answer("/threads/43/archive", 500, "{\"error\":\"archive rejected\"}")
+  fsl_wakes(sap)
+  must_hold(fus_lines(79L).length() == 1 && fus_lines(79L)[0].contains("\"error\":"), "chat.archive 500 parity err reply")
+  let a_rolled_row = overlay_sub_val(sap, 66L, "chat.archive rolled row")
+  let a_rolled_watch = overlay_sub_val(sap, 67L, "chat.archive rolled watch")
+  must_hold(a_rolled_row == a_init_row && a_rolled_row != a_opt_row, "chat.archive 500 chatRow must restore init")
+  must_hold(a_rolled_watch == a_init_watch && a_rolled_watch.contains("\"exists\":true"), "chat.archive 500 chatWatch must restore exists:true")
+  overlay_assert_all_5_match_full(sap, "chat.archive 500 rollback")
+  overlay_stop(sap)
+
+  let (sr, station_r, counts_r) = overlay_5_scene("chat.rename", online=true, count=true)
+  pf_send("{\"id\":80,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"title\":\"Renamed\"}}")
+  let r_fg_66 = frd_count(counts_r, 66L)
+  let r_fg_67 = frd_count(counts_r, 67L)
+  fsl_wakes(sr)
+  let r_w1_66 = frd_count(counts_r, 66L) - r_fg_66
+  let r_w1_67 = frd_count(counts_r, 67L) - r_fg_67
+  station_r.answer("/threads/43/title", 500, "{\"error\":\"rename rejected\"}")
+  fsl_wakes(sr)
+  let r_w2_66 = frd_count(counts_r, 66L) - r_fg_66 - r_w1_66
+  let r_w2_67 = frd_count(counts_r, 67L) - r_fg_67 - r_w1_67
+  must_hold(fus_lines(80L).length() == 1 && fus_lines(80L)[0].contains("\"error\":"), "chat.rename 500 err reply")
+  must_hold(r_w2_66 == 1 && r_w2_67 == 1, "chat.rename 500 w2 must refresh chatRow/chatWatch: fg=(" + r_fg_66.to_string() + "," + r_fg_67.to_string() + ") w1=(" + r_w1_66.to_string() + "," + r_w1_67.to_string() + ") w2=(" + r_w2_66.to_string() + "," + r_w2_67.to_string() + ")")
+  overlay_stop(sr)
+
+  let (srp, station_rp, _) = overlay_5_scene("chat.rename", online=true, count=false)
+  let r_init_row = overlay_sub_val(srp, 66L, "chat.rename init row")
+  let r_init_watch = overlay_sub_val(srp, 67L, "chat.rename init watch")
+  must_hold(overlay_json_str(r_init_watch, "title") == "Card", "chat.rename init watch title must be Card: " + r_init_watch)
+  pf_send("{\"id\":81,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"title\":\"Renamed\"}}")
+  fsl_wakes(srp)
+  let r_opt_row = overlay_sub_val(srp, 66L, "chat.rename opt row")
+  let r_opt_watch = overlay_sub_val(srp, 67L, "chat.rename opt watch")
+  must_hold(r_opt_row != r_init_row && r_opt_row.contains("\"Renamed\""), "chat.rename opt chatRow must show Renamed: " + r_opt_row)
+  must_hold(r_opt_watch != r_init_watch && overlay_json_str(r_opt_watch, "title") == "Renamed", "chat.rename opt chatWatch must show Renamed: " + r_opt_watch)
+  overlay_assert_all_5_match_full(srp, "chat.rename opt")
+  station_rp.answer("/threads/43/title", 500, "{\"error\":\"rename rejected\"}")
+  fsl_wakes(srp)
+  must_hold(fus_lines(81L).length() == 1 && fus_lines(81L)[0].contains("\"error\":"), "chat.rename 500 parity err reply")
+  let r_rolled_row = overlay_sub_val(srp, 66L, "chat.rename rolled row")
+  let r_rolled_watch = overlay_sub_val(srp, 67L, "chat.rename rolled watch")
+  must_hold(r_rolled_row == r_init_row && r_rolled_row != r_opt_row && r_rolled_row.contains("\"Card\""), "chat.rename 500 chatRow must restore Card")
+  must_hold(r_rolled_watch == r_init_watch && r_rolled_watch != r_opt_watch && overlay_json_str(r_rolled_watch, "title") == "Card", "chat.rename 500 chatWatch must restore Card")
+  overlay_assert_all_5_match_full(srp, "chat.rename 500 rollback")
+  overlay_stop(srp)
+}
+
+test "overlay chatWatch: offline decision.close and decision.dismiss do not double-push from dispatch and match full" {
+  for name in ["decision.close", "decision.dismiss"] {
+    let (sc, _, counts) = overlay_5_scene(name, online=false, count=true)
+    pf_send("{\"id\":82,\"call\":\"" + name + "\",\"params\":" + marks_params(name, true, "") + "}")
+    let fg_66 = frd_count(counts, 66L)
+    let fg_67 = frd_count(counts, 67L)
+    must_hold(fus_lines(82L).length() == 1 && fus_lines(82L)[0].contains("\"error\":"), name + " offline err reply")
+    // `apply_op` calls `notify_overlay_changed` once when queueing (line 894) and once when synchronously rolling back offline (line 938).
+    // Assert the exact count (2 each, not 3) proving `dispatch.pion` adds 0 extra refreshes when offline.
+    must_hold(fg_66 == 2 && fg_67 == 2, name + " offline counts mismatch: 66=" + fg_66.to_string() + " 67=" + fg_67.to_string())
+    fsl_wakes(sc)
+    let w_66 = frd_count(counts, 66L) - fg_66
+    let w_67 = frd_count(counts, 67L) - fg_67
+    must_hold(w_66 == 0 && w_67 == 0, name + " offline wake counts mismatch: 66=" + w_66.to_string() + " 67=" + w_67.to_string())
+    overlay_stop(sc)
+
+    let (sp, _, _) = overlay_5_scene(name, online=false, count=false)
+    let init_row = overlay_sub_val(sp, 66L, name + " offline init row")
+    let init_watch = overlay_sub_val(sp, 67L, name + " offline init watch")
+    pf_send("{\"id\":83,\"call\":\"" + name + "\",\"params\":" + marks_params(name, true, "") + "}")
+    must_hold(fus_lines(83L).length() == 1 && fus_lines(83L)[0].contains("\"error\":"), name + " offline parity err reply")
+    fsl_wakes(sp)
+    must_hold(overlay_sub_val(sp, 66L, name + " offline end row") == init_row && overlay_sub_val(sp, 67L, name + " offline end watch") == init_watch, name + " offline restores init")
+    overlay_assert_all_5_match_full(sp, name + " offline")
+    overlay_stop(sp)
+  }
+}
+
+test "overlay chatWatch: invalid decision.close and decision.dismiss params emit 0 refreshes" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let cases = [
+    ("decision.close", "{\"station\":\"" + st + "\",\"thread\":43,\"option\":\"Stop\"}"),
+    ("decision.dismiss", "{\"station\":\"" + st + "\",\"thread\":43}"),
+  ]
+  for c in cases {
+    let (name, bad_params) = c
+    let (sc, _, counts) = overlay_5_scene(name, online=true, count=true)
+    pf_send("{\"id\":84,\"call\":\"" + name + "\",\"params\":" + bad_params + "}")
+    must_hold(fus_lines(84L).length() == 1 && fus_lines(84L)[0].contains("\"error\":"), name + " invalid_params err reply")
+    let fg_66 = frd_count(counts, 66L)
+    let fg_67 = frd_count(counts, 67L)
+    must_hold(fg_66 == 0 && fg_67 == 0, name + " invalid_params must not refresh chatRow/chatWatch: 66=" + fg_66.to_string() + " 67=" + fg_67.to_string())
+    fsl_wakes(sc)
+    must_hold(frd_count(counts, 66L) == 0 && frd_count(counts, 67L) == 0, name + " invalid_params wake must stay 0")
+    overlay_stop(sc)
+
+    let (sp, _, _) = overlay_5_scene(name, online=true, count=false)
+    pf_send("{\"id\":85,\"call\":\"" + name + "\",\"params\":" + bad_params + "}")
+    must_hold(fus_lines(85L).length() == 1 && fus_lines(85L)[0].contains("\"error\":"), name + " invalid_params parity err reply")
+    for sub_id in [62L, 65L, 63L, 66L, 67L] {
+      must_hold(fus_lines(sub_id).length() == 0, name + " invalid_params must emit 0 on sub " + sub_id.to_string())
+    }
+    overlay_assert_all_5_match_full(sp, name + " invalid_params")
+    overlay_stop(sp)
+  }
+}
+
+test "overlay chatWatch: unrelated same-station thread and other station stay at 0 refreshes" {
+  let st1 = IT_WS1 + "/" + IT_ST1
+  // 1. Online decision.close fg + 500 rollback
+  let (sc, station_c, counts) = overlay_scoped_scene("decision.close", online=true, count=true)
+  pf_send("{\"id\":86,\"call\":\"decision.close\",\"params\":" + marks_params("decision.close", true, "") + "}")
+  let fg_66 = frd_count(counts, 66L)
+  let fg_67 = frd_count(counts, 67L)
+  must_hold(fg_66 == 1 && fg_67 == 1, "scoped online decision.close fg target: 66=" + fg_66.to_string() + " 67=" + fg_67.to_string())
+  overlay_assert_unrelated_zero(counts, "scoped online decision.close fg")
+  fsl_wakes(sc)
+  overlay_assert_unrelated_zero(counts, "scoped online decision.close w1")
+  station_c.answer("/threads/43/closed-card", 500, "{\"error\":\"rejected\"}")
+  fsl_wakes(sc)
+  must_hold(fus_lines(86L).length() == 1 && fus_lines(86L)[0].contains("\"error\":"), "scoped online decision.close 500 err")
+  let w2_66 = frd_count(counts, 66L) - fg_66
+  let w2_67 = frd_count(counts, 67L) - fg_67
+  must_hold(w2_66 == 1 && w2_67 == 1, "scoped online decision.close w2 target: 66=" + w2_66.to_string() + " 67=" + w2_67.to_string())
+  overlay_assert_unrelated_zero(counts, "scoped online decision.close w2")
+  overlay_stop(sc)
+
+  // 2. Offline decision.close
+  let (so, _, counts_o) = overlay_scoped_scene("decision.close", online=false, count=true)
+  pf_send("{\"id\":87,\"call\":\"decision.close\",\"params\":" + marks_params("decision.close", true, "") + "}")
+  must_hold(fus_lines(87L).length() == 1 && fus_lines(87L)[0].contains("\"error\":"), "scoped offline decision.close err")
+  must_hold(frd_count(counts_o, 66L) == 2 && frd_count(counts_o, 67L) == 2, "scoped offline decision.close target 2/2")
+  overlay_assert_unrelated_zero(counts_o, "scoped offline decision.close fg")
+  fsl_wakes(so)
+  overlay_assert_unrelated_zero(counts_o, "scoped offline decision.close wake")
+  overlay_stop(so)
+
+  // 3. Offline chat.archive hold (counts + parity)
+  let (sh, _, counts_h) = overlay_scoped_scene("chat.archive", online=false, count=true)
+  pf_send("{\"id\":88,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
+  must_hold(fus_lines(88L).length() == 1 && fus_lines(88L)[0].contains("\"waiting\":true"), "scoped offline chat.archive hold reply")
+  let h_66 = frd_count(counts_h, 66L)
+  let h_67 = frd_count(counts_h, 67L)
+  must_hold(h_66 == 2 && h_67 == 2, "scoped offline chat.archive hold target 2/2: 66=" + h_66.to_string() + " 67=" + h_67.to_string())
+  overlay_assert_unrelated_zero(counts_h, "scoped offline chat.archive hold fg")
+  // `on_overlay_changed` (`fg`, apply_op + hold_overlay) stays strictly scoped to st1:43 (0 on st1:44 and st2:1).
+  // On `wake`, `dispatch.pion`'s preexisting `call_refresh_followers("chats")` runs unfiltered because
+  // `call_chat_target("chat.archive")` is intentionally `None` (`cc_chat_moves.pion:613`, locked by `call_refresh_test.pion:29`).
+  fsl_wakes(sh)
+  let hw_66 = frd_count(counts_h, 66L) - h_66
+  let hw_67 = frd_count(counts_h, 67L) - h_67
+  let hw_166 = frd_count(counts_h, 166L)
+  let hw_167 = frd_count(counts_h, 167L)
+  let hw_266 = frd_count(counts_h, 266L)
+  let hw_267 = frd_count(counts_h, 267L)
+  must_hold(
+    hw_66 == 1 && hw_67 == 1 && hw_166 == 1 && hw_167 == 1 && hw_266 == 1 && hw_267 == 1,
+    "scoped offline chat.archive hold wake counts: t=(" + hw_66.to_string() + "," + hw_67.to_string() + ") u1=(" + hw_166.to_string() + "," + hw_167.to_string() + ") u2=(" + hw_266.to_string() + "," + hw_267.to_string() + ")",
+  )
+  overlay_stop(sh)
+
+  let (shp, _, _) = overlay_scoped_scene("chat.archive", online=false, count=false)
+  let h_init_row = overlay_sub_val(shp, 66L, "offline hold init row")
+  let h_init_watch = overlay_sub_val(shp, 67L, "offline hold init watch")
+  must_hold(h_init_watch.contains("\"exists\":true"), "offline hold init watch must have exists:true: " + h_init_watch)
+  pf_send("{\"id\":89,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
+  must_hold(fus_lines(89L).length() == 1 && fus_lines(89L)[0].contains("\"waiting\":true"), "scoped offline chat.archive hold parity reply")
+  fsl_wakes(shp)
+  let h_opt_watch = overlay_sub_val(shp, 67L, "offline hold opt watch")
+  must_hold(overlay_sub_val(shp, 66L, "offline hold opt row") != h_init_row, "offline chat.archive hold updates chatRow")
+  must_hold(h_opt_watch.contains("\"exists\":false"), "offline chat.archive hold watch must flip exists:false: " + h_opt_watch)
+  overlay_assert_all_5_match_full(shp, "offline chat.archive hold")
+  overlay_stop(shp)
+}
+
+test "overlay chatWatch: 403 rollback restores init for decision.close and chat.archive" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let (sd, station_d, _) = overlay_5_scene("decision.close", online=true, count=false)
+  let d_init_row = overlay_sub_val(sd, 66L, "decision.close 403 init row")
+  let d_init_watch = overlay_sub_val(sd, 67L, "decision.close 403 init watch")
+  must_hold(overlay_json_str(d_init_watch, "tone") == "busy", "decision.close 403 init tone")
+  pf_send("{\"id\":90,\"call\":\"decision.close\",\"params\":" + marks_params("decision.close", true, "") + "}")
+  let d_opt_row = overlay_sub_val(sd, 66L, "decision.close 403 opt row")
+  let d_opt_watch = overlay_sub_val(sd, 67L, "decision.close 403 opt watch")
+  must_hold(d_opt_row != d_init_row && d_opt_watch != d_init_watch && overlay_json_str(d_opt_watch, "tone") == "done" && overlay_json_str(d_opt_watch, "stateText") == "", "decision.close 403 opt cleared")
+  fsl_wakes(sd)
+  station_d.answer("/threads/43/closed-card", 403, "{\"error\":\"forbidden\"}")
+  fsl_wakes(sd)
+  must_hold(fus_lines(90L).length() == 1 && fus_lines(90L)[0].contains("\"error\":"), "decision.close 403 err reply")
+  let d_rolled_row = overlay_sub_val(sd, 66L, "decision.close 403 rolled row")
+  let d_rolled_watch = overlay_sub_val(sd, 67L, "decision.close 403 rolled watch")
+  must_hold(d_rolled_row == d_init_row && d_rolled_row != d_opt_row && d_rolled_watch == d_init_watch && d_rolled_watch != d_opt_watch, "decision.close 403 restores init")
+  overlay_assert_all_5_match_full(sd, "decision.close 403 rollback")
+  overlay_stop(sd)
+
+  let (sa, station_a, _) = overlay_5_scene("chat.archive", online=true, count=false)
+  let a_init_row = overlay_sub_val(sa, 66L, "chat.archive 403 init row")
+  let a_init_watch = overlay_sub_val(sa, 67L, "chat.archive 403 init watch")
+  must_hold(a_init_watch.contains("\"exists\":true"), "chat.archive 403 init watch must have exists:true: " + a_init_watch)
+  pf_send("{\"id\":91,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
+  fsl_wakes(sa)
+  let a_opt_row = overlay_sub_val(sa, 66L, "chat.archive 403 opt row")
+  let a_opt_watch = overlay_sub_val(sa, 67L, "chat.archive 403 opt watch")
+  must_hold(a_opt_row != a_init_row, "chat.archive 403 w1 changed chatRow")
+  must_hold(a_opt_watch.contains("\"exists\":false"), "chat.archive 403 w1 watch must flip exists:false: " + a_opt_watch)
+  overlay_assert_all_5_match_full(sa, "chat.archive 403 w1")
+  station_a.answer("/threads/43/archive", 403, "{\"error\":\"forbidden\"}")
+  fsl_wakes(sa)
+  must_hold(fus_lines(91L).length() == 1 && fus_lines(91L)[0].contains("\"error\":"), "chat.archive 403 err reply")
+  let a_rolled_row = overlay_sub_val(sa, 66L, "chat.archive 403 rolled row")
+  let a_rolled_watch = overlay_sub_val(sa, 67L, "chat.archive 403 rolled watch")
+  must_hold(a_rolled_row == a_init_row && a_rolled_row != a_opt_row && a_rolled_watch == a_init_watch && a_rolled_watch.contains("\"exists\":true"), "chat.archive 403 restores init exists:true")
+  overlay_assert_all_5_match_full(sa, "chat.archive 403 rollback")
+  overlay_stop(sa)
+}
+
+test "overlay chatWatch: omitted station decision.close uses default station with 3-stage assertions" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let (sp, station_p, _) = overlay_5_scene("decision.close", online=true, count=false)
+  sp.core.station = st
+  let init_row = overlay_sub_val(sp, 66L, "omitted station init row")
+  let init_watch = overlay_sub_val(sp, 67L, "omitted station init watch")
+  must_hold(overlay_json_str(init_watch, "tone") == "busy" && overlay_json_str(init_watch, "stateText").contains("Go?"), "omitted station init pending card")
+  pf_send("{\"id\":92,\"call\":\"decision.close\",\"params\":{\"thread\":43,\"seq\":1,\"option\":\"Stop\"}}")
+  let opt_row = overlay_sub_val(sp, 66L, "omitted station opt row")
+  let opt_watch = overlay_sub_val(sp, 67L, "omitted station opt watch")
+  must_hold(opt_row != init_row && opt_watch != init_watch && overlay_json_str(opt_watch, "tone") == "done" && overlay_json_str(opt_watch, "stateText") == "", "omitted station opt cleared")
+  overlay_assert_all_5_match_full(sp, "omitted station fg")
+  fsl_wakes(sp)
+  station_p.answer("/threads/43/closed-card", 500, "{\"error\":\"rejected\"}")
+  fsl_wakes(sp)
+  must_hold(fus_lines(92L).length() == 1 && fus_lines(92L)[0].contains("\"error\":"), "omitted station 500 err reply")
+  let rolled_row = overlay_sub_val(sp, 66L, "omitted station rolled row")
+  let rolled_watch = overlay_sub_val(sp, 67L, "omitted station rolled watch")
+  must_hold(rolled_row == init_row && rolled_row != opt_row && rolled_watch == init_watch && rolled_watch != opt_watch, "omitted station 500 restores init")
+  overlay_assert_all_5_match_full(sp, "omitted station 500 rollback")
+  overlay_stop(sp)
+}
+
+fn overlay_moved_scene(count : Bool) -> (RuntimeSession, RlhStation, Map[Int64, Int]) {
+  let (sess, _st1_station, _key) = marks_scene("decision.close")
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS1 + "/" + IT_ST2
+  let st2_station = rlh_station()
+  sess.core.attach_station_transport(st2, frame_transport(st2_station, []), workspace=IT_WS1)
+  sess.core.note_station_link(st2, sync::ConnectionState::Connected)
+  let card = ",\"unread\":1,\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"},{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  let ev2 = match sess.core.station_events(st2) { Some(e) => e; None => panic("station 2") }
+  must_hold(ev2.apply_snapshot(base_codec::json_arr([
+    rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":77,\"title\":\"MovedCard\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}"),
+    rh_json("{\"id\":\"c-99\",\"session\":\"chat:c-99\",\"thread\":99,\"title\":\"Other99\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-99\"}]" + card + "}"),
+  ])) is sql::SqlResult::Ok(_), "st2 moved rows")
+  must_hold(ev2.put_thread_one(rh_json("{\"id\":77,\"surface\":\"ember\",\"title\":\"MovedCard\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "st2 thread 77")
+  must_hold(ev2.put_thread_one(rh_json("{\"id\":99,\"surface\":\"ember\",\"title\":\"Other99\",\"home\":\"chat:c-99\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-99\"}]}")), "st2 thread 99")
+  must_hold(store::put_moved(sess.db, st1, "chat:c-43", Some(store::MovedTo::{ station: st2, thread: Some(43), there: Some(77), at: Some(1000L), came: false })) is sql::SqlResult::Ok(_), "put_moved st1:43 -> st2:77")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let counts : Map[Int64, Int] = Map::new()
+  pf_send("{\"id\":67,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st1 + "\",\"session\":\"chat:c-43\",\"preview\":true}}")
+  pf_send("{\"id\":167,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st2 + "\",\"session\":\"chat:c-43\",\"preview\":true}}")
+  pf_send("{\"id\":267,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st2 + "\",\"session\":\"chat:c-99\",\"preview\":true}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  if count { frd_install_counter(sess, counts, []) }
+  counts.clear()
+  pion_rt_test_emitted_clear()
+  (sess, st2_station, counts)
+}
+
+test "overlay chatWatch: moved chat dual subscriptions refresh together while unrelated stays 0" {
+  let (sc, st2_c, counts) = overlay_moved_scene(true)
+  pf_send("{\"id\":93,\"call\":\"decision.close\",\"params\":" + marks_params("decision.close", true, "") + "}")
+  let fg_67 = frd_count(counts, 67L)
+  let fg_167 = frd_count(counts, 167L)
+  let fg_267 = frd_count(counts, 267L)
+  must_hold(fg_67 == 1 && fg_167 == 1 && fg_267 == 0, "moved fg counts: 67=" + fg_67.to_string() + " 167=" + fg_167.to_string() + " 267=" + fg_267.to_string())
+  fsl_wakes(sc)
+  let w1_67 = frd_count(counts, 67L) - fg_67
+  let w1_167 = frd_count(counts, 167L) - fg_167
+  let w1_267 = frd_count(counts, 267L) - fg_267
+  must_hold(w1_67 == 0 && w1_167 == 0 && w1_267 == 0, "moved w1 counts: 67=" + w1_67.to_string() + " 167=" + w1_167.to_string() + " 267=" + w1_267.to_string())
+  st2_c.answer("/threads/77/closed-card", 500, "{\"error\":\"rejected\"}")
+  fsl_wakes(sc)
+  must_hold(fus_lines(93L).length() == 1 && fus_lines(93L)[0].contains("\"error\":"), "moved 500 err reply")
+  let w2_67 = frd_count(counts, 67L) - fg_67 - w1_67
+  let w2_167 = frd_count(counts, 167L) - fg_167 - w1_167
+  let w2_267 = frd_count(counts, 267L) - fg_267 - w1_267
+  must_hold(w2_67 == 1 && w2_167 == 1 && w2_267 == 0, "moved w2 counts: 67=" + w2_67.to_string() + " 167=" + w2_167.to_string() + " 267=" + w2_267.to_string())
+  overlay_stop(sc)
+
+  let (sp, st2_p, _) = overlay_moved_scene(false)
+  let init_old = overlay_sub_val(sp, 67L, "moved init old")
+  let init_new = overlay_sub_val(sp, 167L, "moved init new")
+  must_hold(overlay_json_str(init_old, "tone") == "busy" && overlay_json_str(init_new, "tone") == "busy", "moved init watches must show pending tone")
+  pf_send("{\"id\":94,\"call\":\"decision.close\",\"params\":" + marks_params("decision.close", true, "") + "}")
+  let opt_old = overlay_sub_val(sp, 67L, "moved opt old")
+  let opt_new = overlay_sub_val(sp, 167L, "moved opt new")
+  must_hold(opt_old != init_old && overlay_json_str(opt_old, "tone") == "done" && overlay_json_str(opt_old, "stateText") == "", "moved opt old watch cleared")
+  must_hold(opt_new != init_new && overlay_json_str(opt_new, "tone") == "done" && overlay_json_str(opt_new, "stateText") == "", "moved opt new watch cleared")
+  must_hold(fus_lines(267L).length() == 0, "moved unrelated watch emitted 0 on fg")
+  fsl_wakes(sp)
+  st2_p.answer("/threads/77/closed-card", 500, "{\"error\":\"rejected\"}")
+  fsl_wakes(sp)
+  must_hold(fus_lines(94L).length() == 1 && fus_lines(94L)[0].contains("\"error\":"), "moved parity 500 err reply")
+  let rolled_old = overlay_sub_val(sp, 67L, "moved rolled old")
+  let rolled_new = overlay_sub_val(sp, 167L, "moved rolled new")
+  must_hold(rolled_old == init_old && rolled_old != opt_old, "moved 500 old watch restores init")
+  must_hold(rolled_new == init_new && rolled_new != opt_new, "moved 500 new watch restores init")
+  must_hold(fus_lines(267L).length() == 0, "moved unrelated watch emitted 0 on 500")
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sp, "chatWatch")
+  must_hold(emitted_text() == "", "moved full refresh delta must be empty: " + emitted_text())
+  overlay_stop(sp)
+}
+
+test "overlay chatWatch: cross-selector chat.rename(thread=43, session=c-44) rolls back both rows without touching other station" {
+  let st1 = IT_WS1 + "/" + IT_ST1
+  // Parity run: verify both c-43 and c-44 rename to Renamed and roll back to Card / Other44 before forced refresh.
+  let (sp, st1_p, _) = overlay_scoped_scene("chat.rename", online=true, count=false)
+  let init_43_row = overlay_sub_val(sp, 66L, "cross init 43 row")
+  let init_43_watch = overlay_sub_val(sp, 67L, "cross init 43 watch")
+  let init_44_row = overlay_sub_val(sp, 166L, "cross init 44 row")
+  let init_44_watch = overlay_sub_val(sp, 167L, "cross init 44 watch")
+  must_hold(overlay_json_str(init_43_watch, "title") == "Card" && overlay_json_str(init_44_watch, "title") == "Other44", "cross initial titles")
+  pf_send("{\"id\":95,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":43,\"session\":\"chat:c-44\",\"title\":\"Renamed\"}}")
+  fsl_wakes(sp)
+  let opt_43_row = overlay_sub_val(sp, 66L, "cross opt 43 row")
+  let opt_43_watch = overlay_sub_val(sp, 67L, "cross opt 43 watch")
+  let opt_44_row = overlay_sub_val(sp, 166L, "cross opt 44 row")
+  let opt_44_watch = overlay_sub_val(sp, 167L, "cross opt 44 watch")
+  must_hold(opt_43_row.contains("\"Renamed\"") && overlay_json_str(opt_43_watch, "title") == "Renamed", "cross opt c-43 must show Renamed")
+  must_hold(opt_44_row.contains("\"Renamed\"") && overlay_json_str(opt_44_watch, "title") == "Renamed", "cross opt c-44 must show Renamed")
+  st1_p.answer("/threads/43/title", 500, "{\"error\":\"rename rejected\"}")
+  fsl_wakes(sp)
+  must_hold(fus_lines(95L).length() == 1 && fus_lines(95L)[0].contains("\"error\":"), "cross 500 err reply")
+  let rolled_43_row = overlay_sub_val(sp, 66L, "cross rolled 43 row")
+  let rolled_43_watch = overlay_sub_val(sp, 67L, "cross rolled 43 watch")
+  let rolled_44_row = overlay_sub_val(sp, 166L, "cross rolled 44 row")
+  let rolled_44_watch = overlay_sub_val(sp, 167L, "cross rolled 44 watch")
+  must_hold(rolled_43_row == init_43_row && rolled_43_watch == init_43_watch && overlay_json_str(rolled_43_watch, "title") == "Card", "cross 500 c-43 must restore Card before full refresh")
+  must_hold(rolled_44_row == init_44_row && rolled_44_watch == init_44_watch && overlay_json_str(rolled_44_watch, "title") == "Other44", "cross 500 c-44 must restore Other44 before full refresh")
+  pion_rt_test_emitted_clear()
+  for name in ["chat", "chats", "workspaceMarks", "chatRow", "chatWatch"] {
+    emit_topic_refresh(sp, name)
+  }
+  must_hold(emitted_text() == "", "cross 500 full refresh delta must be empty: " + emitted_text())
+  overlay_stop(sp)
+
+  // Count run: `fg` runs `dispatch.pion`'s preexisting unfiltered `call_refresh_followers("chats")`
+  // (`call_chat_target("chat.rename")` is `None`, `call_refresh_test.pion:29`). During `500` rollback (`w2`),
+  // `verified_overlay_thread` widens to station level (`st1`), refreshing both `c-43` and `c-44` while keeping `st2:1` strictly 0.
+  let (sc, st1_c, counts) = overlay_scoped_scene("chat.rename", online=true, count=true)
+  pf_send("{\"id\":96,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":43,\"session\":\"chat:c-44\",\"title\":\"Renamed\"}}")
+  let fg_266 = frd_count(counts, 266L)
+  let fg_267 = frd_count(counts, 267L)
+  must_hold(fg_266 == 1 && fg_267 == 1, "cross fg st2:1 follows chat.rename call_refresh_followers: 266=" + fg_266.to_string() + " 267=" + fg_267.to_string())
+  fsl_wakes(sc)
+  let w1_66 = frd_count(counts, 66L)
+  let w1_67 = frd_count(counts, 67L)
+  let w1_166 = frd_count(counts, 166L)
+  let w1_167 = frd_count(counts, 167L)
+  let w1_266 = frd_count(counts, 266L)
+  let w1_267 = frd_count(counts, 267L)
+  must_hold(w1_266 == fg_266 && w1_267 == fg_267, "cross w1 st2:1 delta must be 0")
+  st1_c.answer("/threads/43/title", 500, "{\"error\":\"rename rejected\"}")
+  fsl_wakes(sc)
+  must_hold(fus_lines(96L).length() == 1 && fus_lines(96L)[0].contains("\"error\":"), "cross count 500 err reply")
+  must_hold(
+    frd_count(counts, 66L) - w1_66 == 1 &&
+    frd_count(counts, 67L) - w1_67 == 1 &&
+    frd_count(counts, 166L) - w1_166 == 1 &&
+    frd_count(counts, 167L) - w1_167 == 1,
+    "cross 500 w2 must refresh both c-43 and c-44",
+  )
+  must_hold(frd_count(counts, 266L) - w1_266 == 0 && frd_count(counts, 267L) - w1_267 == 0, "cross w2 st2:1 delta must be 0")
+  overlay_stop(sc)
+}
+
+fn overlay_count_bound_sql(ran : Array[String], from : Int) -> Int {
+  let mut hits = 0
+  for i in from..<ran.length() {
+    let s = ran[i]
+    if s.contains("SELECT thread FROM chat WHERE station = ? AND archived = ? AND id = ?") ||
+    s.contains("SELECT thread FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1") ||
+    s.contains("SELECT thread FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1") {
+      hits += 1
+    }
+  }
+  hits
+}
+
+test "overlay chatWatch: online chat.archive and decision.answer close fg skip bound_thread_for_session SQL" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let card = ",\"unread\":1,\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"},{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+
+  // 1. Online chat.archive via handle_request with defer_overlay_push=true, deferred_overlays=None -> 0 bound_thread_for_session SQL.
+  let (sa, ran_a) = refresh_scene_with_ran(true)
+  let ev_a = match sa.core.station_events(st) { Some(e) => e; None => panic("station") }
+  must_hold(ev_a.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")])) is sql::SqlResult::Ok(_), "sql archive row")
+  must_hold(ev_a.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "sql archive thread")
+  let _ = sa.sh.rt.run_ready()
+  let _ = drain_and_emit(sa)
+  let from_a = ran_a.length()
+  let _ = sa.core.handle_request(pfn_call("chat.archive", rh_json("{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}")), defer_overlay_push=true)
+  let hits_a = overlay_count_bound_sql(ran_a, from_a)
+  let total_a = ran_a.length() - from_a
+  must_hold(hits_a == 0, "online chat.archive deferred_overlays=None must run 0 bound_thread_for_session SQL, got " + hits_a.to_string() + " of " + total_a.to_string())
+  overlay_stop(sa)
+
+  // 2. Online decision.answer(close) via handle_request with defer_overlay_push=true, deferred_overlays=None -> 0 bound_thread_for_session SQL.
+  let (sd, ran_d) = refresh_scene_with_ran(true)
+  let ev_d = match sd.core.station_events(st) { Some(e) => e; None => panic("station") }
+  must_hold(ev_d.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")])) is sql::SqlResult::Ok(_), "sql close row")
+  must_hold(ev_d.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "sql close thread")
+  let _ = sd.sh.rt.run_ready()
+  let _ = drain_and_emit(sd)
+  let from_d = ran_d.length()
+  let _ = sd.core.handle_request(pfn_call("decision.answer", rh_json("{\"station\":\"" + st + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\",\"idem\":\"r4-sql-close\"}")), defer_overlay_push=true)
+  let hits_d = overlay_count_bound_sql(ran_d, from_d)
+  let total_d = ran_d.length() - from_d
+  must_hold(hits_d == 0, "online decision.answer(close) deferred_overlays=None must run 0 bound_thread_for_session SQL, got " + hits_d.to_string() + " of " + total_d.to_string())
+  overlay_stop(sd)
+
+  // 3. Control: direct decision.close with deferred_overlays=Some(cap) still runs verified_overlay_thread and captures Some(43).
+  let (sc, ran_c) = refresh_scene_with_ran(true)
+  let ev_c = match sc.core.station_events(st) { Some(e) => e; None => panic("station") }
+  must_hold(ev_c.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")])) is sql::SqlResult::Ok(_), "sql direct close row")
+  must_hold(ev_c.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "sql direct close thread")
+  let _ = sc.sh.rt.run_ready()
+  let _ = drain_and_emit(sc)
+  let cap = sync::DeferredOverlayCapture::new()
+  let from_c = ran_c.length()
+  let _ = sc.core.handle_request(pfn_call("decision.close", rh_json("{\"station\":\"" + st + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\"}")), defer_overlay_push=true, deferred_overlays=Some(cap))
+  let hits_c = overlay_count_bound_sql(ran_c, from_c)
+  must_hold(hits_c == 2 && cap.targets.length() == 1 && cap.targets[0].0 == st && cap.targets[0].1 == Some(43), "direct decision.close must verify and capture Some(43), hits=" + hits_c.to_string() + " len=" + cap.targets.length().to_string())
+  overlay_stop(sc)
+
+  // 4. Full dispatch path: online chat.archive fg keeps preexisting 2 overlay_chat lookups (0 added by notify_overlay_changed).
+  let (sf, ran_f) = refresh_scene_with_ran(true)
+  let ev_f = match sf.core.station_events(st) { Some(e) => e; None => panic("station") }
+  must_hold(ev_f.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")])) is sql::SqlResult::Ok(_), "sql full archive row")
+  must_hold(ev_f.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "sql full archive thread")
+  let _ = sf.sh.rt.run_ready()
+  let _ = drain_and_emit(sf)
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  refresh_open(62, "chat", st, "\"thread\":43")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"chat:c-43\"}}")
+  pf_send("{\"id\":67,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"chat:c-43\",\"preview\":true}}")
+  fsl_wakes(sf)
+  let _ = sf.db.flush_soon()
+  let from_f = ran_f.length()
+  pf_send("{\"id\":97,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"session\":\"chat:c-43\",\"archived\":true}}")
+  let hits_f = overlay_count_bound_sql(ran_f, from_f)
+  let total_f = ran_f.length() - from_f
+  must_hold(hits_f == 2 && total_f == 13, "full dispatch online chat.archive fg must keep preexisting 2 overlay_chat lookups (13 total), got " + hits_f.to_string() + " of " + total_f.to_string())
+  overlay_stop(sf)
+}
