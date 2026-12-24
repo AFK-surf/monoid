@@ -4,7 +4,8 @@
 // with `stay=1`, which the page's own caller answers as before. Nothing is kept of the choice.
 //
 // Not asked: a program (an updater, curl: it asks for no page), a sign-in that asks which account (someone who signed
-// out or adds one, here already) and one for another service (login.ts identity clients).
+// out or adds one, here already), one for another service (login.ts identity clients) and the web's, whose /login asks
+// by itself (web/src/login/Login.tsx): an invitation's token is in its fragment, which this page would lose.
 import { newcomersGoTo } from "../../client/i18n/newcomers.ts";
 import { requestLang, tr } from "./i18n";
 import { devicePage, escape } from "./page";
@@ -34,12 +35,12 @@ export function beforeDownload(request: Request, app: string): Response | null {
   return page(request, `${next}/releases/latest/${app}`, "cloud.newcomer.download", "cloud.newcomer.stayDownload");
 }
 
-/** The page before a sign-in's own (/v1/auth/<provider>/start, or a device's), or null where it goes on as it is. An
- *  app's goes to monoid's site, where its app is; the web's to its web app. */
+/** The page before a sign-in's own (/v1/auth/<provider>/start, or a device's), or null where it goes on as it is. It
+ *  goes to monoid's site, where its app is. */
 export function beforeSignIn(request: Request): Response | null {
   const url = new URL(request.url);
   const next = newcomersGoTo(url.origin);
   if (!next || request.method !== "GET" || stays(url) || url.searchParams.has("client_id") || url.searchParams.get("prompt") === "select_account") return null;
-  const web = url.searchParams.get("redirect_uri") === `${url.origin}/auth/callback`;
-  return page(request, web ? `${next}/` : `${next.replace("://app.", "://")}/`, "cloud.newcomer.open", "cloud.newcomer.staySignIn");
+  if (url.searchParams.get("redirect_uri") === `${url.origin}/auth/callback`) return null;
+  return page(request, `${next.replace("://app.", "://")}/`, "cloud.newcomer.open", "cloud.newcomer.staySignIn");
 }

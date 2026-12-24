@@ -3,7 +3,6 @@
 // it got for the page that comes next, whose core takes it in as its own (handed.ts, the core's `migrate`), as a page
 // before the core handed over the accounts it kept. The cloud is this page's own origin (its /v1 routes).
 import { base64url } from "../../../client/base64.ts";
-import { newcomersGoTo } from "../../../client/i18n/newcomers.ts";
 import { hand } from "./handed.ts";
 import { takeSelectAccount } from "./select-account.ts";
 
@@ -54,8 +53,6 @@ export async function begin(to: string, name: string): Promise<void> {
     redirect_uri: pending.redirectUri, name,
   });
   if (select) query.set("prompt", "select_account");
-  // (this page asked already whether they go to monoid: Login.tsx, cloud/src/newcomers.ts)
-  if (newcomersGoTo(location.origin)) query.set("stay", "1");
   location.assign(`/v1/auth/google/start?${query}`);
 }
 

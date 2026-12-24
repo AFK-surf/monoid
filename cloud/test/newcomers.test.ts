@@ -42,18 +42,19 @@ test("a sign-in on still.fail is asked first; one that asks which account, or th
   const as = (origin: string) => ({ ...HTML, "x-stillfail-forwarded-origin": origin, "x-stillfail-forward-secret": SECRET, "x-stillfail-forwarded-for": "203.0.113.7" });
   const get = (path: string, origin = STILL) => h.fetch(path, { redirect: "manual", headers: as(origin) });
   try {
-    const [web, stay] = await ways(await get(signIn(`${STILL}/auth/callback`)));
-    assert.equal(web, "https://app.monoid.build/", "the web's: monoid's web app");
+    const app = "http://127.0.0.1:32145/oauth/callback";
+    const [site, stay] = await ways(await get(signIn(app)));
+    assert.equal(site, "https://monoid.build/", "monoid's site, where its app is");
     const on = await get(stay);
     assert.equal(new URL(on.headers.get("location")!).searchParams.get("redirect_uri"), `${STILL}/v1/auth/google/callback`, "the sign-in as before");
-    assert.equal((await ways(await get(signIn("http://127.0.0.1:32145/oauth/callback"))))[0], "https://monoid.build/", "an app's: monoid's site");
-    assert.equal((await ways(await get(signIn(`${BETA}/auth/callback`), BETA)))[0], "https://app.monoid.zone/", "the test channel's: monoid's");
-    assert.equal((await get(signIn(`${STILL}/auth/callback`, { prompt: "select_account" }))).status, 302, "here already");
+    assert.equal((await ways(await get(signIn(app), BETA)))[0], "https://monoid.zone/", "the test channel's: monoid's");
+    assert.equal((await get(signIn(`${STILL}/auth/callback`))).status, 302, "the web's page asks by itself");
+    assert.equal((await get(signIn(app, { prompt: "select_account" }))).status, 302, "here already");
 
     const id = "d".repeat(43);
     await h.fetch("/v1/auth/device", { method: "POST", headers: { ...as(STILL), "content-type": "application/json" }, body: JSON.stringify({ id, code_challenge: "e".repeat(43), name: "a laptop" }) });
-    const [site, device] = await ways(await get(`/v1/auth/device/${id}`));
-    assert.equal(site, "https://monoid.build/");
+    const [deviceSite, device] = await ways(await get(`/v1/auth/device/${id}`));
+    assert.equal(deviceSite, "https://monoid.build/");
     assert.match(await (await get(device)).text(), /name="csrf"/, "the device's own page, its sign-in not used up");
 
     assert.equal((await h.fetch(signIn("https://app.monoid.build/auth/callback"), { redirect: "manual", headers: HTML })).status, 302, "monoid's own asks nothing");
