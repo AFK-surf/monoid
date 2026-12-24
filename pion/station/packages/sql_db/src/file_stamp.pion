@@ -276,45 +276,95 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
   out
 }
 
-/// Checks whether no external process has written to `self`'s database file since
+/// Result of checking a file's external commit stamp against `(expected_file_key, expected_ext_gen)`.
+pub enum ExternalStampCheck {
+  Unchanged
+  InFlight
+  Changed
+}
+
+/// Pure decision helper over a locked `FILE_STAMPS` entry. Returns `(result, replacement_state)`.
+/// Never mutates or clears `st` while `st.in_flight > 0`; returns `InFlight` only when a live stamp
+/// exists and `commit_seq` did not move (`!retry`).
+fn file_stamp_decide(
+  st : FileStampState,
+  expected_ext_gen : Int,
+  cur_opt : Option[FileStamp],
+  retry : Bool,
+  map_len : Int,
+  cur_seq : Int,
+) -> (ExternalStampCheck, Option[FileStampState]) {
+  if st.ext_gen != expected_ext_gen {
+    return (ExternalStampCheck::Changed, None)
+  }
+  match cur_opt {
+    Some(cur) if st.has_stamp && stamp_eq(file_stamp_from_state(st), cur) => {
+      let next = if file_stamp_should_bump_seq(map_len, cur_seq, st.seq) {
+        Some(FileStampState::{ ..st, seq: FILE_STAMPS_SEQ.fetch_add(1) })
+      } else {
+        None
+      }
+      return (ExternalStampCheck::Unchanged, next)
+    }
+    _ => ()
+  }
+  if retry {
+    return (ExternalStampCheck::Changed, None)
+  }
+  if st.in_flight > 0 {
+    return (if cur_opt is Some(_) { ExternalStampCheck::InFlight } else { ExternalStampCheck::Changed }, None)
+  }
+  (ExternalStampCheck::Changed, Some(stamp_finished(st, cur_opt, false)))
+}
+
+/// Checks whether an external process has written to `self`'s database file since
 /// `(expected_file_key, expected_ext_gen)` was captured. Re-checks `file_id` (defending
-/// against inode replacement) and compares the live `stq_file_stamp`.
-pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ext_gen : Int) -> Bool {
+/// against inode replacement) and compares the live `stq_file_stamp`. Returns `InFlight`
+/// without mutating `FILE_STAMPS` when the live stamp differs only while an in-process
+/// commit is in flight at the same `ext_gen`.
+pub fn Db::check_external_stamp(
+  self : Db,
+  expected_file_key : String,
+  expected_ext_gen : Int,
+) -> ExternalStampCheck {
   if !self.can_check_external_stamp() || self.opened_file_key != Some(expected_file_key) {
-    return false
+    return ExternalStampCheck::Changed
   }
   for _ in 0..<2 {
     let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
     match file_stamp_key_for_path(self.path) {
       Some(k) if k == expected_file_key => ()
-      _ => return false
+      _ => return ExternalStampCheck::Changed
     }
     let cur_opt = file_stamp_read(self.path)
     let mut retry = false
-    let mut hit = false
+    let mut res = ExternalStampCheck::Changed
     FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
       let st = match m.get(expected_file_key) {
         Some(s) if s.ext_gen == expected_ext_gen => s
         _ => return
       }
-      match cur_opt {
-        Some(cur) if st.has_stamp && stamp_eq(file_stamp_from_state(st), cur) => {
-          hit = true
-          if file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), st.seq) {
-            m.set(schema_own_str(expected_file_key), FileStampState::{ ..st, seq: FILE_STAMPS_SEQ.fetch_add(1) })
-          }
-          return
-        }
-        _ => ()
-      }
       retry = FILE_STAMPS_COMMIT_SEQ.load() != ver0
-      if !retry && st.in_flight == 0 {
-        m.set(schema_own_str(expected_file_key), stamp_finished(st, cur_opt, false))
+      let (out, next) = file_stamp_decide(st, expected_ext_gen, cur_opt, retry, m.length(), FILE_STAMPS_SEQ.load())
+      res = out
+      if out is ExternalStampCheck::Unchanged {
+        retry = false
+      }
+      match next {
+        Some(n) => m.set(schema_own_str(expected_file_key), n)
+        None => ()
       }
     })
-    if !retry { return hit }
+    if !retry { return res }
   }
-  false
+  ExternalStampCheck::Changed
+}
+
+/// Checks whether no external process has written to `self`'s database file since
+/// `(expected_file_key, expected_ext_gen)` was captured. Re-checks `file_id` (defending
+/// against inode replacement) and compares the live `stq_file_stamp`.
+pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ext_gen : Int) -> Bool {
+  self.check_external_stamp(expected_file_key, expected_ext_gen) is ExternalStampCheck::Unchanged
 }
 
 fn stamp_finished(st : FileStampState, cur : Option[FileStamp], keep : Bool) -> FileStampState {

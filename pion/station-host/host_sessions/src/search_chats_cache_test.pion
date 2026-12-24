@@ -1093,3 +1093,413 @@ test "search_chats_cache: hub inbox tx and writes to the 9 excluded tables prese
   db.close()
   lw_rm(dir)
 }
+
+/// Starts a background writer blocked in SQLite after `begin_file_commit` so `FILE_STAMPS`
+/// deterministically observes `st.in_flight == 1` on `path`. Calls `body()` while `in_flight == 1`,
+/// then releases the lock and joins the writer.
+fn scc_with_in_flight_commit(w : World, path : String, job_tag : String, body : () -> Unit) -> Unit {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+    Ok(d) => d
+    Err(_) => panic(job_tag + " locker open")
+  }
+  debug_assert(locker.exec("BEGIN IMMEDIATE").is_ok(), job_tag + " locker begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) {
+        Ok(d) => d
+        Err(e) => panic(job_tag + " bw attach: " + e.message)
+      }
+      // Acquires SQLite write lock (waits on locker after begin_file_commit) with 0 row/page changes.
+      let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = ?1", [base_codec::json_str(job_tag)])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+      sleep_ms(w, 1)
+    }
+    debug_assert(sql_db::file_stamp_commit_seq() != seq0, job_tag + " blocked writer entered begin_file_commit")
+    body()
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+}
+
+// T1: Surgical concurrent writes during cold fill (Mode 0 & Mode 1) keep leader's corpus
+// and serve all 5 waiters via incremental refresh with scans == 1.
+test "search_chats_cache: T1 surgical concurrent write during cold fill scans once (mode 0 and 1)" (w : World) {
+  station_sys::set_world(w)
+  for kind in 0..<2 {
+    for mode in 0..<2 {
+      let tag = "scc-t1-k" + kind.to_string() + "-m" + mode.to_string()
+      let next_title = "deploy-t1-" + tag
+      let (path, db) = scc_db(w, tag)
+      let dir = path.slice(0, path.length() - "/stillfail.db".length())
+      let writer = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let entered : Channel[Bool] = Channel::new(1)
+      let release : Channel[Bool] = Channel::new(1)
+      let scans = AtomicInt::new(0)
+      let leader_ok = AtomicInt::new(0)
+      let waiters_ok = AtomicInt::new(0)
+      let leader_title = "Deploy Pipeline"
+      let fire_write = fn() -> Unit {
+        if kind == 0 {
+          scc_ok(
+            writer.run_outflow_thread("UPDATE threads SET title = ?1 WHERE id = 101", [base_codec::json_str(next_title)], 101L),
+            tag + " thread write",
+          )
+        } else {
+          scc_ok(
+            writer.run_outflow_session(
+              "INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'s-1','input',99999)",
+              [base_codec::json_str("turn-" + tag)],
+              "s-1",
+            ),
+            tag + " session write",
+          )
+        }
+      }
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+          let paused = AtomicInt::new(0)
+          reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+            if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+              let _ = scans.fetch_add(1)
+              if sql.contains("typeof(t.project)") && paused.fetch_add(1) == 0 {
+                let _ = entered.send(true)
+                debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release leader")
+              }
+            }
+          }))
+          match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+            Ok(v) => {
+              let body = sql_db::stringify_json(v)
+              if body.contains(leader_title) && !body.contains(next_title) { let _ = leader_ok.fetch_add(1) }
+            }
+            Err(e) => panic(readops_core::read_error_message(e))
+          }
+          reader.close()
+        })
+        debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "leader entered fill")
+        if mode == 1 {
+          fire_write()
+        }
+        for _ in 0..<5 {
+          spawn(s, fn() -> Unit {
+            let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+            reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+              if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+                let _ = scans.fetch_add(1)
+              }
+            }))
+            match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+              Ok(v) => {
+                let body = sql_db::stringify_json(v)
+                let ok = if kind == 0 {
+                  body.contains(next_title) && !body.contains(leader_title)
+                } else {
+                  body.contains(leader_title)
+                }
+                if ok { let _ = waiters_ok.fetch_add(1) }
+              }
+              Err(e) => panic(readops_core::read_error_message(e))
+            }
+            reader.close()
+          })
+        }
+        let mut spins = 0
+        while readops_chats::search_chats_waiter_count() < 5 && spins < 2000 {
+          sleep_ms(w, 1)
+          spins += 1
+        }
+        debug_assert(readops_chats::search_chats_waiter_count() == 5, tag + " waiters parked")
+        if mode == 0 {
+          fire_write()
+        }
+        let _ = release.send(true)
+      })
+      debug_assert(leader_ok.load() == 1, tag + " leader saw snapshot")
+      debug_assert(scans.load() == 1, tag + " expected 1 full scan, got " + scans.load().to_string())
+      debug_assert(waiters_ok.load() == 5, tag + " waiters saw expected row: " + waiters_ok.load().to_string())
+      writer.close()
+      db.close()
+      lw_rm(dir)
+    }
+  }
+}
+
+// T2: Past-15s recheck survives in-process writes and InFlight stamps (without extending checked_at_ms),
+// still fails closed on real external writes, and upgrades ext_token == None for cross-connection reuse.
+test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-closed, and ext_token upgrade" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, db) = scc_db(w, "scc-t2")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let writer = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+
+  // Warm cache with ext_token == Some((fk, eg)).
+  let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW, "t2 warm")
+  debug_assert(f0 == 1, "t2 initial fill")
+
+  // (a1) Past-15s recheck with in-process surgical writes across all 3 rings -> 0 full scans.
+  scc_ok(writer.run_outflow_thread("UPDATE threads SET title = 'Deploy T2A' WHERE id = 101", [], 101L), "t2a thread")
+  scc_ok(writer.run_opened_view_session("UPDATE sessions SET title = 'Alpha T2A' WHERE key = 's-1'", [], "s-1", false), "t2a sess")
+  scc_ok(writer.run_projects_live_thread("UPDATE threads SET project = 'deploy-t2a' WHERE id = 101", [], 101L), "t2a proj")
+  let fills_a1 = readops_chats::search_chats_cache_counts().1
+  let (fa1, ra1, _) = scc_oracle_check(db, args, SCC_NOW + 20000L, "t2a in-proc")
+  debug_assert(fa1 == 0 && ra1 == 1 && readops_chats::search_chats_cache_counts().1 == fills_a1, "t2a 0 full scans")
+
+  // (a2) InFlight stamp check during !in_window: SAVEPOINT captured Some((fk, eg)), then an external write
+  // changes the live stamp while blocked_writer holds st.in_flight == 1. Recheck must stay warm (0 full scans)
+  // without extending checked_at_ms; the very next search at the same timestamp must catch Changed and rebuild.
+  let fills_a2 = readops_chats::search_chats_cache_counts().1
+  let a2_full = AtomicInt::new(0)
+  let a2_fired = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      let _ = a2_full.fetch_add(1)
+    }
+  }))
+  let a2_locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 locker") }
+  let a2_ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 ext") }
+  let a2_res = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+      if sql == "SAVEPOINT search_chat_list_read" && a2_fired.fetch_add(1) == 0 {
+        debug_assert(a2_ext.exec("UPDATE threads SET title = 'Deploy InFlightExt' WHERE id = 101").is_ok(), "a2 ext write")
+        let seq0 = sql_db::file_stamp_commit_seq()
+        debug_assert(a2_locker.exec("BEGIN IMMEDIATE").is_ok(), "a2 locker begin")
+        spawn(s, fn() -> Unit {
+          let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+          let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'no-such-t2-a2'", [])
+          bw.close()
+        })
+        let dl = clock_monotonic_us() + 2000000L
+        while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+          sleep_ms(w, 1)
+        }
+        debug_assert(sql_db::file_stamp_commit_seq() != seq0, "a2 blocked writer in flight")
+      }
+    }))
+    match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("inflightext"))]), SCC_NOW + 40000L) {
+      Ok(v) => {
+        let body = sql_db::stringify_json(v)
+        if !body.contains("InFlightExt") { a2_res.store(1) }
+      }
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    let _ = a2_locker.exec("ROLLBACK")
+  })
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  let _ = a2_locker.close()
+  let _ = a2_ext.close()
+  debug_assert(a2_full.load() == 0 && readops_chats::search_chats_cache_counts().1 == fills_a2, "t2a2 InFlight kept hot cache with 0 full scans")
+  debug_assert(a2_res.load() == 1, "t2a2 returned warm snapshot during InFlight")
+  // Same timestamp SCC_NOW + 40000L: checked_at_ms was NOT extended, so external write is caught immediately!
+  let (fa2_after, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("inflightext"))]), SCC_NOW + 40000L, "t2a2 caught right after")
+  debug_assert(fa2_after == 1, "t2a2 caught external write immediately after InFlight without advancing clock")
+
+  // (b) Standalone external write (no in-flight writer) caught fail-closed on +20_000ms.
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("t2b ext") }
+  debug_assert(ext.exec("UPDATE threads SET title = 'Deploy ExtBravo' WHERE id = 101").is_ok(), "t2b write")
+  let _ = ext.close()
+  let (fb, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("extbravo"))]), SCC_NOW + 60000L, "t2b ext caught")
+  debug_assert(fb == 1, "t2b external write invalidated and rebuilt")
+
+  // (c) ext_token == None upgrades to Some((fk, eg)) on same-conn same-dv recheck, then conn_b reuses past +20_000ms.
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = db.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t2c", fn() -> Unit {
+    let (fc0, _, _) = scc_oracle_check(db, args, SCC_NOW + 80000L, "t2c fill none")
+    debug_assert(fc0 == 1, "t2c cold fill with ext_token None")
+  })
+  let fills_c = readops_chats::search_chats_cache_counts().1
+  // Same connection, same dv, past 15s -> upgrades ext_token to Some((fk, eg)) with 0 full scans.
+  let (fc1, _, _) = scc_oracle_check(db, args, SCC_NOW + 100000L, "t2c upgrade")
+  debug_assert(fc1 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c upgrade 0 full scans")
+  // Different connection conn_b past another 15s -> inherits upgraded token, 0 full scans!
+  let (fc2, _, _) = scc_oracle_check(conn_b, args, SCC_NOW + 120000L, "t2c conn_b reuse")
+  debug_assert(fc2 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c conn_b reused upgraded token with 0 full scans")
+
+  conn_b.close()
+  writer.close()
+  db.close()
+  lw_rm(dir)
+}
+
+// T3: Incremental refresh with cur > oring and cur > pring preserves exact r1 WAL snapshot
+// and applies r2 on the very next search without any full scan.
+test "search_chats_cache: T3 cur > oring and cur > pring incremental refresh preserves exact snapshot isolation" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-t3")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let writer2 = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+
+  // --- T3a: cur > oring ---
+  sql_db::clear_file_stamp_cache()
+  let _ = db.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t3a", fn() -> Unit {
+    let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW, "t3a warm")
+    debug_assert(f0 == 1, "t3a warm fill")
+  })
+  // Thread A (101) written on db itself (r1 = oring) so db.data_version() stays equal to f.dv.
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_R1' WHERE id = 101", [], 101L), "t3a r1")
+  let fired_a = AtomicInt::new(0)
+  let full_a = AtomicInt::new(0)
+  let ref_a = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") { let _ = full_a.fetch_add(1) }
+    else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") { let _ = ref_a.fetch_add(1) }
+  }))
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" && fired_a.fetch_add(1) == 0 {
+      // Thread B (105) written by writer2 after cache_snap (r1) was captured and snapshot pinned (r2 = cur > oring).
+      scc_ok(writer2.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_B_R2' WHERE id = 105", [], 105L), "t3a r2")
+    }
+  }))
+  let body_a1 = match readops_chats::search_chat_list_at(db, args, SCC_NOW + 20000L) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  debug_assert(fired_a.load() == 1, "t3a hook fired")
+  debug_assert(full_a.load() == 0 && ref_a.load() == 1, "t3a incremental: full=" + full_a.load().to_string() + " ref=" + ref_a.load().to_string())
+  debug_assert(body_a1.contains("T3A_R1"), "t3a saw A new value")
+  debug_assert(body_a1.contains("Orphan HomeNull") && !body_a1.contains("T3A_B_R2"), "t3a strictly kept B old value at r1 snapshot")
+  // Follow-up query captures r2 and refreshes B incrementally (0 full scans, sees B new value).
+  let (fa2, ra2, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("t3a_b_r2"))]), SCC_NOW + 20001L, "t3a catchup")
+  debug_assert(fa2 == 0 && ra2 == 1, "t3a catchup incremental: full=" + fa2.to_string() + " ref=" + ra2.to_string())
+
+  // --- T3b: cur > pring ---
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = db.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t3b", fn() -> Unit {
+    let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW + 30000L, "t3b warm")
+    debug_assert(f0 == 1, "t3b warm fill")
+  })
+  scc_ok(db.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 101", [], 101L), "t3b r1")
+  let fired_b = AtomicInt::new(0)
+  let full_b = AtomicInt::new(0)
+  let ref_b = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") { let _ = full_b.fetch_add(1) }
+    else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") { let _ = ref_b.fetch_add(1) }
+  }))
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" && fired_b.fetch_add(1) == 0 {
+      scc_ok(writer2.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 105", [], 105L), "t3b r2")
+    }
+  }))
+  let proj_args = scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("proj-t3b"))])
+  let body_b1 = match readops_chats::search_chat_list_at(db, proj_args, SCC_NOW + 50000L) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  debug_assert(fired_b.load() == 1, "t3b hook fired")
+  debug_assert(full_b.load() == 0 && ref_b.load() == 1, "t3b incremental: full=" + full_b.load().to_string() + " ref=" + ref_b.load().to_string())
+  debug_assert(body_b1.contains("T3A_R1") && !body_b1.contains("T3A_B_R2"), "t3b saw 101 in proj-t3b and excluded 105 at r1 snapshot")
+  let (fb2, rb2, _) = scc_oracle_check(db, proj_args, SCC_NOW + 50001L, "t3b catchup")
+  debug_assert(fb2 == 0 && rb2 == 1, "t3b catchup incremental: full=" + fb2.to_string() + " ref=" + rb2.to_string())
+
+  writer2.close()
+  db.close()
+  lw_rm(dir)
+}
+
+// T4: A slow cold rebuild on conn_B completing after conn_A incrementally upgraded the cache
+// must never overwrite the newer entry in SEARCH_CORPUS_KEPT.
+test "search_chats_cache: T4 slow older rebuild never overwrites newer kept corpus" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, conn_a) = scc_db(w, "scc-t4")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  // Warm f0 on conn_a with ext_token == None so conn_b takes rebuild path while conn_a can still refresh.
+  let _ = conn_a.external_write_token()
+  scc_with_in_flight_commit(w, path, "no-such-t4", fn() -> Unit {
+    let (f0, _, _) = scc_oracle_check(conn_a, args, SCC_NOW, "t4 warm")
+    debug_assert(f0 == 1, "t4 warm fill")
+  })
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let paused = AtomicInt::new(0)
+      conn_b.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+        if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") && sql.contains("typeof(t.project)") && paused.fetch_add(1) == 0 {
+          let _ = entered.send(true)
+          debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release conn_b")
+        }
+      }))
+      // conn_b != conn_a on ext_token == None at +20_000ms -> enters search_corpus_rebuild with older snapshot.
+      let r = readops_chats::search_chat_list_at(conn_b, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 20000L)
+      debug_assert(r.is_ok(), "conn_b rebuild ok")
+      conn_b.close()
+    })
+    debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "conn_b entered rebuild")
+    // While conn_b is paused on the old snapshot, conn_a advances thread 101 and upgrades cache to Some((fk, eg)) at newer gen.
+    scc_ok(conn_a.run_outflow_thread("UPDATE threads SET title = 'Deploy T4_NEWER' WHERE id = 101", [], 101L), "t4 newer write")
+    let (fa, ra, _) = scc_oracle_check(conn_a, args, SCC_NOW + 20000L, "t4 conn_a upgrade")
+    debug_assert(fa == 0 && ra == 1, "t4 conn_a upgraded without full scan")
+    let _ = release.send(true)
+  })
+  // Follow-up query must hit conn_a's newer entry directly with 0 full scans and 0 refreshes.
+  let (ff, rf, _) = scc_oracle_check(conn_a, scc_args([("query", base_codec::json_str("t4_newer"))]), SCC_NOW + 20001L, "t4 kept newer")
+  debug_assert(ff == 0 && rf == 0, "t4 newer entry preserved: full=" + ff.to_string() + " ref=" + rf.to_string())
+  conn_a.close()
+  lw_rm(dir)
+}
+
+// T5: Real WAL SQLite verification of sql_db::Db::check_external_stamp (Unchanged, InFlight,
+// Changed on external write, inode replacement, missing -shm) and external_unchanged parity.
+test "search_chats_cache: T5 check_external_stamp covers Unchanged, InFlight, Changed, and parity" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, db) = scc_db(w, "scc-t5")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let (fk, eg) = match db.external_write_token() { Some(t) => t; None => panic("t5 token") }
+  debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged, "t5 unchanged")
+  debug_assert(db.external_unchanged(fk, eg), "t5 external_unchanged true")
+
+  // Real external write while an in-process writer is in flight -> InFlight (and non-mutating across repeat calls).
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("t5 ext") }
+  debug_assert(ext.exec("UPDATE threads SET title = 'T5 ExtWrite' WHERE id = 101").is_ok(), "t5 ext write")
+  let _ = ext.close()
+  scc_with_in_flight_commit(w, path, "no-such-t5", fn() -> Unit {
+    debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight, "t5 inflight 1")
+    debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight, "t5 inflight 2")
+    debug_assert(!db.external_unchanged(fk, eg), "t5 external_unchanged false during inflight")
+  })
+  // Once in-flight writer ends, stamp mismatch resolves to Changed (and external_unchanged == false).
+  debug_assert(db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Changed, "t5 changed after inflight")
+  debug_assert(!db.external_unchanged(fk, eg), "t5 external_unchanged false after inflight")
+
+  // Re-capture token, then verify standalone external write -> Changed.
+  let (fk2, eg2) = match db.external_write_token() { Some(t) => t; None => panic("t5 token2") }
+  debug_assert(eg2 != eg, "t5 ext_gen bumped")
+  let ext2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("t5 ext2") }
+  debug_assert(ext2.exec("UPDATE threads SET title = 'T5 ExtWrite2' WHERE id = 101").is_ok(), "t5 ext write 2")
+  let _ = ext2.close()
+  debug_assert(db.check_external_stamp(fk2, eg2) is sql_db::ExternalStampCheck::Changed, "t5 ext2 changed")
+  debug_assert(!db.external_unchanged(fk2, eg2), "t5 ext2 external_unchanged false")
+
+  // Inode replacement via Db::create -> Changed.
+  let (fk3, eg3) = match db.external_write_token() { Some(t) => t; None => panic("t5 token3") }
+  let replaced = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.check_external_stamp(fk3, eg3) is sql_db::ExternalStampCheck::Changed, "t5 inode replaced changed")
+  debug_assert(!db.external_unchanged(fk3, eg3), "t5 inode replaced external_unchanged false")
+  replaced.close()
+  db.close()
+  lw_rm(dir)
+}

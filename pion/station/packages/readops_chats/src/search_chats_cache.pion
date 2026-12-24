@@ -665,6 +665,24 @@ fn search_corpus_refresh(
   }))
 }
 
+fn corpus_gens_ge(a : SearchCorpusFile, b : SearchCorpusFile) -> Bool {
+  a.outflow_gen >= b.outflow_gen &&
+  a.outflow_ring >= b.outflow_ring &&
+  a.opened_gen >= b.opened_gen &&
+  a.opened_ring >= b.opened_ring &&
+  a.proj_gen >= b.proj_gen &&
+  a.proj_ring >= b.proj_ring
+}
+
+fn corpus_gens_eq(a : SearchCorpusFile, b : SearchCorpusFile) -> Bool {
+  a.outflow_gen == b.outflow_gen &&
+  a.outflow_ring == b.outflow_ring &&
+  a.opened_gen == b.opened_gen &&
+  a.opened_ring == b.opened_ring &&
+  a.proj_gen == b.proj_gen &&
+  a.proj_ring == b.proj_ring
+}
+
 fn search_corpus_keep(
   path : String,
   f : SearchCorpusFile,
@@ -672,9 +690,6 @@ fn search_corpus_keep(
 ) -> Bool {
   let mut kept = false
   SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
-    if !search_corpus_gens_stand(f.outflow_gen, f.opened_gen, f.proj_gen) {
-      return
-    }
     match (from, m.get(path)) {
       (Some((seq, og, oring, vg, vring, pg, pring)), Some(now)) =>
       if !(now.seq == seq && now.outflow_gen == og && now.outflow_ring == oring && now.opened_gen == vg && now.opened_ring == vring && now.proj_gen == pg && now.proj_ring == pring) {
@@ -682,11 +697,45 @@ fn search_corpus_keep(
       }
       (Some(_), None) => return
       (None, Some(now)) =>
-      if now.outflow_gen == f.outflow_gen && now.outflow_ring == f.outflow_ring &&
-      now.opened_gen == f.opened_gen && now.opened_ring == f.opened_ring &&
-      now.proj_gen == f.proj_gen && now.proj_ring == f.proj_ring && now.seq > f.seq {
-        kept = true
-        return
+      match (now.ext_token, f.ext_token) {
+        (Some((fk1, eg1)), Some((fk2, eg2))) if fk1 == fk2 => {
+          if eg1 > eg2 {
+            return
+          }
+          if eg1 == eg2 {
+            let ge = corpus_gens_ge(now, f)
+            let eq = corpus_gens_eq(now, f)
+            if ge && !eq {
+              return
+            }
+            if eq && (now.checked_at_ms > f.checked_at_ms || (now.checked_at_ms == f.checked_at_ms && now.seq > f.seq)) {
+              kept = true
+              return
+            }
+          }
+        }
+        (Some(_), None) =>
+        if corpus_gens_ge(now, f) {
+          return
+        }
+        (None, None) =>
+        if now.conn == f.conn {
+          if now.dv > f.dv {
+            return
+          }
+          if now.dv == f.dv {
+            let ge = corpus_gens_ge(now, f)
+            let eq = corpus_gens_eq(now, f)
+            if ge && !eq {
+              return
+            }
+            if eq && (now.checked_at_ms > f.checked_at_ms || (now.checked_at_ms == f.checked_at_ms && now.seq > f.seq)) {
+              kept = true
+              return
+            }
+          }
+        }
+        _ => ()
       }
       (None, None) => ()
     }
@@ -762,15 +811,20 @@ fn search_corpus_standing(
       Some(f) => {
         let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
         let mut checked_ms = f.checked_at_ms
+        let mut ext_tok_out = f.ext_token
+        let mut ext_upgraded = false
         let mut dv_ok = true
         if !in_window {
           let _ = SEARCH_CORPUS_DV_CHECKS.fetch_add(1)
           match f.ext_token {
             Some((fk, eg)) =>
-            if sp_db.external_unchanged(fk, eg) && search_corpus_gens_stand(og, vg, pg) {
-              checked_ms = now_ms
-            } else {
-              dv_ok = false
+            match sp_db.check_external_stamp(fk, eg) {
+              sql_db::ExternalStampCheck::Unchanged => checked_ms = now_ms
+              sql_db::ExternalStampCheck::InFlight =>
+              if sp_db.external_write_token() != Some((fk, eg)) {
+                dv_ok = false
+              }
+              sql_db::ExternalStampCheck::Changed => dv_ok = false
             }
             None => {
               let dv0 = match sp_db.data_version() {
@@ -778,8 +832,15 @@ fn search_corpus_standing(
                 Err(_) => return Ok(SearchCorpusLookup::Fallback)
               }
               dv_read = Some(dv0)
-              if f.conn == conn_id && f.dv == dv0 && search_corpus_gens_stand(og, vg, pg) {
+              if f.conn == conn_id && f.dv == dv0 {
                 checked_ms = now_ms
+                match sp_db.external_write_token() {
+                  Some(tok) => {
+                    ext_tok_out = own_ext_token(Some(tok))
+                    ext_upgraded = true
+                  }
+                  None => ()
+                }
               } else {
                 dv_ok = false
               }
@@ -790,8 +851,8 @@ fn search_corpus_standing(
           let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
           if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring {
             if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-            if !in_window {
-              let updated = SearchCorpusFile::{ ..f, checked_at_ms: checked_ms }
+            if !in_window && (checked_ms != f.checked_at_ms || ext_upgraded) {
+              let updated = SearchCorpusFile::{ ..f, ext_token: ext_tok_out, checked_at_ms: checked_ms }
               let _ = search_corpus_keep(path, updated, from_key)
               return Ok(SearchCorpusLookup::Ready(updated))
             }
@@ -802,7 +863,7 @@ fn search_corpus_standing(
           let mut dirty_threads : Array[Int64] = []
           if f.outflow_gen != og || f.outflow_ring != oring {
             match sql_db::outflow_threads_touched_since(f.outflow_ring) {
-              Some((cur, ts)) if cur == oring => {
+              Some((cur, ts)) if cur >= oring => {
                 if ts.length() > SEARCH_CORPUS_MAX_DIRTY {
                   can_inc = false
                 } else {
@@ -814,7 +875,7 @@ fn search_corpus_standing(
           }
           if can_inc && (f.proj_gen != pg || f.proj_ring != pring) {
             match sql_db::thread_project_touched_since(f.proj_ring) {
-              Some((cur, ids)) if cur == pring => {
+              Some((cur, ids)) if cur >= pring => {
                 for tid in ids {
                   if !dirty_threads.contains(tid) { dirty_threads.push(tid) }
                   if dirty_threads.length() > SEARCH_CORPUS_MAX_DIRTY { can_inc = false; break }
@@ -854,12 +915,14 @@ fn search_corpus_standing(
                 opened_ring: vring,
                 proj_gen: pg,
                 proj_ring: pring,
+                ext_token: ext_tok_out,
                 checked_at_ms: checked_ms,
               }
               let _ = search_corpus_keep(path, updated, from_key)
               return Ok(SearchCorpusLookup::Ready(updated))
             }
-            match search_corpus_refresh(sp_db, f, dirty_threads, dirty_sessions, og, oring, vg, vring, pg, pring, checked_ms) {
+            let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
+            match search_corpus_refresh(sp_db, base, dirty_threads, dirty_sessions, og, oring, vg, vring, pg, pring, checked_ms) {
               Ok(Some(refreshed)) => {
                 if refreshed.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
                 let _ = search_corpus_keep(path, refreshed, from_key)
@@ -1316,4 +1379,80 @@ fn search_chat_list_cached(
     }
   }
   Ok(CachedSearchOutcome::Answer(search_answer(threads, sessions, session_order, total)))
+}
+
+fn test_corpus_entry(
+  og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
+  conn : Int64, dv : Int64, ext_token : Option[(String, Int)], checked_at_ms : Int64, seq : Int,
+  tag : Int,
+) -> SearchCorpusFile {
+  SearchCorpusFile::{
+    outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
+    proj_gen: pg, proj_ring: pring, conn, dv, ext_token, checked_at_ms, seq,
+    words_mode: tag, overflow: None, by_thread: Map::new(), members_by_thread: Map::new(),
+    sessions_by_key: Map::new(), total_bytes: 0,
+  }
+}
+
+test "search_corpus_keep enforces monotonic ext_token, generation tuple, and checked_at_ms anti-downgrade" {
+  clear_search_chats_cache()
+  let path = "/tmp/p4e-keep-order.db"
+  let fk = "file:1:99\u{0}" + path
+  let fk_other = "file:1:100\u{0}" + path
+
+  // Seed now with (ext_gen=2, gens=(10,5,1,1,1,1), checked=20000, tag=100).
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 1L, 0L, Some((fk, 2)), 20000L, 10, 100), None), "seed now")
+  let cur_seq = fn() -> Int {
+    let mut s = 0
+    SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+      match m.get(path) { Some(v) => s = v.seq; None => () }
+    })
+    s
+  }
+  let cur_tag = fn() -> Int {
+    let mut t = -1
+    SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+      match m.get(path) { Some(v) => t = v.words_mode; None => () }
+    })
+    t
+  }
+  // 1) eg1 > eg2 rejected even if f has a newer 6-tuple.
+  debug_assert(!search_corpus_keep(path, test_corpus_entry(99, 99, 9, 9, 9, 9, 1L, 0L, Some((fk, 1)), 99999L, 999999, 1), None), "eg1 > eg2 rejected")
+  debug_assert(cur_tag() == 100, "now kept after eg1 > eg2")
+  // 2) Same ext_gen, older 6-tuple rejected.
+  debug_assert(!search_corpus_keep(path, test_corpus_entry(10, 4, 1, 1, 1, 1, 1L, 0L, Some((fk, 2)), 99999L, 999999, 2), None), "older oring rejected")
+  debug_assert(cur_tag() == 100, "now kept after older oring")
+  // 3) Same ext_gen, equal 6-tuple, older checked_at_ms or lower seq keeps now (returns true).
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 1L, 0L, Some((fk, 2)), 10000L, 999999, 3), None), "older checked_at_ms kept now")
+  debug_assert(cur_tag() == 100, "now not overwritten by older checked_at_ms")
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 1L, 0L, Some((fk, 2)), 20000L, cur_seq() - 1, 4), None), "lower seq kept now")
+  debug_assert(cur_tag() == 100, "now not overwritten by lower seq")
+  // 4) Some(ext_token) vs None with now.gens >= f.gens rejected (no downgrade to None).
+  debug_assert(!search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 1L, 1L, None, 99999L, 999999, 5), None), "Some vs None eq rejected")
+  debug_assert(!search_corpus_keep(path, test_corpus_entry(9, 4, 1, 1, 1, 1, 1L, 1L, None, 99999L, 999999, 6), None), "Some vs None older rejected")
+  debug_assert(cur_tag() == 100, "now kept after None downgrade attempts")
+  // 5) Same ext_gen, newer 6-tuple accepted.
+  debug_assert(search_corpus_keep(path, test_corpus_entry(11, 6, 1, 1, 1, 1, 1L, 0L, Some((fk, 2)), 20000L, 1, 101), None), "newer 6-tuple accepted")
+  debug_assert(cur_tag() == 101, "updated to 101")
+  // 6) eg1 < eg2 accepted.
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 1L, 0L, Some((fk, 3)), 20000L, 1, 102), None), "eg1 < eg2 accepted")
+  debug_assert(cur_tag() == 102, "updated to 102")
+  // 7) Different file_key (inode replacement) accepted.
+  debug_assert(search_corpus_keep(path, test_corpus_entry(1, 1, 1, 1, 1, 1, 1L, 0L, Some((fk_other, 1)), 1000L, 1, 103), None), "new file_key accepted")
+  debug_assert(cur_tag() == 103, "updated to 103")
+  // 8) (None, None): same conn rejects lower dv and older 6-tuple; equal keeps newer checked_at_ms/seq; newer replaces.
+  clear_search_chats_cache()
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 7L, 5L, None, 20000L, 10, 200), None), "seed None")
+  debug_assert(!search_corpus_keep(path, test_corpus_entry(12, 7, 1, 1, 1, 1, 7L, 4L, None, 99999L, 999999, 201), None), "lower dv rejected")
+  debug_assert(!search_corpus_keep(path, test_corpus_entry(10, 4, 1, 1, 1, 1, 7L, 5L, None, 99999L, 999999, 202), None), "None older 6-tuple rejected")
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 7L, 5L, None, 10000L, 999999, 203), None), "None older checked kept now")
+  debug_assert(cur_tag() == 200, "None now preserved")
+  debug_assert(search_corpus_keep(path, test_corpus_entry(10, 5, 1, 1, 1, 1, 7L, 5L, None, 20000L, 999999, 204), None), "None newer seq replaces")
+  debug_assert(cur_tag() == 204, "updated to 204")
+  debug_assert(search_corpus_keep(path, test_corpus_entry(1, 1, 1, 1, 1, 1, 8L, 1L, None, 1000L, 1, 205), None), "different conn replaces")
+  debug_assert(cur_tag() == 205, "updated to 205")
+  // 9) (None, Some(_)) replaces poisoned None entry.
+  debug_assert(search_corpus_keep(path, test_corpus_entry(1, 1, 1, 1, 1, 1, 8L, 0L, Some((fk, 1)), 1000L, 1, 206), None), "Some heals None")
+  debug_assert(cur_tag() == 206, "updated to 206")
+  clear_search_chats_cache()
 }
