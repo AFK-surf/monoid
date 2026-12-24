@@ -91,6 +91,11 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
   max_burst_bytes = 8388608
   ```
 
+- **带宽打满的独立中继**：独立中继读自己机器上的 `/etc/iroh-relay/relay.toml`；`cloud/relay-entrypoint.sh` 只管 Cloudflare 容器里的那个，改它、合代码、部署都到不了独立中继。
+  - `[limits.client.rx]` 是单客户端上限，不是公平分配：数值不低于链路带宽就等于没有限，几个重流量客户端加起来照样打满。它不丢包，靠推迟读取限速，而一个端点在一个中继上的所有流量走同一条连接：设得太低，心跳会排在它自己的数据后面，这条路径可能被当成空闲而换掉。
+  - 改 `relay.toml` 要重启中继，会断开它的全部连接，放在低峰做。
+  - 让小流不排在大流后面，要在机器上用 `tc` 按流公平排队（如 `cake`，`bandwidth` 略低于实际链路，用 `flows`：默认按主机分会把同一出口 IP 后的多台机器算成一份）。出口规则只管中继到客户端这一半，入向要另经 IFB；`tc` 规则重启机器就没了，要另做持久化。
+  - 先量再改：前后对比 `tc -s qdisc` 的积压与丢包、中继 `/metrics` 的 `send_packets_dropped`、经它的往返延迟。
 - **托管中继例外**：
   - Cloudflare Worker 中继（`cloud/relay-entrypoint.sh`）仅在容器内接收 Worker 转发的内部 HTTP，没有公网 TLS/UDP 入口，因此保持 `enable_quic_addr_discovery = false`，并启用 `[limits.client.rx]`。
   - L4ES 托管中继没有 `/etc/iroh-relay/relay.toml`（每次启动由环境变量渲染），且目前 `expose` 仅转发 TCP、无法开启 QAD；其镜像、配置、内置上报与 `move_to` 自动换址运维见 `cloud/l4es/README.md`。

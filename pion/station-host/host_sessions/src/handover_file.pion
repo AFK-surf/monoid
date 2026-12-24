@@ -1091,6 +1091,8 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       Some(req) => drain_stopping_request(owner, req)
       None => ()
     }
+  }, late=fn(keys : Array[String], hosts : Int) -> Unit {
+    match w_opt { Some(w) => host_upkeep::station_log_info(w, "station", "stop: runners not let go in their time", settle_late_fields(db, keys, hosts)); None => () }
   })
   let handed : Map[String, String] = Map::new()
   // (a place held while what was kept waits for a login is no turn under way: let go of first, claude_handed.pion)

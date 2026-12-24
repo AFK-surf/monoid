@@ -369,6 +369,15 @@ class Workflow(unittest.TestCase):
         self.assertEqual([n for n, job in self.jobs.items() if "environment: production" in job], ["sign"])
         self.assertEqual([n for n, job in self.jobs.items() if "repository: AFK-surf/monoid-link" in job], ["build"])
 
+    def test_no_branch_of_the_source_is_named_in_the_log(self):
+        # Depth 0 fetches every branch, and git says the name of each. A depth fetches the ref alone: this one, all of it.
+        for name in ("deploy-link", "pitr-drill-link", "release-link-cli"):
+            text = WORKFLOW.with_name(f"{name}.yml").read_text("utf-8")
+            steps = re.findall(r"^ {10}repository: AFK-surf/monoid-link\n(?: {10}.*\n)*", text, re.M)
+            self.assertEqual(len(steps), 1, name)
+            self.assertIn(" ref: refs/heads/main\n", steps[0], name)
+            self.assertIn(" fetch-depth: 2147483647\n", steps[0], name)
+
     def test_a_trial_releases_nothing(self):
         self.assertIn("contents: read", self.head)
         self.assertRegex(self.head, r"trial:\n(?: {8}.*\n)*? {8}default: true\n")

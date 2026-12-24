@@ -2,12 +2,15 @@
 // `git ls-files`): `command` with `args` (and `env` besides the station's), nothing on its stdin, its stderr let
 // go, its stdout decoded lossily (`hex`: as hex). Null where it did not end well: not started, ended by a signal
 // or with a code not 0 (`code`: {code, out} for any code it ended with), still running after `timeoutMs` (5000;
-// its whole tree killed then), or writing more than `maxBytes` (1 MiB).
+// its whole tree killed then) or once `stopped` (its tree killed too), or writing more than `maxBytes` (1 MiB).
 
 import "base_codec"
 import "proc"
 
-pub fn op_proc_run(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
+/// How long a program is waited on before `stopped` is asked again.
+let STOP_LOOK_MS : Int64 = 100L
+
+pub fn op_proc_run(w : World, a : base_codec::Json, stopped : () -> Bool = fn() -> Bool { false }) -> Result[base_codec::Json, String] {
   let command = str_of(a, "command")?
   let args = strs_of(a, "args")
   let timeout = u64_of(a, "timeoutMs").unwrap_or(5000L)
@@ -48,11 +51,12 @@ pub fn op_proc_run(w : World, a : base_codec::Json) -> Result[base_codec::Json, 
   let mut late = false
   while true {
     let left = deadline - proc::monotonic_ms(w)
-    if left <= 0L {
+    if left <= 0L || stopped() {
       late = true
       break
     }
-    match proc::child_read_stdout_timeout(w, child, 65536, if left > 2147483647L { 2147483647 } else { left.to_int() }) {
+    // (another program's output, read as it comes: `stopped` looked at between two waits)
+    match proc::child_read_stdout_timeout(w, child, 65536, (if left > STOP_LOOK_MS { STOP_LOOK_MS } else { left }).to_int()) {
       Ok(proc::ReadChunk::Data(b)) => {
         got = got + b.length().to_int64()
         if got > most {
@@ -61,10 +65,7 @@ pub fn op_proc_run(w : World, a : base_codec::Json) -> Result[base_codec::Json, 
         }
         out.write_bytes(b)
       }
-      Ok(proc::ReadChunk::Timeout) => {
-        late = true
-        break
-      }
+      Ok(proc::ReadChunk::Timeout) => ()
       Ok(proc::ReadChunk::Eof) => break
       Err(_) => {
         over = true
@@ -73,12 +74,16 @@ pub fn op_proc_run(w : World, a : base_codec::Json) -> Result[base_codec::Json, 
     }
   }
   // (one that wrote too much is ended at once, not waited for)
-  let status = if late || over {
-    None
-  } else {
-    match proc::child_wait_until(w, child, deadline) {
-      Ok(s) => s
-      Err(_) => None
+  let mut status : Option[proc::ExitStatus] = None
+  while !late && !over && !stopped() {
+    let now = proc::monotonic_ms(w)
+    match proc::child_wait_until(w, child, if deadline - now > STOP_LOOK_MS { now + STOP_LOOK_MS } else { deadline }) {
+      Ok(Some(s)) => {
+        status = Some(s)
+        break
+      }
+      Ok(None) => if now >= deadline { break }
+      Err(_) => break
     }
   }
   if status.is_none() || over {

@@ -4120,7 +4120,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       if personal {
         Some(obj([("id", str("ws2")), ("name", str("个人")), ("role", str("owner")), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner"))])])), ("stations", codec::Json::Array([obj([("id", str("st9")), ("name", str("家里的 mini"))])])), ("rigs", codec::Json::Array([])), ("invitations", codec::Json::Array([])), ("added", codec::Json::Array([])), ("relays", codec::Json::Array([]))]),)
       } else {
-        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str("owner")), ("members", fx_members(me)), ("stations", if fleet_mode(mode) {
+        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str(if fx_sched.v == "member" { "member" } else { "owner" })), ("members", fx_members(me)), ("stations", if fleet_mode(mode) {
           fleet_workspace_stations()
         } else if rigs_fixture_made() {
           codec::Json::Array([obj([("id", str("st2")), ("name", str("Maple"))])])
