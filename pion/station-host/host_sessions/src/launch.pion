@@ -576,6 +576,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     _ => ()
   }
   let egress_cgroup = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  let egress_launch_socket = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
   let egress_tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   let sdk_dir = match runtime {
@@ -654,7 +655,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if runtime == "vibe" && !in_process_runner && spec3.bridge_script.is_none() {
     io_eprintln(w, "WARN Vibe steering bridge is unavailable. New messages will wait for the next turn.")
   }
-  let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup, timezone=egress_tz)?
+  let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup, timezone=egress_tz, launch_socket=egress_launch_socket)?
   if !in_process_runner && (((kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy") || (runtime == "claude" && spec.pty_mode)) {
     // (Claude Code's as its bridge is told it: a desktop app's by its path)
     let command = if runtime == "claude" { claude_tui_command(spec2) } else { "agy" }

@@ -181,6 +181,11 @@ fn run_main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "mcp-stdio" {
     return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
   }
+  if args.length() >= 5 && args[1] == "launch-socket" {
+    let tail : Array[String] = []
+    for i in 5..<args.length() { tail.push(args[i]) }
+    return host_native::launch_socket_run(args[2], args[3], args[4], tail)
+  }
   if args.length() >= 2 {
     match classify_hooks_tui_command(args[1]) {
       Some(cmd) => return run_hooks_tui_command(cmd, args)
