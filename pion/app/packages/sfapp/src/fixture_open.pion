@@ -380,6 +380,8 @@ pub fn open_fixture_mode(mode : String) -> Unit {
       _ => 1.0
     }
     open_chat_at(rich, seq, held=true)
+  } else if mode == "chat-cold-deep-offline" || mode == "chat-cold-deep-network" {
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-cold-deep", title: "", station_name: "Willow" })
   } else if mode.starts_with("chat") {
     sfbase::open_chat(rich)
     // the cards' states (chat_fixture.mbt): chat-cards, chat-answering

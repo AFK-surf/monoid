@@ -274,17 +274,16 @@ fn ClientCore::with_chat_station(
   if usable && projects && role != "viewer" {
     out = present::cj_with(out, "projectsWritable", base_codec::json_bool(true))
   }
-  match base_codec::json_get(out, "thread") {
-    Some(base_codec::Json::Obj(_)) => {
-      out = present::cj_with(out, "publish", base_codec::json_obj([("may", base_codec::json_bool(role != "viewer"))]))
-      if base_codec::json_get(out, "unreadAbove").is_none() {
-        out = present::cj_with(out, "unreadAbove", base_codec::json_bool(false))
-      }
+  let has_thread = base_codec::json_get(out, "thread") is Some(base_codec::Json::Obj(_))
+  if has_thread {
+    out = present::cj_with(out, "publish", base_codec::json_obj([("may", base_codec::json_bool(role != "viewer"))]))
+    if base_codec::json_get(out, "unreadAbove").is_none() {
+      out = present::cj_with(out, "unreadAbove", base_codec::json_bool(false))
     }
-    _ => ()
   }
   if offline {
-    out = present::cj_with(out, "offlineNote", base_codec::json_str(views::offline_note(link, name, lang)))
+    let cached = has_thread || present::cj_true(out, "pending")
+    out = present::cj_with(out, "offlineNote", base_codec::json_str(views::offline_note(link, name, lang, cached=cached)))
     if cj_string(link, "cause") == Some("updating") {
       out = present::cj_with(out, "updating", base_codec::json_bool(true))
     }

@@ -268,6 +268,35 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       Some(fix_window_of(with_cards(f, with_sent(board_chat(f, session), session), session), session))
     } else if f.mode == "chat-loading" {
       Option::None
+    } else if f.mode == "chat-cold-deep-offline" || f.mode == "chat-cold-deep-network" {
+      let network = f.mode == "chat-cold-deep-network"
+      let cause = if network { "network" } else { "unreached" }
+      let note = if network {
+        "本机网络不可用，暂无法加载此对话历史；发出的消息会在连上后送达「Willow」"
+      } else {
+        "暂时连不上「Willow」，暂无法加载此对话历史；发出的消息会在连上后送达"
+      }
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("archived", codec::Json::False),
+        ("me", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))),
+        ("title", codec::Json::String(sf::t("core-views.chat.unavailable"))),
+        ("cc", codec::Json::Array([])),
+        ("people", codec::Json::Array([])),
+        ("agents", codec::Json::Array([])),
+        ("messages", codec::Json::Array([])),
+        ("elsewhere", codec::Json::Array([])),
+        ("outbox", codec::Json::Array([])),
+        ("screens", codec::Json::Array([])),
+        ("asks", codec::Json::Array([])),
+        ("openers", codec::Json::Array([])),
+        ("opened", codec::Json::Array([])),
+        ("more", codec::Json::False),
+        ("newer", codec::Json::False),
+        ("offline", codec::Json::True),
+        ("pending", codec::Json::False),
+        ("offlineNote", codec::Json::String(note)),
+        ("link", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("offline")), ("cause", codec::Json::String(cause))]))),
+      ])))
     } else if f.mode == "chat-long" {
       Some(kept_chat("long", fn() { long_chat(3000) }))
     } else if session == "s-c1" {
@@ -451,7 +480,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       Some(fix_window_of(with_sent(small_chat(title, session), session), session))
     }
     "stations" => {
-      let away = f.mode.starts_with("chat-handoff") || fixture_moving_step(f) == 3
+      let away = f.mode.starts_with("chat-handoff") || f.mode.starts_with("chat-cold-deep-") || fixture_moving_step(f) == 3
       let co_st1 = f.mode == "chat-peek-console-only"
       let cm_st1 = f.mode == "chat-peek-console-machine"
       let st1_pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("Apple M1 Pro · 2 个 agent 在工作")), (// how it is, as the core says it (StationView stateText, problems)

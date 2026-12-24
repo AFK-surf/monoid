@@ -18,6 +18,18 @@ test "link grace: a station whose stream is being opened, or opened again after 
     "sess-m",
     Some(store::MovedTo::{ station: "ws-h/st2", thread: Some(7), there: Some(9), at: Some(1000L), came: false }),
   )
+  // Cached chat row so the connecting-grace assertion checks link state rather than P1-2's uncached-session wait.
+  let nil = base_codec::json_null()
+  let zero = base_codec::json_int(0)
+  let _ = db.run(
+    sql_chat_upsert(),
+    params=[
+      base_codec::json_str("ws-h/st2"), base_codec::json_str("sess-m"), zero, base_codec::json_num(1.0), base_codec::json_int(7),
+      base_codec::json_str("sess-m"), nil, base_codec::json_int64(1000L), nil, zero,
+      base_codec::json_int(1), zero, nil, zero, zero,
+      base_codec::json_str("{\"id\":\"sess-m\",\"session\":\"sess-m\",\"thread\":7,\"title\":\"Moved\",\"agents\":[]}"), nil, zero,
+    ],
+  )
   // (the second's stream asked for and never answered: being opened)
   let held : Array[(effect::Exit[Unit]) -> Unit] = []
   core.attach_station_transport("ws-h/st2", StationTransport::{

@@ -395,8 +395,8 @@ pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : S
 }
 
 /// `offlineNote`: the line over a chat's composer while its station is taken for down: why, and that what is sent goes
-/// once it is reached.
-pub fn offline_note(link : base_codec::Json, name : String, lang : String) -> String {
+/// once it is reached. `cached=false` avoids claiming previously loaded content when no thread row is cached locally.
+pub fn offline_note(link : base_codec::Json, name : String, lang : String, cached : Bool = true) -> String {
   let cause = cl_str(link, "cause")
   if cause == Some("lock") {
     match cl_str(link, "message") {
@@ -404,11 +404,20 @@ pub fn offline_note(link : base_codec::Json, name : String, lang : String) -> St
       None => ()
     }
   }
-  let key = match cause {
-    Some("network") => "core-logic.looks.offline.network"
-    Some("unreached") => "core-logic.looks.offline.unreached"
-    Some("updating") => "core-logic.looks.offline.updating"
-    _ => "core-logic.looks.offline.station"
+  let key = if cached {
+    match cause {
+      Some("network") => "core-logic.looks.offline.network"
+      Some("unreached") => "core-logic.looks.offline.unreached"
+      Some("updating") => "core-logic.looks.offline.updating"
+      _ => "core-logic.looks.offline.station"
+    }
+  } else {
+    match cause {
+      Some("network") => "core-logic.looks.offline.network_uncached"
+      Some("unreached") => "core-logic.looks.offline.unreached_uncached"
+      Some("updating") => "core-logic.looks.offline.updating_uncached"
+      _ => "core-logic.looks.offline.station_uncached"
+    }
   }
   i18n::tr(lang, key, [("name", if name == "" { "station" } else { name })])
 }

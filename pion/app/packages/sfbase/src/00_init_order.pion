@@ -3657,6 +3657,7 @@ let words_keys : String =
 "core-misc.connect.feishu.made\u{1e}" +
 "core-misc.connect.feishu.waiting\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
+"core-views.chat.unavailable\u{1e}" +
 "core-views.choose.acp_default\u{1e}" +
 "core-views.flow.acp_args\u{1e}" +
 "core-views.flow.acp_args_placeholder\u{1e}" +
@@ -3916,7 +3917,9 @@ let words_keys : String =
 "web-main.chat.asks.dismiss\u{1e}" +
 "web-main.chat.asks.go\u{1e}" +
 "web-main.chat.away.network\u{1e}" +
+"web-main.chat.away.networkUncached\u{1e}" +
 "web-main.chat.away.text\u{1e}" +
+"web-main.chat.away.textUncached\u{1e}" +
 "web-main.chat.copyLink\u{1e}" +
 "web-main.chat.copyMessage\u{1e}" +
 "web-main.chat.copyMessageLink\u{1e}" +
@@ -9177,6 +9180,7 @@ let en_packed : String =
 "Bot created, adding the connect\u{1e}" +
 "Scan the QR code with Feishu and follow the steps to create the bot\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
+"Chat unavailable\u{1e}" +
 "Default model\u{1e}" +
 "Arguments (one per line, optional)\u{1e}" +
 "--acp\n--stdio\u{1e}" +
@@ -9436,7 +9440,9 @@ let en_packed : String =
 "Dismiss\u{1e}" +
 "Go to the message awaiting a decision\u{1e}" +
 "No network connection on this device. Messages you send are delivered once it is back online\u{1e}" +
+"No network connection on this device. Chat history couldn't be loaded; messages you send are delivered once it is back online\u{1e}" +
 "Station offline. Messages you send are delivered once it reconnects\u{1e}" +
+"Station offline. Chat history couldn't be loaded; messages you send are delivered once it reconnects\u{1e}" +
 "Copy link\u{1e}" +
 "Copy message\u{1e}" +
 "Copy message link\u{1e}" +
@@ -14685,6 +14691,7 @@ let ja_packed : String =
 "ボットを作成しました。接続を追加しています\u{1e}" +
 "Feishu で QR コードをスキャンし、画面の案内に従ってボットを作成してください\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
+"チャットを読み込めません\u{1e}" +
 "デフォルトモデル\u{1e}" +
 "起動引数（1行に1つ、任意）\u{1e}" +
 "--acp\n--stdio\u{1e}" +
@@ -14944,7 +14951,9 @@ let ja_packed : String =
 "非表示\u{1e}" +
 "判断待ちのメッセージへ移動\u{1e}" +
 "このデバイスはネットワークに接続されていません。送信したメッセージは接続が戻ると届きます\u{1e}" +
+"このデバイスはネットワークに接続されていないため履歴を読み込めません。送信したメッセージは接続が戻ると届きます\u{1e}" +
 "Station がオフラインです。送信したメッセージは再接続後に届きます\u{1e}" +
+"Station がオフラインのため履歴を読み込めません。送信したメッセージは再接続後に届きます\u{1e}" +
 "リンクをコピー\u{1e}" +
 "メッセージをコピー\u{1e}" +
 "メッセージリンクをコピー\u{1e}" +
@@ -20193,6 +20202,7 @@ let ko_packed : String =
 "봇이 생성되었습니다. 연결을 추가하는 중\u{1e}" +
 "Feishu로 QR 코드를 스캔하고 안내에 따라 봇을 만드세요\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
+"대화를 불러올 수 없음\u{1e}" +
 "기본 모델\u{1e}" +
 "실행 인수(한 줄에 하나씩, 선택)\u{1e}" +
 "--acp\n--stdio\u{1e}" +
@@ -20452,7 +20462,9 @@ let ko_packed : String =
 "무시\u{1e}" +
 "결정이 필요한 메시지로 이동\u{1e}" +
 "이 기기가 네트워크에 연결되어 있지 않습니다. 보낸 메시지는 연결되면 전달됩니다\u{1e}" +
+"이 기기가 네트워크에 연결되어 있지 않아 대화 기록을 불러올 수 없습니다. 보낸 메시지는 연결되면 전달됩니다\u{1e}" +
 "Station이 오프라인입니다. 보낸 메시지는 다시 연결되면 전달됩니다\u{1e}" +
+"Station이 오프라인이라 대화 기록을 불러올 수 없습니다. 보낸 메시지는 다시 연결되면 전달됩니다\u{1e}" +
 "링크 복사\u{1e}" +
 "메시지 복사\u{1e}" +
 "메시지 링크 복사\u{1e}" +
@@ -25701,6 +25713,7 @@ let zh_packed : String =
 "机器人已创建，正在添加连接\u{1e}" +
 "使用飞书扫描二维码，按提示创建机器人\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
+"暂无法加载对话\u{1e}" +
 "默认模型\u{1e}" +
 "启动参数（每行一个，可选）\u{1e}" +
 "--acp\n--stdio\u{1e}" +
@@ -25960,7 +25973,9 @@ let zh_packed : String =
 "忽略\u{1e}" +
 "跳转到待决策的消息\u{1e}" +
 "本机网络不可用，发出的消息会在联网后送达\u{1e}" +
+"本机网络不可用，暂无法加载历史消息；发出的消息会在联网后送达\u{1e}" +
 "Station 离线，发出的消息会在它恢复连接后送达\u{1e}" +
+"Station 离线，暂无法加载历史消息；发出的消息会在它恢复连接后送达\u{1e}" +
 "复制链接\u{1e}" +
 "复制消息\u{1e}" +
 "复制消息链接\u{1e}" +
@@ -31209,6 +31224,7 @@ let zh_tw_packed : String =
 "機器人已建立，正在新增連接\u{1e}" +
 "使用飛書掃描 QR Code，按提示建立機器人\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
+"暫無法載入對話\u{1e}" +
 "預設模型\u{1e}" +
 "啟動參數（每行一個，選填）\u{1e}" +
 "--acp\n--stdio\u{1e}" +
@@ -31468,7 +31484,9 @@ let zh_tw_packed : String =
 "忽略\u{1e}" +
 "前往待決策的訊息\u{1e}" +
 "本機網路無法使用，送出的訊息會在連上網路後送達\u{1e}" +
+"本機網路無法使用，暫無法載入歷史訊息；送出的訊息會在連上網路後送達\u{1e}" +
 "Station 離線，送出的訊息會在它恢復連線後送達\u{1e}" +
+"Station 離線，暫無法載入歷史訊息；送出的訊息會在它恢復連線後送達\u{1e}" +
 "複製連結\u{1e}" +
 "複製訊息\u{1e}" +
 "複製訊息連結\u{1e}" +

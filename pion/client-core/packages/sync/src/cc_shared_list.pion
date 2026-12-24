@@ -97,6 +97,7 @@ fn ClientCore::history_can_start(self : ClientCore, st : String) -> Bool {
         link.catching = None
         self.fresh_link(st)
         self.history_told(station=st)
+        self.wake_uncached_chat_waiters(st)
       }
     }
     None => ()

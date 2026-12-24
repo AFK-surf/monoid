@@ -1,0 +1,414 @@
+// Real-subscription regression tests for cold-opened existing chat deep links (`FB-249` R2):
+// 1. Session deep link: connecting grace (`Waiting`) -> confirmed offline (offline card `Value`, no "新对话")
+//    -> reconnect while initial lists are untallied (`Waiting`) -> `/threads` + batch arrive (real title & message),
+//    plus empty `/threads` lull/tally wakes the waiting sub so it never hangs.
+// 2. Known `thread=N` and moved target: confirmed offline returns offline card `Value` (0 HTTP) without calling
+//    `mark_slot_opened`, and reconnect still fetches cold messages.
+// 3. Cold deep link offline send queues locally (`first_sends`) and delivers after reconnect.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+struct ColdFlowFixture {
+  h : Harness
+  sqlite : sqlite_shell::SqliteShell
+  db : sql::Sql
+  sess : RuntimeSession
+  core : sync::ClientCore
+  station : RgnStation
+  st1 : String
+  st2 : String
+  paths : Array[String]
+}
+
+fn cff_settle(f : ColdFlowFixture) -> Unit {
+  let _ = f.h.rt.run_ready()
+  let mut due = drain_and_emit(f.sess)
+  let mut turns = 0
+  while due == Some(f.h.rt.now()) && frame_refreshes_left([f.sess]) {
+    ct_must(turns < 32, "cold flow drain did not settle")
+    turns += 1
+    due = drain_and_emit(f.sess)
+  }
+}
+
+fn cff_link(f : ColdFlowFixture, st : String, state : sync::ConnectionState) -> Unit {
+  f.core.outbox.tell(sync::CoreEvent::ConnectionChanged(st, state))
+}
+
+fn cff_answer_all(st : RgnStation, m : String, p : String, status : Int, body : String) -> Int {
+  let mut count = 0
+  for i in 0..<st.asked.length() {
+    if !st.answered[i] && st.asked[i].0 == m && st.asked[i].1 == p {
+      st.answered[i] = true
+      let k = st.asked[i].3
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers: [], body: body.to_bytes() }))
+      count += 1
+    }
+  }
+  count
+}
+
+fn cff_new(attach_st2 : Bool = false, hold_detail : Bool = false) -> ColdFlowFixture {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  let core = sess.core
+  queue_fill(sess, 0)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS1 + "/" + IT_ST2
+  let station = RgnStation::{ asked: [], answered: [] }
+  let raw = station.transport()
+  let paths : Array[String] = []
+  let transport = sync::StationTransport::{ ..raw, request_k: fn(m, p, hs, b, k) {
+    paths.push(m + " " + p)
+    if p == "/batch" || p.starts_with("/threads") || p == "/sessions" || (hold_detail && p.starts_with("/sessions/")) {
+      (raw.request_k)(m, p, hs, b, k)
+    } else {
+      let body = if p.starts_with("/chats?shared") { "[]" }
+      else if p.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
+      else { "{}" }
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+  } }
+  let events = sync::StationEventStream::{ open_live_k: None, open_k: fn(_, _, head, piece, _) {
+    head([])
+    piece("id: abcdef.40\nevent: workload\ndata: {}\n\n".to_bytes())
+  } }
+  core.attach_station_transport(st1, transport, workspace=IT_WS1, event_stream=Some(events), streams=Some(sync::streams_over(transport)))
+  if attach_st2 {
+    core.attach_station_transport(st2, transport, workspace=IT_WS1, event_stream=Some(events), streams=Some(sync::streams_over(transport)))
+  }
+  sess.desired_live_sync = true
+  sess.live_sync_enabled = true
+  core.start()
+  rgn_settle(h, sess)
+  // Answer initial startup list reads cleanly so each test starts from an idle, settled baseline.
+  let _ = cff_answer_all(station, "GET", "/threads?archived=0&page=", 200, "[]")
+  let _ = cff_answer_all(station, "GET", "/sessions", 200, "[]")
+  rgn_settle(h, sess)
+  paths.clear()
+  ColdFlowFixture::{ h, sqlite, db, sess, core, station, st1, st2, paths }
+}
+
+fn cff_close(f : ColdFlowFixture) -> Unit {
+  stop_runtime_session(f.sess)
+  set_current_session(None)
+  f.sqlite.dispose()
+}
+
+fn cff_has_path(paths : Array[String], want : String) -> Bool {
+  for p in paths {
+    if p == want { return true }
+  }
+  false
+}
+
+fn cff_count_path(paths : Array[String], want : String) -> Int {
+  let mut count = 0
+  for p in paths {
+    if p == want { count += 1 }
+  }
+  count
+}
+
+fn cff_fail_all(st : RgnStation, m : String, p : String, msg : String) -> Int {
+  let mut count = 0
+  for i in 0..<st.asked.length() {
+    if !st.answered[i] && st.asked[i].0 == m && st.asked[i].1 == p {
+      st.answered[i] = true
+      let k = st.asked[i].3
+      k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+      count += 1
+    }
+  }
+  count
+}
+
+test "cold offline flow: session deep link grace -> offline -> reconnect catching -> real content" {
+  let f = cff_new()
+  // Phase 1: initial connect/grace (`online=true, usable=false`) waits without flashing "新对话".
+  match f.core.station_events(f.st1) {
+    Some(ev) => {
+      ev.link.forget()
+      ev.link.begun()
+    }
+    None => ()
+  }
+  f.core.note_station_link(f.st1, sync::ConnectionState::Connecting)
+  f.sess.station_online.set(f.st1, false)
+  pion_rt_test_emitted_clear()
+  send(f.h, f.sess, "{\"id\":8101,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-cold-1\"}}")
+  cff_settle(f)
+  ct_must(f.paths.length() == 0, "grace period must issue zero HTTP: " + f.paths.join("|"))
+  ct_must(emitted("\"id\":8101,\"waiting\":true") == 1 && emitted("\"id\":8101,\"value\"") == 0,
+    "grace period must wait without value: " + emitted_text())
+  ct_must(!emitted_text().contains("新对话"), "grace period must never flash 新对话: " + emitted_text())
+
+  // Phase 2: confirmed offline shows uncached offline card (no "新对话", 0 HTTP).
+  pion_rt_test_emitted_clear()
+  cff_link(f, f.st1, sync::ConnectionState::Disconnected("stopped"))
+  cff_settle(f)
+  let offline_val = emitted_view(8101L)
+  ct_must(f.paths.length() == 0, "confirmed offline must issue zero HTTP: " + f.paths.join("|"))
+  ct_must(emitted("\"id\":8101,\"value\"") >= 1 && emitted_text().contains("\"offline\":true") && emitted_text().contains("\"pending\":false"),
+    "confirmed offline emits offline card: " + emitted_text())
+  ct_must(emitted_text().contains("\"title\":\"暂无法加载对话\"") && emitted_text().contains("暂无法加载此对话历史"),
+    "confirmed offline uses uncached copy: " + emitted_text())
+  ct_must(!emitted_text().contains("新对话"), "confirmed offline must never show 新对话: " + emitted_text())
+
+  // Phase 3: reconnect while initial lists are still untallied (`history_catching == Some(-1)`) waits without flashing "新对话".
+  // Note: `topics.pion` drops `Waiting` on refresh so the already-shown offline card stays instead of blinking or flashing "新对话".
+  pion_rt_test_emitted_clear()
+  match f.core.station_events(f.st1) {
+    Some(ev) => ev.link.opened()
+    None => ()
+  }
+  f.core.history_stream_opened(f.st1)
+  cff_link(f, f.st1, sync::ConnectionState::Connected)
+  cff_settle(f)
+  ct_must(f.core.history_catching(f.st1) == Some(-1), "initial lists still catching after reconnect")
+  ct_must(emitted("\"id\":8101,\"value\"") == 0 && !emitted_text().contains("新对话"),
+    "reconnect during untallied lists must emit no 新对话 value: " + emitted_text())
+
+  // Lists land binding `sess-cold-1` to thread 42 via `sessions`, then cold batch arrives with entries (summary already listed).
+  let _ = f.station.answer("GET", "/threads?archived=0&page=", 200,
+    "[{\"id\":42,\"surface\":\"chat\",\"sessions\":[{\"session\":\"sess-cold-1\"}],\"last\":1,\"read\":1,\"unread\":0,\"title\":\"Real Chat\",\"people\":[]}]")
+  let _ = f.station.answer("GET", "/sessions", 200, "[]")
+  cff_settle(f)
+  let _ = f.station.answer("POST", "/batch", 200,
+    "{\"answers\":[{\"status\":200,\"body\":{\"entries\":[{\"n\":1,\"thread\":42,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"fixture\",\"text\":\"Recovered body\",\"at\":100}],\"last\":1}}]}")
+  cff_settle(f)
+  let final_txt = base_codec::json_stringify(emitted_view(8101L, previous=offline_val))
+  ct_must(final_txt.contains("\"title\":\"Real Chat\"") && final_txt.contains("\"offline\":false") && final_txt.contains("Recovered body"),
+    "reconnect delivers real title and messages: final=" + final_txt + " paths=" + f.paths.join("|"))
+  cff_close(f)
+}
+
+test "cold offline flow: empty threads list after reconnect wakes waiting uncached session sub" {
+  let f = cff_new()
+  f.core.note_station_link(f.st1, sync::ConnectionState::Connected)
+  f.core.history_stream_opened(f.st1)
+  pion_rt_test_emitted_clear()
+  send(f.h, f.sess, "{\"id\":8102,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-missing\"}}")
+  cff_settle(f)
+  ct_must(emitted("\"id\":8102,\"waiting\":true") == 1 && emitted("\"id\":8102,\"value\"") == 0,
+    "waits while initial lists are untallied: " + emitted_text())
+
+  // Both lists answer empty (no `delta.changed`): `history_tally_end` must still release the waiting sub.
+  let _ = f.station.answer("GET", "/threads?archived=0&page=", 200, "[]")
+  let _ = f.station.answer("GET", "/sessions", 200, "[]")
+  cff_settle(f)
+  ct_must(f.core.history_catching(f.st1).is_none(), "catching cleared on empty lists")
+  ct_must(emitted("\"id\":8102,\"value\"") >= 1, "waiting uncached sub woken after empty list tally: " + emitted_text())
+  cff_close(f)
+}
+
+test "cold offline flow: known thread and moved target show offline value and fetch after reconnect" {
+  let f = cff_new(attach_st2=true)
+  let _ = store::put_moved(f.db, f.st1, "sess-moved",
+    Some(store::MovedTo::{ station: f.st2, thread: Some(11), there: Some(9), at: Some(1000L), came: false }))
+  cff_link(f, f.st1, sync::ConnectionState::Disconnected("stopped"))
+  cff_link(f, f.st2, sync::ConnectionState::Disconnected("stopped"))
+  cff_settle(f)
+  pion_rt_test_emitted_clear()
+  send(f.h, f.sess, "{\"id\":8103,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"thread\":7}}")
+  send(f.h, f.sess, "{\"id\":8104,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-moved\"}}")
+  cff_settle(f)
+  let v8103_off = emitted_view(8103L)
+  let v8104_off = emitted_view(8104L)
+  ct_must(f.paths.length() == 0, "confirmed offline thread & moved target issue zero HTTP: " + f.paths.join("|"))
+  ct_must(emitted("\"id\":8103,\"waiting\":true") == 0 && emitted("\"id\":8103,\"value\"") == 1,
+    "known thread offline must emit value without waiting: " + emitted_text())
+  ct_must(emitted("\"id\":8104,\"waiting\":true") == 0 && emitted("\"id\":8104,\"value\"") == 1,
+    "moved target offline must emit value without waiting: " + emitted_text())
+  ct_must(emitted_text().contains("\"offline\":true") && emitted_text().contains("\"title\":\"暂无法加载对话\""),
+    "offline card copy on known thread and moved target: " + emitted_text())
+
+  // Reconnect both stations: because `mark_slot_opened` was NOT called offline, cold fetch runs now for both `st1/7` and `st2/9`.
+  pion_rt_test_emitted_clear()
+  match f.core.station_events(f.st1) { Some(ev) => ev.link.opened(); None => () }
+  match f.core.station_events(f.st2) { Some(ev) => ev.link.opened(); None => () }
+  cff_link(f, f.st1, sync::ConnectionState::Connected)
+  cff_link(f, f.st2, sync::ConnectionState::Connected)
+  cff_settle(f)
+  ct_must(cff_has_path(f.paths, "POST /batch"), "reconnect triggers cold POST /batch: " + f.paths.join("|"))
+  let mut batch_answered = 0
+  for i in 0..<f.station.asked.length() {
+    if !f.station.answered[i] && f.station.asked[i].0 == "POST" && f.station.asked[i].1 == "/batch" {
+      let req = f.station.asked[i].2
+      let (tid, title, text) = if req.contains("/threads/9\"") {
+        ("9", "Moved Nine", "After reconnect moved")
+      } else {
+        ("7", "Thread Seven", "After reconnect thread")
+      }
+      f.station.answered[i] = true
+      let k = f.station.asked[i].3
+      let body = "{\"answers\":[{\"status\":200,\"body\":{\"id\":" + tid + ",\"surface\":\"chat\",\"last\":1,\"read\":1,\"unread\":0,\"title\":\"" + title + "\",\"people\":[]}},{\"status\":200,\"body\":{\"entries\":[{\"n\":1,\"thread\":" + tid + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"fixture\",\"text\":\"" + text + "\",\"at\":100}],\"last\":1}}]}"
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      batch_answered += 1
+    }
+  }
+  ct_must(batch_answered == 2, "answered both cold POST /batch calls: " + batch_answered.to_string())
+  cff_settle(f)
+  let t8103 = base_codec::json_stringify(emitted_view(8103L, previous=v8103_off))
+  let t8104 = base_codec::json_stringify(emitted_view(8104L, previous=v8104_off))
+  ct_must(t8103.contains("After reconnect thread") && t8104.contains("After reconnect moved"),
+    "both subs receive real cold entries after reconnect: t8103=" + t8103 + " t8104=" + t8104)
+  cff_close(f)
+}
+
+test "cold offline flow: offline send on cold session queues locally and delivers on reconnect" {
+  let f = cff_new()
+  cff_link(f, f.st1, sync::ConnectionState::Disconnected("stopped"))
+  cff_settle(f)
+  pion_rt_test_emitted_clear()
+  send(f.h, f.sess, "{\"id\":8105,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-send\"}}")
+  cff_settle(f)
+  ct_must(emitted("\"id\":8105,\"value\"") == 1 && emitted_text().contains("\"offline\":true"),
+    "cold session opens offline card: " + emitted_text())
+
+  // Send message while offline: queues in `first_sends` and shows in outbox with zero HTTP.
+  pion_rt_test_emitted_clear()
+  send(f.h, f.sess, "{\"id\":8106,\"call\":\"chat.send\",\"params\":{\"station\":\"" + f.st1 + "\",\"session\":\"sess-send\",\"text\":\"queued offline hi\"}}")
+  cff_settle(f)
+  ct_must(f.paths.length() == 0, "offline send issues zero HTTP: " + f.paths.join("|"))
+  ct_must(emitted_text().contains("queued offline hi"), "queued message appears in chat outbox: " + emitted_text())
+
+  // Reconnect: `flush_station_offline` calls `POST /threads` then promotes & posts message to `/threads/55/messages`.
+  match f.core.station_events(f.st1) { Some(ev) => ev.link.opened(); None => () }
+  cff_link(f, f.st1, sync::ConnectionState::Connected)
+  cff_settle(f)
+  ct_must(cff_has_path(f.paths, "POST /threads"), "reconnect calls POST /threads to bind session: " + f.paths.join("|"))
+  let _ = f.station.answer("POST", "/threads", 200, "{\"id\":55,\"surface\":\"chat\",\"session\":\"sess-send\",\"last\":0,\"read\":0,\"unread\":0,\"title\":\"Bound\",\"people\":[]}")
+  cff_settle(f)
+  ct_must(cff_has_path(f.paths, "POST /threads/55/messages"), "promoted first send posts to /threads/55/messages: " + f.paths.join("|"))
+  let _ = f.station.answer("POST", "/threads/55/messages", 200, "{\"n\":1,\"thread\":55,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"me\",\"text\":\"queued offline hi\",\"at\":200}")
+  cff_settle(f)
+  cff_close(f)
+}
+
+test "cold offline flow: archived session opened offline fetches detail on reconnect" {
+  let f = cff_new(hold_detail=true)
+  cff_link(f, f.st1, sync::ConnectionState::Disconnected("stopped"))
+  cff_settle(f)
+  pion_rt_test_emitted_clear()
+  send(f.h, f.sess, "{\"id\":8107,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-archived\"}}")
+  cff_settle(f)
+  let offline_val = emitted_view(8107L)
+  ct_must(f.paths.length() == 0, "offline archived open issues zero HTTP: " + f.paths.join("|"))
+  ct_must(emitted("\"id\":8107,\"value\"") == 1 && emitted_text().contains("\"offline\":true") && !emitted_text().contains("新对话"),
+    "offline archived open emits offline card without 新对话: " + emitted_text())
+
+  // Reconnect mirrors `cc_station_reads.pion`: `transcript_stream_opened` runs before `history_stream_opened`.
+  pion_rt_test_emitted_clear()
+  match f.core.station_events(f.st1) { Some(ev) => ev.link.opened(); None => () }
+  f.core.transcript_stream_opened(f.st1)
+  f.core.history_stream_opened(f.st1)
+  cff_link(f, f.st1, sync::ConnectionState::Connected)
+  cff_settle(f)
+  let detail_path = "/sessions/sess-archived?turns=0&jobs=now"
+  ct_must(cff_has_path(f.paths, "GET " + detail_path),
+    "reconnect re-reads missing chat session detail: " + f.paths.join("|"))
+
+  // Both unarchived `/threads` and `/sessions` answer empty while archived detail is still in flight: must not flash 新对话.
+  let _ = f.station.answer("GET", "/threads?archived=0&page=", 200, "[]")
+  let _ = f.station.answer("GET", "/sessions", 200, "[]")
+  cff_settle(f)
+  ct_must(f.core.history_catching(f.st1).is_none(), "catching cleared on empty lists")
+  ct_must(emitted("\"id\":8107,\"value\"") == 0 && !emitted_text().contains("新对话"),
+    "must keep waiting while archived detail is in flight: " + emitted_text())
+
+  let _ = f.station.answer("GET", detail_path, 200,
+    "{\"session\":{\"key\":\"sess-archived\",\"runtime\":\"claude\"},\"archived\":true,\"threads\":[{\"id\":77,\"surface\":\"chat\",\"sessions\":[{\"session\":\"sess-archived\"}],\"archived\":true,\"last\":1,\"read\":1,\"unread\":0,\"title\":\"Archived Chat\",\"people\":[]}],\"turns\":[]}")
+  cff_settle(f)
+  for i in 0..<f.station.asked.length() {
+    if !f.station.answered[i] && f.station.asked[i].0 == "POST" && f.station.asked[i].1 == "/batch" {
+      let req = f.station.asked[i].2
+      f.station.answered[i] = true
+      let k = f.station.asked[i].3
+      let entries_json = "{\"status\":200,\"body\":{\"entries\":[{\"n\":1,\"thread\":77,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"fixture\",\"text\":\"Archived body\",\"at\":100}],\"last\":1}}"
+      let body = if req.contains("\"/threads/77\"") {
+        "{\"answers\":[{\"status\":200,\"body\":{\"id\":77,\"surface\":\"chat\",\"archived\":true,\"last\":1,\"read\":1,\"unread\":0,\"title\":\"Archived Chat\",\"people\":[]}}," + entries_json + "]}"
+      } else {
+        "{\"answers\":[" + entries_json + "]}"
+      }
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+  }
+  cff_settle(f)
+  let final_txt = base_codec::json_stringify(emitted_view(8107L, previous=offline_val))
+  ct_must(final_txt.contains("\"title\":\"Archived Chat\"") && final_txt.contains("Archived body") && final_txt.contains("\"offline\":false"),
+    "archived session renders real title and body after reconnect: final=" + final_txt + " paths=" + f.paths.join("|"))
+  cff_close(f)
+}
+
+test "cold offline flow: detail 500 after list tally wakes waiting uncached session sub" {
+  let f = cff_new(hold_detail=true)
+  f.core.note_station_link(f.st1, sync::ConnectionState::Connected)
+  f.core.history_stream_opened(f.st1)
+  pion_rt_test_emitted_clear()
+  let detail_path = "/sessions/sess-500?turns=0&jobs=now"
+  send(f.h, f.sess, "{\"id\":8108,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-500\"}}")
+  cff_settle(f)
+  ct_must(cff_count_path(f.paths, "GET " + detail_path) == 1, "detail read fired once: " + f.paths.join("|"))
+  ct_must(emitted("\"id\":8108,\"waiting\":true") == 1 && emitted("\"id\":8108,\"value\"") == 0,
+    "waits while initial lists and detail read are in flight: " + emitted_text())
+
+  // Lists finish empty while `detail_reading` is still active: sub remains waiting without emitting value.
+  let _ = f.station.answer("GET", "/threads?archived=0&page=", 200, "[]")
+  let _ = f.station.answer("GET", "/sessions", 200, "[]")
+  cff_settle(f)
+  ct_must(f.core.history_catching(f.st1).is_none(), "lists tallied before detail fails")
+  ct_must(emitted("\"id\":8108,\"value\"") == 0, "still waiting on in-flight detail read: " + emitted_text())
+
+  pion_rt_test_emitted_clear()
+  let _ = f.station.answer("GET", detail_path, 500, "{\"error\":\"boom\"}")
+  cff_settle(f)
+  ct_must(emitted("\"id\":8108,\"value\"") >= 1,
+    "detail 500 must wake waiting uncached chat sub instead of hanging on skeleton: " + emitted_text())
+  ct_must(cff_count_path(f.paths, "GET " + detail_path) == 1,
+    "detail 500 must not spin into repeat requests: " + f.paths.join("|"))
+  cff_close(f)
+}
+
+test "cold offline flow: detail NotAnswered after list tally wakes waiting uncached session sub without retry loop" {
+  let f = cff_new(hold_detail=true)
+  f.core.note_station_link(f.st1, sync::ConnectionState::Connected)
+  f.core.history_stream_opened(f.st1)
+  pion_rt_test_emitted_clear()
+  let detail_path = "/sessions/sess-drop?turns=0&jobs=now"
+  send(f.h, f.sess, "{\"id\":8109,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + f.st1 + "\",\"session\":\"sess-drop\"}}")
+  cff_settle(f)
+  ct_must(cff_count_path(f.paths, "GET " + detail_path) == 1, "detail read fired once: " + f.paths.join("|"))
+  ct_must(emitted("\"id\":8109,\"waiting\":true") == 1 && emitted("\"id\":8109,\"value\"") == 0,
+    "waits while initial lists and detail read are in flight: " + emitted_text())
+
+  // Lists finish empty while `detail_reading` is still active: sub remains waiting without emitting value.
+  let _ = f.station.answer("GET", "/threads?archived=0&page=", 200, "[]")
+  let _ = f.station.answer("GET", "/sessions", 200, "[]")
+  cff_settle(f)
+  ct_must(f.core.history_catching(f.st1).is_none(), "lists tallied before detail drops")
+  ct_must(emitted("\"id\":8109,\"value\"") == 0, "still waiting on in-flight detail read: " + emitted_text())
+
+  pion_rt_test_emitted_clear()
+  let failed = cff_fail_all(f.station, "GET", detail_path, "network dropped")
+  ct_must(failed == 1, "failed held detail request")
+  cff_settle(f)
+  ct_must(emitted("\"id\":8109,\"value\"") >= 1,
+    "detail NotAnswered must wake waiting uncached chat sub instead of hanging on skeleton: " + emitted_text())
+  ct_must(cff_count_path(f.paths, "GET " + detail_path) == 1,
+    "detail NotAnswered must not trigger a retry loop: " + f.paths.join("|"))
+  cff_close(f)
+}
