@@ -131,7 +131,7 @@ fn append_group_edit_in_tx(
   )
 }
 
-fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, identity : String, state : String, card_raw : Option[String], edit_ts_opt : Option[String], posted_ts : String, text : String, now : Int64) -> Result[Int64, sql_db::SqlError] {
+fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, identity : String, state : String, card_raw : Option[String], edit_ts_opt : Option[String], posted_ts : String, text : String, now : Int64, attachments~ : Option[String] = None) -> Result[Int64, sql_db::SqlError] {
   match edit_ts_opt {
     Some(ets) if ets != "" => append_group_edit_in_tx(t, tid, ets, "agent", session, text, now)
     _ => {
@@ -148,7 +148,7 @@ fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, i
         author: session,
         agent_identity: if identity != "" { Some(identity) } else { None },
         text: Some(text),
-        attachments: None,
+        attachments,
         quotes: None,
         declared: optional(state),
         client: None,
@@ -513,6 +513,7 @@ fn handle_group_inbound_message(
     if wanted && (left || !has_member_for_key) {
       let _ = station_store::join_thread(t, tid, target_key, connect_id, now)?
     }
+    let (text, files_json) = if wanted { (text, files_json) } else { group_secrets_unfetched_in_tx(t, tid, thread_hidden_by_hand, channel, text, files_json, host_upkeep::words_at(data))? }
     let (final_text, final_files_json) = apply_quoted_context_in_tx(t, tid, text, files_json, quoted_ts, quoted_text, quoted_files_json)?
     let msg = station_store::NewMessage::{
       thread: tid,
@@ -771,12 +772,12 @@ fn group_notify_live(
 ) -> Unit {
   let row_res = if thread_id > 0L {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%') LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%') LIMIT 1",
       [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), base_codec::json_str(home_ws)],
     )
   } else {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%') ORDER BY m.joined_at DESC LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%') ORDER BY m.joined_at DESC LIMIT 1",
       [base_codec::json_str(session_key), base_codec::json_str(home_ws)],
     )
   }

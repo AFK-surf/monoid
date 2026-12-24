@@ -206,7 +206,7 @@ fn Copies::merge(self : Copies, told : base_codec::Json) -> Unit {
 }
 
 fn Copies::export(self : Copies, ask : base_codec::Json) -> Result[base_codec::Json,String] {
-  ask_export(self.exports, fn() -> Bool { self.stop.load() != 0 }, ask)
+  copies_step("export", fn() { ask_export(self.exports, fn() -> Bool { self.stop.load() != 0 }, ask) })
 }
 
 fn ask_export(exports : host_runtime::BoundedChan[ExportAsk], stopped : () -> Bool, ask : base_codec::Json, until_us : Int64 = 0L) -> Result[base_codec::Json,String] {
@@ -366,7 +366,7 @@ fn Copies::pass_export(self : Copies, w : World, draining : Bool = false) -> Opt
   self.read_backup(w)
   self.pass_export_stamped(
     fn() -> Int64 { self.now_ms(w) },
-    fn(ask) { ask_export(self.exports,fn() -> Bool { self.stop.load() == COPIES_STOPPED },ask,until_us=until_us) },
+    fn(ask) { copies_step("export", fn() { ask_export(self.exports,fn() -> Bool { self.stop.load() == COPIES_STOPPED },ask,until_us=until_us) }) },
     fn(msg) { io_eprintln(w,msg) },
     draining,
   )
@@ -377,11 +377,16 @@ fn Copies::pass_export_stamped(
   log_err : (String) -> Unit, draining : Bool,
 ) -> Option[Array[String]] {
   let mut partial = false
-  let stamps = match self.live_stamps(if draining { 0 } else { 5000 },refused=fn(slot,why) {
-    partial = true
-    log_err(backup_stamp_error(slot,why))
-  }) {
+  let read = copies_step("stamps", fn() {
+    self.live_stamps(if draining { 0 } else { 5000 },refused=fn(slot,why) {
+      partial = true
+      if draining || self.stop.load() == 0 { log_err(backup_stamp_error(slot,why)) }
+    })
+  })
+  let stamps = match read {
     Ok(v) => v
+    // (cut short by the stop: nothing was told the export yet)
+    Err(_) if !draining && self.stop.load() != 0 => return None
     Err(e) => {
       log_err("copies: cannot read backup progress: "+e)
       if !draining {

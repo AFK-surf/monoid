@@ -383,9 +383,9 @@ test("blackbox HTTP: a status.sock that cannot be had (a full disk refusing it) 
 });
 
 // A ready station whose sessions actor stands still on one step past its limit (90 s, the launcher's for a Node's
-// heartbeat; shortened here) ends the process with a failure, so its launcher starts the next and counts it, and the
+// heartbeat; shortened here) ends the process with 75, so its launcher starts the next and counts it apart from crashes, and the
 // agents' runners stay for the next to take up.
-test("blackbox HTTP: a ready station whose sessions actor stalls past its limit ends failed, its agents' runners left for the next", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: a ready station whose sessions actor stalls past its limit ends with 75, its agents' runners left for the next", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
@@ -441,7 +441,8 @@ test("blackbox HTTP: a ready station whose sessions actor stalls past its limit 
     // (the limit's timer let go once the station ended, so this file's process does not stay for it)
     let limit: ReturnType<typeof setTimeout> | undefined;
     const code = await Promise.race([ended, new Promise<string>((r) => { limit = setTimeout(() => r("still running"), 30000); })]).finally(() => clearTimeout(limit));
-    assert.equal(code, 1, `ended failed (exit 1, which the launcher counts against the engine): ${station.err()}`);
+    assert.equal(code, 75, `ended for its stall (75, which the launcher counts apart from crashes): ${station.err()}`);
+    assert.match(String(readJson(join(a.data, "run", "node-crash.json"))?.step), /its round/, "the step it stood still on, for the launcher");
     assert.match(station.said(), /sessions actor: no round for \d+ s, on its round[^\n]*; the process ends without it, the launcher starting the next station/, station.err());
     for (const r of kept) assert.ok(alive(r.runner), `the agent's runner ${r.runner} left for the next station`);
   } finally {

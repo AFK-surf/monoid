@@ -338,30 +338,10 @@ fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
   ev_type == "loginCode" || ev_type == "slack-login-code" || ev_type == "capAction" || ev_type == "cap-action"
 }
 
-fn ask_connect_event_with_stopping_retry_with(
-  stop : host_runtime::CancelToken,
-  request : base_codec::Json,
-  ask_fn : () -> host_mesh::PeerReply,
-) -> host_mesh::PeerReply {
-  let first = ask_fn()
-  if first.stopping && !connect_event_forbids_stopping_retry(request) && !host_runtime::cancelled(stop) {
-    return ask_fn()
-  }
-  first
-}
-
-/// Forward `connect.event` once, retrying once if the peer connection closed with `STOPPING` (handover)
-/// for non-`loginCode` events, matching `station/src/connects/workspace.ts:985-1000` and `workspace-connects.test.ts:1753`.
-fn ask_connect_event_with_stopping_retry(
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-  ws : String,
-  dest : String,
-  request : base_codec::Json,
-) -> host_mesh::PeerReply {
-  ask_connect_event_with_stopping_retry_with(stop, request, fn() -> host_mesh::PeerReply {
-    plane.ask_cancel_reply(stop, Some(ws), dest, request, None)
-  })
+/// Whether a `connect.event` answered `rep` goes to that station once more: its connection closed with `STOPPING` (it was
+/// handing itself over) before anything began there, for any but a `loginCode` event (`station/src/connects/workspace.ts:985-1000`).
+fn connect_event_asked_again(rep : host_mesh::PeerReply, request : base_codec::Json) -> Bool {
+  rep.stopping && !connect_event_forbids_stopping_retry(request)
 }
 
 fn connect_allowlist_of(entry : host_connects::LiveConnectConfig) -> Array[String] {
@@ -559,24 +539,6 @@ struct ProbeResult {
   here_lacked_runtime : Bool
 }
 
-/// Concurrently probes all remote stations in `pool` using `"describe"` within a single 1.5 s deadline
-/// (`workspace.ts:104, 1131-1150`), reading `plane.host_load()` locally for `here`.
-fn probe_stations_concurrent(
-  w : World,
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-  data : String,
-  ws : String,
-  here : String,
-  connect_id : String,
-  pool : Array[String],
-  auto_mode : Bool,
-  target_runtime : String = "",
-  target_model : String = "",
-) -> ProbeResult {
-  probe_described(describe_stations_concurrent(w, plane, stop, data, ws, here, pool), here, connect_id, pool, auto_mode, target_runtime, target_model)
-}
-
 /// The candidates among `pool` for a chat of `(target_runtime, target_model)`, by what each station described of
 /// itself (by its place in the pool; none: it did not answer). Only a station with no account for the chat is left out
 /// (`lacked_runtime`); one whose accounts are at their cap or out for a while stays in behind the others
@@ -631,52 +593,38 @@ fn own_described(plane : host_mesh::PlaneInbox, accepts : Bool, ws : String = ""
 }
 
 /// What each station of `pool` says of itself now, by its place in it (none for one that did not answer in time):
-/// the others' `describe`, and for `here` what the plane keeps of this station (its load, and what it says of its
-/// scheduling and memory pressure, as its own `describe` would).
-fn describe_stations_concurrent(
+/// the others' `describe` (`got`, in their order), and for `here` what the plane keeps of this station (its load, and
+/// what it says of its scheduling and memory pressure, as its own `describe` would).
+fn stations_described(
   w : World,
   plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
   data : String,
   ws : String,
   here : String,
   pool : Array[String],
+  got : ImmArray[Option[host_mesh::PeerReply]],
 ) -> Map[Int, base_codec::Json] {
-  let describe_req = build_connect_describe_request(ws)
-  let cfg_accepts = prop(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), "acceptAutoChats") is Bool(true)
-  let described_by_idx : Map[Int, base_codec::Json] = Map::new()
-  let mut pending_remote = 0
-  let cap = if pool.length() > 0 { pool.length() } else { 1 }
-  let queue = host_mesh::ReplyQueue::new(cap)
+  let by_idx : Map[Int, base_codec::Json] = Map::new()
+  let mut at = 0
   for idx in 0..<pool.length() {
-    let st = pool[idx]
-    if st == here {
-      described_by_idx.set(idx, own_described(plane, cfg_accepts, ws=ws))
-    } else if !host_runtime::cancelled(stop) {
-      let _ = plane.ask_to(Some(ws), st, describe_req, None, host_mesh::Reply::{ queue, token: idx.to_int64(), wake: 0L })
-      pending_remote = pending_remote + 1
+    if pool[idx] == here {
+      let accepts = prop(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), "acceptAutoChats") is Bool(true)
+      by_idx.set(idx, own_described(plane, accepts, ws=ws))
+      continue
     }
-  }
-  let deadline_ms = clock_monotonic_us() / 1000L + CONNECT_DESCRIBE_TIMEOUT_MS
-  while pending_remote > 0 && !host_runtime::cancelled(stop) {
-    let rem = deadline_ms - clock_monotonic_us() / 1000L
-    if rem <= 0L { break }
-    match queue.recv_timeout(rem) {
-      Ok(Some(r)) => {
-        pending_remote = pending_remote - 1
-        match r.result {
-          Ok(ans) => {
-            let said = ans.json()
-            described_by_idx.set(r.token.to_int(), said)
-            // (what it says of its scheduling kept for when it does not answer: connect_peer_sched.pion)
-            let at = r.token.to_int()
-            if at >= 0 && at < pool.length() { connect_said_keep(ws, pool[at], said) }
-          }
-          Err(_) => ()
+    match if at < got.length() { got[at] } else { None } {
+      Some(r) => match r.result {
+        Ok(a) => {
+          let said = a.json()
+          by_idx.set(idx, said)
+          // (what it says of its scheduling kept for when it does not answer: connect_peer_sched.pion)
+          connect_said_keep(ws, pool[idx], said)
         }
+        Err(_) => ()
       }
-      _ => break
+      None => ()
     }
+    at += 1
   }
-  described_by_idx
+  by_idx
 }

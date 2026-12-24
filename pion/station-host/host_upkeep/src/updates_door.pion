@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 
 // The station's updates as other parts reach them (station/src/updates/updates.ts `Updates`): host_main's updates
@@ -171,10 +172,20 @@ fn SoftwareLine::json(self : SoftwareLine, words : Words) -> base_codec::Json {
   base_codec::json_obj(f)
 }
 
+/// What a turn refused by a Codex too old asks: the version its app-server said it runs and the command it was started
+/// by ("": not known). Answered `{}` once a newer one is in place, else `{why, code?}`.
+pub struct OldCodexAsk {
+  pub running : String
+  pub program : String
+  pub reply : host_mesh::Reply
+}
+
 /// What a page asks of the updates (api/routes/updates.ts): each answered with the lines as they are after it, or
 /// refused with a status and words already said in the asker's language.
 pub enum UpdatesAsk {
   RuntimeMissing(String)
+  // A turn's Codex is too old for its model: updated, or already newer than what it ran on.
+  OldCodex(OldCodexAsk)
   CheckNow(String, Channel[Result[Unit, (Int, String, Option[String])]])
   PutChannel(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
   PutAuto(Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
@@ -270,9 +281,12 @@ pub fn UpdatesDoor::next_change(self : UpdatesDoor) -> Bool {
   match self.changes.recv() { Some(_) => { self.told.store(0); true }; None => false }
 }
 
+/// Said where the asker stopped waiting as the station stops: what was asked may be done or go on yet.
+pub let UPDATES_LEFT : String = "station stopping: this may already have been done"
+
 /// Asks the actor `make(reply)`, allowing at most `ms` for a slot and the answer together (a check reads a feed for its 15 s, then the
-/// runtimes their 20 s).
-pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk) -> Result[Unit, (Int, String, Option[String])] {
+/// runtimes their 20 s), and no longer than `stop`: what was asked by then goes on (`UPDATES_LEFT`).
+pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[Unit, (Int, String, Option[String])] {
   if self.stopped.load() != 0 { return Err((503, "station stopping", None)) }
   let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
   let msg = make(reply)
@@ -281,10 +295,10 @@ pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[U
     0L
   } else {
     let until = clock_monotonic_us() / 1000L + ms
-    match self.slots.recv_timeout(ms) {
-      Ok(Some(_)) => ()
-      Ok(None) => return Err((503, "station stopping", None))
-      Err(_) => return Err((504, "the station's updates did not answer in time", None))
+    match host_runtime::wait_until(self.slots, stop, ms) {
+      Got(_) => ()
+      Closed | Stopped => return Err((503, "station stopping", None))
+      Late => return Err((504, "the station's updates did not answer in time", None))
     }
     until
   }
@@ -294,7 +308,7 @@ pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[U
     return match reply.recv() { Some(r) => r; None => Err((503, "station stopping", None)) }
   }
   let left = deadline - clock_monotonic_us() / 1000L
-  match reply.recv_timeout(if left > 0L { left } else { 0L }) { Ok(Some(r)) => r; Ok(None) => Err((503, "station stopping", None)); Err(_) => Err((504, "the station's updates did not answer in time", None)) }
+  match host_runtime::wait_until(reply, stop, if left > 0L { left } else { 0L }) { Got(r) => r; Closed => Err((503, "station stopping", None)); Stopped => Err((503, UPDATES_LEFT, None)); Late => Err((504, "the station's updates did not answer in time", None)) }
 }
 
 pub fn UpdatesDoor::hup(self : UpdatesDoor) -> Unit {
@@ -367,6 +381,15 @@ pub fn UpdatesDoor::runtime_missing(self : UpdatesDoor, kind : String) -> Unit {
     if self.input.send(move msg) { let _ = self.wake_bell.bell.try_send(true) }
     else { let _ = self.slots.send(0) }
   }
+}
+
+/// `OldCodex` asked without waiting; false where the actor cannot take it now.
+pub fn UpdatesDoor::old_codex(self : UpdatesDoor, running : String, program : String, reply : host_mesh::Reply) -> Bool {
+  if self.stopped.load() != 0 || !(self.slots.try_recv() is Ok(Some(_))) { return false }
+  let msg = UpdatesAsk::OldCodex(OldCodexAsk::{ running, program, reply })
+  if !self.input.send(move msg) { let _ = self.slots.send(0); return false }
+  let _ = self.wake_bell.bell.try_send(true)
+  true
 }
 
 pub fn UpdatesDoor::note_runtime_changed(self : UpdatesDoor, kind : String, installed : Bool, replaced : Bool) -> Unit {

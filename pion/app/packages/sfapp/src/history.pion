@@ -280,7 +280,8 @@ fn run_row_node(v : view::View, a : () -> Option[codec::Json], press : (sf::Anch
     let account = if settings::flag(s(), "profilePinned") { name } else { sfbase::fill("android-chat.history.run.auto", [("name", name)]) }
     " · " + effort + " · " + account
   }
-  let quota = fn() { settings::field(settings::field(a(), "account"), "quota") }
+  let quota_c = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(settings::field(a(), "account"), "quota")) }, loc="src/sfapp/history.pion@stillfail")
+  let quota = fn() { quota_c.get() }
   let plan = fn() { settings::text(settings::field(a(), "account"), "planText") }
   v.box(fn(o) {
     o.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfapp/history.pion@stillfail") |> ignore

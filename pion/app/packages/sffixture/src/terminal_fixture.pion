@@ -57,10 +57,10 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
     }
   }
   let terminals : Array[codec::Json] = if some {
-    [item("term-1", "左子健", "~/still.fail/station", "左子健", ["彭晓"]), item("term-2", "左子健", "~/still.fail", "", []), item("term-3", "彭晓", "~", "", [])]
+    [item("term-1", "周知远", "~/still.fail/station", "周知远", ["许宁"]), item("term-2", "周知远", "~/still.fail", "", []), item("term-3", "许宁", "~", "", [])]
   } else if station == "ws1/st2" && mode.starts_with("place-remote") {
     // (远程's Maple, online beside Willow: one terminal open on it)
-    [item("term-m1", "左子健", "~/maple-worker", "", [])]
+    [item("term-m1", "周知远", "~/maple-worker", "", [])]
   } else {
     []
   }
@@ -68,7 +68,7 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
   if mode.starts_with("place-remote") {
     for id in settings::fixture_remote_made(station) {
       if !id.starts_with("browser:") {
-        terminals.push(item(id, "左子健", fixture_terminal_made_cwd, "", []))
+        terminals.push(item(id, "周知远", fixture_terminal_made_cwd, "", []))
       }
     }
   }
@@ -112,7 +112,7 @@ fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[B
     ("phase", codec::Json::String(if failed { "failed" } else if ended { "ended" } else { "live" })),
     ("id", codec::Json::String(id)),
     ("types", (if types { codec::Json::True } else { codec::Json::False })),
-    ("looking", codec::Json::Array(if others { [codec::Json::String("彭晓")] } else { [] })),
+    ("looking", codec::Json::Array(if others { [codec::Json::String("许宁")] } else { [] })),
     ("cols", codec::Json::Number(if cols_req > 0.0 { cols_req } else { 80.0 }, Option::None)),
     ("rows", codec::Json::Number(if rows_req > 0.0 { rows_req } else { 24.0 }, Option::None)),
     // (a new one made where it was asked to be: a bookmark's working directory)
@@ -121,7 +121,7 @@ fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[B
   if failed {
     state.set("message", codec::Json::String("runner exited before the terminal opened: spawn /bin/zsh ENOENT (the login shell set in the station's config is not installed on this machine; set another in 设置 › Station › 终端)"))
   }
-  state.set("typing", if others { codec::Json::String("左子健") } else if types { codec::Json::String("Ann") } else { codec::Json::Null })
+  state.set("typing", if others { codec::Json::String("周知远") } else if types { codec::Json::String("Ann") } else { codec::Json::Null })
   on_value(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::Object(state))]; collections::ordered_map_from_array(pairs) })), Option::None)
   on_value(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), Some(utf16::encode_utf8(if fresh { fixture_terminal_made_screen } else { fixture_terminal_screen })))
   fix_stream_ids.v += 1

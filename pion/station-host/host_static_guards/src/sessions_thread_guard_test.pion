@@ -3,6 +3,7 @@
 // scope is another: how many each such file starts, and whose scope that is.
 let SPAWNS_ELSEWHERE : Array[(String, Int, String)] = [
   ("actor.pion", 4, "the actor's outer scope, joined after its watch"),
+  ("actor_watch.pion", 1, "the watch's own scope"),
   ("agy_machine.pion", 2, "a test's own scope"),
   ("bridge_common.pion", 1, "the caller's own scope, joined by the named thread"),
   ("claude_oauth.pion", 1, "the caller's own scope, joined by the named thread"),

@@ -438,7 +438,7 @@ test "plugin connect fence: a claim written moves the directory's version on, an
     _ => panic("not waiting for its fence")
   }
   pcx_ck(net.wrote[0] == 1, "one claim written, said once")
-  let mh = MoveHandle::{
+  let mh = MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(4),
@@ -575,7 +575,7 @@ test "a connect plugin held elsewhere now: whoever asks, first or again, is answ
 
 test "the directory is exchanged again as the rosters change once it changed since a station was told it whole" (w : World) {
   station_sys::set_world(w)
-  let mh = MoveHandle::{
+  let mh = MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(4),

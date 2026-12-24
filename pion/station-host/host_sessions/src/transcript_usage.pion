@@ -32,6 +32,9 @@ struct UsageCounter {
   /// (`unsaved_sessions`): as a process starts (one before it stopped or died between the two) and after a pass or a
   /// save failed.
   look : AtomicInt
+  /// Above 0 until a pass over every session has gone through since this process started: what was counted may lack calls
+  /// (Node's `readingAll`).
+  reading : AtomicInt
   wake : Channel[Bool]
   wake_flag : Mutex[UsageWakeFlag]
   done : Channel[UsageCompletion]
@@ -57,6 +60,7 @@ fn UsageCounter::new(hourly~ : Option[HourlyCalls] = None) -> UsageCounter {
     seq:AtomicInt::new(0),
     dead:AtomicInt::new(0),
     look:AtomicInt::new(1),
+    reading:AtomicInt::new(1),
     wake:uw.ch,
     wake_flag:uw.flag,
     done:Channel::new(1),
@@ -130,6 +134,17 @@ fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
 
 fn UsageCounter::is_dead(self : UsageCounter) -> Bool {
   self.dead.load() != 0
+}
+
+/// Whether every session is still being read for the first time since this process started. A counter that ended reads
+/// nothing more.
+fn UsageCounter::reading_all(self : UsageCounter) -> Bool {
+  self.reading.load() != 0 && !self.is_dead()
+}
+
+/// `reading_all` of the station's counter, as the usage reads say it.
+fn usage_reading_all(owner : TurnOwner) -> Bool {
+  match owner.cmft.counter { Some(c) => c.reading_all(); None => false }
 }
 
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
@@ -599,11 +614,15 @@ fn UsageCounter::sweep_once(
       for it in batch {
         if save_err.contains(it.0) { err_batch.push(it) } else { ok_batch.push(it) }
       }
+      let first_done = keys.contains("") && self.reading.load() != 0
+      if first_done { self.reading.store(0) }
       self.mark_flushed(ok_batch, on_notify=on_notify)
       self.mark_failed(err_batch)
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
       let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
       let mut woke = self.record_sweep_answer(answer)
+      // (nothing new counted: a page that was told the numbers may lack calls is told they are whole)
+      if first_done && added == 0 && !(base_codec::json_get(answer, "from") is Some(Num(_, _))) && self.record_usage_event(None) { woke = true }
       if counted.length() > 0 {
         self.cache_wake.tell()
         let pushed = self.usage_ready.with_lock(fn(q) {
@@ -643,6 +662,8 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
   // (the positions it keeps between passes, told for `stillfail heap` after each)
   let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
+  // (the first pass over every session failed: the next pass is over every one again)
+  let mut all_again = false
   let mut trimmed_idle = true
   while !host_runtime::cancelled(stop) {
     let (got, idle) = host_runtime::recv_trim_idle(
@@ -663,13 +684,13 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
       }
       (keys, batch)
     })
+    if all_again && !keys.contains("") { keys.push("") }
     let homes : Array[base_codec::Json] = []
     match disk_json(w, data + "/config.json") { Ok(cfg) => match prop(cfg, "profiles") {
       Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(station_sys::resolve_under(data, h))) } } }
       _ => ()
     }; _ => () }
     let use_first = first_sweep
-    if keys.contains("") && first_sweep { first_sweep = false }
     let hourly_asked = match self.hourly { Some(hc) => hc.take_refresh_needed(); None => false }
     if keys.length() == 0 && batch.length() == 0 && !use_first && hourly_asked {
       match self.hourly {
@@ -681,7 +702,11 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     }
     if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
     let state = held[0]
-    let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) }, stop=Some(stop))
+    let swept = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) }, stop=Some(stop))
+    if keys.contains("") {
+      all_again = swept.is_err()
+      if swept.is_ok() { first_sweep = false }
+    }
     kept_files.set(counter.kept_files())
     host_runtime::trim_thread_if_due()
   }

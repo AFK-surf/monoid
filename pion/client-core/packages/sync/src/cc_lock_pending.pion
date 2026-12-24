@@ -227,6 +227,10 @@ fn ClientCore::touch_lock_pending_topics(self : ClientCore, _ws : String) -> Uni
 
 fn ClientCore::dismiss_lock_pending(self : ClientCore, ws : String, id : String) -> Result[Unit, protocol::CoreError] {
   let target_ws = if ws.length() > 0 { ws } else { self.workspace }
+  if id.starts_with(ROTATED_SHARED_NOTICE_PREFIX) {
+    let _ = self.dismiss_rotated_shared_notice(target_ws, id)
+    return Ok(())
+  }
   let items = match self.lock_pending_read_checked(target_ws) {
     Ok(items) => items
     Err(e) => return Err(e)
@@ -255,6 +259,7 @@ fn ClientCore::lock_pending_queue_for_view(self : ClientCore, ws : String) -> vi
       act: x.act.unwrap_or(""),
       name: x.name,
       role: x.role,
+      names: [],
       at_ms: x.at_ms,
       state: "failed",
       what: x.what,
@@ -262,6 +267,7 @@ fn ClientCore::lock_pending_queue_for_view(self : ClientCore, ws : String) -> vi
       shown_as: x.shown_as,
     })
   }
+  self.append_rotated_shared_notice(target_ws, out)
   out
 }
 
@@ -289,4 +295,6 @@ fn ClientCore::reconcile_lock_pending_on_hold(
       self.put_lock_pending(ws, left)
     }
   }
+  self.reconcile_rotated_shared_notices()
+  self.self_heal_check_soon()
 }

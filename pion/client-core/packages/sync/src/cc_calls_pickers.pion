@@ -156,7 +156,8 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
   }
   // (a workspace whose lists are the viewer's own alone: its archive's filters too, never of what is kept of every chat's)
   let mine_only = self.membership.chats_mine_only(ws_scope)
-  match views::project_archive_filters(self.db, read, tag_changes=self.tag_changes(ws_scope), restoring_of=fn(st) { self.local_outbox.restoring_keys(st) }, filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, query=q, limit=limit, offset=offset, lang=self.lang, version=version, include_subchats~, mine_only~) {
+  self.archive_settle()
+  match views::project_archive_filters(self.db, read, tag_changes=self.tag_changes(ws_scope), restoring_of=fn(st) { self.local_outbox.restoring_keys(st) }, filters_cache=Some(self.rows_memo.archive_filters), own=self.archive_shown.kept, query=q, limit=limit, offset=offset, lang=self.lang, version=version, include_subchats~, mine_only~) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }

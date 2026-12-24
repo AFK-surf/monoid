@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Acquire a branch's own builds of native parts other than shell-station (mesh, launcher, …) for
-# pion-station-main.yml jobs: when the release lacks a part at this commit's source key (a branch that changed
-# station/native/<part>), wait for the same-SHA pipeline.yml run's natives-build slot artifacts (`natives-<target>-shell-`,
-# `-mesh-`, `-other-`, `-rescue-`, the default slot) and restore that part's archive from them, as acquire-shell-station.sh does
-# for the shell. Main publishes by key, so it never waits here.
+# Acquire a branch's own builds of native parts for pion-station-main.yml jobs: when the release lacks a part at this
+# commit's source key, wait for the same-SHA pipeline.yml run's artifacts (`natives-<target>-`, `natives-<target>-readers-`)
+# and restore that part's archive from them. Main publishes by key, so it never waits here. A part made of Rust is
+# built by prebuild.yml alone, never waited for.
 #
 # Usage: bash scripts/acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...
 # Expects JOB_END, RUNNER_TEMP, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, and GH_TOKEN. Archives land in <out-dir>
@@ -13,130 +12,12 @@
 # When their sources are present, build all three with the host cc before polling the pipeline. No Zig is needed.
 set -euo pipefail
 
-# Both branch consumers check the receipt against the producer's commit before they use the archive.
+# Check the receipt against the producer's commit before the archive is used.
 restore_slot() {
   local producer=$1 artifact=$2 dest=$3 platform=$4
   gh run download "$producer" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "$dest" &&
     node scripts/native-handoff.mjs get "$dest" "${artifact##*-}" --targets "$platform"
 }
-
-# The sessions gates cannot build mesh. Only the matrix job can fall back to Cargo.
-# Use the PR head to find the run and the checked-out merge commit to select its receipt.
-mesh_api() {
-  local left
-  left=$((probe_end - $(date +%s)))
-  (( left > 0 )) || return 1
-  (( left <= 5 )) || left=5
-  timeout --foreground -k 1 "$left" gh api "repos/$GITHUB_REPOSITORY/actions/$1"
-}
-
-mesh_run() {
-  case "$GITHUB_EVENT_NAME" in
-    pull_request|merge_group) ;;
-    *) return 1 ;;
-  esac
-  [[ "$GITHUB_REF" != refs/heads/main ]] || return 1
-  mesh_api "workflows/pipeline.yml/runs?head_sha=$PIPELINE_HEAD_SHA&event=$GITHUB_EVENT_NAME&per_page=10" |
-    jq -er --arg event "$GITHUB_EVENT_NAME" --arg head "$PIPELINE_HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" --arg pinned "$1" '
-      [.workflow_runs[] | select(.event == $event and .head_sha == $head and .head_repository.full_name == $repo
-        and .conclusion != "skipped" and (.id|type == "number") and ($pinned == "" or (.id|tostring) == $pinned))][0].id'
-}
-
-mesh_state() {
-  local state visible
-  state=$(mesh_api "runs/$producer/jobs?per_page=100" | jq -r '
-    [.jobs[] | select(.name == "natives-build-linux (linux-x64 · mesh)")][0] | .conclusion // .status // "absent"') || return 1
-  case "$state" in
-    queued|skipped|failure|cancelled|timed_out|action_required) echo "$state"; return ;;
-  esac
-  visible=$(mesh_api "runs/$producer/artifacts?per_page=100" |
-    jq -r --arg art "$artifact" 'any(.artifacts[]; .expired == false and .name == $art)') || return 1
-  if [[ "$visible" == true ]]; then echo ready; else echo "$state"; fi
-}
-
-mesh_gate() {
-  local mode=$1 dir=$2 deadline=$3 key asset producer="" pinned="" state="" left
-  local probe_end=$((deadline - 6)) artifact="natives-linux-x64-mesh-$GITHUB_SHA"
-  local pending="$dir/pending.json" dest="$RUNNER_TEMP/pipeline-mesh"
-  key=$(node scripts/native.ts key mesh linux-x64)
-  [[ "$key" =~ ^[0-9a-f]{24}$ ]] || return 1
-  asset="mesh-linux-x64-$key.tar.gz"
-  if [[ "$mode" == --restore-mesh ]]; then
-    if [[ ! -f "$pending" ]]; then
-      if [[ -s "$dir/$asset" ]]; then
-        cp "$dir/$asset" "$STILLFAIL_NATIVE_INBOX/"
-      else
-        # ensure --outbox writes only built.txt when main already published the key.
-        [[ -f "$dir/built.txt" && ! -s "$dir/built.txt" ]] && mesh_published || return 1
-      fi
-      return 0
-    fi
-    pinned=$(jq -ser --arg sha "$GITHUB_SHA" --arg key "$key" '
-      select(length == 1) | .[0] | select(.sha == $sha and .key == $key and (.run_id | type == "string"))
-      | .run_id | select(test("^[1-9][0-9]*$"))' "$pending")
-    [[ -n "$pinned" && ! -e "$dir/$asset" ]] || return 1
-  fi
-
-  if producer=$(mesh_run "$pinned") && [[ "$producer" =~ ^[1-9][0-9]*$ ]] && state=$(mesh_state); then
-    echo "mesh producer $producer: $state"
-  else
-    state=unknown
-  fi
-  case "$state" in
-    ready|in_progress|success|failure|cancelled|timed_out|action_required) ;;
-    *)
-      [[ "$mode" == --gate-mesh ]] || return 1
-      node scripts/native.ts ensure --outbox "$dir" mesh:linux-x64
-      return ;;
-  esac
-
-  while :; do
-    left=$((probe_end - $(date +%s)))
-    case "$state" in
-      ready)
-        if [[ "$mode" == --restore-mesh || "$left" -ge 15 ]]; then
-          rm -rf "$dest" && mkdir -p "$dest"
-          restore_slot "$producer" "$artifact" "$dest" linux-x64
-          [[ -s "$dest/$asset" ]] || return 1
-          if [[ "$mode" == --restore-mesh ]]; then dir="$STILLFAIL_NATIVE_INBOX"; fi
-          cp "$dest/$asset" "$dir/"
-          return
-        fi ;;
-      in_progress|success) ;;
-      *)
-        echo "mesh producer $producer ended with $state, checking publication" >&2
-        mesh_published
-        return ;;
-    esac
-    if (( left <= 15 )) || [[ "$state" == ready ]]; then
-      if [[ "$mode" == --restore-mesh ]]; then
-        mesh_published
-      else
-        jq -cn --arg run_id "$producer" --arg sha "$GITHUB_SHA" --arg key "$key" '{run_id:$run_id,sha:$sha,key:$key}' > "$pending"
-      fi
-      return
-    fi
-    (( left <= 26 )) || left=26
-    sleep "$((left - 11))"
-    state=$(mesh_state)
-  done
-}
-
-mesh_published() {
-  local missing
-  missing=$(node scripts/native.ts missing mesh:linux-x64) && [[ -z "$missing" ]]
-}
-
-case "${1:-}" in
-  --gate-mesh|--restore-mesh)
-    trap 'echo "::error::mesh handoff failed ($1)" >&2' ERR
-    mesh_gate "$1" "$2" "$3"
-    if [[ "$1" == --restore-mesh ]]; then
-      # Populate the cache without a build, even when the release won the race.
-      node scripts/native.ts fetch mesh linux-x64
-    fi
-    exit 0 ;;
-esac
 
 target="${1:?usage: acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...}"
 reserve="${2:?usage: acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...}"
@@ -294,7 +175,7 @@ for i in "${!missing_specs[@]}"; do
   a="${assets[$i]}"
   [ -f "$out/$a" ] && continue
   case "${spec%%:*}" in
-    shell|shell-tests-win|shell-station|shell-apple|shell-apple-station) prebuilt_specs+=("$spec") ;;
+    shell|shell-tests-win|shell-station|shell-apple|shell-apple-station|mesh|rescue|screen|screen-linux|archive-rs|station-load|iroh-wasm) prebuilt_specs+=("$spec") ;;
     *) pipe_specs+=("$spec"); pipe_assets+=("$a") ;;
   esac
 done
@@ -317,7 +198,7 @@ while lacking && [ "$(date +%s)" -lt "$deadline" ]; do
   [ -n "$run" ] || run="$(pipeline_run '.id // empty' || true)"
   if [ -n "$run" ]; then
     arts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name' || true)"
-    for slot in shell mesh other default rescue; do
+    for slot in default readers; do
       lacking || break
       prefix="natives-$target"
       if [ "$slot" != default ]; then prefix="$prefix-$slot"; fi

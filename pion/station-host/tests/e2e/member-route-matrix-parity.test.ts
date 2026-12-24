@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readOnlyMay } from "../../../../station/src/api/admin.ts";
 import { Store } from "../../../../station/src/store/store.ts";
-import { Twins, skip, type Station } from "./cross-engine-harness.ts";
+import { Twins, skip, usageCounted, type Station } from "./cross-engine-harness.ts";
 
 const ROUTES = [
   "DELETE /memory",
@@ -587,6 +587,9 @@ test("Node and Pion twins return identical 200 JSON, identical ETag, 304 on If-N
     }
     await Promise.all(twins.stations.map((s) => twins.launch(s)));
     const [node, pion] = twins.stations;
+
+    // Each station says `reading` until it counted its transcripts once, each in its own time.
+    await Promise.all(twins.stations.map((s) => usageCounted(s)));
 
     // Viewer 1: lin@example.com -> identical 200 JSON + identical ETag + 304 on If-None-Match
     await Promise.all(twins.stations.map((s) => twins.connect(s, "member", "w1", { sub: "u-lin", email: "lin@example.com", name: "Lin" })));

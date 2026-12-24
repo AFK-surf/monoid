@@ -1,0 +1,101 @@
+import "codec"
+import "collections"
+import "sfbase"
+import "ui"
+
+// What may be said next, offered at a chat's end (sfpages' chat_suggest_node.pion): only ever put in the field, never
+// sent, and never in the way of what the person writes.
+
+///|
+/// What the made-up core was asked, by name.
+struct SuggestRun {
+  t : ui::Tester
+  asked : Array[(String, codec::Json)]
+}
+
+///|
+fn SuggestRun::count(self : SuggestRun, name : String) -> Int {
+  collections::arr_filter(self.asked, fn(a) { a.0 == name }).length()
+}
+
+///|
+fn suggest_run(mode : String, screen : (String, Double, Double, Int)) -> SuggestRun {
+  new_run()
+  sfbase::suggests_on.v = true
+  (sfbase::made().projects)(mode)
+  let base = (sfbase::made().fixture)(mode)
+  let asked : Array[(String, codec::Json)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    asked.push((name, params))
+    (base.call)(name, params, done)
+  } }
+  open_fixture_over(mode, src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=screen.1, h=screen.2, platform=screen.3, loc="src/sfapp/chat_suggest_wbtest_test.pion:41:1-41:2@stillfail")
+  t.run_for(3000.0)
+  SuggestRun::{ t, asked }
+}
+
+///|
+/// Whether words holding `s` are drawn, not see-through.
+fn suggest_seen(t : ui::Tester, s : String) -> Bool {
+  collections::arr_iter(t.words()).any(fn(w) { w.0.contains(s) && w.5 > 0.5 })
+}
+
+///|
+fn suggest_check(ok : Bool, words : String) -> Unit {
+  if !ok { panic(words) }
+}
+
+///|
+test "what may be said next: asked once at a chat's end, put in the field as it is pressed, never sent" {
+  for screen in cr_screens {
+    let run = suggest_run("chat-suggest", screen)
+    let t = run.t
+    suggest_check(suggest_seen(t, "先看草图") && suggest_seen(t, "开工，手机和桌面一起做"), "\{screen.0}: what may be said next is not offered")
+    suggest_check(run.count("chat.suggest") == 1, "\{screen.0}: asked \{run.count("chat.suggest")} times for one end")
+    t.click(.Button, has="先看草图")
+    t.run_for(1000.0)
+    suggest_check(t.field_words() == "先看草图", "\{screen.0}: the field says \{t.field_words()}")
+    suggest_check(run.count("chat.send") == 0, "\{screen.0}: pressed, it was sent")
+    suggest_check(!suggest_seen(t, "开工，手机和桌面一起做"), "\{screen.0}: still offered over words written")
+    suggest_check(run.count("chat.suggest") == 1, "\{screen.0}: asked again for the same end")
+    t.a11y_faults() |> suggest_none("\{screen.0}")
+    t.dispose()
+  }
+}
+
+///|
+fn suggest_none(faults : Array[String], what : String) -> Unit {
+  if !faults.is_empty() { panic(what + ": " + faults.join("; ")) }
+}
+
+///|
+test "what may be said next goes as the reader leaves the chat's end, what is read staying where it is, and is there again back at it" {
+  for screen in cr_screens {
+    let run = suggest_run("chat-suggest", screen)
+    let t = run.t
+    t.move_to(screen.1 / 2.0, screen.2 / 3.0)
+    t.wheel(screen.1 / 2.0, screen.2 / 3.0, -400.0)
+    t.run_for(1500.0)
+    suggest_check(!suggest_seen(t, "开工，手机和桌面一起做"), "\{screen.0}: still offered away from the end")
+    let was = collections::arr_map(t.words(), fn(w) { (w.0, w.2) })
+    t.run_for(1500.0)
+    suggest_check(was == collections::arr_map(t.words(), fn(w) { (w.0, w.2) }), "\{screen.0}: what is read moved with nothing done")
+    t.wheel(screen.1 / 2.0, screen.2 / 3.0, 4000.0)
+    t.run_for(1500.0)
+    suggest_check(suggest_seen(t, "开工，手机和桌面一起做"), "\{screen.0}: not offered again back at the end")
+    suggest_check(run.count("chat.suggest") == 1, "\{screen.0}: asked again for the same end")
+    t.dispose()
+  }
+}
+
+///|
+test "nothing is asked while a chat waits on a decision, nor drawn where nothing is suggested" {
+  let waits = suggest_run("chat", cr_screens[0])
+  suggest_check(waits.count("chat.suggest") == 0, "asked while something waits to be decided")
+  waits.t.dispose()
+  let none = suggest_run("chat-suggest-none", cr_screens[0])
+  suggest_check(none.count("chat.suggest") == 1, "not asked at the chat's end")
+  suggest_check(!suggest_seen(none.t, "先看草图"), "offered where nothing was suggested")
+  none.t.dispose()
+}

@@ -28,6 +28,7 @@ fn ClientCore::maybe_prioritize_catching_thread(
   if slot.f2a_boosted_epoch == c.epoch || c.boosted.get(th) == Some(true) {
     return
   }
+  if self.chat_only_ahead(st, th) { return }
   let sy = match self.station_sync(st) {
     Some(s) => s
     None => return

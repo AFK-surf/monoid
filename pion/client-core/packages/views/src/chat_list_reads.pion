@@ -377,12 +377,13 @@ fn RowsMemo::list_count_read(self : RowsMemo, station : String, tag_index : Bool
   if held { Some(CountRead::Window(summary_tags)) } else { None }
 }
 
-/// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
-pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String, keep_row_span~ : Bool = false) -> Unit {
+/// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves (`archived` false: none of a row of `chat`).
+pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String, keep_row_span~ : Bool = false, archived~ : Bool = true) -> Unit {
   if !keep_row_span { self.break_row_span(); self.revert_advanced_spans() }
   self.fleet.drop(station)
   match self.projects { Some(c) => c.drop(station); None => () }
   self.archive_filters.remove(station)
+  if archived { self.archive_counts.remove(station); self.archive_search.remove(station) }
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) => {

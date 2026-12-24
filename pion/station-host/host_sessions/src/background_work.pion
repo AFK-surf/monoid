@@ -58,7 +58,7 @@ fn background_taken_up(owner : TurnOwner, key : String, stamp : String) -> Unit 
   }
 }
 
-// `key` was archived: what its process had ends with it, and there is nobody to tell.
+// `key` was archived or deleted: what its process had ends with it, and there is nobody to tell.
 fn background_forgotten(owner : TurnOwner, key : String) -> Unit {
   if owner.failover.going_tasks.contains(key) { tell_tasks(owner, key, "[]") }
   let _ = owner.failover.going_tasks.remove(key)

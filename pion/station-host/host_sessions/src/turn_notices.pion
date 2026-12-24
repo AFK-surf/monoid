@@ -94,15 +94,25 @@ fn said_whole(error : String) -> String {
   if error.starts_with(DSH_NO_TOOLS) { "station.dsh.noTools" } else if error == CLAUDE_RUNS_OUT { "station.claudeAuth.machineRunsOut" } else { "" }
 }
 
+fn words_or_station(words : Option[host_upkeep::Words]) -> host_upkeep::Words {
+  match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
+}
+
 // A failed turn's notice: its text and code, from what failed said (`msg`, as the turn's error keeps it: a bare
 // kind or one followed by ":" and the runtime's words) and how the turn failed (`kind`).
 fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None, kind~ : TurnFailKind = TurnFailKind::Other, profile~ : Option[String] = None) -> (String, station_store::EntryNotice) {
-  let w = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
+  let w = words_or_station(words)
   if let TurnFailKind::RuntimeMissing(rt) = kind {
     let label = missing_runtime_label(rt, rt)
     let text = "⚠️ " + w.tr("station.notice.runtimeMissing", [("name", label)])
     let code = station_ops::notice_code("station.notice.runtimeMissing", args=[("name", base_codec::json_str(label))], failed=true)
     return (text, station_store::EntryNotice::{ profile: None, runtime: Some(rt), change: None, notice: Some(base_codec::json_stringify(code)) })
+  }
+  match kind {
+    TurnFailKind::OpenTimeout => return failed_notice(w, "station.notice.openTimedOut", [], "")
+    TurnFailKind::Unanswered => return failed_notice(w, "station.notice.startUnanswered", [], "")
+    TurnFailKind::Silent => return failed_notice(w, "station.notice.network", [], msg.trim())
+    _ => ()
   }
   let trimmed = msg.trim()
   let as_is = trimmed.starts_with("⚠️")
@@ -112,6 +122,13 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     if as_is { (trimmed, code) } else { (text, code) }
   }
   if trimmed == "" { return failed_notice(w, "station.notice.failed", [], "") }
+  // (what its account's allowance showed: limit_after.pion)
+  if trimmed.starts_with("limit:") {
+    let rest = trimmed.slice("limit:".length(), trimmed.length())
+    let end = rest.index_of(": ")
+    let (model, said) = if end < 0 { (rest.trim(), "") } else { (rest.slice(0, end), rest.slice(end + 2, rest.length()).trim()) }
+    return if model == "" { pick("station.notice.limitShownAccount", [], said, false) } else { pick("station.notice.limitShown", [("model", model)], said, false) }
+  }
   if trimmed == "model_unsupported" {
     let why_text = w.tr("station.failure.modelUnsupported", [])
     let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", why_text)])
@@ -123,6 +140,11 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr(whole, []))])
     let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code(whole))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
+  }
+  if trimmed == CODEX_NO_TOOLS_HOST {
+    let why = "station.updates.codexMissingHostChat"
+    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code(why))], failed=true)
+    return ("⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr(why, []))]), station_store::EntryNotice::coded(code))
   }
   let is_other_kind = match kind { TurnFailKind::Other => true; _ => false }
   let is_model_kind = match kind { TurnFailKind::Model => true; _ => false }

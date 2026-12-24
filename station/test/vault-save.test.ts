@@ -1833,7 +1833,7 @@ test("FB-83: vault requests from a Feishu session post interactive cards to the 
       workspace: dir,
       token: "tok",
       ws: WS,
-      createdBy: "qiao@hypershell.tech",
+      createdBy: "nina@exampleorg.test",
       createdAt: now,
       lastActiveAt: now,
     });
@@ -1878,19 +1878,19 @@ test("FB-83: vault requests from a Feishu session post interactive cards to the 
     const saveCard = store.pendingCardHeader(home.id);
     assert.ok(saveCard !== null, "homeChat holds the pending vault save card");
     const saveReqId = (saveCard[1] as { vault: { request: string }; assignee?: string }).vault.request;
-    assert.equal((saveCard[1] as { assignee?: string }).assignee, "qiao@hypershell.tech");
-    assert.notEqual(typeof secrets.savedPlain(WS, null, "qiao@hypershell.tech", { request: saveReqId }), "string");
+    assert.equal((saveCard[1] as { assignee?: string }).assignee, "nina@exampleorg.test");
+    assert.notEqual(typeof secrets.savedPlain(WS, null, "nina@exampleorg.test", { request: saveReqId }), "string");
     assert.equal(store.pendingCardHeader(home.id), null, "approving settles the card on homeChat");
 
     // 2. User later speaks in homeChat, then speaks in Feishu again so latestThread flips back to Feishu.
-    const [appN] = store.insertMessage({ thread: home.id, ts: hub.nextTs(), authorKind: "person", author: "qiao@hypershell.tech", text: "我在 App 里说过话", attachments: [] });
+    const [appN] = store.insertMessage({ thread: home.id, ts: hub.nextTs(), authorKind: "person", author: "nina@exampleorg.test", text: "我在 App 里说过话", attachments: [] });
     db.prepare("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?,?,?,?)").run(home.id, appN, session, (now += 100));
     const [feishuN2] = store.insertMessage({ thread: feishu.id, ts: "om_2", authorKind: "person", author: "ou_1", text: "回到飞书继续", attachments: [] });
     db.prepare("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?,?,?,?)").run(feishu.id, feishuN2, session, (now += 100));
     assert.equal(store.latestThread(session)?.thread.id, feishu.id);
 
     // secret_use reuses the existing homeChat and places the interactive card there.
-    await secrets.ask(session, { item: "CXO-Mac 管理员密码", reason: "跑 sudo", command: "sudo true", person: "qiao@hypershell.tech" });
+    await secrets.ask(session, { item: "CXO-Mac 管理员密码", reason: "跑 sudo", command: "sudo true", person: "nina@exampleorg.test" });
     assert.equal(store.homeChat(session)?.id, home.id, "reuses existing homeChat");
     assert.equal(feishuPosts.length, 2);
     const useCard = store.pendingCardHeader(home.id);

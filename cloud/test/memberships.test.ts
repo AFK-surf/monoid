@@ -366,7 +366,7 @@ test("notices and reports are of the workspace the station names, one it is in; 
   }
 });
 
-test("a relay a workspace added as its own before it became one of still.fail's is told as still.fail's alone (2026-11-16, 上海 in hypershell-算法)", async () => {
+test("a relay a workspace added as its own before it became one of still.fail's is told as still.fail's alone (2026-11-16, 上海 in exampleorg-算法)", async () => {
   const h = await harness();
   const x = await key();
   try {

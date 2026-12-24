@@ -103,7 +103,7 @@ fn is_subset_file_map(sub : Map[String, Int64], sup : Map[String, Int64]) -> Boo
   true
 }
 
-fn kept_transcript_files_of(root : String, ws : String, origin : String, h : station_replica::Head) -> Result[Map[String, Int64], String] {
+fn kept_transcript_files_of(root : String, ws : String, origin : String, h : station_replica::Head, stopped~ : () -> Bool = fn() { false }) -> Result[Map[String, Int64], String] {
   let out : Map[String, Int64] = Map::new()
   match h.transcript_files {
     Some(m) => { for k in m.keys() { match m.get(k) { Some(v) => out.set(k, v); None => () } } }
@@ -112,6 +112,7 @@ fn kept_transcript_files_of(root : String, ws : String, origin : String, h : sta
   match h.transcript_manifest {
     Some(root_hash) => {
       let read_obj = fn(hash : String) -> Result[Bytes, String] {
+        if stopped() { return Err("station stopping") }
         match kept_read(root, ws, origin, "", hash) {
           Ok(Some(b)) => Ok(b)
           Ok(None) => Err("missing manifest object " + hash)
@@ -275,6 +276,7 @@ fn hand_over_one_kept_track(
   origin : String,
   mine : station_replica::Held,
   ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  stopped~ : () -> Bool = fn() { false },
 ) -> (Bool, Bool, Option[Failed]) {
   if mine.has_unverified_head { return (false, false, None) }
   let mut target_zstd = false
@@ -329,7 +331,7 @@ fn hand_over_one_kept_track(
       uploaded = true
     }
     let th_opt = match tg_opt { Some(tg) => tg.head; None => None }
-    let mine_tf = match kept_transcript_files_of(root, ws, origin, mh) {
+    let mine_tf = match kept_transcript_files_of(root, ws, origin, mh, stopped=stopped) {
       Ok(m) => m
       Err(_) => return (false, uploaded, None)
     }
@@ -364,7 +366,7 @@ fn hand_over_one_kept_track(
   } else {
     theirs
   }
-  (holds_all_kept_with(mine, after, fn(h : station_replica::Head) -> Option[Map[String, Int64]] { match kept_transcript_files_of(root, ws, origin, h) { Ok(m) => Some(m); Err(_) => None } }, place_transcripts(ask, ws, origin)), uploaded, None)
+  (holds_all_kept_with(mine, after, fn(h : station_replica::Head) -> Option[Map[String, Int64]] { match kept_transcript_files_of(root, ws, origin, h, stopped=stopped) { Ok(m) => Some(m); Err(_) => None } }, place_transcripts(ask, ws, origin)), uploaded, None)
 }
 
 fn hand_over_one_kept(
@@ -526,6 +528,9 @@ fn Copies::hand_over_origin(
   let mut last_upload = -1
   let mut should_key = ""
   let mut prev_tries = 0
+  // (looked at between what is read here: a copy's lists run to hundreds of files. What a stop leaves is handed over
+  // by the next process, from the start: a copy goes only once every station it goes to answered that it holds it)
+  let stopped = fn() -> Bool { self.stop.load() != 0 }
   for _ in 0..<(roster.length() + 1) {
     let should = keepers_for_origin(ws, origin, self.hand_eligible(roster))
     if station_common::str_array_contains(should, self.here) {
@@ -568,7 +573,7 @@ fn Copies::hand_over_origin(
     let mine = match mine_opt {
       Some(m) => m
       None => {
-        let h = match kept_held_strict(root, ws, origin) {
+        let h = match copies_step("kept", fn() { kept_held_strict(root, ws, origin, stopped=stopped) }) {
           Ok(h) if !h.has_unverified_head => h
           _ => return Some(self.hand_defer_fail(key, prev_tries, should_key, now_ms()))
         }
@@ -593,10 +598,11 @@ fn Copies::hand_over_origin(
     for p in should { if !self.not_lan_tries.contains(p) { ordered.push(p) } }
     for peer in ordered {
       if self.old.contains(peer) || verified_at.contains(peer) { continue }
+      if stopped() { return None }
       step += 1
       let (ok, uploaded, failed) = hand_over_one_kept_track(root, ws, origin, mine, fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
         self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
-      })
+      }, stopped=stopped)
       if uploaded { last_upload = step }
       if ok {
         verified_at.set(peer, step)
@@ -622,12 +628,13 @@ fn Copies::hand_over_origin(
       for peer in should {
         let at = match verified_at.get(peer) { Some(x) => x; None => continue }
         if at >= last_upload { continue }
+        if stopped() { return None }
         match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
           self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
         }, ws, origin) {
           Ok(h) => {
             let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) }
-            let mine_tf = fn(x : station_replica::Head) -> Option[Map[String, Int64]] { match kept_transcript_files_of(root, ws, origin, x) { Ok(m) => Some(m); Err(_) => None } }
+            let mine_tf = fn(x : station_replica::Head) -> Option[Map[String, Int64]] { match kept_transcript_files_of(root, ws, origin, x, stopped=stopped) { Ok(m) => Some(m); Err(_) => None } }
             if !holds_all_kept_with(mine, h, mine_tf, place_transcripts(peer_ask, ws, origin)) {
               still_all = false
               let _ = verified_at.remove(peer)
@@ -644,7 +651,8 @@ fn Copies::hand_over_origin(
       if still_all {
         match kept_write_try_claim_drop(self.handle.writes, key, origin, seq_before, ws_dir) {
           Some(dropping) => {
-            let _ = remove_tree_under_root(ws_dir, dropping)
+            // (what a stop leaves of it is no copy by its name, and is taken up again below)
+            let _ = copies_step("drop", fn() { remove_tree_under_root_until(self.handle.stop_token, ws_dir, dropping) })
             let _ = self.hand_backoff.remove(key)
             let _ = self.hand_backoff_sets.remove(key)
             return None
@@ -680,8 +688,9 @@ fn Copies::hand_over_kept_wait_on(
     let ws_dir = root + "/" + ws
     let origins = match station_sys::read_dir(ws_dir) { Some(xs) => xs; None => [] }
     for origin in origins {
-      if origin.starts_with(".dropping-") {
-        let _ = remove_tree_under_root(ws_dir, ws_dir + "/" + origin)
+      if self.stop.load() != 0 || host_runtime::cancelled(self.handle.stop_token) { return None }
+      if origin.starts_with(DROPPING) {
+        let _ = copies_step("drop", fn() { remove_tree_under_root_until(self.handle.stop_token, ws_dir, ws_dir + "/" + origin) })
         continue
       }
       if !station_replica::is_hex64(origin) || origin == self.here { continue }

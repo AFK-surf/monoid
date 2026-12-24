@@ -112,7 +112,7 @@ export async function request(raw: Stream, answer: (asked: Asked) => void) {
 /// whose head could not be written (the caller gone while its answer was being made) stayed a follower of the events
 /// for good, told everything into a queue nobody read. A whole body says its length, unless compressed (compress.ts: a
 /// client counts what it has read once decompressed): a chat's picture shows how far it has come by it
-/// (pengxiao, 2026-10-28: without it, one under the core's step for an unknown length showed 0 B until it was here).
+/// (2026-10-28: without it, one under the core's step for an unknown length showed 0 B until it was here).
 export async function send(stream: Stream, response: Answer) {
   const head = { status: response.status, headers: response.headers };
   if (Buffer.isBuffer(response.body)) {

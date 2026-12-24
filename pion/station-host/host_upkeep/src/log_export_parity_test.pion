@@ -5,7 +5,7 @@
 import "base_codec"
 import "station_common"
 import "station_sys"
-import "host_mesh"
+import "host_runtime"
 
 let LOG_TEST_HOME : String = "/Users/alice"
 
@@ -388,7 +388,7 @@ test "parity(log-export): a line of a trace carries its id as the record's own t
 
 test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding closed streams, while transient ENOSPC keeps trying" {
   let mut eio_writes = 0
-  let eio = host_mesh::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
+  let eio = host_runtime::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
     eio_writes += 1
     Err("EIO")
   })
@@ -397,7 +397,7 @@ test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding clos
   debug_assert(eio_writes == 1 && eio.is_broken(), "EIO marks broken after first write")
 
   let mut epipe_writes = 0
-  let epipe = host_mesh::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
+  let epipe = host_runtime::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
     epipe_writes += 1
     Err("EPIPE")
   })
@@ -406,7 +406,7 @@ test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding clos
   debug_assert(epipe_writes == 1 && epipe.is_broken(), "EPIPE marks broken after first write")
 
   let mut enospc_writes = 0
-  let enospc = host_mesh::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
+  let enospc = host_runtime::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
     enospc_writes += 1
     if enospc_writes == 1 { Err("ENOSPC") } else { Ok(()) }
   })

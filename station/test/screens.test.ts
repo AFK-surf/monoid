@@ -775,7 +775,7 @@ test("the helper's view of a part of the display: the part asked with the bounds
   });
 });
 
-/// What a view's link lost, as its station counts it (2026-11-17, pengxiao: 「明明丢包很严重，结果显示数据都正常」):
+/// What a view's link lost, as its station counts it (2026-11-17: 「明明丢包很严重，结果显示数据都正常」):
 /// the client counts only what it sent itself, the acknowledgements, and the pictures all go the other way.
 /// A view on a connection whose selected path is `way` and whose counters the test moves on.
 async function lossView(time: ReturnType<typeof testClock>, way: LinkPath) {
@@ -1413,11 +1413,11 @@ test("a view let go of from elsewhere: ended, said why and by whom; made to only
   const source = new FakeSource();
   hub.add(source);
   const ask = { maxWidth: 1920, maxHeight: 1080, codecs: ["h264"], control: true };
-  const first = await open(hub, member, { ...ask, client: "youdid.wtf 桌面版 · pengx17", app: "desktop" });
+  const first = await open(hub, member, { ...ask, client: "youdid.wtf 桌面版 · lin-mac", app: "desktop" });
   const second = await open(hub, { ...member, device: "other-device" }, { ...ask, client: "still.fail iOS", app: "ios" });
   await settle();
   const [a, b] = hub.people("fake").views;
-  assert.deepEqual([a!.client, a!.app, b!.client, b!.device], ["youdid.wtf 桌面版 · pengx17", "desktop", "still.fail iOS", "other-device"]);
+  assert.deepEqual([a!.client, a!.app, b!.client, b!.device], ["youdid.wtf 桌面版 · lin-mac", "desktop", "still.fail iOS", "other-device"]);
 
   // (the second, on another device, only looks: the first drives it)
   assert.deepEqual(hub.people("fake").views.map((v) => v.control), [true, false]);
@@ -2020,10 +2020,10 @@ test("the agents' screen tool says each view's device, and lets go of a view onl
   const hub = new ScreenHub();
   hub.add(new FakeSource());
   const ended: string[] = [];
-  const leave = hub.join("fake", { name: "Pat", control: true, device: "cb93bcd36171ffff", client: "youdid.wtf 桌面版 · pengx17", app: "desktop", tell: () => {}, end: (by) => ended.push(by), watchOnly: () => {} });
+  const leave = hub.join("fake", { name: "Pat", control: true, device: "cb93bcd36171ffff", client: "youdid.wtf 桌面版 · lin-mac", app: "desktop", tell: () => {}, end: (by) => ended.push(by), watchOnly: () => {} });
   const [view] = hub.people("fake").views;
   const said = described(hub, null);
-  assert.match(said, /youdid\.wtf 桌面版 · pengx17, device cb93bcd36171, opened just now/);
+  assert.match(said, /youdid\.wtf 桌面版 · lin-mac, device cb93bcd36171, opened just now/);
   assert.match(said, new RegExp(`"view": "${view!.id}"`));
   assert.match(letGo(hub, "agent: 部署", "fake", "take_control", undefined), /1 people's views of fake now only look/);
   assert.deepEqual(hub.people("fake").controlledBy, []);
@@ -3157,13 +3157,13 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
   for (const panel of said) {
     for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
-    for (const key of ["picker.screen_recording", "picker.screen_recording.title", "picker.accessibility", "picker.accessibility.title"]) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) {
       // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
       assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
       assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
     }
-    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
-      assert.ok(panel[`permission_flow.${key}`], key);
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.title", "picker.accessibility.title", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste", "picker.copy_missing", "picker.copied_control", "picker.copied_list", "picker.accessibility.astray", "picker.step_done", "picker.close"]) {
+      assert.ok(panel[`permission_flow.${key}`] && !/[{%]/.test(panel[`permission_flow.${key}`]!), key);
     }
   }
   // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
@@ -3179,15 +3179,15 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
     "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
   ]);
-  // Its two buttons named alike are told apart: the + menu's (add this app) and the next window's (not to be pressed).
-  const menu = ["Choose App…”", "「选取App…」", "「選擇 App⋯」", "「アプリを選択…」", "‘앱 선택…’"];
-  const next = ["Choose Apps”", "「选取App」", "「選擇App」", "「アプリを選択」", "‘앱 선택’"];
-  const override = ["Override System Protections", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
+  // The second step names the button to press; the + menu's own (add this app) is named only where the path was copied,
+  // never in a step: the next window's blue button is named almost alike.
+  const menu = ["Choose App…", "选取App…", "選擇 App⋯", "アプリを選択…", "앱 선택…"];
+  const override = ["Override…", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
   for (const [at, panel] of said.entries()) {
-    const second = panel["permission_flow.picker.accessibility"]!.split("\n")[1]!;
-    assert.ok(second.includes(override[at]!) && second.includes(next[at]!), second);
-    assert.ok(!panel["permission_flow.picker.accessibility"]!.includes(menu[at]!));
-    assert.ok(panel["permission_flow.picker.accessibility.missing"]!.includes(menu[at]!));
+    const steps = panel["permission_flow.picker.accessibility"]!;
+    assert.ok(steps.split("\n")[1]!.includes(`**${override[at]!}**`), steps);
+    assert.ok(!steps.includes(menu[at]!), steps);
+    for (const key of ["accessibility.missing", "copied_control"]) assert.ok(panel[`permission_flow.picker.${key}`]!.includes(menu[at]!), key);
   }
 });
 

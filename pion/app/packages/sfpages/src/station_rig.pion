@@ -153,7 +153,7 @@ fn rig_mode_node(b : view::View, core : settings::Core, here : () -> settings::H
 /// 核对安全码 (FB-45): the library's panel opened `from` the row pressed (a form: a sheet on 小屏, a dialog on 中屏 and
 /// 大屏), saying where the code is read on that machine (本机 Station there, or the command, copied from here: its
 /// code is never shown from what came over the network), the code's field, 取消 and 确认; 确认 or Enter with words in
-/// it sends them to its person's check (`rig.vouch`): open while it is checked (确认 turning, the field and 取消 still),
+/// it sends them to its person's check (`rig.vouch`): open while it is checked (确认 turning, the field still, 关闭 to leave it),
 /// closed as it holds; refused, said, and the code left to be put right and sent again.
 fn open_rig_vouch(core : settings::Core, workspace : String, id : String, from~ : sf::Anchor) -> Unit {
   let field = ui::Field::new()
@@ -163,7 +163,10 @@ fn open_rig_vouch(core : settings::Core, workspace : String, id : String, from~ 
   let left = signals::signal(false)
   let vouch = fn(close : () -> Unit) { rig_vouch_send(core, workspace, id, field.commit_composing(), busy, left, close) }
   sf::panel_nodes(sf::t("web-pages.rigs.vouch.title"), fn(v, close) { rig_vouch_body(v, field, fn() { vouch(close) }, fn() { busy.get() }) }, from=from, form=true, description=sf::t("web-pages.rigs.vouch.panelNote"), gone=fn() { left.set(true) }, foot=fn(v, close) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { close() }, tone=.Ghost, disabled=fn() { busy.get() }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+    settings::dialog_leave_node(v, fn() {
+      left.set(true)
+      close()
+    }, fn() { busy.get() }, loc="src/sfpages/station_rig.pion@stillfail")
     sf::button_node(v, fn() { sf::t("web-pages.rigs.vouch.confirm") }, fn() { vouch(close) }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { code() == "" }, loc="src/sfpages/station_rig.pion@stillfail")
     |> ignore
   })

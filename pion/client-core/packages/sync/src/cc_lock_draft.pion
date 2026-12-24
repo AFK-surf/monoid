@@ -48,6 +48,58 @@ pub fn ClientCore::set_lock_signer_maker(self : ClientCore, make : ((Result[Stri
   self.lock_writes.make_signer = Some(make)
 }
 
+/// Set how this device signs with a specific key id other than the default (the staged next one, the retired one).
+pub fn ClientCore::set_lock_signer_with(self : ClientCore, sign_with : Option[(String, Bytes) -> Option[Bytes]]) -> Unit {
+  self.lock_writes.sign_with = sign_with
+}
+
+/// Set explicit `lock-signer-next` load state (`"unloaded" | "absent" | "loaded" | "failed"`).
+pub fn ClientCore::set_next_signer_status(self : ClientCore, status : String) -> Unit {
+  self.lock_writes.next_signer_status = status
+}
+
+/// Set explicit `lock-signer-prev` load state, as `set_next_signer_status`'s.
+pub fn ClientCore::set_prev_signer_status(self : ClientCore, status : String) -> Unit {
+  self.lock_writes.prev_signer_status = status
+}
+
+/// Set how `lock-signer-next` is read again (a verification pressed while it was not read): told here, then answered.
+pub fn ClientCore::set_next_signer_reread(self : ClientCore, reread : Option[(() -> Unit) -> Unit]) -> Unit {
+  self.lock_writes.reread_next_signer = reread
+}
+
+/// Set device-level `secure/v2` retry hook invoked by `lock.confirmSigner` when `secure_fault` is set.
+pub fn ClientCore::set_secure_retry_hook(self : ClientCore, retry : Option[((Result[Unit, String]) -> Unit) -> Unit]) -> Unit {
+  self.lock_writes.retry_secure_bootstrap = retry
+}
+
+/// Set provider listing all mounted account slots so self-healing scans and promotes across the whole device.
+pub fn ClientCore::set_all_slots_for_heal(self : ClientCore, provider : Option[() -> Array[ClientCore]]) -> Unit {
+  self.lock_writes.all_slots_for_heal = provider
+}
+
+/// Set provider reporting whether every persisted account is mounted in an active slot (fail-closed gate).
+pub fn ClientCore::set_all_accounts_mounted(self : ClientCore, provider : Option[() -> Bool]) -> Unit {
+  self.lock_writes.all_accounts_mounted = provider
+}
+
+/// Share one device-level `self_heal_busy` box across all mounted account slots.
+pub fn ClientCore::set_self_heal_busy_box(self : ClientCore, busy : Array[Bool]) -> Unit {
+  if busy.length() > 0 {
+    self.lock_writes.self_heal_busy_box = busy
+  }
+}
+
+/// Set two-phase shared-`sign_key` self-healing hooks (`lock-signer-next` persistence and atomic promotion).
+pub fn ClientCore::set_self_heal_hooks(
+  self : ClientCore,
+  ensure_next : ((Result[String, String]) -> Unit) -> Unit,
+  promote_next : (String, (Result[String, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.lock_writes.ensure_next_signer = Some(ensure_next)
+  self.lock_writes.promote_next_signer = Some(promote_next)
+}
+
 /// Whether a draft changed since this was last asked (the `lockDraft` topic to be told), cleared by asking.
 pub fn ClientCore::take_lock_draft_touched(self : ClientCore) -> Bool {
   let t = self.lock_writes.draft_touched

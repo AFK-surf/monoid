@@ -105,9 +105,9 @@ fn install_web_assets() -> Unit {
 fn main() -> Unit {
   host_web::install()
   install_web_assets()
-  // (the Christmas recap's scene on ThreeP over the page's WebGL2, `pion_gpu_webgl2.mjs`: one thread, drawn as it is
-  // asked, as `sffilm` draws it)
-  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_player())
+  // (the Christmas recap's scene on ThreeP over the page's WebGL2, `pion_gpu_webgl2.mjs`: one thread, so made and
+  // compiled a step a frame, never waited for)
+  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_web_player(), waits_unseen=true)
   stillfail::set_core_kind("pion")
   stillfail::run_app()
 }

@@ -1,0 +1,447 @@
+// A chat read ahead of its page (`"ahead": true`), then shown, through the app's own messages, on real SQLite: it ends as
+// one opened with no read ahead, asks its station for the same, and says nothing twice.
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "wire"
+
+fn cha_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("chat_ahead_test failed: " + why) }
+}
+
+let CHA_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/1111111111111111111111111111111111111111111111111111111111111111"
+let CHA_ST2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/2222222222222222222222222222222222222222222222222222222222222222"
+
+struct ChaRig {
+  h : Harness
+  sess : RuntimeSession
+  sqlite : sqlite_shell::SqliteShell
+  /// What was read of a chat's log or summary, its station's name before it where it is not the first.
+  gets : Array[String]
+  /// The chat's latest entry at its station.
+  last : Array[Int]
+}
+
+/// One chat as a test finds it: 1..`held` kept of `last`, read to `read`, left at `place`, in a weighted window or not.
+struct ChaCase {
+  name : String
+  held : Int
+  last : Int
+  read : Int
+  place : Int
+  rows : Int
+}
+
+fn cha_entry(n : Int) -> String {
+  let n = n.to_string()
+  "{\"n\":" + n + ",\"thread\":7,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"authorName\":\"Agent\",\"text\":\"msg-" + n + "\",\"at\":1700000000000}"
+}
+
+fn cha_entries(from : Int, to : Int, last : Int) -> String {
+  let rows : Array[String] = []
+  for n in from..<(to + 1) { rows.push(cha_entry(n)) }
+  "{\"entries\":[" + rows.join(",") + "],\"last\":" + last.to_string() + "}"
+}
+
+fn cha_param(path : String, name : String) -> Option[Int] {
+  let at = path.index_of(name + "=")
+  if at < 0 { return None }
+  let tail = path.slice(at + name.length() + 1, path.length())
+  let end = tail.index_of("&")
+  let digits = (if end < 0 { tail } else { tail.slice(0, end) }).to_bytes()
+  let mut n = 0
+  for i in 0..<digits.length() { n = n * 10 + digits[i].to_int() - 48 }
+  Some(n)
+}
+
+fn cha_transport(gets : Array[String], last : Array[Int], read : Int, tag : String) -> sync::StationTransport {
+  let ok = fn(k : (effect::Exit[sync::HttpReply]) -> Unit, status : Int, body : String) -> Unit {
+    k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+  }
+  sync::StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      let top = last[0]
+      if path.starts_with("/threads/7") {
+        gets.push(tag + path)
+        if !path.contains("/entries") { ok(k, 200, cha_summary(top, read)); return }
+        let (from, to) = match (cha_param(path, "after"), cha_param(path, "from")) {
+          (Some(n), _) => (n + 1, n + 50)
+          (_, Some(n)) => (n, cha_param(path, "to").unwrap_or(top))
+          _ => (top - 49, top)
+        }
+        ok(k, 200, cha_entries(if from < 1 { 1 } else { from }, if to > top { top } else { to }, top))
+        return
+      }
+      if path == "/changed/shared" || path == "/batch" { ok(k, 404, "{\"error\":\"no route POST\"}"); return }
+      // (the background sweep held, so what is read of the chat is its opening's)
+      if path == "/threads?archived=0&page=" { return }
+      ok(k, 200, if path.starts_with("/chats?marks=1") { "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}" } else { "[]" })
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+}
+
+fn cha_summary(last : Int, read : Int) -> String {
+  "{\"id\":7,\"title\":\"Thread 7\",\"surface\":\"chat\",\"last\":" + last.to_string() + ",\"read\":" + read.to_string() + ",\"unread\":" + (last - read).to_string() + ",\"createdAt\":1700000000000,\"updatedAt\":1700000010000,\"people\":[],\"lastMessage\":null}"
+}
+
+fn cha_rig(c : ChaCase) -> ChaRig {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  queue_fill(sess, 9)
+  let gets : Array[String] = []
+  let last = [c.last]
+  sess.core.attach_station_transport(CHA_ST, cha_transport(gets, last, c.read, ""), workspace=IT_WS1)
+  sess.live_sync_enabled = true
+  sess.core.note_station_link(CHA_ST, sync::ConnectionState::Connected)
+  let r = ChaRig::{ h, sess, sqlite, gets, last }
+  r.settle()
+  if c.held > 0 {
+    let _ = r.events().apply_thread_entries(7, rh_json(cha_entries(1, c.held, c.held)), quiet=true)
+  }
+  let _ = r.events().put_threads_listed([rh_json(cha_summary(c.last, c.read))])
+  if c.place > 0 { send(h, sess, "{\"id\":60,\"call\":\"chat.place\",\"params\":{\"station\":\"" + CHA_ST + "\",\"thread\":7,\"seq\":" + c.place.to_string() + "}}") }
+  if c.rows > 0 { send(h, sess, "{\"id\":61,\"call\":\"chat.window\",\"params\":{\"station\":\"" + CHA_ST + "\",\"thread\":7,\"rows\":" + c.rows.to_string() + "}}") }
+  // (what is kept stands before the station's stream runs)
+  sess.core.start()
+  r.pass(500)
+  gets.clear()
+  pion_rt_test_emitted_clear()
+  r
+}
+
+fn ChaRig::events(self : ChaRig) -> sync::StationEvents {
+  match self.sess.core.station_events(CHA_ST) { Some(e) => e; None => panic("missing station") }
+}
+
+fn ChaRig::settle(self : ChaRig) -> Unit {
+  rgn_settle(self.h, self.sess)
+  for _ in 0..<32 {
+    if !frame_refreshes_left([self.sess]) { return }
+    rgn_settle(self.h, self.sess)
+  }
+}
+
+fn ChaRig::pass(self : ChaRig, ms : Int) -> Unit {
+  self.settle()
+  for _ in 0..<(ms / 50) {
+    self.h.rt.advance(50)
+    self.settle()
+  }
+}
+
+fn ChaRig::sub(self : ChaRig, id : Int, ahead : Bool) -> Unit {
+  send(self.h, self.sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CHA_ST + "\",\"thread\":7}" + (if ahead { ",\"ahead\":true" } else { "" }) + "}")
+  self.pass(200)
+}
+
+fn ChaRig::shown(self : ChaRig, id : Int) -> Unit {
+  send(self.h, self.sess, "{\"id\":" + id.to_string() + ",\"shown\":true}")
+  self.pass(1000)
+}
+
+fn ChaRig::quiet(self : ChaRig, why : String) -> Unit {
+  cha_must(self.gets.length() == 0, why + ": the station is asked nothing: " + self.gets.join(" "))
+}
+
+/// What was read of the chat's log alone: its summary is read as any opening reads it.
+fn ChaRig::entries(self : ChaRig) -> Array[String] {
+  let out : Array[String] = []
+  for g in self.gets { if g.contains("/entries") { out.push(g) } }
+  out
+}
+
+/// The value subscription `id` was last told, as it stands.
+fn cha_view(id : Int) -> String { base_codec::json_stringify(emitted_view(id.to_int64())) }
+
+/// Where two values part, for a failure to say.
+fn cha_apart(a : String, b : String) -> String {
+  let mut i = 0
+  while i < a.length() && i < b.length() && a.slice(i, i + 1) == b.slice(i, i + 1) { i += 1 }
+  let from = if i > 80 { i - 80 } else { 0 }
+  let part = fn(s : String) { s.slice(from, if i + 200 < s.length() { i + 200 } else { s.length() }) }
+  part(a) + " | " + part(b)
+}
+
+fn cha_frames(id : Int) -> Int {
+  let mut n = 0
+  for line in emitted_text().split("\n") { if line.starts_with("{\"id\":" + id.to_string() + ",") { n += 1 } }
+  n
+}
+
+/// The app in view, or behind.
+fn ChaRig::focus(self : ChaRig, visible : Bool) -> Unit {
+  let v = if visible { "true" } else { "false" }
+  send(self.h, self.sess, "{\"id\":65,\"call\":\"client.focus\",\"params\":{\"visible\":" + v + ",\"focused\":" + v + "}}")
+}
+
+/// The chat's station in reach, or not, as its stream itself says.
+fn ChaRig::link(self : ChaRig, on : Bool) -> Unit {
+  let ev = self.events()
+  if on { ev.link.opened() } else { ev.link.held_for_lock(None) }
+  self.sess.station_online.set(CHA_ST, on)
+  self.sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(CHA_ST, if on { sync::ConnectionState::Connected } else { sync::ConnectionState::Disconnected("offline") }))
+}
+
+/// Entry `json` said by the station's stream.
+fn ChaRig::live(self : ChaRig, id : String, json : String) -> Unit {
+  let _ = self.events().apply_sse_batch([wire::Event::{ id: Some(id), name: "thread", data: "{\"id\":7,\"entries\":[" + json + "]}" }])
+}
+
+/// Subscription 71 shows the chat's latest entry, and the one that comes after it.
+fn ChaRig::shows_latest(self : ChaRig, why : String) -> Unit {
+  let last = self.last[0]
+  cha_must(cha_ends_at(last), why + ": its latest shown: " + cha_view(71))
+  self.last[0] = last + 1
+  self.live("abc.9", cha_entry(last + 1))
+  self.pass(2000)
+  cha_must(cha_ends_at(last + 1), why + ": and what comes after: " + cha_view(71))
+}
+
+fn cha_ends_at(n : Int) -> Bool {
+  let v = cha_view(71)
+  v.contains("\"lastEntry\":" + n.to_string() + ",") && v.contains("msg-" + n.to_string() + "\"")
+}
+
+fn ChaRig::stop(self : ChaRig) -> Unit {
+  stop_runtime_session(self.sess)
+  set_current_session(None)
+  self.sqlite.dispose()
+}
+
+fn cha_cases() -> Array[ChaCase] {
+  let c = fn(name : String, held : Int, last : Int, read : Int, place : Int, rows : Int) { ChaCase::{ name, held, last, read, place, rows } }
+  [
+    c("caught up", 120, 120, 120, 0, 0),
+    c("caught up, weighted", 120, 120, 120, 0, 12),
+    c("none kept", 0, 45, 45, 0, 0),
+    c("behind", 100, 120, 120, 0, 0),
+    c("over a page behind", 60, 160, 160, 0, 0),
+    c("unread", 160, 160, 80, 0, 0),
+    c("unread, weighted", 160, 160, 80, 0, 12),
+    c("unread, its window short", 90, 160, 80, 0, 0),
+    c("unread, its window short, weighted", 90, 160, 80, 0, 40),
+    c("unread, none of its window kept", 20, 160, 100, 0, 0),
+    c("last place", 160, 160, 160, 70, 0),
+    c("last place, weighted", 160, 160, 160, 70, 12),
+    c("last place, its window short", 90, 160, 160, 70, 0),
+  ]
+}
+
+/// Whether a page opened so reads entries the device lacks: its latest (at its foot), or its window's.
+fn cha_lacks(c : ChaCase) -> Bool { c.held < c.last }
+
+test "a chat read ahead, then shown, ends as one opened without, of the same reads" {
+  for c in cha_cases() {
+    let plain = cha_rig(c)
+    plain.sub(71, false)
+    plain.pass(1000)
+    let (gets, view) = (plain.gets.join(" "), cha_view(71))
+    cha_must((plain.entries().length() > 0) == cha_lacks(c), c.name + ": a page reads what the device lacks, and that alone: " + gets)
+    plain.stop()
+    let r = cha_rig(c)
+    r.sub(71, true)
+    r.quiet(c.name)
+    let before = cha_view(71)
+    let told = cha_frames(71)
+    r.shown(71)
+    cha_must(r.gets.join(" ") == gets, c.name + ": the same reads: " + r.gets.join(" ") + " | " + gets)
+    cha_must(cha_view(71) == view, c.name + ": the same page: " + cha_apart(cha_view(71), view))
+    // (what it was told ahead is told again only where its reads bring something)
+    if !cha_lacks(c) { cha_must(before == view && cha_frames(71) == told, c.name + ": told once: " + (cha_frames(71) - told).to_string() + " more, " + cha_apart(before, view)) }
+    r.stop()
+  }
+}
+
+test "a chat that caught up while it was read ahead asks nothing as it shows" {
+  let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+  r.sub(71, true)
+  r.last[0] = 46
+  let _ = r.events().apply_thread_entries(7, rh_json(cha_entries(21, 45, 45)), quiet=true)
+  let _ = r.events().apply_sse_batch([wire::Event::{ id: Some("abc.1"), name: "thread", data: "{\"id\":7,\"entries\":[" + cha_entry(46) + "]}" }])
+  r.pass(1000)
+  r.quiet("caught up meanwhile")
+  r.shown(71)
+  cha_must(r.entries().length() == 0, "none of its log is read as it shows: " + r.gets.join(" "))
+  cha_must(cha_view(71).contains("msg-46") && cha_view(71).contains("msg-21"), "all of it shown: " + cha_view(71))
+  r.stop()
+}
+
+test "a chat's station is taken as looked at once, by its page, whatever reads it ahead" {
+  for page_first in [true, false] {
+    let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+    let shown : Array[String] = []
+    r.sess.core.set_on_station_shown(Some(fn(st : Option[String]) { if st is Some(s) { shown.push(s) } }))
+    r.sub(if page_first { 72 } else { 71 }, !page_first)
+    r.sub(if page_first { 71 } else { 72 }, page_first)
+    r.pass(1000)
+    cha_must(shown.length() == 1, "once: " + shown.length().to_string())
+    cha_must(r.entries().length() == 1 && r.entries()[0].contains("after=20"), "read once: " + r.gets.join(" "))
+    r.stop()
+  }
+}
+
+test "a chat read ahead stays so on another slot, and once shown is a page there" {
+  let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CHA_ST)), ("thread", base_codec::json_int(7))] }
+  r.sub(71, true)
+  deliver_subscribe(r.sess, 71L, topic, false, None, None)
+  r.pass(1000)
+  r.quiet("subscribed again")
+  r.shown(71)
+  cha_must(r.entries().length() == 1 && r.entries()[0].contains("after=20"), "opened as it shows: " + r.gets.join(" "))
+  r.last[0] = 60
+  let _ = r.events().put_threads_listed([rh_json(cha_summary(60, 60))])
+  deliver_subscribe(r.sess, 71L, topic, false, None, None)
+  r.pass(1000)
+  cha_must(r.entries().length() == 2 && r.entries()[1].contains("after=45"), "a page's from the first: " + r.gets.join(" "))
+  r.stop()
+}
+
+test "a chat read ahead whose station goes, comes back or hands it on meanwhile is opened where it is as it shows" {
+  // (out of reach, then its stream opened again)
+  let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+  r.sub(71, true)
+  r.link(false)
+  r.pass(500)
+  cha_must(cha_view(71).contains("\"offline\":true"), "out of reach: " + cha_view(71))
+  r.link(true)
+  r.sess.core.retry_open_chats_on_stream_open(CHA_ST)
+  r.pass(1000)
+  r.quiet("its stream opened again")
+  r.shown(71)
+  cha_must(r.entries().length() == 1 && r.entries()[0].contains("after=20"), "read once: " + r.gets.join(" "))
+  r.shows_latest("its stream opened again")
+  r.stop()
+
+  // (handed to another station: that one is asked, the first nothing)
+  let m = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+  m.sess.core.attach_station_transport(CHA_ST2, cha_transport(m.gets, m.last, 45, "2:"), workspace=IT_WS1)
+  m.sess.core.note_station_link(CHA_ST2, sync::ConnectionState::Connected)
+  m.pass(500)
+  m.gets.clear()
+  m.sub(71, true)
+  cha_must(store::put_moved(m.sess.core.db, CHA_ST, "c-7", Some(store::MovedTo::{ station: CHA_ST2, thread: Some(7), there: Some(7), at: Some(1000L), came: false })) is sql::SqlResult::Ok(_), "moved")
+  m.shown(71)
+  for g in m.gets { cha_must(g.starts_with("2:"), "only the station it is on now is asked: " + m.gets.join(" ")) }
+  cha_must(m.gets.length() > 0, "and it is")
+  m.stop()
+
+  // (taken away)
+  let g = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+  g.sub(71, true)
+  g.sess.core.detach_station_transport(CHA_ST)
+  g.shown(71)
+  g.quiet("its station gone")
+  g.stop()
+}
+
+/// A chat read ahead with its station out of reach is cut at what is kept: the link back before it is read again, its
+/// page shows all of it, as one opened then.
+test "a chat read ahead out of reach shows its latest where the link is back just before its page shows" {
+  for hidden in [false, true] {
+    for ahead in [true, false] {
+      let why = (if hidden { "behind" } else { "in view" }) + (if ahead { ", read ahead" } else { ", opened then" })
+      let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+      r.focus(true)
+      r.link(false)
+      r.pass(300)
+      if ahead { r.sub(71, true) }
+      if hidden { r.focus(false); r.pass(200) }
+      r.link(true)
+      let _ = drain_and_emit(r.sess)
+      if hidden { r.pass(300) }
+      if ahead { r.shown(71) } else { r.sub(71, false) }
+      r.pass(1500)
+      if hidden { r.focus(true); r.pass(3000) }
+      cha_must(r.entries().length() == 1 && r.entries()[0].contains("after=20"), why + ": read once: " + r.gets.join(" "))
+      r.shows_latest(why)
+      r.stop()
+    }
+  }
+}
+
+test "a chat read ahead out of reach shows its latest where the page's word waits as the link's return is told" {
+  for c in [(20, 45, 0), (100, 120, 12)] {
+    let r = cha_rig(ChaCase::{ name: "", held: c.0, last: c.1, read: c.1, place: 0, rows: c.2 })
+    r.focus(true)
+    // (what else is in view, said before the chat)
+    send(r.h, r.sess, "{\"id\":81,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+    send(r.h, r.sess, "{\"id\":82,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+    r.link(false)
+    r.pass(500)
+    r.sub(71, true)
+    r.link(true)
+    pion_rt_test_set_queued(1L, 0L)
+    let _ = drain_and_emit(r.sess)
+    let left = frame_refreshes_left([r.sess])
+    pion_rt_test_set_queued(0L, 0L)
+    cha_must(left, "the chat waits to be read again")
+    r.shown(71)
+    r.pass(2000)
+    r.shows_latest("kept to " + c.0.to_string())
+    r.stop()
+  }
+}
+
+/// What a chat (`c`) shows once `meanwhile` happened: read ahead before it (`settled`: and read again before its page
+/// shows), its page open before it, or opened only after.
+fn cha_after(c : ChaCase, meanwhile : (ChaRig) -> Unit, how : String, settled : Bool) -> (String, String) {
+  let r = cha_rig(c)
+  if how != "opened after" { r.sub(71, how == "read ahead") }
+  meanwhile(r)
+  if settled { r.pass(500) }
+  if how == "read ahead" { r.shown(71) } else if how == "opened after" { r.sub(71, false) }
+  r.pass(1000)
+  let out = (cha_view(71), r.entries().join(" "))
+  r.stop()
+  out
+}
+
+test "a chat read elsewhere, or a message of it deleted, while it is read ahead shows as one opened then" {
+  let read = fn(r : ChaRig) -> Unit { let _ = r.events().put_threads_listed([rh_json(cha_summary(r.last[0], r.last[0]))]) }
+  let deleted = fn(n : Int) { fn(r : ChaRig) -> Unit {
+    r.last[0] = r.last[0] + 1
+    r.live("abc.1", "{\"n\":" + r.last[0].to_string() + ",\"thread\":7,\"kind\":\"delete\",\"target\":" + n.to_string() + ",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"at\":1700000000000}")
+  } }
+  let c = fn(name : String, read : Int, place : Int, rows : Int) { ChaCase::{ name, held: 160, last: 160, read, place, rows } }
+  let cases = cha_cases()
+  for e in [c("unread by its end", 140, 0, 0), c("unread by its end, weighted", 154, 0, 12), c("last place by its end", 160, 140, 0), c("last place by its end, weighted", 160, 154, 12)] { cases.push(e) }
+  for c in cases {
+    if c.held < c.last { continue }
+    // (one near where it opens)
+    let gone = (if c.place > 0 { c.place } else if c.read < c.last { c.read } else { c.last - 6 }) + 3
+    let shows = fn(view : String, n : Int) { view.contains("msg-" + n.to_string() + "\"") }
+    for settled in [true, false] {
+      let why = c.name + (if settled { "" } else { ", shown at once" })
+      let (view, gets) = cha_after(c, read, "read ahead", settled)
+      let (view0, gets0) = cha_after(c, read, "opened after", settled)
+      cha_must(view == view0 && gets == gets0, why + ", read elsewhere: " + gets + " | " + gets0 + " | " + cha_apart(view, view0))
+
+      cha_must(shows(cha_after(c, fn(_) { () }, "opened after", settled).0, gone), why + ": the message shows")
+      let (view, gets) = cha_after(c, deleted(gone), "read ahead", settled)
+      // (shown at once, its window has grown by it as an open page's does)
+      let (view0, gets0) = cha_after(c, deleted(gone), if settled { "opened after" } else { "open" }, settled)
+      // (a window that ends before the entry that deletes it shows it still, however it is opened)
+      let to_end = !view.contains("\"newer\":true")
+      cha_must(to_end || c.name.index_of("end") < 0 && c.name.index_of("caught up") < 0, why + ": reaches its end")
+      cha_must(shows(view, gone) == !to_end && shows(view, gone + 1), why + ": the one deleted gone: " + view)
+      // (from its messages on: the station counts the entry that deletes as unread, and an open page asked it before)
+      let said = fn(v : String) { v.slice(v.index_of("\"messages\":"), v.length()) }
+      cha_must(said(view) == said(view0) && gets == gets0, why + ", one deleted: " + gets + " | " + gets0 + " | " + cha_apart(view, view0))
+    }
+  }
+}

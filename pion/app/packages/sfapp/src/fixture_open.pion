@@ -353,6 +353,14 @@ pub fn open_drive_fixture(mode : String) -> Unit {
 }
 
 ///|
+/// The settings' page `page` that `mode` opens. A name that is no page fails here: sfbase::open_setting opens nothing
+/// for one, and the mode would show the page under it as its own.
+fn open_fixture_setting(mode : String, page : String) -> Unit {
+  if settings::route_of(page) is Option::None { panic("the fixture mode \{mode} opens no page: \{page}") }
+  sfbase::open_setting(page)
+}
+
+///|
 /// What a fixture mode opens over Home before the first frame, as src/sffix (the screenshots' app) opens it: the
 /// first row's chat (opened at a message from a notification for chat-flash…), its cards' states; the drive's pages;
 /// a history, a chat's sheets; a new chat, the bar's panel, a place; a page of the settings.
@@ -432,7 +440,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   sfpages::open_screen_fixture(mode)
   if mode.starts_with("settings") {
     let page = settings::fixture_page(mode)
-    sfbase::open_setting(page)
+    open_fixture_setting(mode, page)
     // (a page of theirs pictured: on the tape the page in use, brought over; the shell says its own only as it is first
     // drawn, so asked of the frame itself. Their list alone, the gear's: the list)
     if page != "home" {
@@ -472,7 +480,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   // lock-needs-app-security (its security page); lock-out-security (its person taken out: its security page)
   // lock-restart-security, lock-rebound-security, lock-replaced-security (its person's own lock: its security page)
   if mode == "lock-security" || mode == "lock-upgrade" || mode == "lock-needs-app-security" || mode == "lock-out-security" || mode == "lock-restart-security" || mode == "lock-rebound-security" || mode == "lock-replaced-security" || mode == "lock-root-reset-security" || mode == "lock-root-reset-code-security" || mode == "lock-root-reset-rebound-security" || mode == "lock-adopt-stale-security" {
-    sfbase::open_setting(settings::fixture_page("settings-security"))
+    open_fixture_setting(mode, settings::fixture_page("settings-security"))
   }
   // the board with its first card's chat (整理发布清单) open beside it, at rest, its edge untouched (board-side:
   // 大屏's and 中屏's where there is the room, the chat's page over the board where there is none)
@@ -587,24 +595,18 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     let shared = mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profile-share-one"
     let claude = mode == "profiles-batch-share-claude"
     let row = fn(id : String, name : String) {
-      let profile = if claude {
-        settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("runtime", settings::str("claude")), ("access", settings::obj([("kind", settings::str("subscription"))]))])
-      } else {
-        settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("runtime", settings::str("codex"))])
+      sfpages::ProfileRow::{
+        ..sfpages::no_profile_row,
+        key: "ws1/st1/" + id,
+        station: "ws1/st1",
+        id,
+        name,
+        mark: if claude { ("claude", "subscription", "") } else { ("codex", "", "") },
+        can_share: true,
+        allow_auto: true,
+        shared,
+        share_stations: if shared { Some(1) } else { None },
       }
-      let fields = [
-        ("station", settings::str("ws1/st1")),
-        ("key", settings::str("ws1/st1/" + id)),
-        ("name", settings::str(name)),
-        ("canBatchShare", codec::Json::True),
-        ("batchShareAllowAuto", codec::Json::True),
-        ("shared", if shared { codec::Json::True } else { codec::Json::False }),
-        ("profile", profile),
-      ]
-      if shared {
-        fields.push(("shareStationCount", codec::Json::Number(1.0, Option::None)))
-      }
-      settings::obj(fields)
     }
     let rows = [row("p1", if claude { "Claude Max" } else { "ChatGPT 订阅" }), row("p2", if claude { "Claude Pro" } else { "备用 key" })]
     let station = fn(id : String, name : String, listed : Bool) {
@@ -614,13 +616,7 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     if mode != "profiles-batch-move" { stations.push(station("st3", "Office-Linux", false)) }
     let core = sfbase::settings_core(src, ws)
     if mode == "profiles-batch-move" {
-      let machine = settings::obj([
-        ("station", settings::str("ws1/st1")),
-        ("key", settings::str("ws1/st1/p3")),
-        ("name", settings::str("本机登录")),
-        ("machine", codec::Json::True),
-        ("profile", settings::obj([("id", settings::str("p3")), ("name", settings::str("本机登录")), ("runtime", settings::str("claude"))])),
-      ])
+      let machine = sfpages::ProfileRow::{ ..row("p3", "本机登录"), machine: true, can_share: false }
       sfpages::move_profiles_many(core, [rows[0], rows[1], machine], stations, signals::signal(false), fn(_) { })
     } else if mode == "profile-share-one" {
       sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Some(["st1", "st2"]), auto_ok=true, stop=true)
@@ -1005,10 +1001,10 @@ pub fn open_mode(mode : String) -> Unit {
     sfbase::place_pick.put(sfbase::place_key("ws1", "profiles"), settings::Route::ProfilesManage(""))
   } else if mode == "profiles-manage" || mode == "profiles-sharing" {
     settings::fixture_page("settings-profiles-manage") |> ignore
-    sfbase::open_setting("profiles-manage")
+    open_fixture_setting(mode, "profiles-manage")
   } else if mode == "profiles-manage-station" {
     settings::fixture_page("settings-profiles-manage") |> ignore
-    sfbase::open_setting("profiles-manage/ws1/st1")
+    open_fixture_setting(mode, "profiles-manage:ws1/st1")
   } else if mode == "terminal" || mode.starts_with("terminal-") {
     // one of its terminals: typed into here (terminal, terminal-kb, terminal-keys, terminal-center), by someone else
     // with 接管 over it (terminal-taken), or ended with 重新打开 (terminal-ended)
@@ -1025,7 +1021,7 @@ pub fn open_mode(mode : String) -> Unit {
       "terminal-failed" => "term-failed"
       _ => "term-2"
     }
-    sfbase::open_setting("station:ws1/st1")
+    open_fixture_setting(mode, "station:ws1/st1")
     sfbase::app.nav.push(.Terminal({ station: "ws1/st1", terminal: tid, watch: false, cwd: "" }))
   } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" {
     // (待处理 as a phone's place, the bar's)
@@ -1141,7 +1137,7 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "projects-chat" || mode == "projects-chat-more" {
     sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   } else if mode == "projects-tags" {
-    sfbase::open_setting("tags")
+    open_fixture_setting(mode, "tags")
   } else if mode == "projects-filtered" {
     sfbase::set_tag_filter("ws1", Some("ui-review"))
   } else if mode == "projects-preset" {

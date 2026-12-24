@@ -65,6 +65,8 @@ pub struct CopiesHandle {
   deletion_stamps : Mutex[String]
   deletion_drained : Channel[Result[Unit, String]]
   stop_token : host_runtime::CancelToken
+  // The store as the copies' thread reads it for a pass (`Copies::live_stamps`), stopped with it.
+  store_stop : CloudStoreStop
   // Whether this station takes no copies for now: its disk is low (`copies_serve.pion`, disk.ts `nextDiskLowPaused`).
   disk_low : AtomicInt
   peers : host_mesh::PeerQueue
@@ -227,7 +229,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let traces : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(COPIES_TRACES_MOST)
   let overview_bus = copies_overview_state_new()
   let s3 = S3Backup::start(w,s,data,exports,history,refresh,plane=Some(plane),traces=Some(traces),overview=Some(overview_bus))
-  let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces,overview_state:overview_bus}
+  let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces,overview_state:overview_bus}
   let kept = kept_root(real_data(data))
   spawn(s, fn() -> Unit { host_mesh::owner_thread("copies_looks", fn() -> Unit {
     while h.overview_state.look_wake.recv().is_some() {
@@ -691,6 +693,7 @@ pub fn CopiesHandle::stop(self : CopiesHandle, handover : Bool = false) -> Unit 
   if stopped { return }
   self.deletion_drained.close()
   host_runtime::cancel(self.stop_token)
+  self.store_stop.say()
   self.roster_latch.close()
   self.s3.close(handover=handover)
   self.peers.close()
@@ -1021,7 +1024,8 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   for ws in self.peer_deletions.keys() {
     if !self.of.contains(ws) { let _ = self.peer_deletions.remove(ws) }
   }
-  kept_forget_workspaces(self.real,self.workspaces)
+  copies_step("forget", fn() { kept_forget_workspaces(self.real, self.workspaces, stop=self.handle.stop_token) })
+  if self.stop.load() != 0 { return }
   for key in self.keeping.keys() {
     let parts = key.split("\n")
     if !station_common::str_array_contains(self.workspaces,parts[0]) || !station_common::str_array_contains(self.targets(parts[0]),parts[1]) {
@@ -1035,8 +1039,10 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
 }
 
 // The station's `backup` settings (backup-config.ts), read again as the copies are worked out and at each pass.
-// The backup's config read anew (copies.ts `configChanged`): every handover's backoff starts over.
+// The backup's config read anew (copies.ts `configChanged`): every handover's backoff starts over. A person's change is
+// no burst of the store's: the pass that levels its targets comes after GATHER_MS, whatever wait a large head left.
 fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
+  self.last_pass_at = -1L
   self.hand_backoff.clear()
   self.hand_backoff_sets.clear()
   for key in self.keeping.keys() { self.keeping[key].known = None }

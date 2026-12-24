@@ -21,7 +21,7 @@ fn w18s_en_words() -> host_upkeep::Words {
 }
 
 fn w18s_dummy_move_handle(data : String) -> MoveHandle {
-  MoveHandle::{
+  MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(8),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(8),

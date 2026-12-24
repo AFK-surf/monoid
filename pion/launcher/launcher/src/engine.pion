@@ -267,6 +267,8 @@ fn select_station(w : World, c : Config, cmd : String, report : Bool) -> Result[
       }
       let record = breaker(c.latch)
       let old = str(record, "pionStamp")
+      // (its record kept until it took over: `resumed`, `postpone`)
+      if current.kind != "" && holds(record, current) && stall_due(record, clock_now_ms(w)) { return Ok(current) }
       if current.kind != "" && !holds(record, current) {
         if c.latch != "" {
           forget(file)

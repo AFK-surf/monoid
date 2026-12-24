@@ -482,7 +482,7 @@ fn[T] run_linux_portal_frames(
     }
     Err("station stopping")
   }
-  let frames = linux_desktop_pads(w, assets, env, desktop_pipe(stop, LinuxPortal, options, codec, read, write, lang=words.lang))
+  let frames = linux_desktop_pads(w, assets, env, desktop_pipe(stop, LinuxPortal, options, codec, read, write, lang=words.lang, made=if wayland { None } else { Some(ScreenMade::new("X11 / GStreamer", encoder="GStreamer JPEG (software)")) }))
   frames.on_close = Some(fn() -> Unit {
     if !closed_stdin {
       closed_stdin = true
