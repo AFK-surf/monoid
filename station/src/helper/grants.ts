@@ -115,6 +115,13 @@ export function grantState(s: HelperStatus, grant: GrantId): GrantState {
   return said === "granted" || said === "denied" ? said : "unknown";
 }
 
+/// Whether the Helper's window is up asking for all the screen still lacks: one up for a folder alone says nothing of it
+/// (Pion `mac_window_up`).
+export function screenWindowUp(s: HelperStatus): boolean {
+  const lacked = SCREEN.filter((grant) => grantState(s, grant) !== "granted");
+  return s.asking === true && lacked.length > 0 && lacked.every((grant) => s.asked?.includes(grant) === true);
+}
+
 /// What an error says with each address in it (`0x7a68c38ff0`) said alike.
 export const withoutAddresses = (said: string): string => said.replace(/0x[0-9a-fA-F]+/g, "0x…");
 

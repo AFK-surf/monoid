@@ -14,6 +14,8 @@ struct FakeMac {
   /// Whether its window is up, how often it was asked for, and what the last ask said.
   up : AtomicInt
   shown : AtomicInt
+  /// 1: its window is up for a folder alone.
+  folder : AtomicInt
   said : Mutex[String]
   pid : AtomicInt
   /// 1: takes the ask for its window and shows none; 2: refuses the ask.
@@ -35,12 +37,12 @@ fn fake_mac_answer(mac : FakeMac, ask : String) -> String {
       let _ = mac.said.lock()
       mac.said.set(ask)
       mac.said.unlock()
-      mac.up.store(if mac.stuck.load() == 1 { 0 } else { 1 })
+      if mac.stuck.load() == 0 { mac.folder.store(0); mac.up.store(1) }
       "{\"ok\":true}\n"
     }
     Some("status") =>
     "{\"capture\":" + flag(mac.capture) + ",\"control\":" + flag(mac.control) + ",\"asking\":" + flag(mac.up)
-    + ",\"asked\":[],\"responsible\":{\"pid\":7,\"path\":\"/x/still.fail Helper.app\",\"name\":\"still.fail Helper\"}}\n"
+    + ",\"asked\":" + (if mac.folder.load() == 1 { "[\"documents\"]" } else if mac.up.load() == 1 { "[\"capture\",\"control\"]" } else { "[]" }) + ",\"responsible\":{\"pid\":7,\"path\":\"/x/still.fail Helper.app\",\"name\":\"still.fail Helper\"}}\n"
     _ => "{\"error\":\"unknown op\"}\n"
   }
 }
@@ -60,7 +62,7 @@ fn with_fake_mac(w : World, name : String, run : (FakeMac, host_runtime::CancelT
   let port = tcp_local_port(w, lfd)
   let mac = FakeMac::{
     helper: DesktopHelper::with_hooks(data, app, test_port=port), capture: AtomicInt::new(0), control: AtomicInt::new(0),
-    up: AtomicInt::new(0), shown: AtomicInt::new(0), said: Mutex::new(""), pid: AtomicInt::new(100), stuck: AtomicInt::new(0),
+    up: AtomicInt::new(0), shown: AtomicInt::new(0), folder: AtomicInt::new(0), said: Mutex::new(""), pid: AtomicInt::new(100), stuck: AtomicInt::new(0),
   }
   let over = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {

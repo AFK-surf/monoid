@@ -2873,6 +2873,8 @@ class FakeHelperApp {
   /// Takes the ask for its window and shows none.
   stuck = false;
   asking = false;
+  /// What its window is up for.
+  askedFor: string[] = ["capture", "control"];
   restartOnce = false;
   failing = false;
   viewError: { error: string; code: string } | null = null;
@@ -2987,10 +2989,13 @@ class FakeHelperApp {
           if (typeof ask.on === "boolean" && !(ask.on === false && ask.lock === true && this.unlocked)) this.curtain = ask.on;
           return line({ ok: true, on: this.curtain });
         case "status":
-          return line({ ...this.status, asking: this.asking });
+          return line({ ...this.status, asking: this.asking, asked: this.asking ? this.askedFor : [] });
         case "permissions.show":
           this.shown.push(ask.words);
-          this.asking = !this.stuck;
+          if (!this.stuck) {
+            this.asking = true;
+            this.askedFor = ask.grants;
+          }
           return line({ ok: true });
         case "watch":
           this.watching++;
@@ -3120,6 +3125,10 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   // Asked for and not come up: never said to be coming, but why.
   fake.asking = false;
   fake.stuck = true;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
+  // So too while its window is up for a folder alone.
+  fake.asking = true;
+  fake.askedFor = ["documents"];
   await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
   assert.match(accessShown({ capture: false, control: true, unshown: "byHand" }, "en")!.message, /allow still\.fail Helper in System Settings › Privacy & Security › Screen Recording$/);
   assert.match(accessShown({ capture: false, control: true, unshown: "signedOut" }, "en")!.message, /Sign in to this Mac with the account that runs the station/);

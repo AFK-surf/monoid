@@ -27,7 +27,7 @@
 // watch, and heard by `watchCurtain`.
 import { hostname } from "node:os";
 import type { HelperApp } from "../helper/app.ts";
-import { HelperGrants } from "../helper/grants.ts";
+import { HelperGrants, screenWindowUp } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -143,7 +143,7 @@ export class Desktop implements ScreenSource {
     // Not looked at yet: nothing said.
     if (s === null) return { capture: true, control: true };
     const who = s.responsible?.path ? { app: s.responsible.name, path: s.responsible.path } : {};
-    return { capture: s.capture, control: s.control, ...who, ...(s.asking ? { asking: true } : this.#unshown !== null && !(s.capture && s.control) ? { unshown: this.#unshown } : {}) };
+    return { capture: s.capture, control: s.control, ...who, ...(screenWindowUp(s) ? { asking: true } : this.#unshown !== null && !(s.capture && s.control) ? { unshown: this.#unshown } : {}) };
   }
 
   /// The grants and the display as macOS has them now (at most a moment old, unless `force`); the helper started for it.
@@ -253,7 +253,7 @@ export class Desktop implements ScreenSource {
       log.warn("screens", "still.fail Helper's window did not show", { error: (error as Error).message });
     }
     const s = this.#status;
-    const up = s !== null && (s.asking === true || (s.capture && s.control));
+    const up = s !== null && (screenWindowUp(s) || (s.capture && s.control));
     this.#unshown = up ? null : (await this.#grants?.signedOut()) ? "signedOut" : "byHand";
   }
 

@@ -54,6 +54,10 @@ test "a Mac whose window does not come up: where to allow it by hand, on every w
     // It refuses the ask itself.
     mac.stuck.store(2)
     if desktop_signed_in() { let error = said(); debug_assert(error == by_hand_said, error) }
+    // So too while its window is up for a folder alone.
+    mac.folder.store(1)
+    mac.up.store(1)
+    if desktop_signed_in() { let error = said(); debug_assert(error == by_hand_said, error) }
     // It comes up the next time: said so again.
     mac.stuck.store(0)
     let error = said()

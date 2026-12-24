@@ -23,6 +23,15 @@ fn mac_status_flag(status : base_codec::Json, grant : String) -> Bool {
   desktop_grant_state(status, grant) == "granted"
 }
 
+/// Whether the Helper's window is up asking for all the screen still lacks: one up for a folder alone says nothing of it.
+fn mac_window_up(status : base_codec::Json) -> Bool {
+  if desktop_screen_granted(status) { return false }
+  for grant in ["capture", "control"] {
+    if !mac_status_flag(status, grant) && !desktop_grant_asking(status, grant) { return false }
+  }
+  true
+}
+
 /// What is missing of the Mac's screen for a person, None when nothing is: who may not is said by the product's name,
 /// what to look for in System Settings by the name it lists. `unshown`: the window was asked for and did not come up.
 fn mac_access(status : base_codec::Json, words : host_upkeep::Words, unshown : Bool) -> Option[base_codec::Json] {
@@ -31,7 +40,7 @@ fn mac_access(status : base_codec::Json, words : host_upkeep::Words, unshown : B
   if capture && control { return None }
   let responsible = base_codec::json_get(status, "responsible").unwrap_or(base_codec::json_null())
   let app = match station_common::json_str_field(responsible, "name") { Some(name) if name != "" => name; _ => HELPER_NAME }
-  let asking = base_codec::json_get(status, "asking") is Some(Bool(true))
+  let asking = mac_window_up(status)
   let who = [("app", words.product.name)]
   let missing = if !capture && !control { words.tr("station.screen.bothOff", who) }
   else if !capture { words.tr("station.screen.captureOff", who) }
@@ -103,7 +112,7 @@ fn DesktopHelper::ask_screen(self : DesktopHelper, w : World, stop : host_runtim
   if let Err(e) = asked {
     host_upkeep::station_log_warn(w, "helper", "the still.fail Helper's window did not show", [("error", base_codec::json_str(e))])
   }
-  let up = fn(doc : base_codec::Json) -> Bool { base_codec::json_get(doc, "asking") is Some(Bool(true)) || desktop_screen_granted(doc) }
+  let up = fn(doc : base_codec::Json) -> Bool { mac_window_up(doc) || desktop_screen_granted(doc) }
   let seen = if asked.is_err() { status } else { self.until_asking(w, stop, status, up) }
   self.screen_unshown.store(if up(seen) { 0 } else { 1 })
   seen
@@ -115,7 +124,7 @@ fn DesktopHelper::screen_window_again(self : DesktopHelper, w : World, stop : ho
   if self.screen_wanted.load() == 0 { return }
   let status = match self.status(w, stop) { Ok(doc) => doc; Err(_) => return }
   if desktop_screen_granted(status) { self.screen_wanted.store(0); return }
-  if base_codec::json_get(status, "asking") is Some(Bool(true)) { return }
+  if mac_window_up(status) { return }
   let _ = self.ask_screen(w, stop, status)
 }
 
