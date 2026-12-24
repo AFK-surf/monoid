@@ -91,7 +91,7 @@ fn pow_pace(i : Int, per : Int, bump : Int) -> base_codec::Json {
       ]))
       spend.push(base_codec::json_obj([
         ("hour", base_codec::json_int(hour)), ("scope", base_codec::json_str("")),
-        ("weight", base_codec::json_int(1 + (h + k) % 5 + (if h == POW_HOURS - 1 { bump } else { 0 }))),
+        ("weight", base_codec::json_int(1 + (h + k) % 5 + (if h == POW_HOURS - 5 { bump } else { 0 }))),
       ]))
     }
     fs.push(("p" + i.to_string() + "-" + k.to_string(), base_codec::json_obj([("quotas", base_codec::json_arr(quotas)), ("spend", base_codec::json_arr(spend))])))
@@ -245,7 +245,7 @@ test "a station's pace said again parses its own profiles' hours alone, past 256
   let first = pow_shown(core)
   let (_, _, _, hours0) = pow_work(core)
   pow_must(hours0 > 256, "the accounts' hours parsed: " + hours0.to_string())
-  // (one station spent more in its last hour: every profile of it said anew)
+  // (one station spent more in an hour its readings moved over: every profile of it said anew)
   pow_hold_pace(core, 3, pow_pace(3, per, 2))
   let again = pow_value(core)
   let (_, _, _, hours1) = pow_work(core)
