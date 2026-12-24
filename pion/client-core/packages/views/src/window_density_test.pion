@@ -150,7 +150,7 @@ fn wd_ser_rows(rows : Array[store::ChatWindowRow]) -> String {
   sb.to_string()
 }
 
-fn wd_wal_open(world : World, tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String) {
+fn wd_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String) {
   let mut root = wd_env("TMPDIR")
   if root == "" { root = "/tmp" }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -159,8 +159,8 @@ fn wd_wal_open(world : World, tag : String) -> (sqlite_shell::SqliteShell, sql::
   let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
   let path = dir + "/account.db"
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  sqlite_shell::seed_empty_account_file(world, path)
-  sh.keep_wal_file(tag, path, world=Some(world))
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(tag, path)
   let db = cab_ok(store::open_account_db(sh.sh, tag)).db
   let _ = cab_ok(db.exec(store::sql_ensure_chat_window_indexes()))
   (sh, db, dir, path)
@@ -296,10 +296,10 @@ test "w203 rows memo: legacy advance_over_unread keeps peer stations warm across
   sh.dispose()
 }
 
-test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" (world : World) {
+test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" {
   if wd_env("W203_BENCH") != "1" { return }
   // 1. window_sparse_repeated: 20 repeated prefix=None reads on a sparse 4-station list among 4000 rows.
-  let (sh1, db1, dir1, path1) = wd_wal_open(world, "w203v-sparse")
+  let (sh1, db1, dir1, path1) = wd_wal_open("w203v-sparse")
   let _ = cab_ok(db1.exec(
     "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4000) " +
     "INSERT INTO chat(station,id,archived,ord,last_active,mine,json) " +
@@ -322,7 +322,7 @@ test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" (world : Wor
   wd_wal_close(sh1, db1, dir1, path1)
 
   // 2. memo_cross_station_inval: 20 stations x 10 chats warm, 10 rounds of station 0 legacy advance_over_unread + project_chats.
-  let (sh2, db2, dir2, path2) = wd_wal_open(world, "w203v-memo")
+  let (sh2, db2, dir2, path2) = wd_wal_open("w203v-memo")
   let stations = wd_briefs(20)
   wd_seed_fleet(db2, 20, 10)
   let memo = RowsMemo::new()

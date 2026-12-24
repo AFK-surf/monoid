@@ -303,3 +303,99 @@ test "小屏 390x844 与 1.3x 字号下分享图预览（常规与超长分页�
     }
   }
 }
+
+///|
+fn excerpt_assert_no_overlap(t : ui::Tester, tag : String, mode : String) -> Unit {
+  let words = t.words()
+  let mut head_bot = -1.0
+  let mut foot_top = 1.0e9
+  let mut body_top = 1.0e9
+  let mut body_bot = -1.0
+  for w in words {
+    let (txt, _, y, _, h, _) = w
+    if txt == "2026.11.27" {
+      if y + h > head_bot { head_bot = y + h }
+    } else if txt.contains("整理陶哲轩访谈") {
+      if y < foot_top { foot_top = y }
+    } else if (mode == "chat-share-excerpt" && (txt.contains("博士生") || txt.contains("核废料") || txt.contains("根本激励"))) ||
+    (mode == "chat-share-excerpt-long" && txt.contains("陶哲轩指出")) {
+      if y < body_top { body_top = y }
+      if y + h > body_bot { body_bot = y + h }
+    }
+  }
+  if head_bot < 0.0 || foot_top >= 1.0e8 || body_bot < 0.0 {
+    panic("\{tag}: missing expected excerpt card text (head_bot=\{head_bot}, body_top=\{body_top}, body_bot=\{body_bot}, foot_top=\{foot_top})")
+  }
+  if head_bot > body_top + 0.5 {
+    panic("\{tag}: header bottom (\{head_bot}) overlaps body top (\{body_top})")
+  }
+  if body_bot > foot_top + 0.5 {
+    panic("\{tag}: body bottom (\{body_bot}) overlaps footer top (\{foot_top})")
+  }
+}
+
+///|
+test "share excerpt cards keep zero words_over, scroll_faults, and corner_faults across narrow phones, Duo, and desktop in default and Comma looks" {
+  let faults : Array[String] = []
+  let cases = [
+    ("fold-cover", 344.0, 882.0, 2),
+    ("phone", 390.0, 844.0, 1),
+    ("duo-folded", 466.0, 678.0, 1),
+    ("desk", 1280.0, 800.0, 0),
+  ]
+  for comma in [false, true] {
+    for c in cases {
+      let (label, w, h, platform) = c
+      for mode in ["chat-share-excerpt", "chat-share-excerpt-long"] {
+        let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+        let made = fn() {
+          match src.v {
+            Some(s) => s
+            Option::None => {
+              new_run()
+              sf::set_comma_look(comma)
+              let s = sffixture::fixture(mode)
+              open_fixture_over(mode, s)
+              src.v = Some(s)
+              s
+            }
+          }
+        }
+        let env : Array[(String, String)] = if comma {
+          [("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")]
+        } else {
+          [("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")]
+        }
+        let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(r) { (app_tree(made()))(r) }, w=w, h=h, platform=platform, corners_held=false, words_over_held=false, env=env, loc="src/sfapp/context_told_wbtest_test.pion:340@stillfail")
+        t.run_for(ui::move_most_ms)
+        let tag = "comma=\{comma} \{label} \{mode}"
+        for f in t.words_over_now() { faults.push("\{tag} words_over: \{f}") }
+        for f in t.scroll_faults() { faults.push("\{tag} scroll_fault: \{f}") }
+        for f in t.corner_faults() {
+          if comma && comma_corner_kept(f, mode=mode) { continue }
+          faults.push("\{tag} corner_fault: \{f}")
+        }
+        for f in t.audit() { faults.push("\{tag} audit: \{f}") }
+        excerpt_assert_no_overlap(t, tag, mode)
+        if mode == "chat-share-excerpt-long" {
+          t.tap_text("分页卡片")
+          t.run_for(ui::move_most_ms)
+          let ptag = "\{tag} paged"
+          for f in t.words_over_now() { faults.push("\{ptag} words_over: \{f}") }
+          for f in t.scroll_faults() { faults.push("\{ptag} scroll_fault: \{f}") }
+          for f in t.corner_faults() {
+            if comma && comma_corner_kept(f, mode=mode) { continue }
+            faults.push("\{ptag} corner_fault: \{f}")
+          }
+          for f in t.audit() { faults.push("\{ptag} audit: \{f}") }
+          excerpt_assert_no_overlap(t, ptag, mode)
+        }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if faults.length() > 0 {
+    panic("\{faults.length()} share excerpt faults:\n" + faults.join("\n"))
+  }
+}

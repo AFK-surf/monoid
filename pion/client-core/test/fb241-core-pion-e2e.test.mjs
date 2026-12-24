@@ -484,6 +484,7 @@ function resolveShellLibDir() {
 function writeBridgeProject(bridgeDir) {
   fs.mkdirSync(path.join(bridgeDir, "src"), { recursive: true });
   const p = (rel) => path.join(repoRoot, rel).replace(/\\/g, "/");
+  const netRev = fs.readFileSync(path.join(repoRoot, "pion/station/TOOLCHAIN"), "utf8").trim();
   fs.writeFileSync(path.join(bridgeDir, "pion.toml"), `[package]
 name = "fb241_pion_bridge"
 version = "0.1.0"
@@ -502,7 +503,7 @@ base_codec = { path = "${p("pion/base/packages/base_codec")}" }
 form = { path = "${p("pion/rules/packages/form")}" }
 lock = { path = "${p("pion/rules/packages/lock")}" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
-net = { std = true }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "${netRev}", subdir = "std/net" }
 
 [link.linux]
 libs = ["pthread", "sqlite3"]

@@ -105,12 +105,12 @@ fn w178_digest(db : sql::Sql, count : Int) -> String {
   crypto::sha256_hex(lines.join("\n").to_bytes())
 }
 
-fn w178_scene(world : World, count : Int, check_batch : Bool) -> String {
+fn w178_scene(count : Int, check_batch : Bool) -> String {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w178-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(world, path)
-  sh.keep_wal_file("w178", path, world=Some(world))
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w178", path)
   let keys = ["inboxState", "choice:folders", "choice:projectsInfoByStation", "choice:projectsInfo"]
   let calls = [0, 0, 0, 0]
   let bytes = [0, 0, 0, 0]
@@ -187,13 +187,13 @@ fn w178_scene(world : World, count : Int, check_batch : Bool) -> String {
   digest
 }
 
-test "w178 wake coalesces sidecars on real SQLite" (world : World) {
-  let _ = w178_scene(world, 1, true)
+test "w178 wake coalesces sidecars on real SQLite" {
+  let _ = w178_scene(1, true)
 }
 
-test "w178 WAL benchmark" (world : World) {
+test "w178 WAL benchmark" {
   let enabled = cw_getenv(str_data_ptr("W178_BENCH\u{0}"))
-  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" { let _ = w178_scene(world, 10, true) }
+  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" { let _ = w178_scene(10, true) }
 }
 
 test "w178 failed savepoint preserves the mirror and staged inbox" {

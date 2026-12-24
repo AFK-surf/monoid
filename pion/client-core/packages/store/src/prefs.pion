@@ -28,7 +28,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
   f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "loneWindows" || f == "resume" || f == "invite" || f == "badge" ||
-  f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "christmasRecapSeen" || f == "rail" ||
+  f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "christmasRecapSeen" || f == "snowballBest" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
@@ -1263,6 +1263,12 @@ pub fn apply_prefs_patch(
     Some(base_codec::Json::Num(n, _)) =>
     if n != n || n < 0.0 || n.floor() != n { return Err("invalid:fillMax") }
     Some(_) => return Err("invalid:fillMax")
+    None => ()
+  }
+  match prefs.get("snowballBest") {
+    Some(base_codec::Json::Num(n, _)) =>
+    if n != n || n < 0.0 || n > 9007199254740991.0 || n.floor() != n { return Err("invalid:snowballBest") }
+    Some(_) => return Err("invalid:snowballBest")
     None => ()
   }
   match prefs.get("language") {

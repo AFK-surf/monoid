@@ -297,7 +297,7 @@ jobs:
         run: |
           set -euo pipefail
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$toolchain_file"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$toolchain_file"
           tc_sha="$(cat "$toolchain_file")"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           real_clang="$(xcrun --find clang)"
@@ -345,7 +345,7 @@ jobs:
             compiler="$PION_HOST_PIONC"
           else
             export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-            node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$PION_TOOLCHAIN_FILE"
+            node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
             tc_sha="$(cat "$PION_TOOLCHAIN_FILE")"
             real_clang="$(xcrun --find clang)"
             cc_wrap="$RUNNER_TEMP/pion-rt-cc"

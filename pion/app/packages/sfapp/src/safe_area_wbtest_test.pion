@@ -305,3 +305,71 @@ test "safe area: a picture stepped to over a phone on its side keeps its ways be
   let out = safe_buttons_out(t, 59.0, 793.0)
   if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
 }
+
+///|
+test "safe area: fullscreen DrivePlay on notched landscape phones keeps video and controls inside cutouts with edge-to-edge black ground" {
+  let cases : Array[(String, Double, Double, Int, String, Double, Double)] = [
+    ("iPhone 812x375", 812.0, 375.0, 1, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}", 59.0, 753.0),
+    ("Android 780x360", 780.0, 360.0, 2, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":48,\"right\":0}}", 48.0, 780.0),
+  ]
+  let black = sf::media_ink(true).stage
+  for c in cases {
+    let (name, w, h, plat, bars, lo, hi) = c
+    new_run()
+    let src = fixture_app("player-video")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, platform=plat, loc="src/sfapp/safe_area_wbtest_test.pion:320")
+    t.post(hostapi::system_channel, bars)
+    t.run_for(ui::move_most_ms)
+    let out = safe_buttons_out(t, lo, hi)
+    if !(out == "") {
+      panic("assertion failed: \{name}: DrivePlay buttons past [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]: " + out)
+    }
+    let (px, _, pw, _) = safe_last_place(t)
+    if !(px >= lo - 0.5 && px + pw <= hi + 0.5) {
+      panic("assertion failed: \{name}: DrivePlay video [\{dmath::format_double_shortest(px)}, \{dmath::format_double_shortest(px + pw)}] outside [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]")
+    }
+    let mid = (lo + hi) / 2.0
+    if !((px + pw / 2.0 - mid).abs() <= 1.0) {
+      panic("assertion failed: \{name}: DrivePlay video center \{dmath::format_double_shortest(px + pw / 2.0)}, expected \{dmath::format_double_shortest(mid)}")
+    }
+    if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 <= 0.5 && r.1 <= 0.5 && r.0 + r.2 >= w - 0.5 && r.1 + r.3 >= h - 0.5 && r.4 == black })) {
+      panic("assertion failed: \{name}: DrivePlay black stage ground does not span full window [0, \{dmath::format_double_shortest(w)}]")
+    }
+    if !(t.scroll_faults() == []) {
+      panic("assertion failed: \{name}: DrivePlay scroll_faults: " + t.scroll_faults().join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("assertion failed: \{name}: DrivePlay corner_faults: " + t.corner_faults().join("; "))
+    }
+  }
+}
+
+///|
+test "safe area: fullscreen DriveRead and its docked layout panel stay inside landscape cutouts with edge-to-edge paper ground" {
+  let cases : Array[(String, Double, Double, Int, String, Double, Double)] = [
+    ("iPhone 812x375", 812.0, 375.0, 1, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}", 59.0, 753.0),
+    ("Android 780x360", 780.0, 360.0, 2, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":48,\"right\":0}}", 48.0, 780.0),
+  ]
+  for c in cases {
+    let (name, w, h, plat, bars, lo, hi) = c
+    new_run()
+    let src = fixture_app("reader-layout")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, platform=plat, loc="src/sfapp/safe_area_wbtest_test.pion:365")
+    t.post(hostapi::system_channel, bars)
+    t.run_for(ui::move_most_ms)
+    let out = safe_buttons_out(t, lo, hi)
+    if !(out == "") {
+      panic("assertion failed: \{name}: DriveRead buttons past [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]: " + out)
+    }
+    let paper_ground = sf::reader_paper((sf::viewer_host().reader_style)().paper).ground
+    if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 <= 0.5 && r.1 <= 0.5 && r.0 + r.2 >= w - 0.5 && r.1 + r.3 >= h - 0.5 && r.4 == paper_ground })) {
+      panic("assertion failed: \{name}: DriveRead paper ground does not span full window [0, \{dmath::format_double_shortest(w)}]")
+    }
+    if !(t.scroll_faults() == []) {
+      panic("assertion failed: \{name}: DriveRead scroll_faults: " + t.scroll_faults().join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("assertion failed: \{name}: DriveRead corner_faults: " + t.corner_faults().join("; "))
+    }
+  }
+}

@@ -187,19 +187,13 @@ fn w196_scene(
   fast_send : Bool = true,
   narrow_outbox : Bool = true,
   wal_path : Option[String] = None,
-  world : Option[World] = None,
   requests : Array[(String, String, String)] = [],
 ) -> (RuntimeSession, sqlite_shell::SqliteShell, RlhStation) {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   if wal_path is Some(path) {
-    match world {
-      Some(w) => {
-        sqlite_shell::seed_empty_account_file(w, path)
-        sqlite.keep_wal_file("account-u-a", path, world=Some(w))
-      }
-      None => panic("w196_scene with wal_path requires world")
-    }
+    sqlite_shell::seed_empty_account_file(path)
+    sqlite.keep_wal_file("account-u-a", path)
   } else {
     sqlite.seed_empty_account("account-u-a")
   }
@@ -1223,7 +1217,7 @@ fn w196_bench_eval_counts(scenario : String, arm : String, dt_ms : Int64) -> Uni
   w196_cleanup(sess)
 }
 
-fn w196_bench_one(world : World, arm : String, round : Int, dt_ms : Int64) -> W196Sample {
+fn w196_bench_one(arm : String, round : Int, dt_ms : Int64) -> W196Sample {
   let is_w196 = arm == "w196"
   let tmp = w196_getenv("TMPDIR".as_cstr())
   let root = if ptr_is_null(tmp) || wc_strlen(tmp) == 0L { "/tmp" } else { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()).to_string() }
@@ -1239,7 +1233,6 @@ fn w196_bench_one(world : World, arm : String, round : Int, dt_ms : Int64) -> W1
     fast_send=is_w196,
     narrow_outbox=is_w196,
     wal_path=Some(path),
-    world=Some(world),
   )
   pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
   pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
@@ -1311,17 +1304,17 @@ fn w196_bench_one(world : World, arm : String, round : Int, dt_ms : Int64) -> W1
   }
 }
 
-fn w196_run_bench_scenario(world : World, scenario : String, dt_ms : Int64) -> Unit {
+fn w196_run_bench_scenario(scenario : String, dt_ms : Int64) -> Unit {
   w196_bench_eval_counts(scenario, "base", dt_ms)
   w196_bench_eval_counts(scenario, "w196", dt_ms)
   let base_samples : Array[W196Sample] = []
   let w196_samples : Array[W196Sample] = []
   for r in 0..<5 {
     let (a, b) = if r % 2 == 0 {
-      (w196_bench_one(world, "base", r, dt_ms), w196_bench_one(world, "w196", r, dt_ms))
+      (w196_bench_one("base", r, dt_ms), w196_bench_one("w196", r, dt_ms))
     } else {
-      let wb = w196_bench_one(world, "w196", r, dt_ms)
-      let ba = w196_bench_one(world, "base", r, dt_ms)
+      let wb = w196_bench_one("w196", r, dt_ms)
+      let ba = w196_bench_one("base", r, dt_ms)
       (ba, wb)
     }
     base_samples.push(a)
@@ -1384,11 +1377,11 @@ fn w196_run_bench_scenario(world : World, scenario : String, dt_ms : Int64) -> U
   )
 }
 
-test "w196 bench: 5-round AB/BA real 4KiB WAL SQLite (W196_BENCH=1)" (world : World) {
+test "w196 bench: 5-round AB/BA real 4KiB WAL SQLite (W196_BENCH=1)" {
   let flag = w196_getenv("W196_BENCH".as_cstr())
   if ptr_is_null(flag) || cstr_to_str(flag) != "1" {
     return
   }
-  w196_run_bench_scenario(world, "A_dt10s", 10000L)
-  w196_run_bench_scenario(world, "B_dt0ms", 0L)
+  w196_run_bench_scenario("A_dt10s", 10000L)
+  w196_run_bench_scenario("B_dt0ms", 0L)
 }

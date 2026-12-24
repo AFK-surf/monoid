@@ -1,133 +1,38 @@
-// A shell's `sql.*` asks answered on pure-Pion SQLite (`AFK-surf/pion-packages/packages/sqlite`), in memory, as
-// `sql_native` answers them: for tests that run the cores' real statements on a real engine (the schema, its triggers
-// and indexes, constraints, a value's storage class, what a broken row reads as) instead of a stand-in that only
-// recognises the statements it was written for. Test support only (`[dev-dependencies]`).
+// A shell's `sql.*` asks answered on real SQLite, in memory, as `sql_native` answers them: for tests that
+// run the cores' real statements on a real engine (the schema, its triggers and indexes, constraints, a value's
+// storage class, what a broken row reads as) instead of a stand-in that only recognises the statements it was written
+// for. Test support only (`[dev-dependencies]`).
 //
-// A named database lives as long as the test's `SqliteShell`. By default it is an in-memory database kept by the shell
-// so a database closed and opened again by its name (an app started again on the same account) finds what was written,
-// until `sql.delete` or `dispose`. `:memory:` is one of its own, gone as it is closed.
+// A named database lives as long as the test's `SqliteShell`. By default it is a shared in-memory database a connection of
+// the shell's own keeps open, so a database closed and opened again by its name (an app started again on the same
+// account) finds what was written, until `sql.delete` or `dispose`. `:memory:` is one of its own, gone as it is closed.
 // Tests of checkpoints can put a named database on disk with `keep_wal_file`.
 
 import "base_codec"
 import "effect"
 import "shell"
-import "sqlite"
-import "sqlite_storage"
-
-struct MemAccessHandle {
-  mut buf : Bytes
-  mut len : Int
-  mut write_gen : Int64
-}
-
-fn MemAccessHandle::new() -> MemAccessHandle {
-  MemAccessHandle::{ buf: Bytes::new(0), len: 0, write_gen: 0L }
-}
-
-fn MemAccessHandle::from_snapshot(snap : Bytes) -> MemAccessHandle {
-  let n = snap.length()
-  if n == 0 {
-    return MemAccessHandle::new()
-  }
-  let buf = Bytes::new(n)
-  snap.blit_to(buf, 0, 0, n)
-  MemAccessHandle::{ buf, len: n, write_gen: 1L }
-}
-
-fn MemAccessHandle::to_snapshot(self : MemAccessHandle) -> Bytes {
-  let out = Bytes::new(self.len)
-  if self.len > 0 {
-    self.buf.blit_to(out, 0, 0, self.len)
-  }
-  out
-}
-
-impl sqlite_storage::SyncAccessHandle for MemAccessHandle {
-  fn get_size(self : MemAccessHandle) -> Result[Int64, sqlite_storage::StorageError] {
-    Ok(self.len.to_int64())
-  }
-
-  fn read(self : MemAccessHandle, offset : Int64, buffer : Bytes) -> Result[Int, sqlite_storage::StorageError] {
-    let off = offset.to_int()
-    if off < 0 || off >= self.len { return Ok(0) }
-    let avail = self.len - off
-    let n = if buffer.length() < avail { buffer.length() } else { avail }
-    if n > 0 { self.buf.blit_to(buffer, off, 0, n) }
-    Ok(n)
-  }
-
-  fn write(self : MemAccessHandle, offset : Int64, data : Bytes) -> Result[Int, sqlite_storage::StorageError] {
-    let off = offset.to_int()
-    if off < 0 { return Err(sqlite_storage::StorageError::Io("negative offset")) }
-    let dlen = data.length()
-    let end = off + dlen
-    if end > self.buf.length() {
-      let mut cap = if self.buf.length() < 4096 { 4096 } else { self.buf.length() }
-      while cap < end { cap = cap * 2 }
-      let next = Bytes::new(cap)
-      if self.len > 0 { self.buf.blit_to(next, 0, 0, self.len) }
-      self.buf = next
-    }
-    if dlen > 0 { data.blit_to(self.buf, 0, off, dlen) }
-    if end > self.len { self.len = end }
-    self.write_gen += 1L
-    Ok(dlen)
-  }
-
-  fn truncate(self : MemAccessHandle, length : Int64) -> Result[Unit, sqlite_storage::StorageError] {
-    let want = length.to_int()
-    if want < 0 { return Err(sqlite_storage::StorageError::Io("negative length")) }
-    if want > self.buf.length() {
-      let mut cap = if self.buf.length() < 4096 { 4096 } else { self.buf.length() }
-      while cap < want { cap = cap * 2 }
-      let next = Bytes::new(cap)
-      if self.len > 0 { self.buf.blit_to(next, 0, 0, self.len) }
-      self.buf = next
-    } else if want < self.len {
-      let zero = Bytes::new(self.len - want)
-      zero.blit_to(self.buf, 0, want, self.len - want)
-    }
-    self.len = want
-    self.write_gen += 1L
-    Ok(())
-  }
-
-  fn flush(self : MemAccessHandle) -> Result[Unit, sqlite_storage::StorageError] {
-    Ok(())
-  }
-}
-
-enum KeptDb {
-  Mem(MemAccessHandle, MemAccessHandle, MemAccessHandle, Array[Int64])
-  File(World, String, sqlite::Db)
-}
+import "sqlite_ffi"
 
 /// One connection the shell gave out: its handle, the database's name, and the step open on it (`sql.begin`): none
 /// (0), open (1), or out of its budget and rolled back (2, `out` what ran out), every statement refused till `sql.end`.
 struct Conn {
-  mut db : sqlite::Db
+  db : sqlite_ffi::Db
   name : String
-  owned : Bool
-  mut seen_gen : Int64
-  mut seen_commit : Int64
-  mut seen_beside : Int64
   idle : Array[Idle]
-  budget : BudgetState
-  ring : TurnRing
   mut step : Int
   mut out : base_codec::Json
   mut began : Int64
 }
 
-/// Reads and ordinary writes share this per-connection limit.
+/// Reads and ordinary writes share this per-connection limit and the FFI's 4096 statement slots.
 let IDLE_MOST : Int = 96
 
 // A statement kept prepared, reset and its bindings cleared, as sql_native keeps a connection's (`kept.pion`): one
 // asked again is stepped as it was, never prepared again. Oldest first in `Conn.idle`, the least used let go of first.
 struct Idle {
   sql : String
-  stmt : sqlite::Stmt
-  print : Print
+  stmt : sqlite_ffi::Stmt
+  print : sqlite_ffi::Print
 }
 
 fn Conn::idle_index(self : Conn, sql : String) -> Int {
@@ -147,7 +52,7 @@ fn Conn::clear_idle(self : Conn) -> Unit {
 }
 
 /// `st` kept for its SQL's next ask, the least used let go of where the connection keeps its most.
-fn Conn::keep_idle(self : Conn, sql : String, st : sqlite::Stmt, print : Print) -> Unit {
+fn Conn::keep_idle(self : Conn, sql : String, st : sqlite_ffi::Stmt, print : sqlite_ffi::Print) -> Unit {
   if self.idle.length() >= IDLE_MOST {
     let _ = self.idle.remove(0).stmt.finalize()
   }
@@ -163,13 +68,8 @@ pub fn SqliteShell::idle_of(self : SqliteShell, id : Int) -> Int {
 }
 
 fn Conn::close(self : Conn) -> Unit {
-  let _ = self.budget.disarm(self.db)
   self.clear_idle()
-  if self.owned {
-    let _ = self.db.close()
-  } else {
-    let _ = self.db.exec("PRAGMA query_only = OFF")
-  }
+  let _ = self.db.close()
 }
 
 // print_of already stripped comments and folded whitespace. Check only the first word on a miss.
@@ -194,15 +94,15 @@ pub struct SqliteShell {
   /// The shell to hand a core (`sql.*` answered here; `more` answers every other ask, `calls` every call).
   pub sh : shell::Shell
   conns : Map[Int, Conn]
-  // (each named database's backing storage: shared in-memory buffers or disk-backed WAL file)
-  kept : Map[String, KeptDb]
+  // (each named database's keeping connection, and the URI it is opened by)
+  kept : Map[String, (sqlite_ffi::Db, String)]
   mut next_id : Int
   mut serial : Int
   /// Every statement asked, in order (`sql.exec`, `sql.run`, `sql.all`), for tests that count them.
   pub ran : Array[String]
   /// Bound parameters for each statement in `ran`, in lockstep.
   pub ran_params : Array[Array[base_codec::Json]]
-  /// SQLite VM steps for each statement in `ran`, in lockstep.
+  /// SQLite VM steps (`SQLITE_STMTSTATUS_VM_STEP`) for each statement in `ran`, in lockstep.
   pub ran_steps : Array[Int64]
   /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
   pub refuse : Map[String, String]
@@ -215,6 +115,7 @@ pub struct SqliteShell {
   holder : Array[SqliteShell]
   /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one.
   waiting : Ptr
+  col_len : Ptr
   // (every statement run and the µs it took, only ever growing: `sql.total`)
   mut total_calls : Int64
   mut total_us : Int64
@@ -222,15 +123,15 @@ pub struct SqliteShell {
 
 let SHELLS_MADE : Array[Int] = [0]
 
-/// Pure memoization of `print_of(sql)` across shells in the same test worker process.
-let PRINT_CACHE : Map[String, Print] = Map::new()
+/// Pure memoization of `sqlite_ffi::print_of(sql)` across shells in the same test worker process.
+let PRINT_CACHE : Map[String, sqlite_ffi::Print] = Map::new()
 let PRINT_CACHE_MOST : Int = 2048
 
-fn cached_print_of(sql : String) -> Print {
+fn cached_print_of(sql : String) -> sqlite_ffi::Print {
   match PRINT_CACHE.get(sql) {
     Some(p) => p
     None => {
-      let p = print_of(sql)
+      let p = sqlite_ffi::print_of(sql)
       if PRINT_CACHE.length() >= PRINT_CACHE_MOST {
         PRINT_CACHE.clear()
       }
@@ -242,7 +143,7 @@ fn cached_print_of(sql : String) -> Print {
 
 /// Whether `sql.exec` only opens, ends or names a transaction or savepoint (matches `sql_native`'s `tx_word`):
 /// never changes the schema, so kept prepared statements stay valid across transactions.
-fn tx_exec_only(print : Print) -> Bool {
+fn tx_exec_only(print : sqlite_ffi::Print) -> Bool {
   if print.multi { return false }
   let t = print.text
   if t == "COMMIT" || t == "BEGIN IMMEDIATE" || t == "ROLLBACK" || t == "SAVEPOINT ?" || t == "RELEASE SAVEPOINT ?" || t == "ROLLBACK TO SAVEPOINT ?" { return true }
@@ -263,8 +164,8 @@ fn shell_err(message : String) -> shell::AskResult {
   shell::AskResult::Err(shell::ShellError::{ message, })
 }
 
-/// A shell over pure-Pion in-memory SQLite. `asks` answers what is not `sql.*` (None: refused, as a shell with no
-/// such operation), `calls` the shell's calls (none answered by default), `draws` its random bytes (zeros by default).
+/// A shell over real in-memory SQLite. `asks` answers what is not `sql.*` (None: refused, as a shell with no such
+/// operation), `calls` the shell's calls (none answered by default), `draws` its random bytes (zeros by default).
 pub fn SqliteShell::new(
   rt : effect::Runtime,
   asks : Option[(String, base_codec::Json) -> shell::AskResult] = None,
@@ -295,11 +196,10 @@ pub fn SqliteShell::new(
       None => fn(n : Int) -> Bytes { Bytes::new(n) }
     },
   )
-  let waiting = ptr_alloc(8L)
-  ptr_write_i64(waiting, 0L, 0L)
+  let waiting = sqlite_ffi::alloc_len_buf()
   // A temporary shell that builds a fixture must leave the active shell in charge of yielding.
-  if install_waiting { set_waiting(waiting) }
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_params: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, total_calls: 0L, total_us: 0L }
+  if install_waiting { sqlite_ffi::set_waiting(waiting) }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_params: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, col_len: sqlite_ffi::alloc_len_buf(), total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
 }
@@ -315,193 +215,68 @@ pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
   self.conns.clear()
   for name in self.kept.keys() {
     match self.kept.get(name) {
-      Some(KeptDb::File(_, _, db)) => { let _ = db.close() }
-      _ => ()
+      Some((db, _)) => { let _ = db.close() }
+      None => ()
     }
   }
   self.kept.clear()
+  if self.holder.length() > 0 { sqlite_ffi::free_ptr(self.col_len) }
   self.holder.clear()
 }
 
+/// The URI of database `name` for this shell (one shell's databases never meet another's).
+fn SqliteShell::uri_of(self : SqliteShell, name : String) -> String {
+  "file:sqlite-shell-" + self.serial.to_string() + "-" + name + "?mode=memory&cache=shared"
+}
+
 // Match sql_native's temporary storage on every connection, including the keepers.
-fn shell_open_mem() -> Result[sqlite::Db, sqlite::SqliteError] {
-  let db = sqlite::Db::open_in_memory(busy_timeout_ms=0)?
+fn shell_open_db(path : String, flags : Int) -> Result[sqlite_ffi::Db, sqlite_ffi::SqliteError] {
+  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => return Err(e)
+  }
   if db.exec("PRAGMA temp_store = MEMORY") is Err(e) {
     let _ = db.close()
     return Err(e)
   }
   Ok(db)
-}
-
-let OPFS_RNG : Array[UInt] = [0x9E3779B9U]
-
-fn shell_open_opfs(
-  main : MemAccessHandle,
-  wal : MemAccessHandle,
-  journal : MemAccessHandle,
-) -> Result[sqlite::Db, sqlite::SqliteError] {
-  let rng = fn() -> Result[UInt, sqlite_storage::StorageError] {
-    let x = OPFS_RNG[0]
-    let x = x ^ (x << 13)
-    let x = x ^ (x >> 17)
-    let x = x ^ (x << 5)
-    OPFS_RNG[0] = x
-    Ok(x)
-  }
-  let db = sqlite::Db::open_opfs(
-    main as dyn sqlite_storage::SyncAccessHandle,
-    wal as dyn sqlite_storage::SyncAccessHandle,
-    journal as dyn sqlite_storage::SyncAccessHandle,
-    rng,
-    busy_timeout_ms=0,
-  )?
-  if db.exec("PRAGMA temp_store = MEMORY") is Err(e) {
-    let _ = db.close()
-    return Err(e)
-  }
-  Ok(db)
-}
-
-fn shell_open_file(world : World, path : String) -> Result[sqlite::Db, sqlite::SqliteError] {
-  let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE
-  let db = sqlite::Db::open_with_flags(world, path, flags, busy_timeout_ms=0)?
-  if db.exec("PRAGMA temp_store = MEMORY") is Err(e) {
-    let _ = db.close()
-    return Err(e)
-  }
-  Ok(db)
-}
-
-fn SqliteShell::bump_kept_gen(self : SqliteShell, name : String) -> Unit {
-  match self.kept.get(name) {
-    Some(KeptDb::Mem(_, _, _, gen)) => gen[0] += 1L
-    _ => ()
-  }
-}
-
-fn SqliteShell::conn_count(self : SqliteShell, name : String) -> Int {
-  let mut n = 0
-  for id in self.conns.keys() {
-    match self.conns.get(id) {
-      Some(c) if c.name == name => n += 1
-      _ => ()
-    }
-  }
-  n
-}
-
-fn SqliteShell::sync_conn_before(self : SqliteShell, conn : Conn) -> Unit {
-  if conn.name == ":memory:" { return }
-  match self.kept.get(conn.name) {
-    Some(KeptDb::Mem(main, wal, journal, gen)) => {
-      let cur_gen = gen[0] + main.write_gen + wal.write_gen
-      let commit_changed = gen[0] != conn.seen_commit
-      let beside_changed = gen[1] != conn.seen_beside
-      if conn.seen_gen == cur_gen && !commit_changed && !beside_changed { return }
-      if !conn.db.autocommit().unwrap_or(true) { return }
-      // Single connection to this database with no commit from another connection
-      // and no open_beside() handle: any write_gen bump came from this handle
-      // itself (e.g. direct Db::backup_from); keep the handle open so
-      // per-connection pragmas and sh.db_of() stay valid.
-      if self.conn_count(conn.name) <= 1 && !commit_changed && !beside_changed {
-        conn.seen_gen = cur_gen
-        return
-      }
-      // Close before reopening so a WAL close-checkpoint/truncate cannot run
-      // underneath the newly opened handle's WAL index.
-      let old_idle : Array[(String, Print)] = []
-      for w in conn.idle {
-        old_idle.push((w.sql, w.print))
-      }
-      conn.clear_idle()
-      if conn.owned { let _ = conn.db.close() }
-      match shell_open_opfs(main, wal, journal) {
-        Ok(new_db) => {
-          conn.db = new_db
-          conn.seen_gen = gen[0] + main.write_gen + wal.write_gen
-          conn.seen_commit = gen[0]
-          conn.seen_beside = gen[1]
-          for pair in old_idle {
-            if new_db.prepare(pair.0) is Ok(st) {
-              conn.idle.push(Idle::{ sql: pair.0, stmt: st, print: pair.1 })
-            }
-          }
-        }
-        Err(_) => ()
-      }
-    }
-    _ => ()
-  }
-}
-
-fn SqliteShell::note_conn_commit(self : SqliteShell, conn : Conn) -> Unit {
-  if conn.name == ":memory:" { return }
-  if !conn.db.autocommit().unwrap_or(true) { return }
-  match self.kept.get(conn.name) {
-    Some(KeptDb::Mem(main, wal, _, gen)) => {
-      gen[0] += 1L
-      conn.seen_gen = gen[0] + main.write_gen + wal.write_gen
-      conn.seen_commit = gen[0]
-    }
-    _ => ()
-  }
 }
 
 /// The caller owns the temporary file and removes it after dispose.
-pub fn SqliteShell::keep_wal_file(self : SqliteShell, name : String, path : String, world : Option[World] = None) -> Unit {
+pub fn SqliteShell::keep_wal_file(self : SqliteShell, name : String, path : String) -> Unit {
   if self.has(name) || name == ":memory:" { panic("expected a new named database") }
-  if path == "" {
-    let main = MemAccessHandle::new()
-    let wal = MemAccessHandle::new()
-    let journal = MemAccessHandle::new()
-    let db = match shell_open_opfs(main, wal, journal) {
-      Ok(d) => d
-      Err(e) => panic(e.message)
-    }
-    if db.exec("PRAGMA journal_mode = WAL") is Err(e) { panic(e.message) }
-    let _ = db.close()
-    self.kept.set(name, KeptDb::Mem(main, wal, journal, [1L, 0L]))
-  } else {
-    let w = match world {
-      Some(w) => w
-      None => panic("keep_wal_file with file path requires world")
-    }
-    let db = match shell_open_file(w, path) {
-      Ok(d) => d
-      Err(e) => panic(e.message)
-    }
-    if db.exec("PRAGMA journal_mode = WAL") is Err(e) { panic(e.message) }
-    self.kept.set(name, KeptDb::File(w, path, db))
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let db = match shell_open_db(path, flags) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
   }
+  if db.exec("PRAGMA journal_mode = WAL") is Err(e) { panic(e.message) }
+  self.kept.set(name, (db, path))
 }
 
 /// A connection to `name`, its database kept from now on.
-/// Returns `(db, owned, seen_gen)`: every connection gets its own `sqlite::Db` handle (`owned = true`),
-/// so uncommitted transactions and `TEMP` objects never leak across connections or across `close()`.
-fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[(sqlite::Db, Bool, Int64), String] {
+fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[sqlite_ffi::Db, String] {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   if name == ":memory:" {
-    return match shell_open_mem() {
-      Ok(db) => Ok((db, true, 0L))
+    return match shell_open_db(":memory:", flags) {
+      Ok(db) => Ok(db)
       Err(e) => Err(e.message)
     }
   }
-  let entry = match self.kept.get(name) {
-    Some(e) => e
+  let uri = match self.kept.get(name) {
+    Some((_, path)) => path
     None => {
-      let e = KeptDb::Mem(MemAccessHandle::new(), MemAccessHandle::new(), MemAccessHandle::new(), [0L, 0L])
-      self.kept.set(name, e)
-      e
+      let path = self.uri_of(name)
+      match shell_open_db(path, flags) {
+        Ok(keeper) => self.kept.set(name, (keeper, path))
+        Err(e) => return Err(e.message)
+      }
+      path
     }
   }
-  match entry {
-    KeptDb::Mem(main, wal, journal, gen) => match shell_open_opfs(main, wal, journal) {
-      Ok(db) => Ok((db, true, gen[0] + main.write_gen + wal.write_gen))
-      Err(e) => Err(e.message)
-    }
-    KeptDb::File(w, path, _) => match shell_open_file(w, path) {
-      Ok(db) => Ok((db, true, 0L))
-      Err(e) => Err(e.message)
-    }
+  match shell_open_db(uri, flags) {
+    Ok(db) => Ok(db)
+    Err(e) => Err(e.message)
   }
 }
 
@@ -511,7 +286,7 @@ pub fn SqliteShell::has(self : SqliteShell, name : String) -> Bool {
 }
 
 /// The open connection `id`, for a test's own statements beside the core's.
-pub fn SqliteShell::db_of(self : SqliteShell, id : Int) -> Option[sqlite::Db] {
+pub fn SqliteShell::db_of(self : SqliteShell, id : Int) -> Option[sqlite_ffi::Db] {
   match self.conns.get(id) {
     Some(c) => Some(c.db)
     None => None
@@ -519,17 +294,8 @@ pub fn SqliteShell::db_of(self : SqliteShell, id : Int) -> Option[sqlite::Db] {
 }
 
 /// A connection of the test's own to database `name` (kept as the core's are), to plant or read rows beside the core.
-/// For named databases this borrows the shell's kept handle — do not call `.close()` on it (only `:memory:` is owned).
-pub fn SqliteShell::open_beside(self : SqliteShell, name : String) -> Result[sqlite::Db, String] {
-  match self.connect(name) {
-    Ok((db, _, _)) => {
-      if let Some(KeptDb::Mem(_, _, _, gen)) = self.kept.get(name) {
-        gen[1] += 1L
-      }
-      Ok(db)
-    }
-    Err(e) => Err(e)
-  }
+pub fn SqliteShell::open_beside(self : SqliteShell, name : String) -> Result[sqlite_ffi::Db, String] {
+  self.connect(name)
 }
 
 fn str_arg(args : base_codec::Json, key : String) -> Option[String] {
@@ -571,14 +337,10 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       return shell_err("not a database name: " + name)
     }
     return match self.connect(name) {
-      Ok((db, owned, seen_gen)) => {
+      Ok(db) => {
         let id = self.next_id
         self.next_id += 1
-        let (seen_commit, seen_beside) = match self.kept.get(name) {
-          Some(KeptDb::Mem(_, _, _, gen)) => (gen[0], gen[1])
-          _ => (0L, 0L)
-        }
-        self.conns.set(id, Conn::{ db, name, owned, seen_gen, seen_commit, seen_beside, idle: [], budget: BudgetState::new(), ring: TurnRing::new(), step: 0, out: base_codec::json_null(), began: 0L })
+        self.conns.set(id, Conn::{ db, name, idle: [], step: 0, out: base_codec::json_null(), began: 0L })
         shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
       }
       Err(m) => shell_err(m)
@@ -604,16 +366,16 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       self.conns.remove(id)
     }
     match self.kept.get(name) {
-      Some(KeptDb::File(_, _, db)) => { let _ = db.close() }
-      _ => ()
+      Some((db, _)) => { let _ = db.close() }
+      None => ()
     }
     self.kept.remove(name)
     return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.meter" {
     match base_codec::json_get(args, "strict") {
-      Some(base_codec::Json::Num(n, _)) => set_meter_strict(n.to_int64())
-      Some(_) => set_meter_strict(0L)
+      Some(base_codec::Json::Num(n, _)) => sqlite_ffi::set_meter_strict(n.to_int64())
+      Some(_) => sqlite_ffi::set_meter_strict(0L)
       None => ()
     }
     match base_codec::json_get(args, "waiting") {
@@ -621,7 +383,10 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       _ => ()
     }
     let take = match base_codec::json_get(args, "take") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-    return shell::AskResult::Ok(meter_take_json(take))
+    return match base_codec::json_parse(sqlite_ffi::take_meter_json(take=take)) {
+      base_codec::JsonParseResult::Ok(j) => shell::AskResult::Ok(j)
+      base_codec::JsonParseResult::Err(e) => shell_err(e)
+    }
   }
   if op == "sql.total" {
     return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int64(self.total_calls)), ("us", base_codec::json_int64(self.total_us))]))
@@ -646,20 +411,19 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     Some(c) => c
     None => return shell_err("no database " + id.to_string())
   }
-  if op == "sql.begin" || op == "sql.exec" || op == "sql.run" || op == "sql.all" {
-    self.sync_conn_before(conn)
-  }
   let db = conn.db
   if op == "sql.begin" {
     if conn.step != 0 { return shell_err(shell::ASK_REFUSED + "step_open") }
-    if !db.autocommit().unwrap_or(true) { return shell_err(shell::ASK_REFUSED + "in_transaction") }
+    if !db.autocommit() { return shell_err(shell::ASK_REFUSED + "in_transaction") }
     let b = budget_arg(args)
+    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host:
+    // spent is no steps left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
     let spent = if b.0 == 0L {
-      BY_STEPS
+      sqlite_ffi::BY_STEPS
     } else if b.1 == 0L {
-      BY_MS
-    } else if b.2 && waiting_now() {
-      BY_YIELD
+      sqlite_ffi::BY_MS
+    } else if b.2 && sqlite_ffi::waiting_now() {
+      sqlite_ffi::BY_YIELD
     } else {
       0
     }
@@ -667,13 +431,14 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(told_out(spent, 0L, 0L, "")))
     }
     let t0 = clock_monotonic_us()
-    conn.budget.arm(db, b.0, b.1, b.2)
+    let _ = db.budget_arm(b.0, b.1, b.2)
     match db.exec("BEGIN IMMEDIATE") {
       Ok(_) => ()
       Err(e) => {
-        let steps = conn.budget.steps
-        let by = conn.budget.disarm(db)
-        if !db.autocommit().unwrap_or(true) { let _ = db.exec("ROLLBACK") }
+        // (its own budget stopping the BEGIN is the step out of it, as the shell's `begin` tells it)
+        let steps = db.budget_steps()
+        let by = db.budget_disarm()
+        if !db.autocommit() { let _ = db.exec("ROLLBACK") }
         if stopped(e.code, by) {
           return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(told_out(by, steps, (clock_monotonic_us() - t0) / 1000L, "")))
         }
@@ -691,14 +456,14 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     }
     if conn.step == 0 { return shell_err("no step open") }
     conn.step = 0
-    let _ = conn.budget.disarm(db)
-    let steps = conn.budget.steps
+    let _ = db.budget_disarm()
+    let steps = db.budget_steps()
     let commit = match base_codec::json_get(args, "commit") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-    if !db.autocommit().unwrap_or(true) {
+    if !db.autocommit() {
       match db.exec(if commit { "COMMIT" } else { "ROLLBACK" }) {
-        Ok(_) => if commit { self.note_conn_commit(conn) }
+        Ok(_) => ()
         Err(e) => {
-          if !db.autocommit().unwrap_or(true) { let _ = db.exec("ROLLBACK") }
+          if !db.autocommit() { let _ = db.exec("ROLLBACK") }
           return shell_err(e.message)
         }
       }
@@ -706,7 +471,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     return shell::AskResult::Ok(base_codec::json_obj([("steps", base_codec::json_int64(steps))]))
   }
   if op == "sql.inTransaction" {
-    return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit().unwrap_or(true)))
+    return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit()))
   }
   let sql = match str_arg(args, "sql") {
     Some(s) => s
@@ -736,16 +501,17 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   if own.is_some() {
     if conn.step == 1 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if print.multi { return shell_err(shell::ASK_REFUSED + "multiple_statements") }
-    if !db.autocommit().unwrap_or(true) {
-      let read_only = if at >= 0 { conn.idle[at].stmt.readonly().unwrap_or(false) } else { reads_alone(db, sql) }
-      if op == "sql.exec" || !print.select || !read_only { return shell_err(shell::ASK_REFUSED + "in_transaction") }
+    if !db.autocommit() {
+      if op == "sql.exec" || !print.select || !reads_alone(db, sql) { return shell_err(shell::ASK_REFUSED + "in_transaction") }
     }
   }
-  let strict = meter_strict()
+  let strict = sqlite_ffi::meter_strict()
   let armed = match own {
-    Some(b) => { conn.budget.arm(db, b.0, b.1, b.2); true }
-    None => if strict > 0L && conn.step == 0 { conn.budget.arm(db, strict, -1L, false); true } else { false }
+    Some(b) => { let _ = db.budget_arm(b.0, b.1, b.2); true }
+    None => if strict > 0L && conn.step == 0 { let _ = db.budget_arm(strict, -1L, false); true } else { false }
   }
+  // (its entry in this connection's meter: the statement counted there as it ends, as sql_db counts a station's)
+  let entry = db.meter_entry(print)
   let named = op == "sql.all" && (match base_codec::json_get(args, "named") {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
@@ -757,22 +523,20 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       Ok(_) => Ok(([], [], 0L))
       Err(e) => Err((e.message, e.code, 0L))
     }
-    let by = conn.budget.by
+    let by = db.budget_by()
     let ended = clock_monotonic_us()
     let out = match r { Err((_, code, _)) => stopped(code, by) && (armed || conn.step == 1); Ok(_) => false }
-    let steps = if armed || conn.step == 1 { conn.budget.steps } else { 0L }
-    meter_record(print, steps, ended - t0, out)
-    conn.ring.push(TurnEvent::{ fp: print.fp, text: print.text, steps, us: ended - t0, ended_us: ended })
+    let _ = db.meter_note_exec(entry, if armed || conn.step == 1 { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     r
   } else {
-    run_rows(conn, sql, params, op, named, t0, armed || conn.step == 1, print, at)
+    run_rows(conn, self.col_len, sql, params, op, named, entry, t0, armed || conn.step == 1, print, at)
   }
-  let by = if armed { conn.budget.disarm(db) } else if conn.step == 1 { conn.budget.by } else { 0 }
+  let by = if armed { db.budget_disarm() } else if conn.step == 1 { db.budget_by() } else { 0 }
   let steps = match ran {
     Ok((_, _, a)) => a
     Err((_, _, a)) => a
   }
-  let steps = if op == "sql.exec" && (armed || conn.step == 1) { conn.budget.steps } else { steps }
+  let steps = if op == "sql.exec" && (armed || conn.step == 1) { db.budget_steps() } else { steps }
   self.ran_steps[ran_idx] = steps
   self.last_err_code = match ran { Err((_, code, _)) => code; Ok(_) => 0 }
   let us = clock_monotonic_us() - t0
@@ -785,8 +549,8 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       return shell_err("over the test budget of " + strict.to_string() + " steps: " + print.fp + " " + print.text)
     }
     if conn.step == 1 {
-      let _ = conn.budget.disarm(db)
-      if !db.autocommit().unwrap_or(true) { let _ = db.exec("ROLLBACK") }
+      let _ = db.budget_disarm()
+      if !db.autocommit() { let _ = db.exec("ROLLBACK") }
       conn.step = 2
       conn.out = told
     }
@@ -794,19 +558,13 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   }
   if op == "sql.exec" {
     return match ran {
-      Ok(_) => {
-        self.note_conn_commit(conn)
-        shell::AskResult::Ok(base_codec::json_null())
-      }
+      Ok(_) => shell::AskResult::Ok(base_codec::json_null())
       Err((m, _, _)) => shell_err(m)
     }
   }
   if op == "sql.run" {
     return match ran {
-      Ok(_) => {
-        self.note_conn_commit(conn)
-        shell::AskResult::Ok(base_codec::json_int(db.changes().unwrap_or(0L).to_int()))
-      }
+      Ok(_) => shell::AskResult::Ok(base_codec::json_int(db.changes()))
       Err((m, _, _)) => shell_err(m)
     }
   }
@@ -830,7 +588,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
 
 /// A parameter as sql_native binds it: whole numbers as integers, others as reals, text, null, `true` as 1,
 /// bytes (an array of numbers) as a blob, an object as its JSON text.
-fn bind_param(st : sqlite::Stmt, i : Int, p : base_codec::Json) -> Result[Unit, sqlite::SqliteError] {
+fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
   match p {
     base_codec::Json::Null => st.bind_null(i)
     base_codec::Json::Bool(b) => st.bind_int64(i, if b { 1L } else { 0L })
@@ -861,35 +619,38 @@ fn bind_param(st : sqlite::Stmt, i : Int, p : base_codec::Json) -> Result[Unit, 
 }
 
 /// A column as sql_native reads it into JSON.
-fn column_json(st : sqlite::Stmt, i : Int) -> base_codec::Json {
-  match st.column_type(i) {
-    Ok(sqlite::ColumnType::Integer) => base_codec::json_int64(st.column_int64(i).unwrap_or(0L))
-    Ok(sqlite::ColumnType::Float) => base_codec::json_num(st.column_double(i).unwrap_or(0.0))
-    Ok(sqlite::ColumnType::Text) => base_codec::json_str(match st.column_text_bytes(i) {
-      Ok(b) => b.to_string()
-      Err(_) => ""
-    })
-    Ok(sqlite::ColumnType::Blob) => {
-      let b = st.column_blob(i).unwrap_or(Bytes::new(0))
-      let out : Array[base_codec::Json] = []
-      for k in 0..<b.length() {
-        out.push(base_codec::json_int(b[k].to_int()))
-      }
-      base_codec::json_arr(out)
+fn column_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
+  let t = st.column_type(i)
+  if t == sqlite_ffi::COL_INTEGER {
+    base_codec::json_int64(st.column_int64(i))
+  } else if t == sqlite_ffi::COL_FLOAT {
+    base_codec::json_num(st.column_double(i))
+  } else if t == sqlite_ffi::COL_TEXT {
+    base_codec::json_str(st.column_text_with(i, col_len))
+  } else if t == sqlite_ffi::COL_BLOB {
+    let b = st.column_blob(i)
+    let out : Array[base_codec::Json] = []
+    for k in 0..<b.length() {
+      out.push(base_codec::json_int(b[k].to_int()))
     }
-    _ => base_codec::json_null()
+    base_codec::json_arr(out)
+  } else {
+    base_codec::json_null()
   }
 }
 
-/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why).
+/// `sql` prepared, bound and stepped to its end: its columns' names and rows (`rows`: kept; else a statement giving
+/// a row is refused).
+/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
+/// waiting on another's lock.
 fn stopped(code : Int, by : Int) -> Bool {
-  by != 0 && (code == sqlite::SQLITE_INTERRUPT || code == sqlite::SQLITE_BUSY)
+  by != 0 && (code == sqlite_ffi::SQLITE_INTERRUPT || code == sqlite_ffi::SQLITE_BUSY)
 }
 
 /// What a statement or step out of its budget is told as (`shell::ASK_PREEMPTED`).
 fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Json {
   base_codec::json_obj([
-    ("by", base_codec::json_str(if by == BY_STEPS { "steps" } else if by == BY_MS { "ms" } else { "yield" })),
+    ("by", base_codec::json_str(if by == sqlite_ffi::BY_STEPS { "steps" } else if by == sqlite_ffi::BY_MS { "ms" } else { "yield" })),
     ("steps", base_codec::json_int64(steps)),
     ("ms", base_codec::json_int64(ms)),
     ("fp", base_codec::json_str(fp)),
@@ -897,27 +658,29 @@ fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Jso
 }
 
 /// A statement's columns' names, as SQLite names them now.
-fn column_names(st : sqlite::Stmt) -> Array[String] {
+fn column_names(st : sqlite_ffi::Stmt) -> Array[String] {
   let cols : Array[String] = []
-  let count = st.column_count().unwrap_or(0)
-  for i in 0..<count {
-    cols.push(st.column_name(i).unwrap_or(""))
+  for i in 0..<st.column_count() {
+    cols.push(st.column_name_bytes(i).to_string())
   }
   cols
 }
 
 fn run_rows(
   conn : Conn,
+  col_len : Ptr,
   sql : String,
   params : Array[base_codec::Json],
   op : String,
   named : Bool,
+  entry : Int,
   t0 : Int64,
   armed : Bool,
-  print : Print,
+  print : sqlite_ffi::Print,
   at : Int,
 ) -> Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] {
   let db = conn.db
+  // Take the statement out before binding. All error paths finalize it as they do a fresh statement.
   let st = if at >= 0 {
     conn.idle.remove(at).stmt
   } else {
@@ -926,85 +689,72 @@ fn run_rows(
       Err(e) => return Err((e.message, e.code, 0L))
     }
   }
+  if st.handle == 0L {
+    return Ok(([], [], 0L))
+  }
+  // (what it cost counted to its entry as it ends, before it is finalized)
   let note = fn(rc : Int) -> Int64 {
     let ended = clock_monotonic_us()
-    let vm = st.vm_steps(reset=true)
-    let steps = if vm > 0L { vm } else if armed && conn.budget.steps > 0L { conn.budget.steps } else { 0L }
-    meter_record(print, steps, ended - t0, armed && stopped(rc, conn.budget.by))
-    conn.ring.push(TurnEvent::{ fp: print.fp, text: print.text, steps, us: ended - t0, ended_us: ended })
-    steps
+    st.meter_note(db, entry, ended - t0, ended, armed && stopped(rc, db.budget_by()))
   }
-  let want = st.bind_parameter_count().unwrap_or(0)
+  let want = st.bind_parameter_count()
   if want != params.length() {
     let _ = st.finalize()
-    return Err(("Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string(), sqlite::SQLITE_MISUSE, 0L))
+    return Err(("Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string(), sqlite_ffi::SQLITE_MISUSE, 0L))
   }
   for i in 0..<params.length() {
-    match bind_param(st, i + 1, params[i]) {
-      Ok(_) => ()
-      Err(e) => {
-        let _ = st.finalize()
-        return Err((e.message, e.code, 0L))
-      }
+    let rc = bind_param(st, i + 1, params[i])
+    if rc != sqlite_ffi::SQLITE_OK {
+      let _ = st.finalize()
+      return Err((db.errmsg(), rc, 0L))
     }
   }
-  let ro = st.readonly().unwrap_or(false)
-  let write = !print.select && !ro
-  let col_cnt = st.column_count().unwrap_or(0)
-  let ordinary_run_write = write && op == "sql.run" && col_cnt == 0 && !print.multi && (at >= 0 || ordinary_write(print.text))
+  let write = !print.select && !st.readonly()
+  // (a read kept as sql_native keeps it: by its first word, `stmt_readonly` being true of a PRAGMA or a BEGIN too)
   let keep = if write {
-    ordinary_run_write && want > 0
+    op == "sql.run" && want > 0 && st.column_count() == 0 && !print.multi && (at >= 0 || ordinary_write(print.text))
   } else {
-    op == "sql.all" && print.select && !print.multi && ro
+    op == "sql.all" && print.select && !print.multi && st.readonly()
   }
-  if write && !keep && !ordinary_run_write { conn.clear_idle() }
-  let mut cols : Array[String] = []
-  let mut n = 0
-  let mut first = true
+  // Other writes can change the schema. SQLite rechecks changes from other connections on step (prepare_v2).
+  if write && !keep { conn.clear_idle() }
+  let mut cols : Array[String] = if named && at < 0 { column_names(st) } else { [] }
+  let mut n = if named && at < 0 { cols.length() } else { st.column_count() }
+  let mut first = at >= 0
   let out : Array[base_codec::Json] = []
   while true {
-    match st.step() {
-      Ok(sqlite::StepResult::Row) => {
-        if first {
-          first = false
-          if named {
-            cols = column_names(st)
-            n = cols.length()
-          } else {
-            n = st.column_count().unwrap_or(0)
-          }
-        }
-        if op != "sql.all" {
-          let _ = st.finalize()
-          return Err(("Execute returned results - did you mean to call query?", sqlite::SQLITE_ROW, 0L))
-        }
-        let row : Array[base_codec::Json] = []
-        for i in 0..<n {
-          row.push(column_json(st, i))
-        }
-        out.push(base_codec::json_arr(row))
-      }
-      Ok(sqlite::StepResult::Done) => {
-        if first {
-          first = false
-          if named {
-            cols = column_names(st)
-            n = cols.length()
-          } else {
-            n = st.column_count().unwrap_or(0)
-          }
-        }
-        break
-      }
-      Err(e) => {
-        let steps = note(e.code)
-        let _ = st.finalize()
-        return Err((e.message, e.code, steps))
+    let rc = st.step()
+    // (a statement kept is made again by its first step where the schema changed since: `SELECT *` may name more)
+    if first && (rc == sqlite_ffi::SQLITE_ROW || rc == sqlite_ffi::SQLITE_DONE) {
+      first = false
+      if named {
+        cols = column_names(st)
+        n = cols.length()
+      } else {
+        n = st.column_count()
       }
     }
+    if rc == sqlite_ffi::SQLITE_ROW {
+      if op != "sql.all" {
+        let _ = st.finalize()
+        return Err(("Execute returned results - did you mean to call query?", rc, 0L))
+      }
+      let row : Array[base_codec::Json] = []
+      for i in 0..<n {
+        row.push(column_json(st, i, col_len))
+      }
+      out.push(base_codec::json_arr(row))
+    } else if rc == sqlite_ffi::SQLITE_DONE {
+      break
+    } else {
+      let m = db.errmsg()
+      let steps = note(rc)
+      let _ = st.finalize()
+      return Err((m, rc, steps))
+    }
   }
-  let steps = note(sqlite::SQLITE_DONE)
-  if keep && steps >= 0L && st.reset() is Ok(_) && st.clear_bindings() is Ok(_) {
+  let steps = note(sqlite_ffi::SQLITE_DONE)
+  if keep && steps >= 0L && st.reset() == sqlite_ffi::SQLITE_OK && st.clear_bindings() == sqlite_ffi::SQLITE_OK {
     conn.keep_idle(sql, st, print)
   } else {
     let _ = st.finalize()
@@ -1012,7 +762,7 @@ fn run_rows(
   Ok((cols, out, steps))
 }
 
-/// A call's `budget` as `BudgetState::arm` takes it: steps, ms (< 0: none), and whether it gives way.
+/// A call's `budget` as `Db::budget_arm` takes it: steps, ms (< 0: none), and whether it gives way.
 fn budget_arg(args : base_codec::Json) -> (Int64, Int64, Bool) {
   let b = match base_codec::json_get(args, "budget") { Some(b) => b; None => base_codec::json_obj([]) }
   let num = fn(k : String) -> Int64 {
@@ -1022,11 +772,11 @@ fn budget_arg(args : base_codec::Json) -> (Int64, Int64, Bool) {
   (num("steps"), num("ms"), give_way)
 }
 
-/// Whether SQLite takes `sql` to read alone (`Stmt::readonly`).
-fn reads_alone(db : sqlite::Db, sql : String) -> Bool {
+/// Whether SQLite takes `sql` to read alone (`stmt_readonly`).
+fn reads_alone(db : sqlite_ffi::Db, sql : String) -> Bool {
   match db.prepare(sql) {
     Ok(st) => {
-      let r = st.readonly().unwrap_or(false)
+      let r = st.handle != 0L && st.readonly()
       let _ = st.finalize()
       r
     }
@@ -1037,24 +787,31 @@ fn reads_alone(db : sqlite::Db, sql : String) -> Bool {
 /// The 3 fingerprints of the most steps among the statements that ended in the last `ms`, every connection's merged
 /// (a core's turn reads several), each with its calls, steps and µs summed.
 fn SqliteShell::turn(self : SqliteShell, ms : Int64) -> base_codec::Json {
+  // (fp, text, calls, steps, µs)
   let list : Array[(String, String, Int64, Int64, Int64)] = []
   let at : Map[String, Int] = Map::new()
-  let cutoff = clock_monotonic_us() - ms * 1000L
-  let mut lost = false
+  let num = fn(e : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(e, k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  }
+  let str = fn(e : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(e, k) { Some(base_codec::Json::Str(t)) => t; _ => "" }
+  }
   for id in self.conns.keys() {
     let c = match self.conns.get(id) { Some(c) => c; None => continue }
-    c.ring.sync_gen()
-    if c.ring.lost { lost = true }
-    for ev in c.ring.events {
-      if ev.ended_us < cutoff { continue }
-      match at.get(ev.fp) {
+    let top = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1000)) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "top") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+      base_codec::JsonParseResult::Err(_) => []
+    }
+    for e in top {
+      let fp = str(e, "fp")
+      match at.get(fp) {
         Some(i) => {
           let x = list[i]
-          list[i] = (x.0, x.1, x.2 + 1L, x.3 + ev.steps, x.4 + ev.us)
+          list[i] = (x.0, x.1, x.2 + num(e, "calls"), x.3 + num(e, "steps"), x.4 + num(e, "us"))
         }
         None => {
-          at.set(ev.fp, list.length())
-          list.push((ev.fp, ev.text, 1L, ev.steps, ev.us))
+          at.set(fp, list.length())
+          list.push((fp, str(e, "text"), num(e, "calls"), num(e, "steps"), num(e, "us")))
         }
       }
     }
@@ -1073,5 +830,5 @@ fn SqliteShell::turn(self : SqliteShell, ms : Int64) -> base_codec::Json {
     let r = list[i]
     top.push(base_codec::json_obj([("fp", base_codec::json_str(r.0)), ("text", base_codec::json_str(r.1)), ("calls", base_codec::json_int64(r.2)), ("steps", base_codec::json_int64(r.3)), ("us", base_codec::json_int64(r.4))]))
   }
-  base_codec::json_obj([("top", base_codec::json_arr(top)), ("lost", base_codec::json_bool(lost))])
+  base_codec::json_obj([("top", base_codec::json_arr(top)), ("lost", base_codec::json_bool(false))])
 }

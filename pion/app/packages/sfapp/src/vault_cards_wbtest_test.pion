@@ -1470,3 +1470,69 @@ test "Comma plugin, password and vault requests put their only refusal beside ap
     }
   }
 }
+
+///|
+test "chat-bitwarden-approve keeps receipt fields and command details inside narrow phones across looks and 1.3x scale" {
+  let cases = [
+    ("320x568-1.0x", 320.0, 568.0, 1, 1.0),
+    ("360x780-1.0x", 360.0, 780.0, 1, 1.0),
+    ("390x844-1.0x", 390.0, 844.0, 1, 1.0),
+    ("390x844-1.3x", 390.0, 844.0, 1, 1.3),
+    ("1280x800-1.0x", 1280.0, 800.0, 0, 1.0),
+  ]
+  for comma in [true, false] {
+    for c in cases {
+      let (label, w, h, platform, scale) = c
+      let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match src.v {
+          Some(s) => s
+          Option::None => {
+            new_run()
+            sf::set_comma_look(comma)
+            let s = sffixture::fixture("chat-bitwarden-approve")
+            open_fixture_over("chat-bitwarden-approve", s)
+            src.v = Some(s)
+            s
+          }
+        }
+      }
+      let env : Array[(String, String)] = [
+        ("STILLFAIL_LOOK", if comma { "comma" } else { "stillfail" }),
+        ("STILLFAIL_LOCALE", "en"),
+        ("INVAR_REDUCE_MOTION", "1"),
+      ]
+      let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(r) { (app_tree(made()))(r) }, w=w, h=h, platform=platform, corners_held=false, env=env, loc="src/sfapp/vault_cards_wbtest_test.pion:1475@stillfail")
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.run_for(ui::move_most_ms)
+      let sfaults = t.scroll_faults()
+      if sfaults.length() > 0 {
+        panic("scroll_faults for comma=\{comma} \{label}: " + sfaults.join("; "))
+      }
+      let cfaults = t.corner_faults()
+      if cfaults.length() > 0 {
+        panic("corner_faults for comma=\{comma} \{label}: " + cfaults.join("; "))
+      }
+      let notice_val = collections::opt_unwrap(t.rect_of("owner, repo, 备注"))
+      let env_key = collections::opt_unwrap(t.rect_of("Fields to command env"))
+      let env_val = collections::opt_unwrap(t.rect_of("owner, repo"))
+      let details_btn = t.get(.Button, label="Command details").rect
+      if notice_val.0 + notice_val.2 > w - 12.0 {
+        panic("notice fields overflow right edge for comma=\{comma} \{label}: right=\{notice_val.0 + notice_val.2} w=\{w}")
+      }
+      if notice_val.1 + notice_val.3 > env_key.1 + 0.5 {
+        panic("wrapped notice fields overlap env row for comma=\{comma} \{label}: bottom=\{notice_val.1 + notice_val.3} next_top=\{env_key.1}")
+      }
+      if env_val.0 + env_val.2 > w - 12.0 {
+        panic("env fields overflow right edge for comma=\{comma} \{label}: right=\{env_val.0 + env_val.2} w=\{w}")
+      }
+      if details_btn.0 + details_btn.2 > w - 12.0 {
+        panic("Command details button clipped for comma=\{comma} \{label}: right=\{details_btn.0 + details_btn.2} w=\{w}")
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}

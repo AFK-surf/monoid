@@ -8526,9 +8526,9 @@ let keys_over_clear : Double = 52.0
 
 ///|
 /// The screen's map (screen_minimap.pion): shown while less than this much of the picture is in sight either way; its
-/// picture the frame's shape within minimap_most_w × minimap_most_h, minimap_pad in from its glass (S2), whose corners
-/// are minimap_radius round, the picture's concentric in them (minimap_radius - minimap_pad); the part in sight lit
-/// with an edge minimap_lit_edge wide; the pointer a dot.
+/// picture the frame's shape within minimap_most_w × minimap_most_h, filling its glass to the edge (a margin round it
+/// would only cover more of the screen), both minimap_radius round; the part in sight lit with an edge
+/// minimap_lit_edge wide; the pointer a dot.
 let minimap_whole : Double = 0.98
 
 ///|
@@ -8538,13 +8538,7 @@ let minimap_most_w : Double = 96.0
 let minimap_most_h : Double = 72.0
 
 ///|
-let minimap_pad : Double = 8.0
-
-///|
 let minimap_radius : Double = 14.0
-
-///|
-let minimap_pic_radius : Double = 6.0
 
 ///|
 /// A moment past any glide's or fling's end: where the zoom comes to rest (Zoom::rect_at at it), what the map shows.
@@ -8552,7 +8546,7 @@ let minimap_at_rest : Double = 1.0e15
 
 ///|
 /// How far in from the map's picture's edges the part in sight is drawn (its corners concentric within the picture's).
-let minimap_inset : Double = 2.0
+let minimap_inset : Double = 3.0
 
 ///|
 /// The map's own, made as it shows (minimap_reaches: which of them told the stage last).
@@ -8569,11 +8563,6 @@ let minimap_lit_edge : Double = 1.5
 
 ///|
 let minimap_dot_size : Double = 6.0
-
-///|
-fn minimap_box() -> ui::Style {
-  css_kept("p=S2")
-}
 
 ///|
 fn minimap_pic() -> ui::Style {

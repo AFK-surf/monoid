@@ -313,7 +313,7 @@ fn ClientRun::run(self : ClientRun) -> Int {
   1
 }
 
-fn run_exec(world : World, argv : Array[String]) -> Int {
+fn run_exec(argv : Array[String]) -> Int {
   if exec_init() != 0 { return failure("", "core_error", "Cannot initialize exec.") }
   if argv.length() == 3 && argv[2] == "--help" {
     let usage = "monoid-tui exec --jsonl --capabilities\nmonoid-tui exec --jsonl --data-dir DIR --status\nmonoid-tui exec --jsonl --data-dir DIR --account EMAIL --workspace WS --station WS/ST [--timeout-ms N] (--models | --new --request ID [--runtime R --model M] | --session KEY --request ID | --attach ID [--after N] | --stop ID)\nPipe UTF-8 to --new and --session. Pair the client directory in the interactive TUI first.\n"
@@ -337,7 +337,7 @@ fn run_exec(world : World, argv : Array[String]) -> Int {
   let run = ClientRun::{opts, prompt, subscriptions: Map::new(), recovered: false, fatal: "", stop: opts.mode == "--stop",
     stopping: false, connecting: false, busy: false, record: None, saved: "", receipt: ""}
   core::on_failed.v = Some(fn(reason) { run.fatal = if reason.starts_with("data_dir_locked") { "busy" } else { "core_error" } })
-  if tui_host::start(world, data_dir=opts.dir, cloud="https://app.monoid.build") is Err(_) { return run.fail("core_error") }
+  if tui_host::start(data_dir=opts.dir, cloud="https://app.monoid.build") is Err(_) { return run.fail("core_error") }
   let result = run.run()
   tui_host::shutdown()
   result

@@ -172,9 +172,7 @@ test "w206 real sqlite 6-station mixed cursor seek batch, >2^53 la, fractional R
       if sh.ran[i].contains("json_extract(j.value, '$[1]')") && sh.ran[i].contains("chat_visible") {
         saw_seek_batch = true
         let plan = pic_plan(db, sh.ran[i], [base_codec::json_str("[]"), base_codec::json_int(1), base_codec::json_str(""), base_codec::json_str("")])
-        // Both UNION ALL arms use `COVERING INDEX chat_visible`; pure-Pion SQLite currently emits
-        // `USE TEMP B-TREE FOR ORDER BY` for the outer-wrapped `UNION ALL ... ORDER BY LIMIT`.
-        w206v_must(plan.contains("COVERING INDEX chat_visible"), "EQP covering seek: " + plan)
+        w206v_must(plan.contains("COVERING INDEX chat_visible") && !plan.contains("USE TEMP B-TREE FOR ORDER BY"), "EQP covering seek: " + plan)
       } else if sh.ran[i].contains("last_active < ?2 OR ord > ?3") {
         saw_native_fallback = true
       }

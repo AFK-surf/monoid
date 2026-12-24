@@ -319,8 +319,6 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     return store::MaintStepped::More(false)
   }
   if self.chat_find_filling() {
-    s.find_planned = None
-    s.find_chunk_run = None
     match store::chat_find_fill_at(self.db) {
       Some(at) =>
       return match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { store::chat_find_fill_part(d, at, n) }) {
