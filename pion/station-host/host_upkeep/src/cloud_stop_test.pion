@@ -272,3 +272,177 @@ test "cloud archive stop: a conversation back on the disk is kept as read back, 
   rig.db.close()
   ca_cleanup(rig.root)
 }
+
+test "cloud archive stop: an archive published has its receipt, a stop at any request or not, and one that lost it is made up for" (w : World) {
+  station_sys::set_world(w)
+  // One conversation sealed before, so that a second one's commit retires pages of its catalog, deleted at the end.
+  let fresh = fn() -> CaRig {
+    let rig = CaRig::new()
+    let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+    rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+    ca_round_must(live_ok(rig.cloud().upkeep(rig.db, rig.now_ref[0])).sealed == 1, "the first sealed")
+    let _ = rig.add_archived("s1", 2L, 1000L, "rt-1")
+    rig
+  }
+  let receipts = fn(rig : CaRig) -> Int { cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE conversation_key = 's1'") }
+  // Stopped after its `at`-th request (-1: never), the store too then where `now`. (its receipts, its requests, the one
+  // that published)
+  let cut = fn(at : Int, now : Bool) -> (Int, Int, Int) {
+    let rig = fresh()
+    let store = CloudStoreStop::new()
+    let mut asked = 0
+    let mut published = 0
+    let base = rig.cloud(is_stopping=fn() -> Bool { at >= 0 && asked >= at })
+    let cloud = CloudArchive::new(CloudArchiveConfig::{
+      ..base.cfg,
+      send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        if at >= 0 && asked >= at { return Err("cut short") }
+        asked += 1
+        let got = (base.cfg.send)(m, u, hs, b)
+        if m == "PUT" && u.contains("fence.enc") { published = asked }
+        if asked == at { if now { store.say_now() } else { store.say() } }
+        got
+      },
+    })
+    cloud.store_stop = Some(store)
+    let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+    let t = cloud.targets(true)[0]
+    let _ = cloud.seal(db, "s1", t.id)
+    db.close()
+    let kept = receipts(rig)
+    // (the next process: the receipt there, or the archive made anew, and then let go)
+    let how = ", stopped at request " + at.to_string() + (if now { ", the store at once" } else { "" })
+    let next = live_ok(rig.cloud().upkeep(rig.db, rig.now_ref[0]))
+    ca_round_must(next.sealed == 1 - kept && receipts(rig) == 1, "one receipt after the next process" + how)
+    rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+    ca_round_must(live_ok(rig.cloud().upkeep(rig.db, rig.now_ref[0])).evicted == 2, "both let go" + how)
+    ca_round_must(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, rig.cloud().targets(false), rig.cloud().cfg.send, rig.now_ref[0], "s1", true, true) == Ok(()), "and back whole" + how)
+    rig.db.close()
+    ca_cleanup(rig.root)
+    (kept, asked, published)
+  }
+  let (whole, all, at_fence) = cut(-1, false)
+  ca_round_must(whole == 1 && at_fence > 1 && all > at_fence, "something is deleted after it is published: " + at_fence.to_string() + " of " + all.to_string())
+  for at in 0..<all {
+    let (kept, _, _) = cut(at, false)
+    ca_round_must(kept == (if at >= at_fence { 1 } else { 0 }), "its receipt, stopped at request " + at.to_string() + " of " + all.to_string() + ", published by " + at_fence.to_string())
+  }
+  let (lost, _, _) = cut(at_fence, true)
+  ca_round_must(lost == 0, "the store stopped before the receipt was written")
+}
+
+test "cloud archive stop: what follows a published change waits for the store no longer than a while" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let stop = host_runtime::CancelToken::new()
+  let mut ended = false
+  with_store_stop(w, stop, fn(store) {
+    let cloud = rig.cloud()
+    cloud.store_stop = Some(store)
+    let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+    let _ = cloud.settled(fn() -> Result[Unit, String] {
+      host_runtime::cancel(stop)
+      // (it never ends by itself)
+      ended = db.first(CS_ENDLESS, []).is_err()
+      Ok(())
+    })
+    db.close()
+  })
+  ca_round_must(ended, "let go of")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive stop: a cut upload's parts are let go of with the rest of the stop's cleanup, by name" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  ca_round_must(lfd >= 0, "listen")
+  let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/kept/a?uploadId=u"
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new()
+  let tracker = host_mesh::ShutdownTracker::new()
+  let archive = worker_archive(w, rig.root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, false)
+  archive.store_stop = Some(store)
+  archive.threads = Some(tracker)
+  archive.thread = "cloud_back"
+  tracker.enter("cloud_back")
+  host_runtime::cancel(stop)
+  let done : Channel[Unit] = Channel::new(1)
+  let running : Mutex[String] = Mutex::new("")
+  let mut got : Result[station_replica::S3HttpResponse, String] = Err("")
+  scope(w, fn(s) -> Unit {
+    // (a target that takes the request and never answers)
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, lfd)
+      let _ = running.lock()
+      running.set(tracker.still_running().join(","))
+      running.unlock()
+      store.say_now()
+      let _ = done.recv()
+      let _ = tcp_close(w, fd)
+    })
+    got = match archive.cfg.abort_send { Some(send) => send("DELETE", url, Map::new(), Bytes::new(0)); None => Err("no way to let go") }
+    let _ = done.send(())
+  })
+  let _ = tcp_close(w, lfd)
+  let named = running.with_lock(fn(n) { n })
+  ca_round_must(named == "cloud_back:abort", "named: " + named)
+  ca_round_must(got is Err(e) && e == "S3 request cancelled", "it ended before its own limit: " + (match got { Err(e) => e; Ok(r) => r.status.to_string() }))
+  ca_round_must(tracker.still_running() == ["cloud_back"], "the thread's own name again")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive stop: a deletion published leaves an archive that reads and a queue the next process ends, a stop at any request" (w : World) {
+  station_sys::set_world(w)
+  // Stopped after its `at`-th request (-1: never), the store too then where `now`. (the row that names the archive is
+  // the one published, its requests, the one that published)
+  let cut = fn(at : Int, now : Bool) -> (Bool, Int, Int) {
+    let rig = CaRig::new()
+    let was = sequence_archive(rig, ["a", "b", "c"], current=true)
+    cb_run(rig.db, "UPDATE cloud_archives SET evicted_at=1001")
+    let _ = sequence_delete(rig, "a")
+    let store = CloudStoreStop::new()
+    let mut asked = 0
+    let mut published = 0
+    let base = rig.cloud(is_stopping=fn() -> Bool { at >= 0 && asked >= at })
+    let cloud = CloudArchive::new(CloudArchiveConfig::{
+      ..base.cfg,
+      send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        if at >= 0 && asked >= at { return Err("cut short") }
+        asked += 1
+        let got = (base.cfg.send)(m, u, hs, b)
+        // (the first: a compaction may publish once more after it)
+        if published == 0 && m == "PUT" && u.contains("fence.enc") { published = asked }
+        if asked == at { if now { store.say_now() } else { store.say() } }
+        got
+      },
+    })
+    cloud.store_stop = Some(store)
+    let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+    let _ = cloud.drain_delete_queue(db)
+    db.close()
+    let how = ", stopped at request " + at.to_string() + (if now { ", the store at once" } else { "" })
+    let reads = fn(r : station_store::CloudReceipt, when : String) -> station_replica::CloudManifest {
+      match rig.cloud().read_source(rig.db, rig.cloud().targets(false)[0], r) { Ok(s) => s.manifest; Err(e) => panic("the archive reads " + when + how + ": " + e) }
+    }
+    let kept = ca_receipt(rig, "b")
+    ca_round_must(reads(kept, "before the next process").members.contains("c"), "its other chats" + how)
+    let _ = live_ok(rig.cloud().drain_delete_queue(rig.db))
+    ca_round_must(cs_queue(rig).length() == 0, "the next process ends the deletion" + how)
+    ca_round_must(reads(ca_receipt(rig, "b"), "after it").members == ["b", "c"], "only the deleted one gone" + how)
+    ca_round_must(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, rig.cloud().targets(false), rig.cloud().cfg.send, rig.now_ref[0], "b", true, true) == Ok(()), "and back whole" + how)
+    rig.db.close()
+    ca_cleanup(rig.root)
+    (kept.manifest_sha256 != was.manifest_sha256, asked, published)
+  }
+  let (whole, all, at_fence) = cut(-1, false)
+  ca_round_must(whole && at_fence > 1 && all > at_fence, "something is deleted after it is published: " + at_fence.to_string() + " of " + all.to_string())
+  for at in 0..<all {
+    let (kept, _, _) = cut(at, false)
+    ca_round_must(kept == (at >= at_fence), "its row, stopped at request " + at.to_string() + " of " + all.to_string() + ", published by " + at_fence.to_string())
+  }
+  let (kept, _, _) = cut(at_fence, true)
+  ca_round_must(!kept, "the store stopped before the row was written")
+}

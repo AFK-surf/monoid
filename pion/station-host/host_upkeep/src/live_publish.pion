@@ -447,7 +447,7 @@ fn live_publish(
   let light = head.light()
   let gen = head.gen
   let ws = head.workspace
-  let tf = if level.client.target.include_transcripts { own_transcripts(data,head)?.unwrap_or(Map::new()) } else { Map::new() }
+  let tf = if level.client.target.include_transcripts { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) })?.unwrap_or(Map::new()) } else { Map::new() }
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   for hash in head.files.keys() {
     if tf.contains(hash) && tf[hash] != head.files[hash] { return Err("Missing local transcript chunk") }

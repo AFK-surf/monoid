@@ -127,13 +127,21 @@ fn told_resume_lost(db : sql_db::Db, key : String, already_has_long~ : Bool = fa
   }
 }
 
-fn acp_resume_lost_from_disk(data : String, key : String, already_has_long~ : Bool = false) -> String {
+// Where a Claude session continued from a terminal has that conversation on this machine: its own transcript there, not
+// the station's copy, which may be what failed (afresh.ts `toldResumeLost`).
+fn terminal_transcript(db : sql_db::Db, key : String, home : String) -> Option[String] {
+  let row = match db.first("SELECT s.cwd,(SELECT r.id FROM runtime_sessions r WHERE r.session_key=s.key ORDER BY r.at,r.rowid LIMIT 1) AS first FROM sessions s WHERE s.key=?1 AND s.runtime='claude'", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
+  let (cwd, first) = (text_column(row, "cwd"), text_column(row, "first"))
+  if cwd == "" || first == "" { None } else { claude_transcript_at(home, first, cwd) }
+}
+
+fn acp_resume_lost_from_disk(data : String, key : String, already_has_long~ : Bool = false, claude_home~ : Option[String] = None) -> String {
   if data != "" {
     let path = data + "/stillfail.db"
     if station_sys::lstat_raw(path).is_some() {
       match sql_db::Db::attach(path, wait_ms=250) {
         Ok(rdb) => {
-          let note = told_resume_lost(rdb, key, already_has_long=already_has_long)
+          let note = told_resume_lost(rdb, key, already_has_long=already_has_long, terminal=match claude_home { Some(home) => terminal_transcript(rdb, key, home); None => None })
           rdb.close()
           return note
         }

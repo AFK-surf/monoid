@@ -25,9 +25,9 @@ async function sandbox(t) {
 
 test("replica-heap-bounded: 96 MB export -> whole fold -> restore under 24 MiB ceiling", async (t) => {
   const root = await sandbox(t);
-  // (glibc as the station's host_main sets it before its threads start: 2 arenas, mmap and trim thresholds pinned at
+  // (glibc as the station's host_main sets it before its threads start: 4 arenas, mmap and trim thresholds pinned at
   // 128 KiB, so what is measured is the heap the station holds, not how glibc's defaults split it among threads)
-  const malloc = { MALLOC_ARENA_MAX: "2", MALLOC_MMAP_THRESHOLD_: "131072", MALLOC_TRIM_THRESHOLD_: "131072" };
+  const malloc = { MALLOC_ARENA_MAX: "4", MALLOC_MMAP_THRESHOLD_: "131072", MALLOC_TRIM_THRESHOLD_: "131072" };
   const { stdout } = await exec(binary, ["copies-heap-bounded", root], { env: { ...process.env, ...malloc, TMPDIR: root }, timeout: 90000 });
   const diag = stdout.split(/\r?\n/).find((line) => line.includes("[heap-bounded]"));
   assert.ok(diag && /raw_bytes=96000000 /.test(diag), "expected 96 MB heap-bounded telemetry line");

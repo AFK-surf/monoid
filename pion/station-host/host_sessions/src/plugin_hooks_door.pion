@@ -92,6 +92,7 @@ fn HookFeed::made(self : HookFeed, key : String, now_ms : Int64) -> Unit {
 
 // Tells the plugins' hooks of chat `key` made here at `now_ms` (`TurnOwner::chat_made`; nothing where none listens).
 fn chat_made(owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  match owner.failover.on_chat_made { Some(f) => f(owner, key, now_ms); None => () }
   match owner.chat_made {
     Some(f) => f(key, now_ms)
     None => ()

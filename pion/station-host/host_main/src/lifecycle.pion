@@ -51,6 +51,8 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
   let monitor = match monitor { Some(m) => m; None => HealthMonitor::new() }
   let writes = HealthWrites::new()
   let requests = RequestWorker::new()
+  // (the updates told of a `hup` from the worker: their inbox, full, is waited for)
+  let updates = control.updates
   let health_path = dir + "/health.json"
   let pid = getpid()
   let mut res : Result[Unit, String] = Ok(())
@@ -61,7 +63,7 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, cpu_profile=g_cpu_profile) })
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, data=data, updates=updates, cpu_profile=g_cpu_profile) })
         res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes), requests=Some(requests))
         // (no health.json after the supervision: the next owner's is the one to stand)
         writes.stop()
@@ -77,7 +79,7 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
     None => {
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, cpu_profile=g_cpu_profile) })
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, data=data, updates=updates, cpu_profile=g_cpu_profile) })
         res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes), requests=Some(requests))
         writes.stop()
         requests.stop()
@@ -397,6 +399,11 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
           }
           None => ()
         }
+        // (what the launcher's `finish` asked, looked up in the store by the worker)
+        if (match requests { Some(rw) => rw.take_idle(); None => false }) && control.say(w, "{\"finished\":true}").is_err() {
+          control.finish_pending_vault()
+          return false
+        }
         true
       }
       let make = fn() -> String { health(w, pid, ver, plane=plane, monitor=Some(mon)) }
@@ -411,7 +418,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       }
     },
     on_channel_ready: fn() -> Result[Bool, String] {
-      control.read(w, data, dir, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })
+      control.read(w, data, dir, requests=requests, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })
     },
     poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
     answer_requests: match requests {
@@ -802,7 +809,7 @@ fn Launcher::handle_control_line(
   Ok(true)
 }
 
-fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {}) -> Result[Bool,String] {
+fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {}, requests : Option[RequestWorker] = None) -> Result[Bool,String] {
   let chunk = tcp_read(w,self.fd,8192)
   if chunk == "" {
     self.finish_pending_vault()
@@ -817,9 +824,13 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_re
       lines[i],
       fn(text : String) -> Result[Unit, String] { self.say(w, text) },
       fn() -> Unit {
-        if data != "" && dir != "" {
-          answer_requests(w, dir)
-          self.look_at_asks()
+        match requests {
+          // (run/ is on the disk, which this thread never waits for)
+          Some(rw) => rw.hup()
+          None => if data != "" && dir != "" {
+            answer_requests(w, dir)
+            self.look_at_asks()
+          }
         }
       },
       fn() -> Option[json::JsonValue] {
@@ -838,7 +849,13 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_re
         host_upkeep::station_log_warn(w, "vault", msg, [])
       },
       on_retire=on_retire,
-      working=fn() -> Bool { data != "" && host_sessions::store_needs_hold(data, clock_now_ms(w)) },
+      working=fn() -> Bool {
+        match requests {
+          // (answered with the next heartbeat)
+          Some(rw) => { rw.look_idle(); true }
+          None => data != "" && host_sessions::store_needs_hold(data, clock_now_ms(w))
+        }
+      },
     )?
     if !keep { return Ok(false) }
   }

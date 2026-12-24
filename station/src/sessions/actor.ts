@@ -1068,6 +1068,7 @@ export function failureNotice(outcome: TurnOutcome): string {
 /// not fail.
 export function failureNoticeCoded(outcome: TurnOutcome): { text: string; code: NoticeCode | null } {
   if (outcome.kind !== "failed") return { text: "", code: null };
+  if (outcome.unanswered) return failedWith(code("station.notice.startUnanswered"), "");
   const reason = outcome.reason as string;
   const model = reason === "rate_limit" ? modelLimitOf(outcome.message) : null;
   if (model !== null) return failedWith(code("station.notice.modelLimit", { model }), outcome.message);

@@ -790,17 +790,21 @@ test "checkpoint exit waits only through the grace period" {
   debug_assert(exits == 1, "stuck worker cannot block exit")
 }
 
+fn record_exit_crash(crash : Option[(String, host_upkeep::NodeCrash)]) -> Unit {
+  match crash { Some((data, what)) => host_upkeep::record_node_crash(data, what); None => () }
+}
+
 test "checkpoint timeout records a failed station exit once before immediate exit" (w : World) {
   station_sys::set_world(w)
   let data = le_tmp("checkpoint-exit")
   let path = data + "/run/node-crash.json"
   let done : Channel[Bool] = Channel::new(1)
   let flag = AtomicInt::new(1)
-  let failed = fn() -> Unit { record_exit_crash_if_err(data, "0.1.1", Err("serve failed")) }
+  let failed = fn() -> Unit { record_exit_crash(exit_crash(data, "0.1.1", Err("serve failed"))) }
   finish_detached_wal_checkpoint(flag, done, 1L, failed)
   debug_assert(station_sys::stat_raw(path).is_none(), "normal return leaves reporting to main")
   flag.store(0)
-  finish_detached_wal_checkpoint(flag, done, 1L, fn() -> Unit { record_exit_crash_if_err(data, "0.1.1", Ok(())) })
+  finish_detached_wal_checkpoint(flag, done, 1L, fn() -> Unit { record_exit_crash(exit_crash(data, "0.1.1", Ok(()))) })
   debug_assert(station_sys::stat_raw(path).is_none(), "successful exit")
   finish_detached_wal_checkpoint(flag, done, 1L, failed)
   debug_assert(report_node_crash(data, fn(fields : base_codec::Json) -> Unit {

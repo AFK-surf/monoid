@@ -1,0 +1,13 @@
+import "base_codec"
+
+test "a chat goes to Garden as its people's and agents' words alone, in order and whole" {
+  let mut long = "长" // non-ui: a message's text
+  while long.length() < 4096 { long = long + long }
+  let said = match base_codec::json_parse("[{\"authorKind\":\"person\",\"text\":\"Pair by code\"},{\"authorKind\":\"station\",\"text\":\"moved\"},{\"authorKind\":\"agent\",\"text\":\"  \"},{\"authorKind\":\"agent\",\"text\":\"" + long + "\"}]") {
+    Ok(Arr(xs)) => xs
+    _ => panic("fixture")
+  }
+  let got = suggest_chat_payload("Pairing", said)
+  let want = "{\"title\":\"Pairing\",\"messages\":[{\"role\":\"person\",\"text\":\"Pair by code\"},{\"role\":\"agent\",\"text\":\"" + long + "\"}]}"
+  if got != want { panic("payload: " + got.slice(0, 300)) }
+}

@@ -207,9 +207,14 @@ fn delay_restart(s : State, t : Int64, failed : Bool) -> Unit {
     return
   }
   let wait = earlier(s.delay, s.times.backoff_max)
-  s.restart = if t + wait < s.rollback_at { s.rollback_at } else { t + wait }
-  s.rollback_at = 0L
+  restart_at(s, t + wait)
   s.delay = wait * 2L
+}
+
+// The next start, at `t` or once the installer had its while to put the release before back (`not_taken_over`).
+fn restart_at(s : State, t : Int64) -> Unit {
+  s.restart = if t < s.rollback_at { s.rollback_at } else { t }
+  s.rollback_at = 0L
 }
 
 fn earlier(a : Int64, b : Int64) -> Int64 {

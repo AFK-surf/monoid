@@ -48,7 +48,7 @@ test "agent_frame_bounds Codex keeps both turns through large notifications" {
   let made : Result[host_runtime::Mailbox[CodexTurn],String] = host_runtime::Mailbox::new(4)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4))
-  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let chunks : Array[Bytes] = []
   for method in ["turn/diff/updated","item/commandExecution/outputDelta","large"] {
     chunks.push(("{\"method\":\"" + method + "\",\"params\":\"").to_bytes())
@@ -154,7 +154,7 @@ test "agent_frame_bounds Codex fails only the matching open and accepts another 
   let made : Result[host_runtime::Mailbox[CodexTurn],String] = host_runtime::Mailbox::new(4)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4))
-  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   debug_assert(box.send(b),"queue B")
   let chunks = ["{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":\"".to_bytes()]
   frame_fill(chunks,513)
@@ -200,7 +200,7 @@ test "agent_frame_bounds probe EOF yields only the last in-budget line" {
 
 test "agent_frame_bounds oversized Codex requests, initialization, steering and renewal" {
   let sessions = warm_input("").sessions
-  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let writes : Array[String] = []
   let io = frame_io([],[],writes)
   debug_assert(codex_oversized(io.write,state,"{\"id\":1,\"result\":{") == Err("Codex initialization failed") && !state.ready,"init cannot hang")
@@ -372,7 +372,7 @@ test "agent_frame_bounds Codex resumes a long thread only for a successful reply
     let made : Result[host_runtime::Mailbox[CodexTurn],String] = host_runtime::Mailbox::new(4)
     let box = match made { Ok(m) => m; Err(e) => panic(e) }
     let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4))
-    let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+    let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
     let chunks = [("{\"jsonrpc\":\"2.0\",\"id\":2,\""+key+"\":{\"message\":\"").to_bytes()]
     frame_fill(chunks,513)
     chunks.push(("\"}}\n" + if key == "result" { "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\n" + frame_done("one") } else { "" }).to_bytes())

@@ -11,22 +11,24 @@ import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ClaudeDriver } from "../src/agents/claude.ts";
-import { CodexDriver, type CodexDriverOptions } from "../src/agents/codex.ts";
+import { CodexDriver, hostArgs, type CodexDriverOptions } from "../src/agents/codex.ts";
 import { GO_ON_AFTER_SWITCH, NUDGE } from "../src/agents/instructions.ts";
 import { CursorDriver } from "../src/agents/cursor.ts";
 import { DshDriver } from "../src/agents/dsh.ts";
 import { GrokDriver } from "../src/agents/grok.ts";
 import { HermesDriver } from "../src/agents/hermes.ts";
 import type { AgentDriver } from "../src/agents/runtime.ts";
-import { outFile, runnerId } from "../src/agents/process.ts";
+import { endRunner, outFile, runnerId } from "../src/agents/process.ts";
+import { startRunner } from "../src/agents/runner.ts";
 import { hubConfig } from "../src/sessions/config.ts";
-import { Hub, handoverFile } from "../src/sessions/hub.ts";
+import { Hub, handoverFile, type HubOptions } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
 import { configure, newSession, say } from "../src/sessions/lifecycle.ts";
 import { chatTools } from "../src/tools/chat.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
 import { openAgentsDoor } from "../src/tools/http.ts";
 import { Store } from "../src/store/store.ts";
+import { existingRunners } from "./runners-kept.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake");
 process.env.PATH = `${fake}${delimiter}${process.env.PATH}`;
@@ -111,7 +113,7 @@ test("a message to a Codex session: its turns' events go to its actor in the pro
 });
 
 /// A station of Codex sessions on one profile (one app-server), in `data`: its hub, its store, its MCP door.
-async function codexStation(data: string, env: Record<string, string> = {}, models?: string[]) {
+async function codexStation(data: string, env: Record<string, string> = {}, models?: string[], more: Partial<HubOptions> = {}) {
   const skills = join(data, "skills");
   mkdirSync(skills, { recursive: true });
   const bundle = join(data, "cert.pem");
@@ -120,7 +122,7 @@ async function codexStation(data: string, env: Record<string, string> = {}, mode
   const store = Store.open(join(data, "stillfail.db"));
   const driver = new CodexDriver({ data, hostSkills: skills, caBundle: bundle });
   let url = "";
-  const hub = new Hub({ config: () => config, store, chats: () => undefined, drivers: [driver], mcpUrl: () => url, internal: new InternalChat() });
+  const hub = new Hub({ config: () => config, store, chats: () => undefined, drivers: [driver], mcpUrl: () => url, internal: new InternalChat(), ...more });
   const mcp = new McpEndpoint((token) => store.sessionByToken(token)?.key, chatTools(hub));
   const served = await openAgentsDoor({ port: 0 }, mcp, () => ({ status: 400, body: { error: "no jobs" } }));
   url = served.url;
@@ -273,6 +275,47 @@ test("a Codex app-server being replaced preserves a turn end queued during adopt
     await next?.served.close(1000);
     next?.store.close();
     first.store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+// Its end takes a while (its runner told, then waited for), in which a turn asks for the profile's app-server: taking up
+// the one going would end that turn with it.
+test("a Codex app-server nobody took up is not taken up while the station ends it", { timeout: 60_000 }, async () => {
+  const data = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "ho-") : "/tmp/ho-");
+  const dump = join(data, "dump");
+  const go = Promise.withResolvers<void>();
+  const ending: number[] = [];
+  const { hub, store, served } = await codexStation(data, { FAKE_DUMP: dump }, undefined, {
+    endRunner: async (info) => {
+      ending.push(info.runner);
+      await go.promise;
+      return endRunner(data, info.id, "a test's", info);
+    },
+  });
+  try {
+    // As a station leaves one that hands over while it starts it.
+    const left = await startRunner(data, runnerId("codex", "cx"), "codex", hostArgs(hub.config().profiles[0]!), { ...process.env, FAKE_DUMP: dump }, data);
+    await hub.takeUp();
+    assert.deepEqual(ending, [left.runner]);
+    const [key, thread] = await newSession(hub, { runtime: "codex", createdBy: "ada@x.com" });
+    // Its turn, and the one that nudges it, ended.
+    const ended = Promise.withResolvers<void>();
+    const unsubscribe = store.subscribe(() => {
+      if (store.listTurns(key).length >= 2 && store.lastTurn(key)?.endedAt != null) ended.resolve();
+    });
+    say(hub, thread.id, "ada@x.com", "say:x");
+    await ended.promise;
+    unsubscribe();
+    assert.deepEqual(store.listTurns(key).map((t) => t.summary.outcome), ["completed", "completed"]);
+    assert.ok(existingRunners(data).some((r) => r.runner === left.runner), "the one left is still going");
+    assert.equal(existingRunners(data).length, 2, "the turns ran on one of their own");
+  } finally {
+    go.resolve();
+    await hub.orphansEnded;
+    await hub.shutdown();
+    await served.close(1000);
+    store.close();
     rmSync(data, { recursive: true, force: true });
   }
 });

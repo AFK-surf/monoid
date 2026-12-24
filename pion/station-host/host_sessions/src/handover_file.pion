@@ -847,6 +847,7 @@ fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, 
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono)
   restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
   take_up_notices(db, owner, handed.notices, now)
+  overload_inputs_taken(db, owner)
   for k in handed.tools_restarts.keys() { owner.failover.tools.restarts.set(k, handed.tools_restarts[k]) }
   for k in handed.tools_retry_ms.keys() {
     let left_ms = handed.tools_retry_ms[k]
@@ -1051,6 +1052,9 @@ fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::D
 fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request], wall_now : () -> Int64, wait_ms~ : Int64 = SETTLE_RUNNERS_MS, lengths~ : Option[TranscriptLengthsGatherer] = None) -> (Map[String, String], Map[String, String]) {
   let log_err = fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } }
   let ended : Map[String, (Option[String], TurnFailKind)] = Map::new()
+  // (an end that still waits for its account's allowance: as it failed, limit_after.pion. Never sent through `box`,
+  // which this very thread empties: a full one would hold the stop for good)
+  for item in limit_checks_left(owner) { ended.set(item.0, (item.2, item.3)) }
   let (left, told) = settle_runner_reports(owner, box, wait_ms, fn(req : Request) -> Unit {
     match followed_taken(owner, Some(req)) {
       Some(SteerReceipt(key, turn, seq, receipt)) => match batch_receipt(db, owner, key, turn, seq, receipt, wall_now()) {

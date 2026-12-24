@@ -218,9 +218,10 @@ fn run_main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
-      // Two glibc arenas; mmap and trim thresholds at 128 KiB, glibc's own default, kept: never raised to a freed
-      // block's size, so an arena's freed pages can go back to the kernel.
-      let _ = os::tune_c_allocator(w, arena_max=2, mmap_threshold=131072, trim_threshold=131072)
+      // Four glibc arenas: with two, the threads that start together wait for each other's lock; eight peak up to
+      // 96 MB higher under load. mmap and trim thresholds at 128 KiB, glibc's own default, kept: never raised to a
+      // freed block's size, so an arena's freed pages can go back to the kernel.
+      let _ = os::tune_c_allocator(w, arena_max=4, mmap_threshold=131072, trim_threshold=131072)
       // Configure SQLite before it initializes and before the host starts threads.
       // If SQLite has already initialized, keep its settings and continue.
       let _ = sqlite_ffi::disable_memstatus()
@@ -241,16 +242,23 @@ fn run_main(w : World) -> Int {
       let ver = version(w, args)
       let home = station_sys::env_homedir_of(station_sys::os_name(), env.get("HOME"), env.get("USERPROFILE"))
       let reported_err = AtomicInt::new(0)
-      match run(w, args, data, dir, home, reported_err) {
-        Ok(c) => c
-        Err(e) => {
-          record_exit_crash_if_err(data, ver, Err(e))
-          log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
-            host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
-          }, e)
-          1
+      let mut code = 1
+      // The log's writer is started in this scope (`run`, once its signals are set) and joined last.
+      scope(w, fn(log : Scope) -> Unit {
+        code = match run(w, log, args, data, dir, home, reported_err) {
+          Ok(c) => c
+          Err(e) => {
+            log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
+              host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
+            }, e)
+            end_run(w, data, ver, Err(e), 1)
+            1
+          }
         }
-      }
+        // A writer that waits on the disk is not joined: the process ends without it.
+        if !host_runtime::end_log_writer() { host_shim::exit_now(code) }
+      })
+      code
     }
     Some(cmd) if is_cli_command(cmd) => {
       let mut code = 1
@@ -270,11 +278,18 @@ fn log_station_run_failed_once(reported_err : AtomicInt, emit : (String) -> Unit
   }
 }
 
-fn record_exit_crash_if_err(data : String, ver : String, served : Result[Unit, String]) -> Unit {
-  if let Err(e) = served {
-    host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
+// Ends the process at once with `code`, its failure, if it failed, kept for the next one to say. The disk may be what
+// it ends on, so its last lines and that file are waited for only so long.
+fn end_run(w : World, data : String, ver : String, served : Result[Unit, String], code : Int) -> Unit {
+  host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_now(code) }, crash=exit_crash(data, ver, served))
+}
+
+fn exit_crash(data : String, ver : String, served : Result[Unit, String]) -> Option[(String, host_upkeep::NodeCrash)] {
+  match served {
+    Err(e) => Some((data, host_upkeep::NodeCrash::{
       origin: "stationExit", error: e, version: ver, pid: None, at: None, still_running: [], step: "",
-    })
+    }))
+    Ok(_) => None
   }
 }
 
@@ -288,7 +303,7 @@ fn finish_detached_wal_checkpoint(done_flag : AtomicInt, done : Channel[Bool], g
   }
 }
 
-fn run(w : World, args : Array[String], data : String, dir : String, home : String, reported_err : AtomicInt) -> Result[Int, String] {
+fn run(w : World, log : Scope, args : Array[String], data : String, dir : String, home : String, reported_err : AtomicInt) -> Result[Int, String] {
   let launch = opt(args, "--launcher-fds")
   let ctrl_opt = opt(args, "--control-fd")
   // Windows' launcher hands no descriptor down: its channel is a named pipe, and this process listens where it may
@@ -341,6 +356,8 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
   let managed = control >= 0
   let signals = if managed { -1 } else { host_signal_fd() }
   let let_be = !managed || host_ignore_managed_signals() == 0
+  // From here on no thread waits for the log to be written: not this one, which pings the launcher.
+  host_runtime::start_log_writer(log)
   let watch = AtomicInt::new(host_watch_dir(dir.as_cstr()))
   let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, cmft:host_sessions::CmftCarry::new(), updates:None}
   let ver = version(w,args)
@@ -447,11 +464,7 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
           if role != "rig" {
             let exit_code = match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }
             finish_detached_wal_checkpoint(wal_ckpt_done_flag, wal_ckpt_done, WAL_CHECKPOINT_EXIT_GRACE_MS,
-              fn() -> Unit {
-                // Immediate exit bypasses the error handler in main.
-                record_exit_crash_if_err(data, ver, served)
-                host_shim::exit_now(exit_code)
-            })
+              fn() -> Unit { end_run(w, data, ver, served, exit_code) })
           }
         })
         sql_db::set_no_ckpt_on_close_all(false)
@@ -940,10 +953,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           }, threads=Some(host_mesh::owner_threads()))
         }) })
       }
-      match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {
-        Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
-        Ok(_) => ()
-      }
+      upkeep.start_patrol(w, owners, data, patrol, stop=Some(token))
       let health_monitor = HealthMonitor::new()
       spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor)); tracker.leave("memory_governor") })
       scope(w, fn(s : Scope) -> Unit {

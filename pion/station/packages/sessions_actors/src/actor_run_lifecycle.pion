@@ -3292,7 +3292,11 @@ pub fn ActorsGen::called_k(
                         effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                         effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                         effect::Exit::Succeeded(has_p) => {
-                          if (!cap_paused && has_p) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
+                          // (messages wait with no start of theirs failed or put off: held as its turn was given up on,
+                          // `on_turn_ended_notices_k`, and handed in the turn that takes it up again)
+                          let held = opt_str_is(sessions_core::str_of(sessions_core::jget(last, "outcome")), "failed") &&
+                          a.failed_handed == "" && a.open_retry_at <= 0.0 && !a.paused_cap && !a.compacting
+                          if (!cap_paused && has_p && !held) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
                             tk(effect::Exit::Succeeded(()))
                             return
                           }
@@ -3352,7 +3356,12 @@ pub fn ActorsGen::called_k(
                                     a.refill_failures = 0
                                     self.cancel_actor_timer(a, "refill")
                                   }
-                                  tk(ex_st)
+                                  match ex_st {
+                                    effect::Exit::Succeeded(_) if has_p || a.notices.length() > 0 => {
+                                      self.drain_steered_after_retry_k(a, tk)
+                                    }
+                                    _ => tk(ex_st)
+                                  }
                                 })
                               }
                             }

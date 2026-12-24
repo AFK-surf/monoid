@@ -1130,7 +1130,93 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q '"badBuilds":\[202,203\]' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q 'ran-199-partial' "$T19C/ran.log"
-  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, and quarantine verified"
+
+  # 7. A migration from a flat install killed after each change install.sh makes (bash's DEBUG trap, SIGKILL):
+  # what the old icon opens (`app/stillfail`) must still open the old or the new version, and installing again must
+  # finish, with the real old version in the rollback slot and none of the killed installer's files left.
+  T19D="$work/e2e-linux-killed"
+  D_ROOT="$T19D/home/.local/share/fail.still.mbui"
+  D_APPS="$T19D/home/.local/share/applications"
+  mkdir -p "$T19D/flat" "$T19D/pkg"
+  printf '#!/bin/sh\n[ -f "$(dirname "$0")/core.hbc" ] || exit 42\necho ran-199 >> "%s/ran.log"\n' "$T19D" > "$T19D/flat/stillfail"
+  chmod +x "$T19D/flat/stillfail"
+  printf 'legacy-hbc-199\n' > "$T19D/flat/core.hbc"
+  printf '0.1.199\n' > "$T19D/flat/VERSION"
+  make_linux_pkg "$T19D/pkg" 200 "$(printf '#!/bin/sh\necho ran-200 >> "%s/ran.log"\n"%s/stillfail-updater" commit-health --state-dir "%s/updater" --build 200' "$T19D" "$D_ROOT" "$D_ROOT")"
+  # The files there and what they hold (the updater's own state, which holds the time, by name alone), pids taken out
+  cat > "$T19D/state.sh" <<'EOF'
+cd "$HOME" && { find . && find . -type f ! -path '*/updater/*' -exec cksum {} +; } |
+  sed -E 's/\.[0-9]+(\/|$)/.pid\1/g' | sort | cksum
+EOF
+  # Before each command: a line of what is there (KILL_AT=never), or the kill at the one it says
+  cat > "$T19D/kill-at.sh" <<'EOF'
+set -T
+kill_step=0
+trap 'if [ "$BASH_SUBSHELL" = 0 ]; then
+  kill_step=$((kill_step + 1))
+  if [ "$KILL_AT" = never ]; then env -u BASH_ENV sh "${KILL_LOG%/*}/state.sh" >> "$KILL_LOG"
+  elif [ "$kill_step" = "$KILL_AT" ]; then echo "$BASH_COMMAND" > "$KILL_LOG"; kill -9 $$; fi
+fi' DEBUG
+EOF
+  killed_env() { env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$T19D/home" "$@"; }
+  # What the old icon opens: the old version, the new one, or nothing
+  opened() {
+    : > "$T19D/ran.log"
+    killed_env "$D_ROOT/app/stillfail" >/dev/null 2>&1 || true
+    tr '\n' ' ' < "$T19D/ran.log"
+  }
+  killed_failures=0
+  killed_fail() { echo "FAIL: killed before step $step ($(head -n 1 "$T19D/killed")): $1" >&2; killed_failures=$((killed_failures + 1)); }
+  flat_home() {
+    rm -rf "${T19D:?}/home"
+    mkdir -p "$D_ROOT/releases" "$D_APPS"
+    cp -a "$T19D/flat" "$D_ROOT/app"
+    printf '[Desktop Entry]\nExec="%s/app/stillfail"\n' "$D_ROOT" > "$D_APPS/fail.still.mbui.desktop"
+  }
+  # Most commands change no file: the kills are before those whose files differ from the command's before.
+  flat_home
+  killed_env BASH_ENV="$T19D/kill-at.sh" KILL_AT=never KILL_LOG="$T19D/states" bash "$T19D/pkg/install.sh" >/dev/null
+  killed_steps="$(awk '$0 != last { print NR } { last = $0 }' "$T19D/states")"
+  killed_checked=0
+  for step in $killed_steps; do
+    flat_home
+    if [ "$step" = 1 ]; then
+      # (what killed installers left, older ones too, and one name that is not an installer's)
+      mkdir -p "$D_ROOT/releases/198.staging.999999" "$D_ROOT/.legacy-app.999999" "$D_ROOT/releases/198.staging.keep"
+      : > "$D_ROOT/app/stillfail.new.999999"
+      : > "$D_ROOT/stillfail-updater.new.999999"
+      : > "$D_APPS/fail.still.mbui.desktop.new.999999"
+    fi
+    rc=0
+    # (in a subshell of its own, whose word of the kill goes with it)
+    (killed_env BASH_ENV="$T19D/kill-at.sh" KILL_AT="$step" KILL_LOG="$T19D/killed" bash "$T19D/pkg/install.sh" >/dev/null; exit $?) 2>/dev/null || rc=$?
+    [ "$rc" = 137 ] || { echo "FAIL: install.sh ended with $rc, not killed before step $step" >&2; exit 1; }
+    killed_checked=$((killed_checked + 1))
+
+    rm -rf "${T19D:?}/kept"
+    cp -a "$T19D/home" "$T19D/kept"
+    case "$(opened)" in "ran-199 " | "ran-200 ") ;; *) killed_fail "the old icon opens nothing" ;; esac
+    # (install again from what the kill left, not from what opening the app made of it)
+    rm -rf "${T19D:?}/home"
+    mv "$T19D/kept" "$T19D/home"
+    killed_env sh "$T19D/pkg/install.sh" >/dev/null || { killed_fail "installing again failed"; continue; }
+    for f in stillfail core.hbc VERSION; do
+      cmp -s "$T19D/flat/$f" "$D_ROOT/releases/199/$f" || killed_fail "the rollback slot has not the old version's $f"
+    done
+    grep -q '"currentBuild":199' "$D_ROOT/updater/state.json" || killed_fail "the state does not roll back to 199"
+    [ ! -e "$D_ROOT/releases/1" ] || killed_fail "the launcher script was kept as an old version"
+    grep -q 'launch-slot' "$D_APPS/fail.still.mbui.desktop" || killed_fail "the new icon is missing"
+    [ "$(ls -A "$D_ROOT/app" | LC_ALL=C sort | tr '\n' ' ')" = ".updater-wrapper stillfail " ] || killed_fail "app/ holds $(ls -A "$D_ROOT/app" | tr '\n' ' ')"
+    left="$(find "$T19D/home" | grep -E '\.(new|staging|legacy-app)\.[0-9]+$' || true)"
+    [ -z "$left" ] || killed_fail "left behind: $(echo "$left" | sed 's|.*/||' | tr '\n' ' ')"
+    [ "$step" != 1 ] || [ -d "$D_ROOT/releases/198.staging.keep" ] || killed_fail "a directory that is not the installer's was removed"
+    [ "$(opened)" = "ran-200 " ] || killed_fail "the new version does not open after installing again"
+  done
+  [ "$killed_checked" -gt 5 ] || { echo "FAIL: only $killed_checked states of a killed install checked" >&2; exit 1; }
+  [ "$killed_failures" = 0 ] || { echo "FAIL: $killed_failures failures over $killed_checked states of a killed install" >&2; exit 1; }
+  echo "killed at $killed_checked different states of $(wc -l < "$T19D/states" | tr -d ' ') commands: each opens and installs again"
+
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, quarantine, and a migration killed at every step verified"
 fi
 
 echo "=== [4s] E2E: launch-slot --run-dir current (fixed path, cwd=root, rollback, live-instance deferral, repair, fallbacks) ==="
