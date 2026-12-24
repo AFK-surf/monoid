@@ -459,10 +459,10 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   let agent = trim_str("userAgent")
   let model = trim_str("model")
   let machine_raw = trim_str("machine")
-  let machine = if machine_raw.length() > 60 { machine_raw.slice(0, 60) } else { machine_raw }
+  let machine = cap_utf8_bytes(machine_raw, 60)
   let locale = trim_str("locale")
   let client_raw = trim_str("client")
-  let client_name = if client_raw.length() > 40 { client_raw.slice(0, 40) } else { client_raw }
+  let client_name = cap_utf8_bytes(client_raw, 40)
   let agent_lc = {
     let bs = agent.to_bytes()
     let sb = StringBuilder::new()
