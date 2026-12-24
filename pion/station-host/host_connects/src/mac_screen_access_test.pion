@@ -27,14 +27,14 @@ test "a person opening a Mac's screen it does not allow: its window goes up ther
     debug_assert(ask.contains("\"grants\":[\"capture\",\"control\"]"), "both asked for: " + ask)
     let error = station_common::json_str_field(doc, "error").unwrap_or("")
     debug_assert(
-      error == "这台 Mac 还没允许 monoid 录屏和操作。请在 Mac 弹出的窗口里允许 still.fail Helper，再重新打开。",
+      error == "这台 Mac 还没允许 monoid 录屏和操作。请在 Mac 弹出的窗口里允许 monoid Helper，再重新打开。",
       error,
     )
     let access = base_codec::json_get(doc, "access").unwrap_or(base_codec::json_null())
     debug_assert(
       base_codec::json_get(access, "capture") is Some(Bool(false)) && base_codec::json_get(access, "control") is Some(Bool(false))
       && base_codec::json_get(access, "asking") is Some(Bool(true))
-      && station_common::json_str_field(access, "app") == Some("still.fail Helper")
+      && station_common::json_str_field(access, "app") == Some("monoid Helper")
       && station_common::json_str_field(access, "message") == Some(error),
       base_codec::json_stringify(access),
     )

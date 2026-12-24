@@ -42,7 +42,7 @@ fn fake_mac_answer(mac : FakeMac, ask : String) -> String {
     }
     Some("status") =>
     "{\"capture\":" + flag(mac.capture) + ",\"control\":" + flag(mac.control) + ",\"asking\":" + flag(mac.up)
-    + ",\"asked\":" + (if mac.folder.load() == 1 { "[\"documents\"]" } else if mac.up.load() == 1 { "[\"capture\",\"control\"]" } else { "[]" }) + ",\"responsible\":{\"pid\":7,\"path\":\"/x/still.fail Helper.app\",\"name\":\"still.fail Helper\"}}\n"
+    + ",\"asked\":" + (if mac.folder.load() == 1 { "[\"documents\"]" } else if mac.up.load() == 1 { "[\"capture\",\"control\"]" } else { "[]" }) + ",\"responsible\":{\"pid\":7,\"path\":\"/x/monoid Helper.app\",\"name\":\"monoid Helper\"}}\n"
     _ => "{\"error\":\"unknown op\"}\n"
   }
 }
