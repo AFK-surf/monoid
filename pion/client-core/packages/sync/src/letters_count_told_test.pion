@@ -1,27 +1,23 @@
 import "base_codec"
 import "store"
 
-/// The `chat_window` changes a frame is told of thread 11, and what else of the stream's memory was told.
-fn lct_told(t : GapRig) -> Int {
-  let mut n = 0
-  for ev in t.core.drain_frame() {
-    if ev is CoreEvent::OverlayApplied(OR_ST, "11", "chat_window") { n += 1 }
-  }
-  n
-}
-
-test "letters count: only a count that moved is told, and only of a chat that is open" {
+test "letters count: a summary that cannot be read is asked again, one read is told once" {
   let t = gap_rig(3)
-  let _ = lct_told(t)
   let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 4)]))
-  let start = t.sh.ran.length()
-  cws_must(lct_told(t) == 0 && t.sh.ran.length() == start, "nothing told of a chat not open")
+  cws_must(t.core.take_letter_counts_moved().is_none(), "nothing told of a chat not open")
   page_test_sub(t.core, 4, "chat", OR_ST, 11)
   let _ = t.core.rt.run_ready()
-  let _ = lct_told(t)
+  cws_must(t.core.take_letter_counts_moved().is_none(), "nothing told of a count its page said")
   let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 5)]))
-  cws_must(lct_told(t) > 0, "a new letter told")
-  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 5)]))
-  cws_must(lct_told(t) == 0, "the same letter again told nothing")
+  batch_ok(t.core.db.flush_soon())
+  prb_exec(t.core.db, "ALTER TABLE thread RENAME TO thread_away")
+  cws_must(t.core.take_letter_counts_moved().is_none(), "nothing told of what cannot be read")
+  prb_exec(t.core.db, "ALTER TABLE thread_away RENAME TO thread")
+  cws_must(t.core.take_letter_counts_moved() is Some(m) && m.contains(chat_thread_key(OR_ST, 11)), "told once it can")
+  let start = t.sh.ran.length()
+  cws_must(t.core.take_letter_counts_moved().is_none() && t.sh.ran.length() == start, "and not again")
+  cws_must(t.core.chat_sub_targets.letters.length() == 1, "one page's count held")
+  t.core.chat_sub_targets.remove(4L)
+  cws_must(t.core.chat_sub_targets.letters.length() == 0, "let go of with its page")
   t.close()
 }
