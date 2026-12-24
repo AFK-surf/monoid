@@ -1,7 +1,6 @@
 // Adversarial unit tests for Phase 2: Native client chat zero-file cross-station handoff,
 // on-demand cross-station attachment proxy (`session.handoff.file`), and Phase 1 P2 sweep re-arm.
 import "base_codec"
-import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -112,18 +111,6 @@ fn csh_chat_make_job(
     candidates: ImmArray::from_array(cands), now_ms, stop: host_runtime::CancelToken::new(),
     plane: None, box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", resume_unanswered: false, exact_model: false,
   }
-}
-
-// Asked of each station in turn as `ask` answers it, on this thread.
-fn handoff_proxy_file_with(cands : Array[String], ws : String, key : String, base : String, want : HandoffFileWant, ask : (String, base_codec::Json) -> Result[host_mesh::PeerAnswer, String]) -> (Int, Array[(String, String)], String) {
-  let mut step = handoff_file_open(cands.to_imm(), ws, key, base, want)
-  while true {
-    match step {
-      FileFound(status, headers, body) => return (status, headers, body)
-      FileAsked(station, request, asked) => { step = asked.next(ask(station, request)) }
-    }
-  }
-  panic("no end")
 }
 
 test "cross_station_handoff_chat: E2E native chat handoff preserves key, LONG_CHAT note, handed_over, and moved_from_thread" (w : World) {
@@ -492,10 +479,13 @@ test "cross_station_handoff_chat: session.handoff.file serves handed:<ws>, rejec
 
   // 5. Multi-hop chain walk (`C -> B -> A`): B returns found:false, A returns bytes with headers.
   let (status, hdrs, body) = handoff_proxy_file_with(
-    ["station-b", "station-a"], "ws-1", key, "doc.txt", WantFile(SessionFileKind::Part(6L, 9L, false), ""),
-    fn(dest : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-      if dest == "station-b" { return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None)) }
-      handoff_handle_file_read(w, db_a, dir_a, "ws-1", stop, flight, "ws-1", req)
+    ["station-b", "station-a"], "ws-1", key, "doc.txt", SessionFileKind::Part(6L, 9L, false), "",
+    fn(dest : String, req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
+      if dest == "station-b" { return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None)) }
+      match handoff_handle_file_read(w, db_a, dir_a, "ws-1", stop, flight, "ws-1", req) {
+        Ok(ans) => Ok((ans.json(), match ans.raw { Some(s) => Some(s.to_bytes()); None => None }))
+        Err(e) => Err(e)
+      }
     },
   )
   debug_assert(status == 200, "multi-hop proxy status 200")
@@ -509,10 +499,13 @@ test "cross_station_handoff_chat: session.handoff.file serves handed:<ws>, rejec
   debug_assert(station_sys::write_file_mode(up_dir + "/big.png", big_png), "write handoff big.png")
   let seen_modes : Array[String] = []
   let (pv_st, pv_hdrs, pv_body) = handoff_proxy_file_with(
-    ["station-a"], "ws-1", key, "big.png", WantFile(SessionFileKind::Part(0L, 1048576L, true), "2"),
-    fn(_dest : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+    ["station-a"], "ws-1", key, "big.png", SessionFileKind::Part(0L, 1048576L, true), "2",
+    fn(_dest : String, req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
       seen_modes.push(field(req, "mode"))
-      handoff_handle_file_read(w, db_a, dir_a, "ws-1", stop, flight, "ws-1", req)
+      match handoff_handle_file_read(w, db_a, dir_a, "ws-1", stop, flight, "ws-1", req) {
+        Ok(ans) => Ok((ans.json(), match ans.raw { Some(s) => Some(s.to_bytes()); None => None }))
+        Err(e) => Err(e)
+      }
     },
   )
   debug_assert(pv_st == 200 && seen_modes == ["preview"], "handoff thumb=2 requests preview mode")
