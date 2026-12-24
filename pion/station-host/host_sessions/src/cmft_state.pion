@@ -99,12 +99,20 @@ struct CmftState {
   mut mcp_call_pool : Option[WaitPool]
   mut counter : Option[UsageCounter]
   mut station_stop : host_runtime::CancelToken
+  mut handover_flag : Option[AtomicInt]
   // Monotonic deadline (ms) to retry `deliver_pending` after a transient CMFT start-baseline SQL read error (0: none).
   mut baseline_retry_mono : Int64
   mut seq : Int64
 }
 
-fn CmftState::new(carry~ : CmftCarry = CmftCarry::new()) -> CmftState { CmftState::{ carry, servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], staged: Map::new(), staged_overflow: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
+fn CmftState::new(carry~ : CmftCarry = CmftCarry::new(), handover_flag~ : Option[AtomicInt] = None) -> CmftState { CmftState::{ carry, servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], staged: Map::new(), staged_overflow: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), handover_flag, baseline_retry_mono: 0L, seq: 0L } }
+
+fn CmftState::handing_over(self : CmftState) -> Bool {
+  match self.handover_flag {
+    Some(flag) => flag.load() != 0
+    None => false
+  }
+}
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let target = match work {
