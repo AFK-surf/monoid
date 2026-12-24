@@ -77,27 +77,23 @@ class SseStream {
     }
   }
 
-  // The pump wakes readers on each frame and on close. The test owns the deadline.
-  async overviewCount(n: number): Promise<SseEvent> {
+  // The first frame that says so, as it comes: woken by the pump alone, on each frame and on close. The test owns the
+  // deadline.
+  async heard(pred: (e: SseEvent) => boolean, what: string): Promise<SseEvent> {
     for (;;) {
-      const frame = this.events.find(e => {
-        if (e.event !== "overview" && e.event !== "overview-patch") return false;
-        return (e.event === "overview" ? dataOf(e) : dataOf(e).set)?.counts?.sessions === n;
-      });
-      if (frame) return frame;
-      if (this.closed) throw new Error("SSE stream closed before session count " + n);
+      const hit = this.events.find(pred);
+      if (hit) return hit;
+      if (this.closed) throw new Error(`SSE stream closed before ${what}`);
       await new Promise<void>(resolve => this.waiters.push(resolve));
     }
   }
 
-  // The frame of this id and event, as it comes: woken by the pump alone, the test's own deadline over it.
+  async overviewCount(n: number): Promise<SseEvent> {
+    return this.heard((e) => (e.event === "overview" ? dataOf(e) : e.event === "overview-patch" ? dataOf(e).set : undefined)?.counts?.sessions === n, `session count ${n}`);
+  }
+
   async frame(of: string): Promise<SseEvent> {
-    for (;;) {
-      const hit = this.events.find((e) => `${e.id} ${e.event}` === of);
-      if (hit) return hit;
-      if (this.closed) throw new Error("SSE stream closed before " + of);
-      await new Promise<void>(resolve => this.waiters.push(resolve));
-    }
+    return this.heard((e) => `${e.id} ${e.event}` === of, of);
   }
 
   async waitFor(pred: (ev: SseEvent) => boolean, label: string, timeoutMs = 15000): Promise<SseEvent> {
@@ -799,15 +795,22 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     assert.equal((await lin.ask("PUT", `/threads/${c1.thread.id}/muted`, { muted: true })).status, 200);
     const between = await sPatch.waitFor((e) => e.event === "muted", "muted told");
 
+    // The station tells other changes of its overview at moments the test does not control (an account checked, the disk's
+    // room), so from here on an overview is known by what it counts and its number, never by how many came before it.
+    const sessions = counts(first[0]!).sessions as number;
+    const counting = (st: SseStream, n: number, from: number, what: string) =>
+      st.heard((e) => ov(e) && seqOf(e.id!) >= from && counts(e)?.sessions === n, what);
+
     // 3. Another stream of Lin's device read afresh: the next change told whole to every stream of the device (none
     // patched against what that one was never told).
     const tab = await lin.sse("/events?overviewPatch=1");
     const c3 = await newChat("Counted3");
-    const third = await Promise.all([...linStreams, tab].map((st) => nth(st, st === tab ? 1 : 2)));
+    const whole = await tab.heard(ov, "the overview told to the stream read afresh");
+    const third = await Promise.all([...linStreams, tab].map((st) => st.heard((e) => ov(e) && e.id === whole.id, `overview ${whole.id}`)));
     for (const [i, e] of third.entries()) assert.equal(e.event, "overview", `told whole after a stream of its device was read afresh: stream ${i}`);
-    assert.equal(new Set(third.map((e) => e.id)).size, 1, "one payload, one number");
-    assert.equal(counts(third[0]!).sessions, counts(first[0]!).sessions + 1);
-    assert.ok(seqOf(third[0]!.id!) > seqOf(heard));
+    assert.ok(seqOf(whole.id!) > seqOf(heard));
+    const withThird = await Promise.all([...linStreams, tab].map((st) => counting(st, sessions + 1, seqOf(whole.id!), "the second chat counted")));
+    assert.equal(new Set(withThird.map((e) => e.id)).size, 1, "one payload, one number");
 
     // 4. Coming back from before them (other streams of the device followed meanwhile): what was told between told again, no
     // patch ever, the overview whole as it stands under a number past all of it.
@@ -816,44 +819,48 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     await back.waitFor((e) => e.event === "replay-end", "replay-end");
     const caught = await back.waitFor((e) => e.event === "overview", "caught up whole");
     assert.ok(back.events.some((e) => e.event === "muted" && e.id === between.id), "what was told between, told again");
-    assert.ok(!back.events.some((e) => e.event === "overview-patch"), "a patch is never told again");
-    assert.equal(back.events.filter(ov).length, 1);
-    assert.equal(counts(caught).sessions, counts(first[0]!).sessions + 1, "as it stands, every change missed in it");
-    const ids = back.events.filter((e) => e.id).map((e) => seqOf(e.id!));
+    // (up to the overview it was caught up with: what comes after is told as it happens)
+    const replayed = back.events.slice(0, back.events.indexOf(caught) + 1);
+    assert.ok(!replayed.some((e) => e.event === "overview-patch"), "a patch is never told again");
+    assert.equal(counts(caught).sessions, sessions + 1, "as it stands, every change missed in it");
+    const ids = replayed.filter((e) => e.id).map((e) => seqOf(e.id!));
     assert.ok(ids.every((n, i) => n > seqOf(heard) && (i === 0 || n > ids[i - 1]!)), JSON.stringify(ids));
-    assert.ok(seqOf(caught.id!) > Math.max(...back.events.filter((e) => e.id && e.event !== "overview").map((e) => seqOf(e.id!))));
-    assert.equal(ovs(tab).length, 1, `the device's other streams, told it already, are not told it again`);
+    assert.ok(seqOf(caught.id!) > Math.max(...replayed.filter((e) => e.id && e.event !== "overview").map((e) => seqOf(e.id!))));
+    assert.equal(tab.events.filter((e) => e.event === "overview").length, 1, `the device's other streams, told it already, are not told it again`);
 
     // 5. A background change (a chat removed) changes its counts: every stream, whatever its core says of itself, is
     // told `overview-patch` (one number for all, the stream that came back too).
     assert.equal((await lin.ask("DELETE", `/sessions/${encodeURIComponent(c3.key)}`)).status, 200);
     const patched = [...patchers, tab, back];
-    const fourth = await Promise.all(patched.map((st) => nth(st, st === tab || st === back ? 2 : 3)));
+    const fourth = await Promise.all(patched.map((st) => counting(st, sessions, seqOf(caught.id!), "the chat removed no longer counted")));
     for (const [i, e] of fourth.entries()) assert.equal(e.event, "overview-patch", `patched again after: stream ${i}`);
     assert.equal(new Set(fourth.map((e) => e.id)).size, 1, "one patch, one number");
     // Other devices (Lin's other one, Bob's) patched too: the same patch under the same number, another under another.
     for (const st of [sOther, sBob]) {
-      const e = await nth(st, 3);
+      const e = await counting(st, counts(first[everyone.indexOf(st)]!).sessions, seqOf(caught.id!), "the chat removed no longer counted");
       assert.equal(e.event, "overview-patch");
       assert.equal(e.id === fourth[0]!.id, JSON.stringify(dataOf(e)) === JSON.stringify(dataOf(fourth[0]!)), "one number a payload");
     }
     const patch = dataOf(fourth[0]!);
-    assert.equal(patch.set.counts.sessions, counts(first[0]!).sessions, JSON.stringify(patch));
-    assert.equal(patch.set.profiles, undefined, "what did not change is not in the patch");
+    assert.equal(patch.set.counts.sessions, sessions, JSON.stringify(patch));
+    assert.equal(patch.set.features, undefined, "what did not change is not in the patch");
     assert.ok(seqOf(fourth[0]!.id!) > seqOf(caught.id!));
 
     // Coming back from the patch's number with something else told after it: only that told again, no overview (it is
     // as the device was told it); coming back again from where that ended, nothing again (Lin's other device).
-    const sharedId = ovs(sOther)[2]!.id!;
+    const sharedId = sOther.events.findLast(ov)!.id!;
     assert.equal((await lin.ask("PUT", `/threads/${c1.thread.id}/muted`, { muted: false })).status, 200);
     const mutedNow = await sPatch.waitFor((e) => e.event === "muted" && dataOf(e).muted === false, "unmuted told");
     const again = await linOther.sse(`/events?overviewPatch=1&since=${encodeURIComponent(sharedId)}`);
     await again.waitFor((e) => e.event === "replay-end", "replay-end");
-    assert.ok(!again.events.some(ov), `no overview: none changed since`);
-    assert.deepEqual(again.events.filter((e) => e.id).map((e) => [e.id, e.event]), [[mutedNow.id, "muted"]]);
+    // (one told again only where the device was told another since)
+    const changedSince = (id: string) => sOther.heard((e) => ov(e) && seqOf(e.id!) > seqOf(id), `an overview after ${id}: none changed since, yet one was told again`);
+    if (again.events.some(ov)) await changedSince(sharedId);
+    assert.deepEqual(again.events.filter((e) => e.id && !ov(e)).map((e) => [e.id, e.event]), [[mutedNow.id, "muted"]]);
     const thrice = await linOther.sse(`/events?overviewPatch=1&since=${encodeURIComponent(mutedNow.id!)}`);
     await thrice.waitFor((e) => e.event === "replay-end", "replay-end");
-    assert.ok(!thrice.events.some((e) => e.id !== undefined || ov(e)), JSON.stringify(thrice.events.map((e) => [e.id, e.event])));
+    assert.ok(!thrice.events.some((e) => e.id !== undefined && !ov(e)), JSON.stringify(thrice.events.map((e) => [e.id, e.event])));
+    if (thrice.events.some(ov)) await changedSince(mutedNow.id!);
 
     // 6. A job's log: told as it is as the stream opens, and again as it grows; a job not there, nothing.
     const row = (sql: string, ...args: any[]) => { const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true, timeout: 5000 }); try { return db.prepare(sql).get(...args) as any; } finally { db.close(); } };
