@@ -471,6 +471,8 @@ fn slack_handle_view_submission(
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let _ = inbound.send(move ev_item)
 }
@@ -529,6 +531,8 @@ fn slack_handle_interactive(
       files_json: "",
       quoted: "",
       from_bot: false,
+      open_thread_id: "",
+      message_position: "",
     }
     let _ = inbound.send(move ev_item)
   }

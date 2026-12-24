@@ -525,6 +525,8 @@ test "parity(notify): real slack surface emits zero pushes while station chat em
     ack: None,
     files_json: "",
     quoted: "",
+    open_thread_id: "",
+    message_position: "",
   }
   let delivered = handle_connect_inbound(None, db, owner, ev)
   debug_assert(delivered, "real slack inbound message delivered to SQLite")

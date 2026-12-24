@@ -44,6 +44,8 @@ pub struct RelayWrite {
   link : String
   claim_key : String
   claim_token : String
+  open_thread_id : String
+  message_position : String
 }
 
 // Synchronous target-thread commit on the sessions actor (`Request::RelayCommitTarget`),
@@ -61,6 +63,8 @@ pub struct RelayOriginPostedReq {
   from_ts : String
   from_text : String
   from_code : String
+  open_thread_id : String
+  message_position : String
   reply : Channel[Result[Unit,String]]
 }
 
@@ -575,9 +579,9 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     release_claim()
     return Err(RelayPostFail::RelayRefused(refusal(503,"request cancelled")))
   }
-  let (th_channel,th_ts,begun_ts) = if existing != "" {
+  let (th_channel,th_ts,begun_ts,begun_open_thread_id,begun_message_position) = if existing != "" {
     match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop),cancel=job.cancel) {
-      Ok(ts) => (channel,existing,ts)
+      Ok(ts) => (channel,existing,ts,"","")
       Err(e) => {
         release_claim()
         match decode_relay_route_failed_err(e) {
@@ -599,7 +603,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     }
     match remote_connect_begin_checked(job.stop,job.plane,job.data,chat.ws,v.id,channel,opening,title,session=chat.session,want_kind=v.kind,home_ws=asker.home,idempotency_key=idem,expected_station=exp_station,expected_wire_id=exp_wire) {
       Some(Ok(out)) => match out.begun {
-        Some(b) => (b.channel,b.thread_ts,out.ts)
+        Some(b) => (b.channel,b.thread_ts,out.ts,out.open_thread_id,out.message_position)
         None => { release_claim(); return Err(fail("remote connect begin returned no thread")) }
       }
       Some(Err(RemotePostFail::RemoteFailUnknown(e))) => { release_claim(); return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
@@ -609,7 +613,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     }
   } else {
     match relay_begin(w,job.data,job.groups,v,chat.ws,channel,kind_of,opening,title,stop=Some(job.stop),cancel=job.cancel) {
-      Ok(b) => b
+      Ok(b) => (b.channel,b.thread_ts,b.ts,b.open_thread_id,b.message_position)
       Err(e) => {
         release_claim()
         match decode_relay_route_failed_err(e) {
@@ -638,7 +642,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   "Post there now with chat_post to=" + to + ": what this conversation is about, what is decided and what is open, so the people there can take part without reading it. " +
   (if said == "" { "" } else { "Their note: " + base_codec::json_stringify(base_codec::json_str(said)) + ". " }) + "Keep answering the chat it came from too."
   let shown_place = match name { Str(s) => s; code => station_ops::notice_words(lang,code) }
-  let rwrite = RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key,claim_token:claim_token}
+  let rwrite = RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key,claim_token:claim_token,open_thread_id:begun_open_thread_id,message_position:begun_message_position}
   // 1. Commit the target thread + session binding synchronously on the sessions actor BEFORE posting to origin.
   let commit_gate : Mutex[Array[Int]] = Mutex::new([0])
   let commit_ch : Channel[Result[Int64,String]] = Channel::new(1)
@@ -656,20 +660,20 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     Err((true,e)) => return Err(RelayPostFail::RelayLocalCommitUnconfirmed(rwrite,e))
   }
   // 2. Only after the target association is durably committed, post the back-link notice in the origin chat.
-  let (from_posted,from_ts,origin_post_error) = if job.is_cancelled() {
-    (false,"","request cancelled before posting origin notice")
+  let (from_posted,from_ts,origin_post_error,origin_open_thread_id,origin_message_position) = if job.is_cancelled() {
+    (false,"","request cancelled before posting origin notice","","")
   } else {
     match relay_origin_with(cfg_json,remote_connects_kept(job.data),here_station,asker.home,chat.ws,chat.here,job.groups) {
       Some(o) if o.route.is_remote() => match remote_connect_post_out(job.stop,job.plane,job.data,chat.ws,o.id,origin_ch,origin_tts,from_text,None,[],edit_ts=None,session=chat.session,want_kind=o.kind,home_ws=asker.home) {
-        Some(Ok(out)) => (true,out.ts,"")
-        Some(Err(e)) => { io_eprintln(w,"relay: not said in the remote chat it came from: " + e); (false,"",e) }
-        None => { let e = "origin remote connect " + o.id + " not found"; io_eprintln(w,"relay: " + e); (false,"",e) }
+        Some(Ok(out)) => (true,out.ts,"",out.open_thread_id,out.message_position)
+        Some(Err(e)) => { io_eprintln(w,"relay: not said in the remote chat it came from: " + e); (false,"",e,"","") }
+        None => { let e = "origin remote connect " + o.id + " not found"; io_eprintln(w,"relay: " + e); (false,"",e,"","") }
       }
       Some(o) => match relay_post_in(w,job.data,job.groups,o,chat.ws,origin_ch,origin_tts,from_text,stop=Some(job.stop)) {
-        Ok(ts) => (true,ts,"")
-        Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); (false,"",e) }
+        Ok(p) => (true,p.ts,"",p.open_thread_id,p.message_position)
+        Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); (false,"",e,"","") }
       }
-      None => if is_local_origin_surface(origin_surf) { (true,"","") } else { let e = "origin connect " + chat.here + " not found"; io_eprintln(w,"relay: " + e); (false,"",e) }
+      None => if is_local_origin_surface(origin_surf) { (true,"","","","") } else { let e = "origin connect " + chat.here + " not found"; io_eprintln(w,"relay: " + e); (false,"",e,"","") }
     }
   }
   let mut origin_record_error = ""
@@ -677,7 +681,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   // 3. Persist the origin entry (with real platform `ts`) without ever rolling back the committed target thread.
   if from_posted && from_thread_id > 0L {
     let orig_ch : Channel[Result[Unit,String]] = Channel::new(1)
-    let orig_req = RelayOriginPostedReq::{from_thread:from_thread_id,from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),reply:orig_ch}
+    let orig_req = RelayOriginPostedReq::{from_thread:from_thread_id,from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),open_thread_id:origin_open_thread_id,message_position:origin_message_position,reply:orig_ch}
     if job.box.send(Request::RelayOriginPosted(orig_req)) {
       wake()
       match orig_ch.recv_timeout(10000L) {
@@ -806,6 +810,10 @@ fn keep_relay_target(w : World, db : sql_db::Db, owner : TurnOwner, home : Strin
       None => match station_store::open_thread(t,surf,r.channel,r.thread_ts,Some(r.by),now) { Ok(id) => id; Err(e) => return Err(e.message) }
     }
     match t.run("INSERT INTO relayed_to (connect, channel, at) VALUES (?1, ?2, ?3) ON CONFLICT (connect, channel) DO UPDATE SET at = ?3",[base_codec::json_str(r.connect),base_codec::json_str(r.channel),sql_db::int64_to_json(now)]) { Ok(_) => (); Err(e) => return Err(e.message) }
+    let links_patch = station_store::thread_links_patch_json(r.open_thread_id,r.message_position)
+    if links_patch != "" {
+      match station_store::merge_thread_links_in_tx(t,tid,links_patch) { Ok(_) => (); Err(e) => return Err(e.message) }
+    }
     match station_store::join_thread(t,tid,r.session,r.connect,now) { Ok(_) => (); Err(e) => return Err(e.message) }
     let opening = station_store::NewMessage::{thread:tid,ts:Some(r.begun_ts),author_kind:"station",author:"station",agent_identity:None,text:Some(r.opening),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     match station_store::insert_message_in_tx(t,opening,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.opening,r.opening_code)})) { Ok(_) => (); Err(e) => return Err(e.message) }
@@ -829,6 +837,10 @@ fn keep_relay_origin(w : World, db : sql_db::Db, req : RelayOriginPostedReq) -> 
   let kept = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let back = station_store::NewMessage::{thread:req.from_thread,ts:if req.from_ts == "" { None } else { Some(req.from_ts) },author_kind:"station",author:"station",agent_identity:None,text:Some(req.from_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,back,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(req.from_text,req.from_code)}))?
+    let links_patch = station_store::thread_links_patch_json(req.open_thread_id,req.message_position)
+    if links_patch != "" {
+      let _ = station_store::merge_thread_links_in_tx(t,req.from_thread,links_patch)?
+    }
     Ok(())
   })
   match kept { Ok(_) => Ok(()); Err(e) => Err(e.message) }

@@ -12,6 +12,8 @@ fn slack_event(kind : String, ws : String, connect : String, ts : String, text :
     author: "U1", text: text, is_mention: true, bind_runtime: "claude", bind_profile: "cc", attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

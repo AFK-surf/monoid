@@ -247,6 +247,8 @@ test "generic ACP unavailable auto tier deletes unstarted session and forces fre
     kind:"slack",connect_id:"c1",workspace:"w1",surface:"slack",channel:"C1",thread_ts:"1.0",message_ts:"2.0",
     author:"U1",text:"follow up",attachments:None,is_mention:true,bind_runtime:"claude",bind_profile:"cc",
     explicit_runtime:"",explicit_model:"",ack:None,files_json:"",quoted:"",from_bot:false,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound_in_db(db,dir,Some("w1"),now + 1000L,ev,made=made,cfg_json=cfg).is_ok(),"inbound after delete")
   debug_assert(made.contains(skey),"next inbound message must enter fresh admission (made) instead of reviving old medium row")

@@ -136,6 +136,17 @@ struct BegunThread {
 struct RemotePostOut {
   ts : String
   begun : Option[BegunThread]
+  open_thread_id : String
+  message_position : String
+}
+
+fn remote_post_out_plain(ts : String, begun : Option[BegunThread] = None) -> RemotePostOut {
+  RemotePostOut::{ ts, begun, open_thread_id: "", message_position: "" }
+}
+
+fn decode_remote_links(v : base_codec::Json) -> (String, String) {
+  let links = prop(v, "links")
+  (field(links, "openThreadId").trim(), station_connects::feishu_position_value(prop(links, "messagePosition")))
 }
 
 fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "", idempotency_key~ : String = "") -> Result[RemotePostOut, String] {
@@ -162,8 +173,10 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
     let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
     let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("post", session) }
-    let ts = decode_remote_post_ts(hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?)?
-    return Ok(RemotePostOut::{ ts, begun: None })
+    let ans = hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?
+    let ts = decode_remote_post_ts(ans)?
+    let (open_thread_id, message_position) = decode_remote_links(ans)
+    return Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position })
   }
   hub_connect_begin_and_route(
     ask,
@@ -276,7 +289,8 @@ fn hub_connect_begin_and_route_checked(
       Err(e) => return Err(RemoteFailRoute(begun_ch, begun_tts, ts, e))
     }
   }
-  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: begun_ch, thread_ts: begun_tts, joined }) })
+  let (open_thread_id, message_position) = decode_remote_links(begun)
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: begun_ch, thread_ts: begun_tts, joined }), open_thread_id, message_position })
 }
 
 fn hub_thread_set_with(

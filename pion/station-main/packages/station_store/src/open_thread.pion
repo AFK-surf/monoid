@@ -75,3 +75,109 @@ pub fn open_thread_of_raw(db : sqlite_ffi::Db, channel : String, thread_ts : Str
   let _ = sel.finalize()
   got
 }
+
+fn links_last_nonempty_str(obj : base_codec::Json, key : String) -> String {
+  let mut found = ""
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        let (k, v) = kv
+        if k == key {
+          found = match v { base_codec::Json::Str(s) => s; _ => "" }
+        }
+      }
+    }
+    _ => ()
+  }
+  found
+}
+
+fn links_last_pos_str(obj : base_codec::Json) -> String {
+  let mut found = ""
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        let (k, v) = kv
+        if k == "messagePosition" {
+          found = match v {
+            base_codec::Json::Str(s) => s.trim()
+            base_codec::Json::Num(n, _) => {
+              if n == n && n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() {
+                n.to_int64().to_string()
+              } else {
+                ""
+              }
+            }
+            _ => ""
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  found
+}
+
+/// Non-destructively merges whitelisted `threads.links` fields (`web`, `app`, `openThreadId`, `messagePosition`),
+/// keeping existing non-empty values whenever the patch omits or leaves a field blank, except a changed
+/// `openThreadId` drops any stale `messagePosition` when the patch supplies none.
+pub fn merge_thread_links_json(prev_raw : String, patch_raw : String) -> String {
+  let prev_obj : Option[base_codec::Json] = if prev_raw == "" {
+    None
+  } else {
+    match base_codec::json_parse(prev_raw) {
+      Ok(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
+  }
+  let patch_obj : Option[base_codec::Json] = if patch_raw == "" {
+    None
+  } else {
+    match base_codec::json_parse(patch_raw) {
+      Ok(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
+  }
+  let prev_web = match prev_obj { Some(o) => links_last_nonempty_str(o, "web"); None => "" }
+  let prev_app = match prev_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
+  let prev_tid = match prev_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
+  let prev_pos = match prev_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let patch_web = match patch_obj { Some(o) => links_last_nonempty_str(o, "web"); None => "" }
+  let patch_app = match patch_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
+  let patch_tid = match patch_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
+  let patch_pos = match patch_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let web = if patch_web != "" { patch_web } else { prev_web }
+  let app = if patch_app != "" { patch_app } else { prev_app }
+  let tid = if patch_tid != "" { patch_tid } else { prev_tid }
+  let tid_changed = prev_tid != "" && patch_tid != "" && patch_tid != prev_tid
+  let pos = if patch_pos != "" { patch_pos } else if tid_changed { "" } else { prev_pos }
+  let out : Array[(String, base_codec::Json)] = []
+  if web != "" { out.push(("web", base_codec::json_str(web))) }
+  if app != "" { out.push(("app", base_codec::json_str(app))) }
+  if tid != "" { out.push(("openThreadId", base_codec::json_str(tid))) }
+  if pos != "" { out.push(("messagePosition", base_codec::json_str(pos))) }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_obj(out)) }
+}
+
+/// Builds a JSON patch for Feishu topic coordinates (`openThreadId`, optional `messagePosition`), or `""` when both are blank.
+pub fn thread_links_patch_json(open_thread_id : String, message_position : String) -> String {
+  let tid = open_thread_id.trim()
+  let pos = message_position.trim()
+  let out : Array[(String, base_codec::Json)] = []
+  if tid != "" { out.push(("openThreadId", base_codec::json_str(tid))) }
+  if pos != "" { out.push(("messagePosition", base_codec::json_str(pos))) }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_obj(out)) }
+}
+
+/// Merges `patch_raw` into `threads.links` inside transaction `t`; no-op when empty or unchanged.
+pub fn merge_thread_links_in_tx(t : sql_db::Db, tid : Int64, patch_raw : String) -> Result[Bool, sql_db::SqlError] {
+  if patch_raw == "" { return Ok(false) }
+  let prev = match t.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)])? {
+    Some(r) => match sql_db::row_val(r, "links") { base_codec::Json::Str(s) => s; _ => "" }
+    None => return Ok(false)
+  }
+  let merged = merge_thread_links_json(prev, patch_raw)
+  if merged == "" || merged == prev { return Ok(false) }
+  let _ = t.run("UPDATE threads SET links=?1 WHERE id=?2", [base_codec::json_str(merged), sql_db::int64_to_json(tid)])?
+  Ok(true)
+}

@@ -171,6 +171,8 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
     channel: "oc_1", thread_ts: "om_conv", message_ts: "m-conv-3", author: "lin@example.com", text: "next",
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   chr_must(handle_connect_inbound(None, db, owner, conv_ev), "inbound to the conversation")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='oc_1' AND thread_ts='om_conv'", []) == 1L, "no second thread for the conversation")

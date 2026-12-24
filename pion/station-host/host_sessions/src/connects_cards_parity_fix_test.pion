@@ -427,6 +427,8 @@ test "B3 review P1-4 & P2-8: login card update retries on full pool without re-s
     channel: "C1", thread_ts: "2.1", message_ts: "2.5", author: "U1", text: "123456",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let slc = SlackLoginCodeLocal::{
     ev: login_ev, home: "ws1", channel: "C1", thread: "2.1", asked: "2.5", user: "U1", code: "123456",

@@ -375,6 +375,8 @@ fn execute_connect_call(
       let explicit_reply = field(thread, "replyTo")
       let kept_paths : Array[String] = []
       for k in kept { kept_paths.push(k.0) }
+      let mut post_open_thread_id = ""
+      let mut post_message_position = ""
       let res = match (w_opt, entry.kind) {
         (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt) {
           Ok((first, last_ts, last_text, card_ts)) => {
@@ -392,7 +394,14 @@ fn execute_connect_call(
               _ => (None, false)
             }
           }
-          host_connects::feishu_post_message(w, data, local, workspace, home_str, channel, reply_target, text, kept_paths, card_opt, reply_in_thread=in_thread, card_thread_ts=thread_ts, base_override=feishu_base)
+          match host_connects::feishu_post_message_meta(w, data, local, workspace, home_str, channel, reply_target, text, kept_paths, card_opt, reply_in_thread=in_thread, card_thread_ts=thread_ts, base_override=feishu_base) {
+            Ok(m) => {
+              post_open_thread_id = m.open_thread_id
+              post_message_position = m.message_position
+              Ok(m.message_id)
+            }
+            Err(e) => Err(e)
+          }
         }
         (Some(w), "group") => group_call_post(w, groups, local, workspace, channel, thread_ts, text, kept, card_opt)
         (Some(w), "telegram") => telegram_peer_post(w, data, local, peer_stop(stop), channel, thread_ts, explicit_reply, text, kept_paths, card_opt)
@@ -401,7 +410,12 @@ fn execute_connect_call(
       }
       cleanup_connect_upload_dirs(dirs)
       let ts = res?
-      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str(ts))]), None))
+      let reply_fields : Array[(String, base_codec::Json)] = [("result", base_codec::json_str(ts))]
+      let links_patch = station_store::thread_links_patch_json(post_open_thread_id, post_message_position)
+      if links_patch != "" {
+        match base_codec::json_parse(links_patch) { Ok(lv) => reply_fields.push(("links", lv)); Err(_) => () }
+      }
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(reply_fields), None))
     }
     "begin" => {
       if prop(request, "routed") is Bool(true) && !connect_is_routed(entry) {
@@ -415,6 +429,8 @@ fn execute_connect_call(
       let (kept, dirs) = claim_connect_upload_files(uploads, owner, files_json)?
       let kept_paths : Array[String] = []
       for k in kept { kept_paths.push(k.0) }
+      let mut begin_open_thread_id = ""
+      let mut begin_message_position = ""
       let res = match (w_opt, entry.kind) {
         (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, target, "", text, kept, card_opt, partial_route_err=true) {
           Ok((ts, last_ts, last_text, card_ts)) => {
@@ -431,8 +447,12 @@ fn execute_connect_call(
             Err(e)
           }
         }
-        (Some(w), "feishu") => match host_connects::feishu_begin_message_checked(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base, require_chat_info=(prop(request, "routed") is Bool(true))) {
-          Ok(v) => Ok(v)
+        (Some(w), "feishu") => match host_connects::feishu_begin_message_checked_meta(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base, require_chat_info=(prop(request, "routed") is Bool(true))) {
+          Ok(m) => {
+            begin_open_thread_id = m.open_thread_id
+            begin_message_position = m.message_position
+            Ok((m.channel, m.thread_ts, m.message_id, m.joined))
+          }
           Err(host_connects::FeishuBeginBeforePost(e)) => Err("connect_refused: " + e)
           Err(host_connects::FeishuBeginUnknown(e)) => Err(e)
           Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, e)) => Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
@@ -455,6 +475,10 @@ fn execute_connect_call(
         ("ts", base_codec::json_str(ts)),
       ]
       if entry.kind == "feishu" { fields.push(("joined", base_codec::json_bool(joined))) }
+      let begin_links_patch = station_store::thread_links_patch_json(begin_open_thread_id, begin_message_position)
+      if begin_links_patch != "" {
+        match base_codec::json_parse(begin_links_patch) { Ok(lv) => fields.push(("links", lv)); Err(_) => () }
+      }
       Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj(fields))]), None))
     }
     "edit" => {

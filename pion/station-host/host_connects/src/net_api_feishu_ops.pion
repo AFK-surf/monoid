@@ -341,6 +341,12 @@ fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : St
   ]))
 }
 
+pub struct FeishuPostMeta {
+  pub message_id : String
+  pub open_thread_id : String
+  pub message_position : String
+}
+
 pub fn feishu_post_message(
   w : World,
   data : String,
@@ -356,6 +362,27 @@ pub fn feishu_post_message(
   card_thread_ts : String = "",
   base_override : String = "",
 ) -> Result[String, String] {
+  match feishu_post_message_meta(w, data, connect_id, want_ws, home_ws, target_chat, reply_to_ts, text, files, card, reply_in_thread=reply_in_thread, card_thread_ts=card_thread_ts, base_override=base_override) {
+    Ok(m) => Ok(m.message_id)
+    Err(e) => Err(e)
+  }
+}
+
+pub fn feishu_post_message_meta(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  target_chat : String,
+  reply_to_ts : Option[String],
+  text : String,
+  files : Array[String],
+  card : Option[base_codec::Json],
+  reply_in_thread : Bool = false,
+  card_thread_ts : String = "",
+  base_override : String = "",
+) -> Result[FeishuPostMeta, String] {
   // The original thread is independent of an explicit reply target.
   feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
@@ -399,7 +426,10 @@ pub fn feishu_post_message(
     }
   }
   if sends.length() == 0 && remaining.length() == 0 { return Err("nothing to post") }
+  let is_topic_session = card_thread_ts.starts_with("omt_") || (card_thread_ts != "" && feishu_threads_topic_root(data, connect_id, card_thread_ts).is_some())
   let mut msg_id = ""
+  let mut open_thread_id = ""
+  let mut message_position = ""
   for s_pair in sends {
     feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
     let (msg_type, content_str) = s_pair
@@ -421,6 +451,12 @@ pub fn feishu_post_message(
     let id = j_str(d, "message_id")
     if id == "" { return Err("Feishu post missing message_id") }
     if msg_id == "" { msg_id = id }
+    if is_topic_session {
+      let tid = j_str(d, "thread_id").trim()
+      let pos = station_connects::feishu_message_position(d)
+      if open_thread_id == "" && tid != "" { open_thread_id = tid }
+      if message_position == "" && pos != "" { message_position = pos }
+    }
     if card.is_some() { feishu_remember_asked_card(id, resolved_text, effective_card_thread) }
   }
   // 3. If starting a new Feishu chat with an options card (no established card_thread_ts), PATCH so button behaviors carry `t = msg_id`.
@@ -461,9 +497,15 @@ pub fn feishu_post_message(
     let fd = base_codec::json_get(fp, "data").unwrap_or(base_codec::json_null())
     let fid = j_str(fd, "message_id")
     if msg_id == "" && fid != "" { msg_id = fid }
+    if is_topic_session {
+      let ftid = j_str(fd, "thread_id").trim()
+      let fpos = station_connects::feishu_message_position(fd)
+      if open_thread_id == "" && ftid != "" { open_thread_id = ftid }
+      if message_position == "" && fpos != "" { message_position = fpos }
+    }
   }
   if msg_id == "" { return Err("Feishu post missing message_id") }
-  Ok(msg_id)
+  Ok(FeishuPostMeta::{ message_id: msg_id, open_thread_id, message_position })
 }
 
 /// Looks up a Feishu user by `open_id` (`GET /open-apis/contact/v3/users/:id?user_id_type=open_id`).
@@ -783,6 +825,8 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
       files_json: "",
       quoted: "",
       from_bot: false,
+      open_thread_id: "",
+      message_position: "",
     }
     let sent = match on_cap_send {
       Some(f) => { f(ev_item); true }
@@ -891,6 +935,8 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let delivered = if inbound.send(move ev_item) {
     match reply.recv_timeout(15000L) {

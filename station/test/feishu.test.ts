@@ -769,7 +769,7 @@ test("surface: relaying lists the groups the bot is in, topic group or not; begi
     let n = 0;
     r.fake.answer("POST /open-apis/im/v1/messages", (seen: Json) => ({ code: 0, data: { message_id: `om_r${++n}`, ...(seen.body.receive_id === "oc_t" && n === 1 ? { thread_id: "omt_9" } : {}) } }));
     // A topic group: the message is a topic, answered in it from now on.
-    assert.deepEqual(await r.surface.begin("oc_t", "接力到这里"), { thread: { channel: "oc_t", threadTs: "omt_9" }, ts: "om_r1" });
+    assert.deepEqual(await r.surface.begin("oc_t", "接力到这里"), { thread: { channel: "oc_t", threadTs: "omt_9" }, ts: "om_r1", links: { openThreadId: "omt_9" } });
     assert.equal(r.threads.topicRoot("fs", "omt_9"), "om_r1");
     await r.surface.post({ channel: "oc_t", threadTs: "omt_9" }, "摘要", []);
     assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages/om_r1/reply").length, 1);

@@ -175,6 +175,8 @@ test "T1 relay_remote: peer connect discovery, places, unified surface on inboun
     link: "https://peer.slack.com/archives/C_GEN/p1700001",
     claim_key: "",
     claim_token: "",
+    open_thread_id: "",
+    message_position: "",
   }
   let relay_tid = match keep_relay_target(w, db, owner, "ws_1", rwrite) { Ok(id) => id; Err(e) => panic("keep_relay_target failed: " + e) }
   debug_assert(relay_tid > 0L, "relay thread id positive")
@@ -415,7 +417,7 @@ test "T5 relay_remote: independent origin resolution and no phantom entries on o
   let rw_fail = RelayWrite::{
     session: sess, connect: "sl-target@st-b", surface: "slack:T_TGT", channel: "C_TGT", thread_ts: "200.1", begun_ts: "200.1",
     by: "Lin", opening: "Opening", opening_code: "{}",
-    notify: "relayed", to: "C_TGT/200.1", place: "#tgt", link: "", claim_key: "", claim_token: "",
+    notify: "relayed", to: "C_TGT/200.1", place: "#tgt", link: "", claim_key: "", claim_token: "", open_thread_id: "", message_position: "",
   }
   let tid_fail = match keep_relay_target(w, db, owner, "ws_1", rw_fail) { Ok(id) => id; Err(e) => panic("keep_relay_target fail case err: " + e) }
   let j_fail = relay_post_response_json(tid_fail, rw_fail, "origin peer offline", "")
@@ -431,10 +433,10 @@ test "T5 relay_remote: independent origin resolution and no phantom entries on o
   let rw_ok = RelayWrite::{
     session: sess, connect: "sl-target@st-b", surface: "slack:T_TGT", channel: "C_TGT2", thread_ts: "200.2", begun_ts: "200.2",
     by: "Lin", opening: "Opening 2", opening_code: "{}",
-    notify: "relayed", to: "C_TGT2/200.2", place: "#tgt2", link: "", claim_key: "", claim_token: "",
+    notify: "relayed", to: "C_TGT2/200.2", place: "#tgt2", link: "", claim_key: "", claim_token: "", open_thread_id: "", message_position: "",
   }
   let tid_ok = match keep_relay_target(w, db, owner, "ws_1", rw_ok) { Ok(id) => id; Err(e) => panic("keep_relay_target ok case err: " + e) }
-  let orig_req = RelayOriginPostedReq::{ from_thread: origin_tid, from_ts: "100.999", from_text: "relayed 2", from_code: "{}", reply: Channel::new(1) }
+  let orig_req = RelayOriginPostedReq::{ from_thread: origin_tid, from_ts: "100.999", from_text: "relayed 2", from_code: "{}", open_thread_id: "", message_position: "", reply: Channel::new(1) }
   debug_assert(keep_relay_origin(w, db, orig_req).is_ok(), "keep_relay_origin succeeds")
   let j_ok = relay_post_response_json(tid_ok, rw_ok, "", "")
   debug_assert(field(j_ok, "originError") == "", "no originError on success")
@@ -504,7 +506,7 @@ test "T7 relay_remote: honest 504 outcome_unknown and 500 local_commit_failed pa
   let rw = RelayWrite::{
     session: "s1", connect: "sl-peer@st-2", surface: "slack:T1", channel: "C1", thread_ts: "300.1", begun_ts: "300.1",
     by: "Lin", opening: "hi", opening_code: "{}", notify: "", to: "C1/300.1", place: "#general",
-    link: "https://t1.slack.com/archives/C1/p3001", claim_key: "", claim_token: "",
+    link: "https://t1.slack.com/archives/C1/p3001", claim_key: "", claim_token: "", open_thread_id: "", message_position: "",
   }
   let j500 = relay_local_commit_failed_json(rw, "database is locked")
   debug_assert(field(j500, "stage") == "local_commit_failed", "500 stage")
@@ -651,6 +653,8 @@ test "T11 relay_remote: target commit barrier and origin failure isolation" (w :
     link: "https://t11.slack.com/archives/C11/p11001",
     claim_key: "",
     claim_token: "tok11",
+    open_thread_id: "",
+    message_position: "",
   }
   // If session is already handed_over, keep_relay_target aborts and writes nothing.
   debug_assert(
@@ -674,7 +678,7 @@ test "T11 relay_remote: target commit barrier and origin failure isolation" (w :
   debug_assert(tid > 0L, "target thread committed")
   // Simulate origin persist failure on the real home_tid via a SQLite trigger:
   let _ = db.exec("CREATE TRIGGER fail_origin BEFORE INSERT ON entries WHEN NEW.thread = " + home_tid.to_string() + " BEGIN SELECT RAISE(ABORT, 'simulated origin db error'); END;")
-  let bad_orig = RelayOriginPostedReq::{ from_thread: home_tid, from_ts: "999.1", from_text: "relayed", from_code: "{}", reply: Channel::new(1) }
+  let bad_orig = RelayOriginPostedReq::{ from_thread: home_tid, from_ts: "999.1", from_text: "relayed", from_code: "{}", open_thread_id: "", message_position: "", reply: Channel::new(1) }
   let orig_res = keep_relay_origin(w, db, bad_orig)
   debug_assert(orig_res.is_err(), "origin persist with simulated DB error fails")
   let _ = db.exec("DROP TRIGGER fail_origin;")
@@ -968,7 +972,7 @@ test "T16 relay_remote: scoped hub idempotency key, channel mismatch, target col
   let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,'s1','sl-hub',100,NULL)", [sql_db::int64_to_json(existing_tid)])
   let rw_coll = RelayWrite::{
     session: "s2", connect: "sl-hub", surface: "slack:T16", channel: "C16", thread_ts: "1600.1", begun_ts: "1600.1",
-    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "C16/1600.1", place: "#c16", link: "", claim_key: "", claim_token: "tok-c",
+    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "C16/1600.1", place: "#c16", link: "", claim_key: "", claim_token: "tok-c", open_thread_id: "", message_position: "",
   }
   debug_assert(match keep_relay_target(w, db, owner, "ws_1", rw_coll) { Err(e) => e.contains("another chat's agent"); Ok(_) => false }, "active session collision rejected")
 
@@ -976,7 +980,7 @@ test "T16 relay_remote: scoped hub idempotency key, channel mismatch, target col
   let claims : Map[String, (String, String)] = Map::new()
   let rw_gate = RelayWrite::{
     session: "s2", connect: "sl-hub", surface: "slack:T16", channel: "C16_NEW", thread_ts: "1600.2", begun_ts: "1600.2",
-    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "C16_NEW/1600.2", place: "#new", link: "", claim_key: "", claim_token: "tok-g",
+    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "C16_NEW/1600.2", place: "#new", link: "", claim_key: "", claim_token: "tok-g", open_thread_id: "", message_position: "",
   }
   let gate_aborted : Mutex[Array[Int]] = Mutex::new([1])
   let reply_ch : Channel[Result[Int64, String]] = Channel::new(1)
@@ -1067,7 +1071,7 @@ test "T17 relay_remote: queue drain, fail-closed begin, drift guard, single-sess
   // R2 P2-3: separate originNotified=true + originRecorded=false + originRecordError when platform post succeeded but DB write failed.
   let rw_p23 = RelayWrite::{
     session: "s_a", connect: "c77", surface: "slack:T77", channel: "C77", thread_ts: "1700.77", begun_ts: "1700.77",
-    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "C77/1700.77", place: "#c77", link: "", claim_key: "", claim_token: "",
+    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "C77/1700.77", place: "#c77", link: "", claim_key: "", claim_token: "", open_thread_id: "", message_position: "",
   }
   let j_rec_fail = relay_post_response_json(77L, rw_p23, "", "db busy")
   debug_assert(prop(j_rec_fail, "originNotified") is Bool(true), "platform post succeeded -> originNotified=true")
@@ -1178,7 +1182,7 @@ test "T18 relay_remote: end-to-end two-station discovery, route install, and unm
   let _ = req_db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('c-chain','chat','thread','claude','cc','/w','tok',100,100,'ws_1')", [])
   let rw = RelayWrite::{
     session: "c-chain", connect: vias[0].id, surface: relay_surface(vias[0]), channel: "C_CHAIN", thread_ts: "1800.1", begun_ts: "1800.1",
-    by: "Lin", opening: "relayed here", opening_code: "{}", notify: "relayed", to: "C_CHAIN/1800.1", place: "#chain", link: "", claim_key: "", claim_token: "",
+    by: "Lin", opening: "relayed here", opening_code: "{}", notify: "relayed", to: "C_CHAIN/1800.1", place: "#chain", link: "", claim_key: "", claim_token: "", open_thread_id: "", message_position: "",
   }
   let target_tid = match keep_relay_target(w, req_db, req_owner, "ws_1", rw) { Ok(id) => id; Err(e) => panic(e) }
 
@@ -1520,7 +1524,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
   let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-race','chat','thread','claude','cc','/wr','tr',1,1,'ws_1')", [])
   let rw_race = RelayWrite::{
     session: "s-race", connect: "sl-r", surface: "slack:TR", channel: "CR", thread_ts: "9.1", begun_ts: "9.1",
-    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "CR/9.1", place: "#cr", link: "", claim_key: "", claim_token: "",
+    by: "Lin", opening: "hi", opening_code: "{}", notify: "n", to: "CR/9.1", place: "#cr", link: "", claim_key: "", claim_token: "", open_thread_id: "", message_position: "",
   }
   let claims : Map[String, (String, String)] = Map::new()
   // Branch A: production relay_commit_wait_outcome times out first -> wins gate 0->1 -> actor sees gate==1 and commits 0 rows.

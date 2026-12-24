@@ -494,6 +494,15 @@ enum FeishuChatKind {
   Topic
 }
 
+pub struct FeishuBeginMeta {
+  pub channel : String
+  pub thread_ts : String
+  pub message_id : String
+  pub joined : Bool
+  pub open_thread_id : String
+  pub message_position : String
+}
+
 pub fn feishu_begin_message_checked(
   w : World,
   data : String,
@@ -507,6 +516,25 @@ pub fn feishu_begin_message_checked(
   base_override : String = "",
   require_chat_info~ : Bool = false,
 ) -> Result[(String, String, String, Bool), FeishuBeginError] {
+  match feishu_begin_message_checked_meta(w, data, connect_id, want_ws, home_ws, target, text, files, card, base_override=base_override, require_chat_info=require_chat_info) {
+    Ok(m) => Ok((m.channel, m.thread_ts, m.message_id, m.joined))
+    Err(e) => Err(e)
+  }
+}
+
+pub fn feishu_begin_message_checked_meta(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  target : String,
+  text : String,
+  files : Array[String],
+  card : Option[base_codec::Json],
+  base_override : String = "",
+  require_chat_info~ : Bool = false,
+) -> Result[FeishuBeginMeta, FeishuBeginError] {
   let cfg = match find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws) {
     Ok(c) => c
     Err(e) => return Err(FeishuBeginBeforePost(e))
@@ -631,6 +659,8 @@ pub fn feishu_begin_message_checked(
   let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
   let msg_id = j_str(d, "message_id")
   if msg_id == "" { return Err(FeishuBeginUnknown("Feishu post missing message_id")) }
+  let mut open_thread_id = j_str(d, "thread_id").trim()
+  let mut message_position = station_connects::feishu_message_position(d)
   let mut chat_id = if direct { j_str(d, "chat_id") } else { target }
   if direct && chat_id == "" {
     let (gst, gresp, _) = match http_request("GET", base + "/open-apis/im/v1/messages/" + msg_id, [("Authorization", "Bearer " + tok)], "", 15000) {
@@ -643,12 +673,18 @@ pub fn feishu_begin_message_checked(
     }
     let items = base_codec::json_get(base_codec::json_get(gj, "data").unwrap_or(base_codec::json_null()), "items").unwrap_or(base_codec::json_arr([]))
     match items {
-      Arr(xs) if xs.length() > 0 => chat_id = j_str(xs[0], "chat_id")
+      Arr(xs) if xs.length() > 0 => {
+        chat_id = j_str(xs[0], "chat_id")
+        if open_thread_id == "" { open_thread_id = j_str(xs[0], "thread_id").trim() }
+        if message_position == "" { message_position = station_connects::feishu_message_position(xs[0]) }
+      }
       _ => ()
     }
   }
   if chat_id == "" { return Err(FeishuBeginAfterPost("", msg_id, msg_id, "feishu gave no chat_id")) }
+  let mut is_topic_session = false
   let (thread_ts, joined) = if direct {
+    is_topic_session = cfg.feishu_direct_threads
     if cfg.feishu_direct_threads {
       match feishu_threads_heard_topic(data, connect_id, msg_id, msg_id) {
         Ok(()) => (msg_id, true)
@@ -680,18 +716,27 @@ pub fn feishu_begin_message_checked(
         Err(e) => return Err(FeishuBeginAfterPost(chat_id, "", msg_id, e))
       }
       let items = base_codec::json_get(base_codec::json_get(gj, "data").unwrap_or(base_codec::json_null()), "items").unwrap_or(base_codec::json_arr([]))
-      match items { Arr(xs) if xs.length() > 0 => topic = j_str(xs[0], "thread_id"); _ => () }
+      match items {
+        Arr(xs) if xs.length() > 0 => {
+          topic = j_str(xs[0], "thread_id").trim()
+          if open_thread_id == "" { open_thread_id = topic }
+          if message_position == "" { message_position = station_connects::feishu_message_position(xs[0]) }
+        }
+        _ => ()
+      }
     }
     if chat_kind is FeishuChatKind::Topic && topic == "" {
       return Err(FeishuBeginAfterPost(chat_id, "", msg_id, "feishu topic post returned no thread_id"))
     }
     if topic != "" {
+      is_topic_session = true
       match feishu_threads_heard_topic(data, connect_id, topic, msg_id) {
         Ok(()) => (topic, true)
         Err(e) => return Err(FeishuBeginAfterPost(chat_id, topic, msg_id, e))
       }
     } else {
       let use_threads = if chat_is_p2p { cfg.feishu_direct_threads } else { cfg.feishu_threads }
+      is_topic_session = use_threads
       let saved = if use_threads {
         feishu_threads_heard_topic(data, connect_id, msg_id, msg_id)
       } else {
@@ -702,6 +747,10 @@ pub fn feishu_begin_message_checked(
         Err(e) => return Err(FeishuBeginAfterPost(chat_id, msg_id, msg_id, e))
       }
     }
+  }
+  if !is_topic_session {
+    open_thread_id = ""
+    message_position = ""
   }
   match card {
     Some(c) if !direct || cfg.feishu_direct_threads => {
@@ -737,7 +786,17 @@ pub fn feishu_begin_message_checked(
       Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, "Feishu post failed"))
     }
     match feishu_check_json_response(fst, fresp, "Feishu post") {
-      Ok(_) => ()
+      Ok(fj) => if is_topic_session {
+        let fd = base_codec::json_get(fj, "data").unwrap_or(base_codec::json_null())
+        let ftid = j_str(fd, "thread_id").trim()
+        let fpos = station_connects::feishu_message_position(fd)
+        if open_thread_id == "" && ftid != "" {
+          open_thread_id = ftid
+          message_position = fpos
+        } else if message_position == "" && fpos != "" {
+          message_position = fpos
+        }
+      }
       Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, e))
     }
   }
@@ -754,11 +813,21 @@ pub fn feishu_begin_message_checked(
       Err(_) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, "Feishu file message failed"))
     }
     match feishu_check_json_response(fst, fresp, "Feishu file message") {
-      Ok(_) => ()
+      Ok(fj) => if is_topic_session {
+        let fd = base_codec::json_get(fj, "data").unwrap_or(base_codec::json_null())
+        let ftid = j_str(fd, "thread_id").trim()
+        let fpos = station_connects::feishu_message_position(fd)
+        if open_thread_id == "" && ftid != "" {
+          open_thread_id = ftid
+          message_position = fpos
+        } else if message_position == "" && fpos != "" {
+          message_position = fpos
+        }
+      }
       Err(e) => return Err(FeishuBeginAfterPost(chat_id, thread_ts, msg_id, e))
     }
   }
-  Ok((chat_id, thread_ts, msg_id, joined))
+  Ok(FeishuBeginMeta::{ channel: chat_id, thread_ts, message_id: msg_id, joined, open_thread_id, message_position })
 }
 
 /// Reads Feishu thread history (`station/src/feishu/surface.ts:761-786`), stopping at `before`

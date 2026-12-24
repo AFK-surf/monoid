@@ -451,7 +451,10 @@ fn connect_post_commit_in_tx(
   require_pending_card : Bool = false,
   begun : Option[BegunThread] = None,
   out_letter_rows : Option[Array[base_codec::Json]] = None,
+  open_thread_id~ : String = "",
+  message_position~ : String = "",
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+  let links_patch = station_store::thread_links_patch_json(open_thread_id, message_position)
   let mut tid = job.existing_tid
   let mut created_new = false
   let mut target_label = job.to
@@ -518,6 +521,7 @@ fn connect_post_commit_in_tx(
           Some(etid) => etid
           None => station_store::open_thread(t, create_surf, real_channel, real_thread_ts, None, now)?
         }
+        if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, letter_tid, links_patch)? }
         let sender_home = t.first("SELECT id, title FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(job.session)])?
         let from_title = match sender_home {
           Some(sr) if text_column(sr, "title") != "" => text_column(sr, "title")
@@ -559,6 +563,7 @@ fn connect_post_commit_in_tx(
       }
     }
   }
+  if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)? }
   let n = if job.is_group {
     persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now)?
   } else {

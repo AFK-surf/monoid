@@ -686,6 +686,10 @@ fn handle_connect_inbound_in_db(
           }
         }
       }
+      let links_patch = station_store::thread_links_patch_json(ev.open_thread_id, ev.message_position)
+      if links_patch != "" {
+        let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)?
+      }
       let deferred_items : Array[base_codec::Json] = []
       let immediate_items : Array[base_codec::Json] = []
       match ev.attachments {
@@ -1322,6 +1326,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
               let mut staged_cleanup : Array[(String, String)] = []
               let mut posted_attachments : Option[String] = None
               let mut posted_begun : Option[BegunThread] = None
+              let mut posted_open_thread_id = ""
+              let mut posted_message_position = ""
               let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state, session_key=job.session) {
                 Err(e) => Err(e)
                 Ok((staged_files, cleanup)) => {
@@ -1329,6 +1335,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   let posted = post_to_connect_thread(w, job, staged_files)
                   posted_attachments = posted.attachments
                   posted_begun = posted.begun
+                  posted_open_thread_id = posted.open_thread_id
+                  posted_message_position = posted.message_position
                   match posted.weixin_partial {
                     Some(outcome) => {
                       let pseq = persist_weixin_partial_outbound(w, job, outcome)
@@ -1351,7 +1359,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                       let letter_rows : Array[base_codec::Json] = []
                       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
                         letter_rows.clear()
-                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card, begun=posted_begun, out_letter_rows=Some(letter_rows))
+                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card, begun=posted_begun, out_letter_rows=Some(letter_rows), open_thread_id=posted_open_thread_id, message_position=posted_message_position)
                       })
                       wdb.close()
                       match tx_out {

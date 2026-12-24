@@ -317,6 +317,8 @@ fn sd_inbound(ack : Channel[Bool], kind : String = "feishu") -> host_connects::C
     kind, connect_id: "connect", workspace: "w1", surface: kind, channel: "chat", thread_ts: "1", message_ts: "1",
     author: "sender", text: "hello", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: Some(ack), files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

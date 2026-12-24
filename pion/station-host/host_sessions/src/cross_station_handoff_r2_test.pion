@@ -91,6 +91,8 @@ test "cross_station_handoff: P0-1 Slack & Feishu real handle_connect_inbound lan
     channel: "C100", thread_ts: "1700.1", message_ts: "1700.3", author: "U1", text: "follow up on B",
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound(None, db, owner, sl_ev), "real slack inbound must succeed")
   let sl_threads = match db.first("SELECT COUNT(*) AS c FROM threads WHERE channel='C100' AND thread_ts='1700.1'", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
@@ -146,6 +148,8 @@ test "cross_station_handoff: P0-1 Slack & Feishu real handle_connect_inbound lan
     channel: "oc_99", thread_ts: "om_99", message_ts: "om_100", author: "ou_1", text: "ping while prepared",
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound(None, db, owner, fs_ev), "feishu inbound into prepared S_B ok")
   debug_assert(owner.failover.handoff_prepared.contains(sb_fs), "P1-2: prepared S_B must stay frozen on inbound until route truth verified")

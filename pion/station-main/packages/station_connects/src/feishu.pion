@@ -753,6 +753,7 @@ pub fn feishu_file_msg_type(kind : String) -> String {
 pub struct FeishuInbound {
   pub chat_id : String
   pub topic : Option[String]
+  pub message_position : Option[String]
   pub root_id : Option[String]
   pub parent_id : Option[String]
   pub message_id : String
@@ -764,6 +765,32 @@ pub struct FeishuInbound {
   pub files : Array[InboundFile]
   pub create_time_ms : Int64
   pub from_bot : Bool
+}
+
+/// Extracts an optional Feishu `message_position` JSON value as a non-empty string (never fabricates missing/negative values).
+pub fn feishu_position_value(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => {
+      let t = station_common::trim_ascii(s)
+      if t != "" { t } else { "" }
+    }
+    base_codec::Json::Num(n, _) => {
+      if n == n && n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() {
+        n.to_int64().to_string()
+      } else {
+        ""
+      }
+    }
+    _ => ""
+  }
+}
+
+/// Reads optional `message_position` from a Feishu message or API `data` object.
+pub fn feishu_message_position(m : base_codec::Json) -> String {
+  match base_codec::json_get(m, "message_position") {
+    Some(v) => feishu_position_value(v)
+    None => ""
+  }
 }
 
 fn is_new_session_command(s : String) -> Bool {
@@ -1205,7 +1232,8 @@ pub fn feishu_parse_message_for_app(
     }
   }
 
-  let topic_raw = json_str_or(m, "thread_id")
+  let topic_raw = station_common::trim_ascii(json_str_or(m, "thread_id"))
+  let pos_raw = feishu_message_position(m)
   let root_raw = json_str_or(m, "root_id")
   let parent_raw = json_str_or(m, "parent_id")
   let create_ms = base_codec::parse_int64_str(json_str_or(m, "create_time")).unwrap_or(0.to_int64())
@@ -1214,6 +1242,7 @@ pub fn feishu_parse_message_for_app(
     FeishuInbound::{
       chat_id: chat_id,
       topic: if topic_raw != "" { Some(topic_raw) } else { None },
+      message_position: if pos_raw != "" { Some(pos_raw) } else { None },
       root_id: if root_raw != "" { Some(root_raw) } else { None },
       parent_id: if parent_raw != "" { Some(parent_raw) } else { None },
       message_id: msg_id,

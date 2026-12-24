@@ -383,6 +383,8 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let card_cb = Some(ForwardDone::Ack(None))
   let ge = GroupLocalEdit::{
@@ -558,6 +560,8 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let slc = SlackLoginCodeLocal::{
     ev: login_ev, home: "ws1", channel: "C1", thread: "1.1", asked: "1.5", user: "U1", code: "998877",

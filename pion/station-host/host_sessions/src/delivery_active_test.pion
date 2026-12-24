@@ -103,6 +103,8 @@ test "a connect message given to its chat during a turn brings the chat up, a se
     explicit_model: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, None, 1000L, ev) is Ok(true), "first")
   let key = match db.first("SELECT session FROM deliveries", []) {

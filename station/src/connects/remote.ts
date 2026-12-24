@@ -24,7 +24,7 @@ import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import type { ChatEvent, ChatMessage, ChatSurface, InboundFile, Member, Person, Place, ThreadRef } from "../sessions/chat.ts";
 import { type AutoBind, type Connect, type ConnectKind, type ConnectMode, TIERS, autoBindOf } from "../sessions/config.ts";
-import type { Attachment } from "../store/rows.ts";
+import { type Attachment, type ThreadLinks, pickThreadLinks } from "../store/rows.ts";
 import type { CardEnd } from "./card-ends.ts";
 import type { BotIdentity } from "./connections.ts";
 import { FeishuFile } from "./feishu-file.ts";
@@ -303,8 +303,14 @@ export class RemoteSurface implements ChatSurface {
 
   /// Its files go first, and the post names them as that station keeps them.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    return (await this.postWithMeta(thread, message, files, card)).ts;
+  }
+
+  async postWithMeta(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<{ ts: string; links?: ThreadLinks }> {
     const there = await this.uploadFiles(files, thread.channel, thread.threadTs);
-    return String(await this.call("post", [thread, message, there, card ?? null]));
+    const raw = await this.ask(this.station, { method: CALL, workspace: this.d.workspace, connect: this.known, op: "post", args: [thread, message, there, card ?? null] });
+    const links = pickThreadLinks(raw?.links);
+    return { ts: String(raw?.result ?? ""), ...(links !== null ? { links } : {}) };
   }
 
   async cardEnded(thread: ThreadRef, ts: string, text: string, card: Json, end: CardEnd): Promise<void> {
@@ -425,7 +431,7 @@ export class RemoteSurface implements ChatSurface {
   }
   /// As a post's, its files go first. A station from before takes neither files nor a card here (it would drop them) and
   /// does not route the thread begun: words alone go, and the thread is routed here by `connect.route`.
-  async begin(channel: string, message: string, title = "", files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string }> {
+  async begin(channel: string, message: string, title = "", files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean; links?: ThreadLinks }> {
     const before = this.d.beginPost !== true;
     if (before && (files.length > 0 || (card !== undefined && card !== null))) {
       throw new Error("the station that runs this connect needs an update before chat_post can attach files or a card to a new conversation's first message");
@@ -435,6 +441,11 @@ export class RemoteSurface implements ChatSurface {
     const thread = begun?.thread;
     if (before && ROUTED.includes(this.d.kind) && this.d.mode !== "single-session" && typeof thread?.channel === "string" && typeof thread?.threadTs === "string" && this.here() !== "") {
       await this.ask(this.station, { method: ROUTE, workspace: this.d.workspace, connect: this.known, channel: thread.channel, threadTs: thread.threadTs, station: this.here() });
+    }
+    if (begun && typeof begun === "object" && !Array.isArray(begun)) {
+      const links = pickThreadLinks(begun.links);
+      const { links: _raw, ...rest } = begun as Record<string, unknown>;
+      return { ...(rest as { thread: ThreadRef; ts: string; joined?: boolean }), ...(links !== null ? { links } : {}) };
     }
     return begun;
   }
@@ -510,7 +521,13 @@ export function answerCall(surface: (connect: Known, workspace: string | undefin
       // Only what came for it, from where uploads keeps it.
       for (const f of kept) if (!f.path.startsWith(uploads + "/") && !f.path.startsWith(uploads + "\\")) throw new Error("that file did not come here");
       try {
-        if (op === "post") return { result: await chat.post(args[0], String(args[1]), kept, args[3]) };
+        if (op === "post") {
+          if (chat.postWithMeta) {
+            const out = await chat.postWithMeta(args[0], String(args[1]), kept, args[3]);
+            return { result: out.ts, ...(out.links ? { links: out.links } : {}) };
+          }
+          return { result: await chat.post(args[0], String(args[1]), kept, args[3]) };
+        }
         if (typeof chat.begin !== "function") throw new Error("that connect has no such call");
         return { result: await chat.begin(String(args[0]), String(args[1]), typeof args[2] === "string" ? args[2] : "", kept, args[4] ?? null) };
       } finally {
