@@ -97,24 +97,25 @@ test "a look that slept or was frozen counts a stall from the wake, once until t
 test "a stall on a request says which request it was, until the next step begins" {
   let watch = ActorWatch::new()
   watch.at(STEP_REQUEST)
-  debug_assert(step_label(watch.step.load(), watch.req_kind.load()) == "a request from a door or another actor", "not known yet: as before")
-  watch.at_request(request_kind_of(Some(Request::RostersChanged)))
-  debug_assert(step_label(watch.step.load(), watch.req_kind.load()) == "a request from a door or another actor (RostersChanged)", "named: " + step_label(watch.step.load(), watch.req_kind.load()))
+  debug_assert(step_label(watch.step.load(), watch.request()) == "a request from a door or another actor", "not known yet: as before")
+  watch.at_request(request_name(Request::RostersChanged))
+  debug_assert(step_label(watch.step.load(), watch.request()) == "a request from a door or another actor (RostersChanged)", "named: " + step_label(watch.step.load(), watch.request()))
   watch.at(STEP_ROUND)
-  debug_assert(watch.req_kind.load() == 0, "cleared as the next step begins")
-  debug_assert(step_label(watch.step.load(), watch.req_kind.load()) == step_name(STEP_ROUND), "a round says no request")
+  debug_assert(watch.request() == "", "cleared as the next step begins")
+  debug_assert(step_label(watch.step.load(), watch.request()) == step_name(STEP_ROUND), "a round says no request")
   // (a request's kind is said only on a request)
-  debug_assert(step_label(STEP_ROUND, request_kind_of(Some(Request::ConnectsFenced))) == step_name(STEP_ROUND), "kind ignored off a request")
-  debug_assert(request_kind_name(request_kind_of(Some(Request::ConnectsChanged))) == "ConnectsChanged", "ConnectsChanged named")
-  debug_assert(request_kind_name(request_kind_of(Some(Request::ConnectsFenced))) == "ConnectsFenced", "ConnectsFenced named")
-  debug_assert(request_kind_name(request_kind_of(Some(Request::PublishOverview))) == "PublishOverview", "PublishOverview named")
-  debug_assert(request_kind_name(request_kind_of(Some(Request::PersonChangedOverview))) == "PersonChangedOverview", "a person's named apart")
-  debug_assert(request_kind_name(request_kind_of(Some(Request::ProfilesConfigChanged))) == "Other", "one not named is Other")
-  debug_assert(request_kind_of(None) == 0, "none taken: unknown")
+  debug_assert(step_label(STEP_ROUND, request_name(Request::ConnectsFenced)) == step_name(STEP_ROUND), "kind ignored off a request")
+  debug_assert(request_name(Request::ConnectsChanged) == "ConnectsChanged", "ConnectsChanged named")
+  debug_assert(request_name(Request::ConnectsFenced) == "ConnectsFenced", "ConnectsFenced named")
+  debug_assert(request_name(Request::PublishOverview) == "PublishOverview", "PublishOverview named")
+  debug_assert(request_name(Request::PersonChangedOverview) == "PersonChangedOverview", "a person's named apart")
+  debug_assert(request_name(Request::ProfilesConfigChanged) == "ProfilesConfigChanged", "every request has its own name")
+  let (pending, _) = mb_headed_pending()
+  debug_assert(request_name(Request::Http(Command::GetOverview(None), pending)) == "Http:GetOverview", "a door's request says which")
 }
 
-test "actorWatch logs a stalled request and omits unavailable pressure" {
-  let kind = request_kind_of(Some(Request::ConnectsChanged))
+test "actorWatch logs a stalled request and says where no pressure can be had" {
+  let kind = request_name(Request::ConnectsChanged)
   let fields = base_codec::json_obj(watch_fields(STEP_REQUEST, kind, 10999L, "cpu busy"))
   debug_assert(station_common::json_int64_field(fields, "elapsedSec") == Some(10L), "whole seconds")
   debug_assert(station_common::json_str_field(fields, "step") == Some(step_label(STEP_REQUEST, kind)), "step")
@@ -123,7 +124,81 @@ test "actorWatch logs a stalled request and omits unavailable pressure" {
   debug_assert(station_common::json_str_field(fields, "pressure") == Some("cpu busy"), "pressure")
   let stop = base_codec::json_obj(watch_fields(STEP_STOPPING, kind, 20000L, ""))
   debug_assert(station_common::json_str_field(stop, "reqKind") == Some(""), "ignore stale request")
-  debug_assert(base_codec::json_get(stop, "pressure") is None, "no pressure")
+  debug_assert(station_common::json_str_field(stop, "pressure") == Some(NO_PRESSURE), "a machine that counts none is not an idle one")
+}
+
+test "a stall gone on from says how long it stood, under the name it was said with; a wake counts it anew" {
+  let said = StallSaid::{ round: 7, from: 5000L, step: STEP_REQUEST, req_kind: request_name(Request::PublishOverview), sub_step: 0, phase: PHASE_PUBLISH_STORE, pressure: None }
+  let then = base_codec::json_obj(watch_fields(said.step, said.req_kind, 10000L, "", sub_step=said.sub_step, phase=said.phase))
+  let ended = base_codec::json_obj(said.ended(48999L, " (cpu_wait=9ms)", OverviewMade::new(AtomicInt::new(0)), StepCost::new()))
+  debug_assert(station_common::json_int64_field(ended, "elapsedSec") == Some(43L), "all of it, not the 10 s it was said at")
+  debug_assert(station_common::json_str_field(ended, "pressure") == Some(" (cpu_wait=9ms)"), "what the machine waited for meanwhile")
+  debug_assert(base_codec::json_get(ended, "cpuMs") is None, "no processor time where none is known")
+  for name in ["step", "reqKind", "subStep"] {
+    debug_assert(station_common::json_str_field(ended, name) == station_common::json_str_field(then, name), "named as the stall was: " + name)
+  }
+  debug_assert(station_common::json_int64_field(base_codec::json_obj(said.since(40000L).ended(48999L, " (cpu_wait=9ms)", OverviewMade::new(AtomicInt::new(0)), StepCost::new())), "elapsedSec") == Some(8L), "not the time the machine slept")
+}
+
+test "a long step says the processor time it took, and no other step does" {
+  let cost = StepCost::new()
+  cost.next(0, STEP_STARTING, 60000L, 5000L)
+  debug_assert(cost.fields(0).length() == 0, "the step it starts on: when it began is not known")
+  cost.next(1, STEP_ROUND, 60000L + STALL_MS - 1L, 5100L)
+  debug_assert(cost.fields(1).length() == 0, "a step that is no stall")
+  cost.next(2, STEP_WAITING, 200000L, 5100L)
+  debug_assert(cost.fields(2).length() == 0, "a wait for its next event")
+  cost.next(3, STEP_ROUND, 212000L, 5400L)
+  // (the watch looks up to a second later: short steps gone by since change nothing)
+  cost.next(4, STEP_ROUND, 212100L, 5490L)
+  debug_assert(station_common::json_int64_field(base_codec::json_obj(cost.fields(3)), "cpuMs") == Some(300L), "12 s of which 300 ms were work")
+  debug_assert(cost.fields(4).length() == 0, "another step's is not said")
+}
+
+test "a publication's source is what a stall there is named, without the part it is on" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_MESH)
+  watch.at_sub(SUB_BORROW_WAKE)
+  watch.at_phase(PHASE_PUBLISH_BUILD)
+  debug_assert(watch.source() == "borrow_wake", watch.source())
+  watch.at(STEP_REQUEST)
+  watch.at_request(request_name(Request::PublishOverview))
+  debug_assert(watch.source() == "PublishOverview", watch.source())
+  watch.at(STEP_ROUND)
+  debug_assert(watch.source() == step_name(STEP_ROUND), "a round's own")
+}
+
+test "publications are said by source in one line: after ten minutes, then an hour at a time" {
+  let s = OverviewSources::new()
+  debug_assert(s.told("", 0L, 5L, 5L) is None && s.by.length() == 0, "nobody says who")
+  for i in 0..<600 { debug_assert(s.told("borrow_wake", 1000L * i.to_int64(), 10L, 4L) is None, "no line for each") }
+  debug_assert(s.told("timers", 599500L, 7000L, 90L) is None, "not yet")
+  let line = match s.told("timers", 600000L, 100L, 10L) { Some(fields) => base_codec::json_obj(fields); None => panic("due") }
+  debug_assert(station_common::json_int64_field(line, "minutes") == Some(10L) && station_common::json_int64_field(line, "publications") == Some(602L), "how many, over how long")
+  debug_assert(station_common::json_int64_field(line, "totalMs") == Some(13100L), "what they took")
+  debug_assert(base_codec::json_stringify(prop(line, "sources")) == "[\"timers count=2 totalMs=7100 cpuMs=100 longestMs=7000\",\"borrow_wake count=600 totalMs=6000 cpuMs=2400 longestMs=10\"]", "the costliest first: " + base_codec::json_stringify(prop(line, "sources")))
+  debug_assert(s.told("timers", 4199999L, 1L, 1L) is None, "within the hour")
+  let next = match s.told("timers", 4200000L, 1L, 1L) { Some(fields) => base_codec::json_obj(fields); None => panic("an hour on") }
+  debug_assert(station_common::json_int64_field(next, "publications") == Some(2L), "counted anew")
+}
+
+test "a stall in a publication says how many views it made and what they cost, and one in another step says none" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_REQUEST)
+  let round = watch.rounds.load()
+  debug_assert(watch.made.fields(round).length() == 0, "nothing published yet")
+  watch.made.begin(5)
+  for ms in [40L, 9000L, 60L] { watch.made.view(ms) }
+  let said = StallSaid::{ round, from: 0L, step: STEP_REQUEST, req_kind: "PublishOverview", sub_step: 0, phase: PHASE_PUBLISH_MEMBERS, pressure: None }
+  let ended = base_codec::json_obj(said.ended(12000L, "", watch.made, watch.cost))
+  for want in [("elapsedSec", 12L), ("overviewStreams", 5L), ("overviewViews", 3L), ("overviewLongestMs", 9000L), ("overviewTotalMs", 9100L)] {
+    debug_assert(station_common::json_int64_field(ended, want.0) == Some(want.1), want.0)
+  }
+  watch.at(STEP_ROUND)
+  debug_assert(watch.made.fields(watch.rounds.load()).length() == 0, "the next step made none")
+  watch.made.begin(1)
+  debug_assert(watch.made.fields(round).length() == 0, "a newer publication's numbers are not the older stall's")
+  debug_assert(watch.made.fields(watch.rounds.load()).length() == 4 && watch.made.total_ms.load() == 0, "counted anew")
 }
 
 test "actorWatch tracks sub-steps without advancing the round and rejects stale labels" {
@@ -134,7 +209,7 @@ test "actorWatch tracks sub-steps without advancing the round and rejects stale 
   debug_assert(sub_step_name(STEP_ROUND, watch.sub_step.load()) == "store_drain", "start of round")
   watch.at_sub(SUB_ARCHIVE)
   debug_assert(watch.rounds.load() == rounds, "same stall clock")
-  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, 0, 10000L, "", sub_step=watch.sub_step.load()))
+  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, "", 10000L, "", sub_step=watch.sub_step.load()))
   debug_assert(station_common::json_str_field(fields, "subStep") == Some("archive"), "archive field")
   debug_assert(station_common::json_str_field(fields, "step") == Some(step_name(STEP_ROUND) + " (archive)"), "round label")
   watch.at(STEP_MESH)
@@ -142,19 +217,19 @@ test "actorWatch tracks sub-steps without advancing the round and rejects stale 
   watch.at_sub(SUB_REMOTING_DRAIN)
   debug_assert(sub_step_name(STEP_MESH, watch.sub_step.load()) == "remoting_drain", "start of mesh")
   watch.at_sub(SUB_MEMBERS_IN)
-  debug_assert(step_label(STEP_MESH, 0, sub_step=watch.sub_step.load()) == step_name(STEP_MESH) + " (members_in)", "mesh label")
+  debug_assert(step_label(STEP_MESH, "", sub_step=watch.sub_step.load()) == step_name(STEP_MESH) + " (members_in)", "mesh label")
   debug_assert(sub_step_name(STEP_MESH, SUB_ARCHIVE) == "", "ignore round on mesh")
   debug_assert(sub_step_name(STEP_ROUND, SUB_MEMBERS_IN) == "", "ignore mesh on round")
   watch.at(STEP_REQUEST)
   debug_assert(watch.sub_step.load() == 0, "clear mesh on request")
-  let request = base_codec::json_obj(watch_fields(STEP_REQUEST, REQ_HTTP, 10000L, "", sub_step=SUB_ARCHIVE))
+  let request = base_codec::json_obj(watch_fields(STEP_REQUEST, "Http:GetOverview", 10000L, "", sub_step=SUB_ARCHIVE))
   debug_assert(base_codec::json_get(request, "subStep") is None, "no sub-step on a request")
-  debug_assert(station_common::json_str_field(request, "step") == Some(step_label(STEP_REQUEST, REQ_HTTP)), "request keeps its kind")
+  debug_assert(station_common::json_str_field(request, "step") == Some(step_label(STEP_REQUEST, "Http:GetOverview")), "request keeps its kind")
 }
 
 test "actorWatch appends pressure after the fatal handover message" {
   let pressure = " (cpu_wait=1ms mem_wait=2ms mem_stall=0ms io_wait=3ms io_stall=1ms compact=0 alloc=0)"
-  let label = step_label(STEP_ROUND, 0, sub_step=SUB_ARCHIVE)
+  let label = step_label(STEP_ROUND, "", sub_step=SUB_ARCHIVE)
   let stall = watch_failure_message("no round for 12 s", label, "the launcher starting the next station", pressure)
   debug_assert(stall == "sessions actor: no round for 12 s, on its round (store, remote programs, timers, connects) (archive); the process ends without it, the launcher starting the next station" + pressure, "stall prefix and pressure")
   let stop = watch_failure_message("stop overdue", label, "the next station taking over", pressure)
@@ -188,10 +263,10 @@ test "actorWatch names each stopping sub-step in logs and the handover failure m
   for pair in steps {
     let (sub, name) = pair
     debug_assert(sub_step_name(STEP_STOPPING, sub) == name, name)
-    let label = step_label(STEP_STOPPING, 0, sub_step=sub)
+    let label = step_label(STEP_STOPPING, "", sub_step=sub)
     let expected = "stopping (settling turns, writing the handover, joining workers) (" + name + ")"
     debug_assert(label == expected, "label " + name)
-    let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, 0, 20000L, "", sub_step=sub))
+    let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, "", 20000L, "", sub_step=sub))
     debug_assert(station_common::json_str_field(fields, "subStep") == Some(name), "subStep " + name)
     debug_assert(station_common::json_str_field(fields, "step") == Some(expected), "step " + name)
     let msg = watch_failure_message("still stopping after 20 s", label, "the next station taking over", "")
@@ -258,9 +333,9 @@ test "report_starting_phase writes newline-delimited launcher frames and ignores
 
 test "actorWatch names the threads its workers' join waits for in the fields and the message, and on no other step" {
   let still = joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, ["connect:slack", "waits:PeerRead=2"])
-  let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, 0, 10999L, "", sub_step=SUB_STOP_SCOPE_JOIN, still=still))
+  let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, "", 10999L, "", sub_step=SUB_STOP_SCOPE_JOIN, still=still))
   debug_assert(base_codec::json_stringify(base_codec::json_get(fields, "stillRunning").unwrap_or(base_codec::json_null())) == "[\"connect:slack\",\"waits:PeerRead=2\"]", "field")
-  let label = joining_label(step_label(STEP_STOPPING, 0, sub_step=SUB_STOP_SCOPE_JOIN), still)
+  let label = joining_label(step_label(STEP_STOPPING, "", sub_step=SUB_STOP_SCOPE_JOIN), still)
   let msg = watch_failure_message("still stopping after 21 s", label, "the next station taking over", "")
   debug_assert(msg == "sessions actor: still stopping after 21 s, on stopping (settling turns, writing the handover, joining workers) (scope_join), stillRunning=[connect:slack, waits:PeerRead=2]; the process ends without it, the next station taking over", msg)
   debug_assert(joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, []) == ["unnamed_thread"], "one started with no name is said so")
@@ -271,7 +346,7 @@ test "actorWatch names the threads its workers' join waits for in the fields and
 
 test "actorWatch names each part of the profiles step and of borrow_wake, and what a long call within them was on" {
   let watch = ActorWatch::new()
-  let label = fn() -> String { step_label(watch.step.load(), watch.req_kind.load(), sub_step=watch.sub_step.load(), phase=watch.phase.load()) }
+  let label = fn() -> String { step_label(watch.step.load(), watch.request(), sub_step=watch.sub_step.load(), phase=watch.phase.load()) }
   let round = step_name(STEP_ROUND)
   watch.at(STEP_ROUND)
   let rounds = watch.rounds.load()
@@ -290,7 +365,7 @@ test "actorWatch names each part of the profiles step and of borrow_wake, and wh
   watch.at_phase(PHASE_ROUND_FILES)
   debug_assert(label() == round + " (profiles:round:files)", label())
   watch.at_phase(PHASE_ROUND_STORE)
-  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, 0, 10000L, "", sub_step=watch.sub_step.load(), phase=watch.phase.load()))
+  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, "", 10000L, "", sub_step=watch.sub_step.load(), phase=watch.phase.load()))
   debug_assert(station_common::json_str_field(fields, "subStep") == Some("profiles:round:store"), "field")
   let msg = watch_failure_message("still stopping after 20 s", label(), "the next station taking over", "")
   debug_assert(msg.contains("(profiles:round:store); the process ends without it"), msg)
@@ -307,7 +382,7 @@ test "actorWatch names each part of the profiles step and of borrow_wake, and wh
   debug_assert(label() == step_name(STEP_MESH) + " (borrow_wake:homes)", label())
   // The same call made for a request says its request.
   watch.at(STEP_REQUEST)
-  watch.at_request(REQ_PUBLISH_OVERVIEW)
+  watch.at_request(request_name(Request::PublishOverview))
   watch.at_phase(PHASE_PUBLISH_MEMBERS)
   debug_assert(label() == step_name(STEP_REQUEST) + " (PublishOverview:overview_members)", label())
   watch.at(STEP_WAITING)

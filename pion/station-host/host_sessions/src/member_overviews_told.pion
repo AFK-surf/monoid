@@ -31,12 +31,17 @@ struct OverviewsTold {
   mut rest_until : Int64
   // The bytes of what `told_overviews` keeps, kept as it changes (`set_told_overview` and the two beside it alone).
   mut told_bytes : Int
+  // What a publication's views cost, the actor's watch's own once it runs (overview_made.pion).
+  mut cost : OverviewMade
+  // Who began each publication, and what those cost (overview_sources.pion): "" where nothing says it.
+  mut source : () -> String
+  sources : OverviewSources
 }
 
 // The clock the overviews are paced by: the wall's can be set back, and a deadline kept on it then waits for hours.
 fn overview_now() -> Int64 { clock_monotonic_us() / 1000L }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0 } }
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new() } }
 
 // What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
 fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : String) -> Unit {

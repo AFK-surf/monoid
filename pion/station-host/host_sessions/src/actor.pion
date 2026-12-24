@@ -223,6 +223,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // Outer lifecycle scope: open the shell side lane and start `run_shell_side` + `ActorWatch` before `ready`.
   let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
+  remoting.events.overviews.cost = watch.made
+  remoting.events.overviews.source = fn() -> String { watch.source() }
   let mut startup_err : Option[String] = None
   let mut engine_closed = false
   let mut engine_failed = false
@@ -1316,7 +1318,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             take_slack_asks(slack_hooks, waits,plane)
             let taken = take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }, replays=Some(replays), mcp_lane=mcp_lane)
-            watch.at_request(request_kind_of(taken))
+            match taken { Some(req) => watch.at_request(request_name(req)); None => () }
             match taken {
               Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
