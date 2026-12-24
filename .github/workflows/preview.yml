@@ -890,7 +890,7 @@ jobs:
             set -u
             M="$1"; M_OUT="$2"; DEST="$3"
             rc=0
-            {
+            (
               if [ -f "$(git rev-parse --git-path shallow)" ]; then
                 head_sha="$(git rev-parse --verify HEAD)"
                 bash scripts/with-timeout.sh 20 git fetch -q --depth=16 --filter=blob:none --no-tags origin "$head_sha" || \
@@ -914,41 +914,14 @@ jobs:
                   echo "STILLFAIL_PREBUILT_DIR=$DEST"
                 } > "$M/env"
               fi
-            } > "$M/log" 2>&1 || rc=$?
+            ) > "$M/log" 2>&1 || rc=$?
             printf "%s\n" "$rc" > "$M/status.tmp" && mv "$M/status.tmp" "$M/status"
           ' _ "$M" "$M_OUT" "$DEST" > /dev/null 2>&1 < /dev/null &
           cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
-      # Node alone first (the natives' fetch, the build's scripts), the image's from its tool cache where it has it, kept
-      # in the Actions cache by its version where it has not (saved on main only)
-      - id: node-keep
-        run: |
-          v=$(tr -d 'v[:space:]' < .node-version); d="$RUNNER_TOOL_CACHE/node/$v/x64"
-          echo "dir=$d" >> "$GITHUB_OUTPUT"
-          echo "key=node-win32-x64-$v" >> "$GITHUB_OUTPUT"
-          [ ! -x "$(cygpath -u "$d")/node.exe" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.node-keep.outputs.kept != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ steps.node-keep.outputs.dir }}
-            ${{ steps.node-keep.outputs.dir }}.complete
-          key: ${{ steps.node-keep.outputs.key }}
-      - if: steps.node-keep.outputs.kept != 'true' && github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ steps.node-keep.outputs.dir }}
-            ${{ steps.node-keep.outputs.dir }}.complete
-          key: ${{ steps.node-keep.outputs.key }}
-      - id: node
-        run: |
-          d="$(cygpath -u "$RUNNER_TOOL_CACHE")/node/$(tr -d 'v[:space:]' < .node-version)/x64"
-          [ -x "$d/node.exe" ] || exit 0
-          cygpath -w "$d" >> "$GITHUB_PATH"
-          echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.node.outputs.kept != 'true'
-        uses: actions/setup-node@v7
-        with: { node-version-file: .node-version, package-manager-cache: false }
+      # Reuse the runner's preinstalled Node 24.x (verified by .github/actions/node's .mts probe), falling back to the
+      # node-win32-x64-<ver> Actions cache and setup-node if absent or incompatible.
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Bundled station (win32-x64), fetch started
         id: app-station-start
         run: |
@@ -964,12 +937,12 @@ jobs:
           nohup bash -c '
             set -u
             K="$1"; rc=0
-            {
+            (
               shell_key="$(node scripts/native.ts key shell win32-x64)" || exit $?
               ghostty_key="$(node scripts/native.ts key ghostty-vt win32-x64)" || exit $?
               [ -n "$shell_key" ] && [ -n "$ghostty_key" ] || { echo "native-keys: empty key" >&2; exit 1; }
               printf "%s" "natives-win32-x64-$shell_key-$ghostty_key" > "$K/key.tmp" && mv "$K/key.tmp" "$K/key"
-            } > "$K/log" 2>&1 || rc=$?
+            ) > "$K/log" 2>&1 || rc=$?
             printf "%s\n" "$rc" > "$K/status.tmp" && mv "$K/status.tmp" "$K/status"
           ' _ "$K" > /dev/null 2>&1 < /dev/null &
           cat "/proc/$!/winpid" > "$K/winpid" 2>/dev/null || true
@@ -1367,7 +1340,7 @@ jobs:
             set -u
             M="$1"; M_OUT="$2"; DEST="$3"
             rc=0
-            {
+            (
               if [ -f "$(git rev-parse --git-path shallow)" ]; then
                 head_sha="$(git rev-parse --verify HEAD)"
                 bash scripts/with-timeout.sh 20 git fetch -q --depth=16 --filter=blob:none --no-tags origin "$head_sha" || \
@@ -1391,11 +1364,12 @@ jobs:
                   echo "STILLFAIL_PREBUILT_DIR=$DEST"
                 } > "$M/env"
               fi
-            } > "$M/log" 2>&1 || rc=$?
+            ) > "$M/log" 2>&1 || rc=$?
             printf "%s\n" "$rc" > "$M/status.tmp" && mv "$M/status.tmp" "$M/status"
           ' _ "$M" "$M_OUT" "$DEST" > /dev/null 2>&1 < /dev/null &
           cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Bundled station (win32-arm64), fetch started
         id: app-station-start
         run: |
@@ -1411,12 +1385,12 @@ jobs:
           nohup bash -c '
             set -u
             K="$1"; rc=0
-            {
+            (
               shell_key="$(node scripts/native.ts key shell win32-arm64)" || exit $?
               ghostty_key="$(node scripts/native.ts key ghostty-vt win32-arm64)" || exit $?
               [ -n "$shell_key" ] && [ -n "$ghostty_key" ] || { echo "native-keys: empty key" >&2; exit 1; }
               printf "%s" "natives-win32-arm64-$shell_key-$ghostty_key" > "$K/key.tmp" && mv "$K/key.tmp" "$K/key"
-            } > "$K/log" 2>&1 || rc=$?
+            ) > "$K/log" 2>&1 || rc=$?
             printf "%s\n" "$rc" > "$K/status.tmp" && mv "$K/status.tmp" "$K/status"
           ' _ "$K" > /dev/null 2>&1 < /dev/null &
           cat "/proc/$!/winpid" > "$K/winpid" 2>/dev/null || true
