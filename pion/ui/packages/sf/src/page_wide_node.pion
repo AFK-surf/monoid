@@ -782,7 +782,16 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
       }), loc="src/controls/page_wide_node.pion@ui")
       .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_wide_node.pion@ui")
       // (a face across its middle, as its words: the old view's, row_top only where it is not a face)
-      .lines_up(.By(fn() { Some(if under() && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_wide_node.pion@ui")
+      .lines_up(.By(fn() {
+        if !under() || face {
+          Some(view::Along::Middle)
+        } else if by_side {
+          // (as high as the row, its control across its middle: its lead and its words from the top still)
+          Option::None
+        } else {
+          Some(.Start)
+        }
+      }), loc="src/controls/page_wide_node.pion@ui")
       |> ignore
       // (a face's row not pressed holds its face as the old view's row did, by its corner: its picture across its middle,
       // in no corner of the card it is in; wide_list_row_ground's InnerOr, a container to the corner rule)
@@ -824,7 +833,12 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
       }
       match lead {
         .NoLead => ()
-        .LeadIcon(_) | .LeadLine(_) => if !lines_from_lead { lead_line(r) }
+        .LeadIcon(_) | .LeadLine(_) =>
+        if by_side && !face {
+          r.box(fn(at) { lead_line(at) }, loc="src/controls/page_wide_node.pion@ui") |> ignore
+        } else if !lines_from_lead {
+          lead_line(r)
+        }
         .LeadMade(f) => r.box(fn(l) { f(l) }, loc="src/controls/page_wide_node.pion@ui") |> ignore
         // (in the row's corner, out from its words to the ladder's inset from its start and top)
         // (in the row's corner, out from its words to the ladder's inset from its start and top)

@@ -658,6 +658,7 @@ pub fn reset() -> Unit {
   left_core.v = Option::None
   move_chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
   skydive_reset()
+  grants_reset()
   (fixture_open.on_reset)()
 }
 

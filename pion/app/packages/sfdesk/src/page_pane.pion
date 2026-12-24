@@ -513,8 +513,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::station_node(a, core, src, here, address, on_back=core.pop, frame=frame, width=width, stint=stint)
     })
     .Setting(.Permissions) =>
-    made("permissions", fn(a, core, _here, _stint, frame, width) {
-      sfpages::permissions_node(a, core, on_back=core.pop, frame=frame, width=width)
+    made("permissions", fn(a, core, here, _stint, frame, width) {
+      sfpages::permissions_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
     .Setting(.Me) =>
     made("me", fn(a, core, here, stint, frame, width) {

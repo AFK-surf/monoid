@@ -147,7 +147,7 @@ test "the settings' list: how things stand at each row's end, what is wrong in r
   if !(t.find("本机 Station") is Option::None) { panic("assertion failed at settings_list_test.mbt:133: expected true") }
   // what has a page of its own elsewhere: not a row of its own
   if !(t.find("更新日志") is Option::None) { panic("assertion failed at settings_list_test.mbt:135: expected true") }
-  if !(t.find("权限") is Option::None) { panic("assertion failed at settings_list_test.mbt:136: expected true") }
+  if !(t.find("客户端权限") is Option::None) { panic("assertion failed at settings_list_test.mbt:136: expected true") }
 }
 
 ///|

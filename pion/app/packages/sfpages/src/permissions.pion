@@ -18,7 +18,7 @@ import "view"
 /// 权限 (PermissionsPage) made once as nodes in node `v`, laid out by the `width` its frame gives it: what the system
 /// lets still.fail do on this device, each with what it is for and whether it is given; not given, what goes without it
 /// and the way to give it; each as the core says it now.
-pub fn permissions_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+pub fn permissions_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let state = fn() {
     let notify = (core.topic)("notify", collections::ordered_map_new()).get().value
     match settings::text(notify, "permission") {
@@ -26,9 +26,186 @@ pub fn permissions_node(v : view::View, core : settings::Core, on_back~ : () -> 
       _ => "unknown"
     }
   }
-  sf::page_node(v, fn() { sf::t("web-pages.settings.nav.permissions") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.permissions.lead", args=[("name", sf::product())]) }, fn() { ["notify"] }, fn(b, _key) {
+  // (the grants not given as the page first read them, by owner and name: first in their group, and there still once
+  // given, so no row moves under the hand that gave it)
+  let lacked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let station = this_machine_grants(core, here)
+  let blocks = fn() {
+    if !settings::grants_here() {
+      return ["notify"]
+    }
+    let out = ["app"]
+    if settings::helper_grants_here() || helper_station_grants(station.0()).length() > 0 {
+      out.push("helper")
+    }
+    if collections::arr_iter(settings::items(station.0(), "grants")).any(fn(g) { settings::text(Some(g), "id") == "localNetwork" }) {
+      out.push("station")
+    }
+    out
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.settings.nav.permissions") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { if settings::grants_here() { "" } else { sf::t("web-pages.permissions.lead", args=[("name", sf::product())]) } }, blocks, fn(b, key) {
+    if key == "app" {
+      sf::section_node(b, fn() { sf::product() }, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          g.each(fn() {
+            grants_lacked_first(lacked, "app", collections::arr_concat(["notify"], settings::grant_names("app")), fn(id) { if id == "notify" { state() } else { settings::grant_state("app", id) } })
+          }, fn(id) { id }, fn(row, id) {
+            let id = signals::untracked(fn() { id.get() })
+            if id == "notify" {
+              grant_row_node(row, "bell", fn() { sf::t("web-pages.permissions.notify.name") }, fn() {
+                match state() {
+                  "denied" => sf::t("web-pages.permissions.notify.without") + "\n" + notice_where()
+                  "default" => sf::t("web-pages.permissions.notify.without")
+                  _ => sf::t("web-pages.permissions.notify.purpose")
+                }
+              }, state, fn() { if signals::untracked(state) == "denied" { notice_settings_or_say(core) } else { (core.notify_ask)() } })
+            } else {
+              own_grant_row_node(row, "app", id)
+            }
+          }, loc="src/sfpages/permissions.pion@stillfail")
+        }, loc="src/sfpages/permissions.pion@stillfail")
+      }, loc="src/sfpages/permissions.pion@stillfail")
+      return
+    }
+    if key == "helper" {
+      sf::section_node(b, fn() { sf::product() + " Helper" }, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          g.each(fn() {
+            let own = settings::grant_names("helper")
+            let ids = own.copy()
+            for gr in helper_station_grants(station.0()) {
+              let id = settings::text(Some(gr), "id")
+              if !own.contains(id) {
+                ids.push(id)
+              }
+            }
+            grants_lacked_first(lacked, "helper", ids, fn(id) {
+              if own.contains(id) { settings::grant_state("helper", id) } else if settings::flag(station_grant(station.0(), id), "granted") { "granted" } else { "default" }
+            })
+          }, fn(id) { id }, fn(row, id) {
+            let id = signals::untracked(fn() { id.get() })
+            row.pick(fn() { settings::grant_names("helper").contains(id) }, fn(r, own) {
+              if own {
+                own_grant_row_node(r, "helper", id)
+              } else {
+                station_grant_row_node(r, core, station.1, station.0, fn() { station_grant(station.0(), id) }, station.2, request="web-pages.permissions.allow")
+              }
+            }, loc="src/sfpages/permissions.pion@stillfail")
+          }, loc="src/sfpages/permissions.pion@stillfail")
+        }, loc="src/sfpages/permissions.pion@stillfail")
+      }, loc="src/sfpages/permissions.pion@stillfail")
+      return
+    }
+    if key == "station" {
+      sf::section_node(b, fn() { "Station" }, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          station_grant_row_node(g, core, station.1, station.0, fn() { station_grant(station.0(), "localNetwork") }, station.2, request="web-pages.permissions.allow")
+        }, loc="src/sfpages/permissions.pion@stillfail")
+      }, loc="src/sfpages/permissions.pion@stillfail")
+      return
+    }
     permission_row_node(b, "bell", fn() { sf::t("web-pages.permissions.notify.name") }, fn() { sf::t("web-pages.permissions.notify.purpose") }, fn() { sf::t("web-pages.permissions.notify.without") }, notice_where, state, fn() { (core.notify_ask)() }, fn() { notice_settings_or_say(core) })
   })
+}
+
+///|
+/// This machine's station as the workspace in view has it: what it says of its grants (none where it is not there),
+/// its address and whether it is reached.
+fn this_machine_grants(core : settings::Core, here : () -> settings::Here) -> (() -> Option[codec::Json], () -> String, () -> Bool) {
+  let address = signals::computed(fn(_) {
+    let id = settings::this_machine_id()
+    match settings::stations_of(core, here()).value {
+      Some(codec::Json::Array(a)) if id != "" =>
+      match collections::arr_search_by(a, fn(x) { settings::is_this_machine_of(Some(x), id) }) {
+        Some(i) => settings::text(Some(a[i]), "station")
+        Option::None => ""
+      }
+      _ => ""
+    }
+  }, loc="src/sfpages/permissions.pion@stillfail")
+  let station = fn() -> Option[codec::Json] {
+    match address.get() {
+      "" => Option::None
+      at => (core.topic)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(settings::workspace_of(at))), ("station", settings::str(at))]; collections::ordered_map_from_array(pairs) })).get().value
+    }
+  }
+  let said = signals::computed(fn(_) { settings::field(settings::field(station(), "overview"), "permissions") }, loc="src/sfpages/permissions.pion@stillfail")
+  (fn() { said.get() }, fn() { address.get() }, fn() { settings::flag(station(), "online") })
+}
+
+///|
+/// The Helper's among a station's grants: all but the local network, the station's own.
+fn helper_station_grants(p : Option[codec::Json]) -> Array[codec::Json] {
+  collections::arr_filter(settings::items(p, "grants"), fn(g) { settings::text(Some(g), "id") != "localNetwork" })
+}
+
+///|
+fn station_grant(p : Option[codec::Json], id : String) -> Option[codec::Json] {
+  collections::arr_iter(settings::items(p, "grants")).find_first(fn(g) { settings::text(Some(g), "id") == id })
+}
+
+///|
+/// `ids` with those not given as they were first read (`lacked`, by `owner`) before the others.
+fn grants_lacked_first(lacked : collections::OrderedMap[String, Bool], owner : String, ids : Array[String], state : (String) -> String) -> Array[String] {
+  let first : Array[String] = []
+  let rest : Array[String] = []
+  for id in ids {
+    let key = owner + "/" + id
+    let lacks = match collections::ordered_map_get_mapkey(lacked, key) {
+      Some(was) => was
+      Option::None => {
+        let now = state(id)
+        let was = now == "default" || now == "denied"
+        // (one not said yet is not kept: it is read again)
+        if now != "unknown" {
+          lacked.set(key, was)
+        }
+        was
+      }
+    }
+    if lacks { first.push(id) } else { rest.push(id) }
+  }
+  collections::arr_concat(first, rest)
+}
+
+///|
+/// A grant the host says itself (`owner`: the app or the Helper), as a row.
+fn own_grant_row_node(row : view::View, owner : String, id : String) -> Unit {
+  let name = fn() {
+    sf::t(match id {
+      "capture" => "core-views.permissions.capture.name"
+      "control" => "core-views.permissions.control.name"
+      _ => "web-pages.permissions.microphone.name"
+    })
+  }
+  let note = fn() {
+    sf::t(match (owner, id) {
+      // (a running app keeps the grant it began with)
+      ("app", "capture") => if settings::grant_state(owner, id) == "granted" { "web-pages.permissions.app.capture" } else { "web-pages.permissions.app.captureRestart" }
+      ("app", "control") => "web-pages.permissions.app.control"
+      ("app", _) => if settings::helper_grants_here() { "web-pages.permissions.app.microphone" } else { "web-pages.permissions.app.microphoneQcc" }
+      (_, "capture") => "web-pages.permissions.helper.capture"
+      (_, "control") => "web-pages.permissions.helper.control"
+      _ => "web-pages.permissions.helper.microphone"
+    }, args=[("name", sf::product())])
+  }
+  let icon = if id == "microphone" { "mic" } else { grant_icon(id) }
+  grant_row_node(row, icon, name, note, fn() { settings::grant_state(owner, id) }, fn() { settings::grant_ask(owner, id) })
+}
+
+///|
+/// One grant as a row: its mark, its name and what it is for; given, said so; not, the way to give it (asked, or the
+/// system's settings opened where it was refused).
+fn grant_row_node(row : view::View, icon : String, name : () -> String, note : () -> String, state : () -> String, ask : () -> Unit) -> Unit {
+  sf::link_row_node(row, name, fn() { }, note=note, goes=false, by_side=true, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { icon }) }), control=fn(e) {
+    e.pick(state, fn(t, now) {
+      match now {
+        "default" => sf::button_node(t, fn() { sf::t("web-pages.permissions.allow") }, ask, loc="src/sfpages/permissions.pion@stillfail") |> ignore
+        "denied" => sf::button_node(t, fn() { sf::t("web-pages.permissions.open") }, ask, loc="src/sfpages/permissions.pion@stillfail") |> ignore
+        _ => grant_said_node(t, fn() { sf::t("web-pages.permissions.state." + now) })
+      }
+    }, loc="src/sfpages/permissions.pion@stillfail")
+  }, loc="src/sfpages/permissions.pion@stillfail")
 }
 
 ///|
