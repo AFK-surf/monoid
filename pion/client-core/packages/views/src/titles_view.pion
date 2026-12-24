@@ -318,19 +318,33 @@ pub fn chat_row_title_with_flag(raw : base_codec::Json, lang : String, rename : 
   }
 }
 
-/// An open chat's title: a rename asked here, what its row says, else what its thread's record says
-/// (`views.ts` `format.chatTitle(thread)`), else a new chat.
-pub fn chat_view_title(chat_doc : base_codec::Json, thread_json : Option[base_codec::Json], rename : Option[String], lang : String) -> String {
+/// An open chat's title when one is known: a rename asked here, what its row says, else what its thread's record says
+/// (`views.ts` `format.chatTitle(thread)`), or none where nothing names it.
+pub fn chat_view_title_opt(chat_doc : base_codec::Json, thread_json : Option[base_codec::Json], rename : Option[String], lang : String) -> Option[String] {
   match rename {
-    Some(r) => return chat_title_or_new(Some(r), lang)
+    Some(r) => {
+      let s = tv_trim(r)
+      return if s.length() > 0 { Some(s) } else { None }
+    }
     None => ()
   }
   match chat_row_title_opt(chat_doc, lang) {
-    Some(t) => return t
+    Some(t) => return Some(t)
     None => ()
   }
   match thread_json {
-    Some(tj) => chat_title_of_opt(tj, lang).unwrap_or(chat_untitled(lang))
-    None => chat_untitled(lang)
+    Some(tj) => chat_title_of_opt(tj, lang)
+    None => None
   }
+}
+
+/// An open chat's title: a rename asked here, what its row says, else what its thread's record says
+/// (`views.ts` `format.chatTitle(thread)`), else a new chat.
+pub fn chat_view_title(chat_doc : base_codec::Json, thread_json : Option[base_codec::Json], rename : Option[String], lang : String) -> String {
+  chat_view_title_opt(chat_doc, thread_json, rename, lang).unwrap_or(chat_untitled(lang))
+}
+
+/// An open chat's title when offline with no cached thread or row: any rename or row title, else unavailable.
+pub fn chat_cold_offline_title(chat_doc : base_codec::Json, rename : Option[String], lang : String) -> String {
+  chat_view_title_opt(chat_doc, None, rename, lang).unwrap_or(i18n::tr(lang, "core-views.chat.unavailable"))
 }

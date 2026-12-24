@@ -255,7 +255,14 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
             (0.0, v_pad, 0.0, v_pad)
           }), loc="src/sfpages/chat_handoff.pion@stillfail")
           |> ignore
-          sf::words_node(words, fn() { if network() { sf::t("web-main.chat.away.network") } else { sf::t("web-main.chat.away.text") } }, fn() { cache_cold_detail }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
+          let uncached = fn() { (here.view)().thread is Option::None }
+          sf::words_node(words, fn() {
+            if network() {
+              sf::t(if uncached() { "web-main.chat.away.networkUncached" } else { "web-main.chat.away.network" })
+            } else {
+              sf::t(if uncached() { "web-main.chat.away.textUncached" } else { "web-main.chat.away.text" })
+            }
+          }, fn() { cache_cold_detail }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
         }, loc="src/sfpages/chat_handoff.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/chat_handoff.pion@stillfail")

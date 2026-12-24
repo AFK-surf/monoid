@@ -501,6 +501,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   read_parent : Option[ChatOpenReadParent] = None,
   held : Option[ChatOpenHeld] = None,
   window_rows : Int = CHAT_PAGE,
+  shown_online : Bool = true,
 ) -> Option[protocol::CoreEvent] {
   if !for_sub || !self.has_live_chat_sync(st) {
     return None
@@ -628,11 +629,12 @@ pub fn ClientCore::prepare_chat_open_sync(
           read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
       }
       if held_up_to_n.length() == 0 {
-        if online || !has_span {
+        if online || (!has_span && shown_online) {
           self.sync_page_waiting_hook(st)
           return Some(protocol::CoreEvent::Waiting(id))
         }
-        // Offline with older held entries outside `[from..n]`: fall through to held fallback below.
+        // Offline with older held entries outside `[from..n]`, or confirmed offline with no held entries:
+        // fall through to held fallback / Branch 2 below (without calling `mark_slot_opened`).
       } else {
         let mut idx = held_up_to_n.length() - 1
         while idx > 0 && held_up_to_n[idx - 1] == held_up_to_n[idx] - 1 {
@@ -686,6 +688,9 @@ pub fn ClientCore::prepare_chat_open_sync(
     }
     if !online {
       self.sync_page_waiting_hook(st)
+      if !shown_online {
+        return None
+      }
       return Some(protocol::CoreEvent::Waiting(id))
     }
     self.schedule_chat_open_cold(st, th, summary_rec.is_none(), read_parent)

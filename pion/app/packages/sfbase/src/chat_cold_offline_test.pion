@@ -1,0 +1,75 @@
+import "codec"
+
+// Cold-opened existing chat deep links (`thread` absent, `pending: false`, `offline: true`):
+// `chat_away` must be true so the offline card renders, and `Entry::Empty` must be suppressed so
+// the page does not tell the user an agent will reply here above an offline banner.
+
+///|
+fn cco_view(json_text : String) -> ChatView {
+  let v = match codec::parse_json(json_text) {
+    Ok(j) => j
+    Err(_) => panic("json")
+  }
+  chat_view_made(v)
+}
+
+///|
+test "cold offline existing chat shows Away and suppresses Empty; pending/archived/updating/moving stay excluded" {
+  let cold_unreached = cco_view("{\"messages\":[],\"offline\":true,\"pending\":false,\"link\":{\"state\":\"offline\",\"cause\":\"unreached\"}}")
+  if !chat_away(cold_unreached) {
+    panic("cold offline existing chat must have chat_away == true")
+  }
+  let cold_entries = entries_of(cold_unreached)
+  if !cold_entries.contains(Entry::Away) {
+    panic("cold offline existing chat must include Entry::Away")
+  }
+  if cold_entries.contains(Entry::Empty) {
+    panic("cold offline existing chat must suppress Entry::Empty")
+  }
+
+  let cold_network = cco_view("{\"messages\":[],\"offline\":true,\"pending\":false,\"link\":{\"state\":\"offline\",\"cause\":\"network\"}}")
+  if !chat_away(cold_network) || !chat_away_network(cold_network) {
+    panic("cold device-offline existing chat must be both chat_away and chat_away_network")
+  }
+  let net_entries = entries_of(cold_network)
+  if !net_entries.contains(Entry::Away) || net_entries.contains(Entry::Empty) {
+    panic("cold device-offline existing chat must show Entry::Away without Entry::Empty")
+  }
+
+  // Control: real `new:` chat (`pending: true`) while offline is not an away existing chat.
+  let new_offline = cco_view("{\"messages\":[],\"offline\":true,\"pending\":true,\"link\":{\"state\":\"offline\",\"cause\":\"unreached\"}}")
+  if chat_away(new_offline) {
+    panic("pending new chat must keep chat_away == false")
+  }
+  if !entries_of(new_offline).contains(Entry::Empty) {
+    panic("pending new chat keeps Entry::Empty")
+  }
+
+  // Control: cached offline thread keeps chat_away == true and suppresses Empty when messages are empty.
+  let cached = cco_view("{\"thread\":{\"id\":7,\"unread\":0},\"messages\":[],\"offline\":true,\"pending\":false,\"link\":{\"state\":\"offline\",\"cause\":\"unreached\"}}")
+  let cached_entries = entries_of(cached)
+  if !chat_away(cached) || !cached_entries.contains(Entry::Away) || cached_entries.contains(Entry::Empty) {
+    panic("cached offline thread must show Entry::Away without Entry::Empty")
+  }
+
+  // Control: archived, updating, and moving chats remain excluded from Away and suppress Empty.
+  let archived = cco_view("{\"messages\":[],\"offline\":true,\"pending\":false,\"archived\":true}")
+  if chat_away(archived) { panic("archived chat must have chat_away == false") }
+  if !chat_hides_empty(archived) || entries_of(archived).contains(Entry::Empty) {
+    panic("archived empty chat must suppress Entry::Empty")
+  }
+  let archived_online = cco_view("{\"messages\":[],\"offline\":false,\"pending\":false,\"archived\":true}")
+  if !chat_hides_empty(archived_online) || entries_of(archived_online).contains(Entry::Empty) {
+    panic("online archived empty chat must suppress Entry::Empty")
+  }
+  let updating = cco_view("{\"messages\":[],\"offline\":true,\"pending\":false,\"updating\":true}")
+  if chat_away(updating) { panic("updating chat must have chat_away == false") }
+  if !chat_hides_empty(updating) || entries_of(updating).contains(Entry::Empty) {
+    panic("updating empty chat must suppress Entry::Empty")
+  }
+  let moving = cco_view("{\"messages\":[],\"offline\":true,\"pending\":false,\"moving\":{\"to\":\"st2\"}}")
+  if chat_away(moving) { panic("moving chat must have chat_away == false") }
+  if !chat_hides_empty(moving) || entries_of(moving).contains(Entry::Empty) {
+    panic("moving empty chat must suppress Entry::Empty")
+  }
+}

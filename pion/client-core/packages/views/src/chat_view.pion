@@ -1275,7 +1275,11 @@ pub fn project_chat(
     Some(_) => j_arr(thread_json, "people")
     None => j_arr(chat_doc, "people")
   }
-  let title = chat_view_title(chat_doc, match thread_rec { Some(_) => Some(thread_json); None => None }, chat_row_ov.rename_title, lang)
+  let title = if !online && thread_rec.is_none() {
+    chat_cold_offline_title(chat_doc, chat_row_ov.rename_title, lang)
+  } else {
+    chat_view_title(chat_doc, match thread_rec { Some(_) => Some(thread_json); None => None }, chat_row_ov.rename_title, lang)
+  }
 
   let eff_archived_bool = match chat_row_ov.archive_override {
     Some(ab) => ab
