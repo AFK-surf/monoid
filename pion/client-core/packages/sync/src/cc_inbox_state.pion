@@ -919,12 +919,6 @@ fn carry_listed(list : Array[String], id : String, on : Bool) -> Option[Array[St
   Some(next)
 }
 
-// A GET reply settles the station only if the merge leaves nothing to send back.
-fn inbox_needs_put(now : InboxState, there : InboxState, now_ms : Int64) -> Bool {
-  if inbox_state_equal(now, there) && !inbox_has_expired_snoozed(there, now_ms) { return false }
-  !inbox_state_equal(inbox_merge(there, now, now_ms), there)
-}
-
 /// `given` merged into what is kept of `ws` for `sub` (`held`: the record as this turn read it, else read here) and,
 /// where that moved it, written once: the stations not reached now owed it in the same write, whatever their number,
 /// then carried to those reached.
@@ -1000,7 +994,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
   let mut next_owed = owed
   if let Some((id, gen)) = carry {
     met = carry_listed(met, id, true).unwrap_or(met)
-    if self.inbox_carry_wanted.get(ws + "/" + id) == Some(gen) && (accepted || !inbox_needs_put(merged, given, now_ms)) {
+    if self.inbox_carry_wanted.get(ws + "/" + id) == Some(gen) && (accepted || inbox_to_put(merged, given, now_ms) is None) {
       next_owed = carry_listed(owed, id, false).unwrap_or(owed)
     }
   }
@@ -1102,83 +1096,6 @@ fn ClientCore::inbox_owed_to(self : ClientCore, address : String) -> Bool {
       self.inbox_carry_out(ws + "/" + id) || h.owed.contains(id) || !h.met.contains(id)
     }
     None => false
-  }
-}
-
-fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
-  let ws = choose_scope_of(address)
-  let sub = match self.progress_who(ws) {
-    Some(s) => s
-    None => return
-  }
-  let id = present::choose_station_id(address)
-  let key = ws + "/" + id
-  self.inbox_carry_seq += 1L
-  let gen = self.inbox_carry_seq
-  self.inbox_carry_wanted.set(key, gen)
-  let fail = fn() -> Unit { self.inbox_carry_fail(ws, sub, id, key, gen) }
-  if !self.stars_reached(address) {
-    return fail()
-  }
-  let epoch = self.account_epoch
-  let on_drop = fn() -> Unit { if self.account_epoch == epoch { fail() } }
-  let sent_get = self.station_get_k(address, "/inbox-state", "inboxState", on_drop=on_drop, fn(got : StationGot) -> Unit {
-    match got {
-      StationGot::NotAnswered(_) => fail()
-      StationGot::Answered(status, said) =>
-      if status < 200 || status >= 300 {
-        if stars_from_before(status, said) || status == 403 {
-          self.inbox_carry_settle(ws, sub, id, key, gen, met=true)
-        } else {
-          fail()
-        }
-      } else {
-        let there = inbox_state_said(base_codec::json_get(said, "state"))
-        match there {
-          Some(t) => if self.inbox_take(ws, sub, t, Some(address), staged=true, carry=(id, gen)) is Err(_) { return fail() }
-          None => ()
-        }
-        let kept = match self.inbox_record(ws, sub) {
-          Ok(h) => h.state
-          Err(_) => return
-        }
-        let now_ms = self.choose_now()
-        let bring = match (kept, there) {
-          (Some(now), None) => Some(now)
-          (Some(now), Some(t)) if inbox_needs_put(now, t, now_ms) => Some(now)
-          _ => None
-        }
-        match bring {
-          None => self.inbox_carry_settle(ws, sub, id, key, gen, met=true)
-          Some(now) => {
-            self.inbox_mark(ws, sub, false, id, true)
-            let sent = self.station_send_k(address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=on_drop, seed_get=true, fn(put : StationGot) -> Unit {
-              match put {
-                StationGot::Answered(s2, back) =>
-                if s2 >= 200 && s2 < 300 {
-                  match inbox_state_said(base_codec::json_get(back, "state")) {
-                    Some(kept_back) => if self.inbox_take(ws, sub, kept_back, Some(address), staged=true, carry=(id, gen), accepted=true) is Err(_) { return fail() }
-                    None => ()
-                  }
-                  self.inbox_carry_settle(ws, sub, id, key, gen)
-                } else if s2 != 403 && !stars_from_before(s2, back) {
-                  fail()
-                } else {
-                  self.inbox_carry_settle(ws, sub, id, key, gen)
-                }
-                StationGot::NotAnswered(_) => fail()
-              }
-            })
-            if !sent {
-              fail()
-            }
-          }
-        }
-      }
-    }
-  })
-  if !sent_get {
-    fail()
   }
 }
 

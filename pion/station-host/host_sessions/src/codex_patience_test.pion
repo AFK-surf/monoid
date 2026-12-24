@@ -549,7 +549,7 @@ test "patience: a turn taken up from another process is asked after before it is
   }
   let rig = cp_rig()
   let _ = cp_run(rig, 5000, answer, fn(n : Int) -> Unit {
-    if n == 3000 { debug_assert(rig.end_of("a-1").is_none() && rig.asks("thread/read").length() == 3, "at work there: left running"); status = "idle" }
+    if n == 3000 { debug_assert(rig.end_of("a-1").is_none() && rig.asks("thread/read").length() == 4, "at work there: left running"); status = "idle" }
   }, run=taken(rig))
   debug_assert(rig.end_of("a-1") is Some((_, Silent)), "no more at work: ended")
   let mute = cp_rig()

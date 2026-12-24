@@ -98,9 +98,13 @@ function chatOf(data: string, ws: string): string {
 test("station_list and search ask every station through the hub at once; a sleeping one said so", { skip, timeout: 60_000 }, async () => {
   const { grantKeys } = makeGrantKeysAndSigner();
   const station = stationDir({ language: "en" });
+  // (said offline by the cloud, so the station's own health probe never asks it `describe`: the probe does so alone, a
+  // moment after the mesh is up, and which background asks the hub's two slots go to first is nobody's to say; the hub
+  // is what says here whether it answers)
+  const other = { id: PEER, name: "peer", online: false };
   const hub = await hubOf((url) => ({
     workspace: "w1", workspace_name: "Test", name: "test", grant_keys: grantKeys, revocations: [], relay_url: "", relay_urls: [],
-    peers: [{ id: station.id, name: "test", ips: [] }, { id: PEER, name: "peer", ips: [] }], hub: { url, workspaces: ["w1"] },
+    peers: [{ id: station.id, name: "test", ips: [] }, { ...other, ips: [] }], hub: { url, workspaces: ["w1"] },
   }));
   hub.on((f) => {
     if (f.type !== "fanout.ask") return;
@@ -113,7 +117,7 @@ test("station_list and search ask every station through the hub at once; a sleep
   mkdirSync(join(station.data, "mesh"), { recursive: true });
   writeFileSync(join(station.data, "mesh", "cloud.json"), JSON.stringify({
     origin: hub.url.replace("ws:", "http:").replace("/hub", ""), station: station.id, workspace: "w1", workspace_name: "Test", name: "test",
-    grant_keys: grantKeys, revocations: [], relay_url: "", relay_urls: [], peers: [{ id: station.id, name: "test" }, { id: PEER, name: "peer" }],
+    grant_keys: grantKeys, revocations: [], relay_url: "", relay_urls: [], peers: [{ id: station.id, name: "test" }, other],
   }));
   // (a token of its own in config: no cloud token asked for)
   writeFileSync(join(station.data, "config.json"), JSON.stringify({ language: "en", hub: { url: hub.url, token: "t" } }));

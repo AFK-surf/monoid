@@ -1,0 +1,107 @@
+// A new station the one before gave way to, which ends before it took over, on the test's own clock.
+
+let HANDED_AT : Int64 = 1000000L
+
+// The release `version` put in place at the state's app, as its probe would say it.
+fn handed_release(s : State, version : String) -> Engine {
+  let path = s.c.app + "/station/" + pion_file
+  forget(path)
+  debug_assert(put(path, "Pion " + version), "the release's Pion")
+  while s.c.cache.length() > 0 { let _ = s.c.cache.pop() }
+  s.c.cache.push(Probe::{ path : path, metadata : stamp(path), until : never, words : ["stillfail-station-pion", version, "roles:whole", "commands:"] })
+  Engine::{ program : path, script : "", kind : "pion", version : version, key : stamp(path).split("/")[0] }
+}
+
+fn handed_child(s : State, id : Int, e : Engine) -> Child {
+  let a = child(id, -1, e, HANDED_AT - 100L, never)
+  a.ready = HANDED_AT - 50L
+  a.handed = true
+  s.current = a
+  a
+}
+
+fn handed_state(w : World, name : String) -> State {
+  let s = stall_state(w, "handed-" + name, true)
+  debug_assert(put(s.c.data + "/config.json", "{\"engine\":\"pion\"}"), "config")
+  s
+}
+
+fn handed_said(w : World, s : State) -> String { read(w, s.c.run + "handoff-failed") }
+
+fn handed_tidy(s : State) -> Unit {
+  forget(s.c.run + "handoff-failed")
+  forget(s.c.data + "/config.json")
+  forget(s.c.app + "/station/" + pion_file)
+  tidy(s)
+}
+
+test "one that exits before it took over is said failed and the next start waits for the rollback" (w : World) {
+  let s = handed_state(w, "exit")
+  ended(w, s, handed_child(s, 101, handed_release(s, "0.1.2")), HANDED_AT, 1)
+  debug_assert(handed_said(w, s).starts_with("Pion did not take over: exited with 1"), "said for the installer")
+  debug_assert(s.restart == HANDED_AT + s.times.rollback && s.rollback_at == 0L, "after the rollback's while")
+  debug_assert(read(w, s.c.run + "launcher-events.jsonl").split("\"handoff_failed\"").length() == 2, "once")
+  // (the next one's end is an ordinary crash: no later wait is left over)
+  let next = handed_child(s, 102, handed_release(s, "0.1.1"))
+  next.handed = false
+  forget(s.c.run + "handoff-failed")
+  ended(w, s, next, HANDED_AT + 20000L, 1)
+  debug_assert(handed_said(w, s) == "" && s.restart < HANDED_AT + 20000L + s.times.rollback, "the usual backoff")
+  handed_tidy(s)
+}
+
+test "one that took over, is a stall's trial, is ended by the launcher or ends as it stops is not said failed" (w : World) {
+  for which in ["taken", "trial", "ending", "stopping"] {
+    let s = handed_state(w, which)
+    let a = handed_child(s, 101, handed_release(s, "0.1.2"))
+    a.taken = which == "taken"
+    a.trial = which == "trial"
+    a.ending = which == "ending"
+    s.stopping = which == "stopping"
+    ended(w, s, a, HANDED_AT, 1)
+    debug_assert(handed_said(w, s) == "" && s.rollback_at == 0L, which)
+    debug_assert(s.restart == never || s.restart < HANDED_AT + s.times.rollback, which + ": no rollback waited for")
+    handed_tidy(s)
+  }
+}
+
+// The third crash of the new release within the window, by its own exit or `ended_here`: what serves instead waits for
+// the installer too, and the release it put back serves, not a fallback.
+fn check_handed_trip(w : World, name : String, end : (State, Child) -> Unit) -> Unit {
+  let s = handed_state(w, name)
+  let bad = handed_release(s, "0.1.2")
+  let a = handed_child(s, 101, bad)
+  debug_assert(!crash(w, s, a, HANDED_AT - 200000L, 1) && !crash(w, s, a, HANDED_AT - 100000L, 1), "two before")
+  end(s, a)
+  let record = breaker(read(w, s.c.run + "engine-circuit-breaker.json"))
+  debug_assert(str(record, "pionVersion") == "0.1.2" && str(record, "fallbackEngine") == "node", name + ": the breaker is open")
+  debug_assert(handed_said(w, s).contains("did not take over"), name + ": said for the installer")
+  debug_assert(s.restart == HANDED_AT + s.times.rollback && s.rollback_at == 0L, name + ": the fallback waits, once")
+  debug_assert(station(w, s.c, "run").kind == "node", name + ": with nothing put back the fallback serves")
+  let good = handed_release(s, "0.1.1")
+  let chosen = station(w, s.c, "run")
+  debug_assert(chosen.kind == "pion" && chosen.version == good.version, name + ": the release put back serves")
+  debug_assert(s.c.latch == "" && !fs_exists(w, s.c.run + "engine-circuit-breaker.json"), name + ": the breaker is closed")
+  handed_tidy(s)
+}
+
+test "the crash that opens the breaker waits for the rollback too, then the release put back serves" (w : World) {
+  check_handed_trip(w, "trip", fn(s : State, a : Child) -> Unit { ended(w, s, a, HANDED_AT, 1) })
+}
+
+test "one the launcher ends that opens the breaker waits for the rollback too" (w : World) {
+  if win { return }
+  check_handed_trip(w, "abandon", fn(s : State, a : Child) -> Unit {
+    // (a process of the test's own, blocked on its control socket until it is ended)
+    let args = argv(["/bin/sh", "-c", "read line <&5"])
+    let id = spawn_station(args, 1, 2, "".as_cstr())
+    ptr_free(args)
+    debug_assert(id > 1, "spawn")
+    let own = handed_child(s, id, a.engine)
+    own.fd = peer()
+    abandon(w, s, own, HANDED_AT, "did not take over: missing_admin")
+    let mut status = reap(id)
+    while status < 0 { status = reap(id) }
+    ended(w, s, own, HANDED_AT, status)
+  })
+}
