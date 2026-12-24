@@ -202,3 +202,92 @@ test "the engine's words say what runs, why, and when that ends" {
   debug_assert(off.starts_with("station 现在没有运行") && off.contains("自动重试"), "nothing to run")
   debug_assert(in_words(1L, true) == "1 min" && in_words(minutes(119), false) == "119 分钟" && in_words(minutes(121), true) == "3 h", "times")
 }
+
+test "the last good Pion crashing after stalls keeps when the release's Pion is tried again" (w : World) {
+  let s = stall_state(w, "prev-crash", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<5 { let _ = stall(w, s, a, minutes(i), "a request (page)") }
+  let held = breaker(s.c.latch)
+  let prev = pion_child(102, "pion-prev", "1")
+  debug_assert(!crash(w, s, prev, minutes(10), 1) && !crash(w, s, prev, minutes(11), 1) && crash(w, s, prev, minutes(12), 1), "three crashes")
+  let v = breaker(read(w, s.c.run + "engine-circuit-breaker.json"))
+  debug_assert(str(v, "fallbackEngine") == "node" && str(v, "pionVersion") == "2" && str(v, "reason") == "three crashes within 900 seconds", "Node, for the crashes")
+  debug_assert(stall_record(v) && wide(v, "retryAtMs") == wide(held, "retryAtMs") && wide(v, "delayMs") == 3600000L, "the same time")
+  debug_assert(num(v, "stalls") == 5 && str(v, "step") == "a request (page)", "why")
+  latch_stall(s)
+  s.current = pion_child(103, "node", "")
+  try_pion_again(s, wide(held, "retryAtMs"))
+  debug_assert(s.switch && s.stall_trial, "tried again")
+  tidy(s)
+}
+
+test "a crash of the last good Pion that no stall led to names no time" (w : World) {
+  let s = stall_state(w, "prev-plain", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<3 { let _ = crash(w, s, a, minutes(i), 1) }
+  let prev = pion_child(102, "pion-prev", "1")
+  for i in 0..<3 { let _ = crash(w, s, prev, minutes(20 + i), 1) }
+  debug_assert(!stall_record(breaker(s.c.latch)) && wide(breaker(s.c.latch), "retryAtMs") == -1L, "held until an update")
+  tidy(s)
+}
+
+// `a` not ready by its deadline: killed, then ended.
+fn late(w : World, s : State, a : Child, t : Int64) -> Unit {
+  a.taken = false
+  a.ready = never
+  a.killed = true
+  a.ending = true
+  a.reason = abandon_reason(a, "Pion not ready")
+  s.current = a
+  ended(w, s, a, t, 265)
+}
+
+test "a start past its deadline is counted as a stall, not as a crash, and ends too" (w : World) {
+  let s = stall_state(w, "late", true)
+  for i in 0..<4 {
+    let a = pion_child(101 + i, "pion", "2")
+    a.start_phase = "sessions"
+    late(w, s, a, minutes(4 * i))
+    debug_assert(s.c.latch == "" && s.history.length() == 0 && !s.stopping && s.restart > minutes(4 * i), "started again")
+  }
+  let a = pion_child(105, "pion", "2")
+  a.start_phase = "sessions"
+  late(w, s, a, minutes(16))
+  let v = breaker(s.c.latch)
+  debug_assert(stall_record(v) && str(v, "fallbackEngine") == "node" && wide(v, "delayMs") == 3600000L, "Node for an hour")
+  debug_assert(str(v, "step") == "starting (sessions)", "how far it came")
+  debug_assert(s.restart == minutes(16) && !s.stopping, "at once")
+  let events = read(w, s.c.run + "launcher-events.jsonl")
+  debug_assert(events.contains("engine_stalled") && events.contains("ready_timeout_sessions") && !events.contains("node_crashed"), "events")
+  tidy(s)
+}
+
+test "late starts between crashes never end the launcher itself" (w : World) {
+  let s = stall_state(w, "late-mixed", true)
+  for i in 0..<4 { late(w, s, pion_child(101 + i, "pion", "2"), minutes(4 * i)) }
+  s.failures = 4
+  s.stalls = []
+  late(w, s, pion_child(110, "pion", "2"), minutes(20))
+  debug_assert(!s.stopping && s.c.latch == "", "started again")
+  tidy(s)
+}
+
+test "Node's late start, and a Pion killed for another reason, count as before" (w : World) {
+  let s = stall_state(w, "late-others", true)
+  late(w, s, pion_child(101, "node", ""), 1L)
+  debug_assert(s.failures == 1 && s.stalls.length() == 0, "Node")
+  let hung = pion_child(102, "pion", "2")
+  hung.killed = true
+  hung.ending = true
+  hung.reason = "hung"
+  s.current = hung
+  ended(w, s, hung, 2L, 265)
+  debug_assert(s.history.length() == 1 && s.stalls.length() == 0, "hung")
+  let early = pion_child(103, "pion", "2")
+  early.taken = false
+  early.ready = never
+  s.current = early
+  ended(w, s, early, 3L, 1)
+  debug_assert(s.history.length() == 2 && s.stalls.length() == 0, "ended by itself before it was ready")
+  tidy(s)
+}
