@@ -77,9 +77,13 @@ fn FirstFrameWays::seen_at(self : FirstFrameWays, at : Double) -> Double {
 }
 
 ///|
-/// Where its first way was last seen as of now, its node let go since or not.
+/// Where a frame last drew its first way, its node let go since or not.
 fn FirstFrameWays::seen(self : FirstFrameWays) -> Double {
-  if self.undrawn { self.from[0] } else { self.ways[0].value_at(self.seen_at(ui::clock_now())) }
+  if self.undrawn {
+    self.from[0]
+  } else {
+    self.ways[0].value_at(if self.by_frames { self.drawn_at } else { ui::clock_now() })
+  }
 }
 
 ///|

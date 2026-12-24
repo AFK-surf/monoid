@@ -1565,7 +1565,7 @@ test "made as nodes, keyboard and mouse: come to another chat as the composer op
   sfbase::open_chat(r1)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
   let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
-  for hz in [60.0, 120.0] {
+  for hz in [60.0, 120.0, 24.0, 7.0] {
     let period = 1000.0 / hz
     t.set_window_hz(0, hz)
     t.set_frame_period(period)
@@ -1582,18 +1582,21 @@ test "made as nodes, keyboard and mouse: come to another chat as the composer op
           sfbase::open_chat(from)
           t.run_for(settle)
           t.ctx().blur()
-          t.run_for(if opens { settle } else { sfpages::let_go_ms })
+          if opens {
+            t.run_for(settle)
+          }
           if opens {
             let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
             t.tap(send.0 - 120.0, send.1 + send.3 / 2.0)
           }
           let mut was = cn_box_solid_tall(t)
-          let on_way = t.time() + 100.0
-          while t.time() < on_way {
+          // (some of its way, near its middle where its frames are close enough)
+          let most = t.time() + settle
+          while t.time() < most && (if opens { was < shut + 15.0 } else { was > open - 15.0 }) {
             t.frame()
             was = cn_box_solid_tall(t)
           }
-          if !(was > shut + 5.0 && was < open - 2.0) { panic("on its way: \{dmath::format_double_shortest(was)} tall") }
+          if !(was > shut + 1.0 && was < open - 1.0) { panic("on its way: \{dmath::format_double_shortest(was)} tall") }
           if in_frame {
             goes.v = Some(to)
           } else {
@@ -1601,7 +1604,7 @@ test "made as nodes, keyboard and mouse: come to another chat as the composer op
           }
           t.frame_at(t.time() + stall)
           let now = cn_box_solid_tall(t)
-          if (now - was).abs() > (open - shut) * 0.2 {
+          if (now - was).abs() > 0.5 {
             panic("\{hz.to_string()} Hz, opens \{opens.to_string()}, \{stall.to_string()} ms, in its frame \{in_frame.to_string()}: \{dmath::format_double_shortest(now)} tall, last seen \{dmath::format_double_shortest(was)}")
           }
           t.run_for(settle)
