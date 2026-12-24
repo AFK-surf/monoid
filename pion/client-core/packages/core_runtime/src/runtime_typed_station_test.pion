@@ -1,0 +1,178 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtst_station_value(name : String, hidden : String, running : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("id", base_codec::json_str("st1")),
+    ("name", base_codec::json_str(name)),
+    ("online", base_codec::json_bool(true)),
+    ("stateText", base_codec::json_str("idle")),
+    ("hidden", base_codec::json_str(hidden)),
+    ("overview", base_codec::json_obj([
+      ("counts", base_codec::json_obj([
+        ("sessions", base_codec::json_int(running)),
+        ("running", base_codec::json_int(running)),
+        ("warm", base_codec::json_int(0)),
+      ])),
+      ("automaticDecisions", base_codec::json_obj([("ignored", base_codec::json_bool(true))])),
+    ])),
+  ])
+}
+
+fn rtst_station_frames(whole : base_codec::Json, stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 56L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Station(v)) => {
+        if !core_bus::bus_json_equal(v.head, core_bus::BusJson::Obj([].take_imm())) { panic(stage + ": station head") }
+        let r = match v.overview { Some(ov) => match ov.counts { Some(c) => c.running.to_int(); None => -1 }; None => -1 }
+        out.write_string(v.name + ":" + r.to_string())
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic(stage + ": station fallback value") }
+        out.write_string("whole")
+      }
+      _ => panic(stage + ": unexpected station frame")
+    }
+  }
+  out.to_string()
+}
+
+fn rtst_part_frames(frames : Array[core_bus::CoreBusFrame], id : Int64, whole : base_codec::Json, stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationPart(v)) =>
+      match v.part {
+        core_bus::TypedStationPart::Archiving(a) => out.write_string("arch:" + a.mode)
+        core_bus::TypedStationPart::Profiles(ps) => out.write_string("prof:" + ps.length().to_string())
+        core_bus::TypedStationPart::MachineLogins(ms) => out.write_string("ml:" + ms.length().to_string())
+        core_bus::TypedStationPart::Logins(ls) => out.write_string("lg:" + ls.length().to_string())
+        core_bus::TypedStationPart::Updates(us) => out.write_string("up:" + us.length().to_string())
+        core_bus::TypedStationPart::Copies(c) => out.write_string("cp:" + c.line)
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic(stage + ": part fallback value") }
+        out.write_string(match whole { base_codec::Json::Null => "null"; _ => "whole" })
+      }
+      _ => panic(stage + ": unexpected part frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: station goes whole and typed, suppressing hidden-only changes and falling back when typed is off" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtst_station_value("Willow", "h1", 0)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "station" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "station")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rtst_station_frames(v, "refresh station")
+  }
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":56,\"subscribe\":{\"topic\":\"station\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  if rtst_station_frames(now[0], "first station") != "Willow:0" || sess.router_typed.views.length() != 1 { panic("first station") }
+  if refresh(rtst_station_value("Willow", "h1", 0)) != "" { panic("unchanged station") }
+  if refresh(rtst_station_value("Willow", "h2", 0)) != "" { panic("hidden station field") }
+  if refresh(rtst_station_value("Maple", "h2", 0)) != "Maple:0" { panic("station name changed") }
+  if refresh(rtst_station_value("Maple", "h2", 2)) != "Maple:2" { panic("station running changed") }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rtst_station_value("Birch", "h2", 2)) != "whole" || sess.router_typed.views.length() != 0 { panic("station typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rtst_station_value("Willow", "h2", 1)) != "Willow:1" || sess.router_typed.views.length() != 1 { panic("station typed on") }
+  send(h, sess, "{\"id\":56,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if sess.router_typed.views.length() != 0 { panic("station unsubscribe") }
+  core_bus::disable()
+}
+
+test "runtime: stationPart types the six known parts and keeps null and unknown parts as JSON" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let arch_val = [base_codec::json_obj([("days", base_codec::json_int(1)), ("slackDays", base_codec::json_int(3)), ("canEdit", base_codec::json_bool(true)), ("mode", base_codec::json_str("idle"))])]
+  let prof_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Work"))])])]
+  let ml_val = [base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])])]
+  let lg_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("l1"))])])]
+  let up_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("state", base_codec::json_str("idle"))])])]
+  let cp_val = [base_codec::json_obj([("line", base_codec::json_str("ok")), ("level", base_codec::json_str("ok")), ("canRestore", base_codec::json_bool(false)), ("canRetire", base_codec::json_bool(true))])]
+  let unk_val = [base_codec::json_obj([("alert", base_codec::json_str("x"))])]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name != "stationPart" { return None }
+    let v = match topic.param("part") {
+      Some(base_codec::Json::Str("archiving")) => arch_val[0]
+      Some(base_codec::Json::Str("profiles")) => prof_val[0]
+      Some(base_codec::Json::Str("machineLogins")) => ml_val[0]
+      Some(base_codec::Json::Str("logins")) => lg_val[0]
+      Some(base_codec::Json::Str("updates")) => up_val[0]
+      Some(base_codec::Json::Str("copies")) => cp_val[0]
+      _ => unk_val[0]
+    }
+    Some(protocol::CoreEvent::Value(id, v, None))
+  })
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":61,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"archiving\"}}")
+  send(h, sess, "{\"id\":62,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"profiles\"}}")
+  send(h, sess, "{\"id\":63,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"machineLogins\"}}")
+  send(h, sess, "{\"id\":64,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"logins\"}}")
+  send(h, sess, "{\"id\":65,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"updates\"}}")
+  send(h, sess, "{\"id\":66,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"copies\"}}")
+  send(h, sess, "{\"id\":67,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"alerts\"}}")
+  let _ = drain_and_emit(sess)
+  let fs = rtc_frames()
+  if rtst_part_frames(fs, 61L, arch_val[0], "arch") != "arch:idle" { panic("archiving") }
+  if rtst_part_frames(fs, 62L, prof_val[0], "prof") != "prof:1" { panic("profiles") }
+  if rtst_part_frames(fs, 63L, ml_val[0], "ml") != "ml:1" { panic("machineLogins") }
+  if rtst_part_frames(fs, 64L, lg_val[0], "lg") != "lg:1" { panic("logins") }
+  if rtst_part_frames(fs, 65L, up_val[0], "up") != "up:1" { panic("updates") }
+  if rtst_part_frames(fs, 66L, cp_val[0], "cp") != "cp:ok" { panic("copies") }
+  // Invalid part "alerts" is rejected at the protocol layer (Err frame only, no typed or value frame) and bus_router_sub_said returns false.
+  let mut alerts_err = false
+  for f in fs {
+    if core_bus::frame_id(f) != 67L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Err(_, _) => alerts_err = true
+      _ => panic("alerts: unexpected non-Err frame")
+    }
+  }
+  if !alerts_err { panic("unknown part must emit protocol Err frame") }
+  let unk_topic = protocol::Topic::{ name: "stationPart", params: [("scope", base_codec::json_str(IT_WS1)), ("station", base_codec::json_str("ws1/st1")), ("part", base_codec::json_str("alerts"))] }
+  if bus_router_sub_said(sess.router_typed, sess.core.md_store.trees(), unk_topic, protocol::CoreEvent::Value(67L, unk_val[0], None), protocol::WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }) {
+    panic("bus_router_sub_said must return false for unknown part")
+  }
+  // Null value for a known part must pass through as JSON null
+  arch_val[0] = base_codec::Json::Null
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "stationPart")
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  if rtst_part_frames(rtc_frames(), 61L, base_codec::Json::Null, "arch null") != "null" { panic("null part must stay json null") }
+  // Typed off falls back to JSON
+  let _ = core_bus::enable(typed=false)
+  cp_val[0] = base_codec::json_obj([("line", base_codec::json_str("behind")), ("level", base_codec::json_str("amber"))])
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "stationPart")
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  if rtst_part_frames(rtc_frames(), 66L, cp_val[0], "copies typed off") != "whole" { panic("copies typed off") }
+  core_bus::disable()
+}

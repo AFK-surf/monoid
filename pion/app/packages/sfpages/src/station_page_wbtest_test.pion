@@ -3377,7 +3377,7 @@ test "MCP: what the page knows of the stations, told apart: hosted, away with no
   wholes.set("d", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("z", false)]))]))]))
   let rows = [st("a", true), st("b", true), st("c", true), st("d", false), st("e", false)]
   let t = mcp_tally(rows, fn(a) { settings::Read::{ value: wholes.get(a), error: Option::None, version: 0 } })
-  if collections::arr_map(t.served, fn(x) { settings::text(Some(x), "key") }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
+  if collections::arr_map(t.served, fn(x) { x.key }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
   if t.offline != 1 || t.reading != 1 || t.online != 3 || t.shared != 1 { panic("counts wrong: \{t.offline} \{t.reading} \{t.online} \{t.shared}") }
   if mcp_default_host(rows, t.served) != "a" { panic("default host not the first hosting one") }
   // (one up that could not be read: with those away, never read without end)
@@ -4231,7 +4231,7 @@ test "expanded station variables fit inside the settings card in both looks" {
     let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
     let station = settings::obj([("overview", settings::obj([("agentEnv", codec::Json::Array([]))]))])
     let t = station_part_tester(fn(p) {
-      station_system_node(p, core, "ws1/st1", fn() { Some(station) }, true, fn() { true })
+      station_system_node(p, core, "ws1/st1", fn() { Some(sfbase::station_view_from_json(station)) }, true, fn() { true })
     }, w=390.0, h=900.0, platform=1)
     t.tap_text("Agent 环境变量")
     t.run_for(ui::move_most_ms)
@@ -4366,7 +4366,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::group_node(p, fn(g) {
             software_list_node(g, core, "ws1/st1", fn() {
               match rows {
-                codec::Json::Array(xs) => xs
+                codec::Json::Array(xs) => collections::arr_map(xs, sfbase::software_version_from_json)
                 _ => []
               }
             }, true, fn() { false }, fn() { true }, fn() { true }, fn(id) { id == "mistral" }, tips)

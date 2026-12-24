@@ -95,5 +95,8 @@
 // Raised once, 2026-12-22: legacy desktop 待处理 rows keep 忽略 visible at rest on clearable items and the legacy rail
 // bell dot computes `bell_tone`, so `wide home-shared-bell workspaceMarks/card` mounts the dismiss button bindings and
 // refreshes the bell tone when a new card arrives (41 to 51).
+// Brought down 2026-12-24: `TypedView::Station` strips `automaticDecisions` and `station_node.pion` /
+// `station_move_node.pion` read per-slice `signals::computed` values, so `station/modelToggle` (85 rows: 17/9/8 to 0)
+// and `station/decided` (16 rows: 1/2/3 to 0) no longer wake unrelated bindings; those 101 zeroed rows are removed.
 ///|
 // moved to 00_init_order_test.pion: real_size_bindings_known

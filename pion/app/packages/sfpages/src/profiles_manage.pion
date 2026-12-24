@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -395,43 +396,38 @@ fn pm_station_name(stations : Array[codec::Json], address : String) -> String {
 /// Projects a single station's `station` topic value (`profileGroups` + `overview.profiles`) into workspace-filtered
 /// batch rows. Falls back to `overview.profiles` (excluding non-serving borrowed copies) only when `profileGroups` is
 /// absent.
-fn pm_station_rows(only : String, st : Option[codec::Json], one : Option[codec::Json], stations : Array[codec::Json]) -> Array[codec::Json] {
-  let ov = settings::field(st, "overview")
-  let profs = settings::items(ov, "profiles")
+fn pm_station_rows(only : String, st : Option[core_bus::TypedStationView], one : Option[codec::Json], stations : Array[codec::Json]) -> Array[codec::Json] {
+  guard st is Some(sv) else { return [] }
+  guard sv.overview is Some(ov) else { return [] }
+  let profs = ov.profiles.to_array()
   if profs.is_empty() {
     return []
   }
-  let by_id : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let ov_json = Some(sfbase::station_overview_batch_json(ov))
+  let by_id : collections::OrderedMap[String, core_bus::TypedStationProfile] = collections::ordered_map_new()
   for p in profs {
-    let id = settings::text(Some(p), "id")
-    if id != "" {
-      by_id.set(id, p)
+    if p.id != "" {
+      by_id.set(p.id, p)
     }
   }
-  match settings::field(st, "profileGroups") {
-    Some(codec::Json::Array(groups)) => {
+  match sv.profile_groups {
+    Some(gs) => {
       let out : Array[codec::Json] = []
-      for g in groups {
-        let gv = Some(g)
-        let g_kind = settings::text(gv, "group")
-        let g_title = settings::text(gv, "title")
-        for id in settings::strings(gv, "profiles") {
+      for g in gs.to_array() {
+        for id in g.profiles.to_array() {
           match collections::ordered_map_get_mapkey(by_id, id) {
-            Some(p) => out.push(profiles_batch_row(only, p, ov, one, stations=stations, group=g_kind, group_title=g_title))
+            Some(p) => out.push(profiles_batch_row(only, sfbase::station_profile_to_json(p), ov_json, one, stations=stations, group=g.group, group_title=g.title))
             Option::None => ()
           }
         }
       }
       out
     }
-    _ =>
-    // Fallback when profileGroups is absent: exclude borrowed copies (`role == "user"`).
+    Option::None =>
     collections::arr_filter_map(profs, fn(p) {
-      let sh = settings::field(Some(p), "share")
-      if settings::text(sh, "role") == "user" {
-        Option::None
-      } else {
-        Some(profiles_batch_row(only, p, ov, one, stations=stations))
+      match p.share {
+        Some(sh) if sh.role == "user" => Option::None
+        _ => Some(profiles_batch_row(only, sfbase::station_profile_to_json(p), ov_json, one, stations=stations))
       }
     })
   }
@@ -509,16 +505,13 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       Some(settings::station_read(core, here(), only))
     }
   }
-  let station_topic = fn() {
+  let station_topic_now = signals::computed(fn(_) -> Option[core_bus::TypedStationView] {
     match station_read_opt() {
-      Some(r) =>
-      match r.value {
-        s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => s
-        _ => None
-      }
-      Option::None => None
+      Some(r) => sfbase::station_view_of(r.value)
+      Option::None => Option::None
     }
-  }
+  }, same=sfbase::opt_station_same, loc="src/sfpages/profiles_manage.pion@stillfail")
+  let station_topic = fn() { station_topic_now.get() }
   let manages_state = fn() -> Option[Bool] {
     if only == "" {
       let ts = profiles_topic()
@@ -607,33 +600,28 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         Some(st) if st.error is Option::None => st.value
         _ => None
       }
-      let ov = settings::field(st_val, "overview")
+      let ov = match sfbase::station_view_of(st_val) { Some(sv) => sv.overview; Option::None => Option::None }
       let full_p = match ov {
-        Some(codec::Json::Object(_)) => collections::arr_iter(settings::items(ov, "profiles")).find_first(fn(x) { settings::text(Some(x), "id") == id })
-        _ => None
+        Some(o) => collections::arr_iter(o.profiles.to_array()).find_first(fn(x) { x.id == id })
+        Option::None => Option::None
       }
-      if sts.is_empty() || !(full_p is Some(_)) {
+      guard ov is Some(o) && !sts.is_empty() && full_p is Some(pv) else {
         (core.say)(sf::t("web-pages.profiles.manage.singleUnavailable"))
         return
       }
-      let pv = full_p
-      let share = settings::field(pv, "share")
-      let is_shared = share is Some(codec::Json::Object(_))
-      let access_kind = settings::text(settings::field(pv, "access"), "kind")
-      let sub = access_kind == "subscription" || settings::flag(settings::field(pv, "access"), "login")
-      let claude = access_kind == "subscription" && settings::text(pv, "runtime") == "claude"
-      let auto_ok = settings::flag(ov, "shareAllowAuto")
-      let follow = if is_shared { settings::flag(share, "allowAuto") } else { auto_ok }
+      let is_shared = pv.share is Some(_)
+      let access_kind = match pv.access { Some(a) => a.kind; Option::None => "" }
+      let sub = access_kind == "subscription" || (match pv.access { Some(a) => a.login; Option::None => false })
+      let claude = access_kind == "subscription" && pv.runtime == Some("claude")
+      let auto_ok = o.share_allow_auto
+      let follow = match pv.share { Some(sh) => sh.allow_auto == Some(true); Option::None => auto_ok }
       let allowed : Option[Array[String]] = if is_shared && !follow {
-        match settings::field(share, "allow") {
-          Some(codec::Json::Array(a)) =>
-          Some(collections::arr_filter_map(a, fn(x) {
-            match x {
-              codec::Json::String(s) => Some(s)
-              _ => Option::None
-            }
-          }),)
-          _ => Option::None
+        match pv.share {
+          Some(sh) => match sh.allow {
+            Some(a) => Some(a.to_array())
+            Option::None => Option::None
+          }
+          Option::None => Option::None
         }
       } else {
         Option::None
@@ -923,10 +911,11 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           Option::None => return "station-gone"
           Option::Some(_) => { let one = subject; {
             let st_val = station_topic()
-            if !settings::flag(one, "online") && settings::field(st_val, "overview") is Option::None {
+            let has_ov = match st_val { Some(sv) => sv.overview is Some(_); Option::None => false }
+            if !settings::flag(one, "online") && !has_ov {
               return "station-offline"
             }
-            if st_val is None || (settings::flag(one, "online") && settings::field(st_val, "overview") is Option::None) {
+            if st_val is Option::None || (settings::flag(one, "online") && !has_ov) {
               return "waiting"
             }
           } }

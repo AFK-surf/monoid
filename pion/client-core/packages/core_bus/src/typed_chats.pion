@@ -18,8 +18,8 @@ import "base_codec"
 /// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
 /// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog, a connect's
-/// candidates (`typed_changelog.pion`), or the connects list and a connect page (`typed_connects.pion`,
-/// `typed_connect.pion`).
+/// candidates (`typed_changelog.pion`), the connects list and a connect page (`typed_connects.pion`,
+/// `typed_connect.pion`), or a station page and its parts (`typed_station.pion`, `typed_station_parts.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -44,6 +44,8 @@ pub enum TypedView {
   ConnectCandidates(TypedConnectCandidatesView)
   Connects(TypedConnectsView)
   Connect(TypedConnectView)
+  Station(TypedStationView)
+  StationPart(TypedStationPartView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -936,6 +938,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => typed_connect_candidates_same(x, y)
     (TypedView::Connects(x), TypedView::Connects(y)) => typed_connects_same(x, y)
     (TypedView::Connect(x), TypedView::Connect(y)) => typed_connect_same(x, y)
+    (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
+    (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     _ => false
   }
 }

@@ -1,0 +1,146 @@
+import "base_codec"
+
+fn tst_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json: " + s)
+  }
+}
+
+test "typed_station decodes full fields, preserves empty string vs absent, and normalizes NaN/-0.0/Inf" {
+  let raw = tst_parse(
+    #|{
+    #|  "station": "ws1/st1",
+    #|  "id": "st1",
+    #|  "name": "Willow",
+    #|  "emoji": "",
+    #|  "icon": null,
+    #|  "online": true,
+    #|  "reconnecting": false,
+    #|  "stateText": "空闲",
+    #|  "stateBusy": false,
+    #|  "problems": [{"key": "silent", "level": "amber", "text": "Silent"}],
+    #|  "safeModeBlock": {"reason": "tooOld", "canManage": true, "canProtect": false, "canUpdate": true},
+    #|  "link": {"state": "online", "message": "", "retrying": true},
+    #|  "runtimes": [{"runtime": "claude", "models": ["claude-opus"]}],
+    #|  "overview": {
+    #|    "scheduling": {"station": {"labels": {"env": "prod"}, "taints": [{"key": "k", "value": "", "effect": "NoSchedule", "expiresAtMs": 42}], "egressGroup": "", "taskCpuSlots": 4, "maxSessions": 8, "hasScreen": true}, "canEdit": true},
+    #|    "archiving": {"days": 3.5, "slackDays": 0, "canEdit": true, "mode": "idle", "daysOffered": [1, 3.5], "slackDaysOffered": [0, 3], "daysOfferedText": ["1d", "3.5d"], "slackDaysOfferedText": ["off", "3d"], "lineText": "idle 3.5d", "modes": [{"mode": "idle", "label": "Idle", "days": 3.5}], "modeNote": "note"},
+    #|    "autoChats": {"enabled": true, "canEdit": false},
+    #|    "disabledRuntimes": [],
+    #|    "connects": [{"id": "c1", "name": "Bot", "team": "", "presence": "online", "statusText": "ok", "runText": "Opus", "modelName": null}],
+    #|    "profiles": [{
+    #|      "id": "p1", "name": "Work", "email": "", "runtimes": ["claude"],
+    #|      "access": {"kind": "subscription", "key": "", "login": true},
+    #|      "env": [{"key": "FOO", "secret": true, "value": "***"}],
+    #|      "usedBy": ["c1"], "loginCommand": "claude login", "machine": false,
+    #|      "enabled": false, "serves": false,
+    #|      "check": {"state": "ok", "time": {"checkedAt": {"ago": "1m"}}},
+    #|      "login": {"profile": "p1", "state": "needs_code", "startedAt": 10, "expiresAt": 20, "url": "https://example.com"},
+    #|      "quota": {"state": "ok", "windows": [{"label": "5H", "mark": "5H", "left": 80, "level": "ok"}], "time": {"checkedAt": {"ago": "1m"}}},
+    #|      "makers": {"m1": {"id": "anthropic"}, "m2": null},
+    #|      "names": {"m1": "Model 1"},
+    #|      "series": [{"name": "Opus", "models": ["m1"]}],
+    #|      "modelsText": "1 model", "checkText": "ok", "checkTone": "green",
+    #|      "workspaces": ["ws2"], "withheld": ["ws1"], "group": "claude",
+    #|      "kindText": "Claude", "planText": "Max", "signInProvider": "Claude",
+    #|      "signInKind": "claude", "checkLine": "ok"
+    #|    }],
+    #|    "processes": [{"pgid": 100, "startedAt": 200, "runtime": "claude", "label": "agent", "rssMb": 12.5}],
+    #|    "counts": {"sessions": 2, "running": 1, "warm": 1},
+    #|    "machineLogins": [{"runtime": "claude", "installed": true, "loggedIn": true, "usable": true, "offered": true, "email": "a@example.com", "planText": "Pro"}],
+    #|    "sharing": true, "shareAllowAuto": true,
+    #|    "updates": [{"id": "station", "name": "Station", "installed": true, "newer": false, "downgrade": false, "earlier": ["0.1.0"], "autoWhen": ["#1"], "updatable": true, "uninstallable": false, "repairable": false, "state": "idle", "shownText": "0.2.0", "tipText": "", "updatingText": "", "failedText": ""}],
+    #|    "processesText": "1 running",
+    #|    "agentEnv": [],
+    #|    "mcpServers": [{"name": "srv", "transport": "stdio", "enabled": true, "shared": true, "args": [], "env": {"A": "1"}, "status": "ready", "toolCount": 3, "tools": ["t1"], "toolsTruncated": false}],
+    #|    "drive": {"roots": [{"path": "/x", "name": "x", "state": "ok"}], "anywhere": true, "home": "/home", "trash": true, "watch": false, "zip": true, "transfers": true},
+    #|    "search": {"files": "spotlight", "personal": true},
+    #|    "network": {"congestion": "bbr", "canEdit": true},
+    #|    "context": {"afreshWhenCold": true, "afreshAbove": 1.25, "agyColdAfterHour": false, "afreshAfterCompactions": 2},
+    #|    "diagnostics": {"logs": true},
+    #|    "permissions": {"grants": [{"id": "capture", "name": "Screen", "line": "ok", "granted": true, "asking": false}], "note": "", "canRequest": true},
+    #|    "elevation": {"on": false, "busy": false, "line": "off", "canChange": true},
+    #|    "screenService": {"on": true, "busy": false, "line": "on", "canChange": false},
+    #|    "copies": {"line": "ok", "level": "ok", "keepers": [], "offers": [], "canRestore": true, "formerly": ["old"], "canRetire": true, "taking": [], "backup": {"mode": "manual", "stations": ["s2"], "acceptOthers": true, "uploadMbps": 10.5, "evictArchivedAfterDays": 7, "canCompact": true, "s3Version": "v1", "peers": [], "s3": [], "settingsSummary": "manual"}},
+    #|    "move": {"offered": true},
+    #|    "features": ["scheduling", "terminal"],
+    #|    "automaticDecisions": {"shouldBeIgnored": true}
+    #|  },
+    #|  "profileGroups": [{"group": "claude", "title": "Claude", "profiles": ["p1"], "attention": 0}],
+    #|  "profileStates": {"p1": {"text": "paused", "tone": "neutral", "kind": "manual"}},
+    #|  "betaOffered": true,
+    #|  "host": {"hostname": "willow", "os": "macOS", "arch": "arm64", "cpus": 8, "cpuModel": "M", "load": 0.5, "cpuBusy": 0.2, "uptimeSec": 100, "memory": {"totalBytes": 1000, "usedBytes": 400, "swapUsedBytes": 0}, "disk": {"path": "/", "totalBytes": 2000, "freeBytes": 500}, "stationRssBytes": 50, "checkedAt": 99, "summary": "s", "line": "l", "facts": ["f"], "meters": [], "gpus": [], "identity": "M · 8", "uptimeText": "1m", "madeOf": "M", "usage": "u", "stationText": "50", "egress": {"country": "US", "colo": "SEA"}, "egressText": "US"},
+    #|  "way": {"path": "direct", "via": "direct"},
+    #|  "joined": true, "home": "", "mine": true,
+    #|  "legacyOrigin": "https://app.still.fail",
+    #|  "profileMode": "console_only",
+    #|  "consoleManaged": true
+    #|}
+  )
+  let sv = typed_station_from_base(raw)
+  if !bus_json_equal(sv.head, BusJson::Obj([].take_imm())) { panic("station head must be empty obj") }
+  if sv.emoji != Some("") || sv.icon != None || sv.home != Some("") { panic("empty string vs null") }
+  guard sv.link is Some(lnk) && lnk.message == Some("") else { panic("link message empty vs absent") }
+  guard sv.overview is Some(ov) else { panic("overview") }
+  if ov.disabled_runtimes != Some([].take_imm()) { panic("disabledRuntimes empty vs absent") }
+  if ov.agent_env != Some([].take_imm()) { panic("agentEnv empty vs absent") }
+  if ov.connects[0].team != Some("") || ov.connects[0].model_name != None { panic("connect empty vs null") }
+  if ov.profiles[0].email != Some("") || ov.profiles[0].enabled != Some(false) || ov.profiles[0].serves != Some(false) { panic("profile flags") }
+  if ov.profiles[0].makers.length() != 2 || ov.profiles[0].makers[0].maker != Some(TypedMaker::{ id: "anthropic" }) || ov.profiles[0].makers[1].maker != None { panic("makers null entry") }
+  if ov.mcp_servers[0].args != Some([].take_imm()) || ov.mcp_servers[0].headers != None { panic("mcp args/headers") }
+  guard ov.permissions is Some(perm) && perm.note == Some("") else { panic("permissions note") }
+  if sv.profile_states.length() != 1 || sv.profile_states[0].state.kind != Some("manual") { panic("profileStates") }
+  if !typed_station_needs_sanitize(sv) { panic("station needs sanitize") }
+  let clean = typed_station_sanitize_kept(sv)
+  if typed_station_needs_sanitize(clean) { panic("cleaned station still needs sanitize") }
+  guard clean.overview is Some(cov) && cov.machine_logins.length() == 0 && cov.profiles[0].login is None else { panic("sanitize fields") }
+  if cov.profiles[0].name != "Work" || ov.machine_logins.length() != 1 || ov.profiles[0].login is None { panic("sanitize mutated original") }
+  if typed_station_same(sv, clean) { panic("same must detect sanitized diff") }
+  if !typed_view_same(TypedView::Station(sv), TypedView::Station(typed_station_from_base(raw))) { panic("typed_view_same station") }
+  // NaN / Inf / -0.0 normalization
+  let nan_val = base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("host", base_codec::json_obj([
+      ("load", base_codec::Json::Num(0.0 / 0.0, "")),
+      ("cpuBusy", base_codec::Json::Num(1.0 / 0.0, "")),
+      ("uptimeSec", base_codec::Json::Num(-0.0, "")),
+    ])),
+  ])
+  let nv = typed_station_from_base(nan_val)
+  guard nv.host is Some(nh) && nh.load == 0.0 && nh.cpu_busy is None && nh.uptime_sec == 0.0 else { panic("nan/inf/-0.0") }
+  if typed_view_same(TypedView::Station(sv), TypedView::Station(nv)) { panic("different stations equal") }
+}
+
+test "typed_station_part handles all 6 known parts, rejects unknown/null/wrong-shape, and sanitizes profiles" {
+  let arch = typed_station_part_from_base("archiving", tst_parse("{\"days\":1,\"slackDays\":3,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1],\"slackDaysOffered\":[3],\"daysOfferedText\":[\"1d\"],\"slackDaysOfferedText\":[\"3d\"],\"lineText\":\"idle\",\"modes\":[{\"mode\":\"idle\",\"label\":\"Idle\",\"days\":1}],\"modeNote\":\"n\"}"))
+  guard arch is Some(av) && av.part is TypedStationPart::Archiving(a) && a.days == 1.0 && bus_json_equal(av.head, BusJson::Obj([].take_imm())) && !typed_station_part_is_sensitive(av) else { panic("archiving") }
+
+  let profs = typed_station_part_from_base("profiles", tst_parse("[{\"id\":\"p1\",\"name\":\"One\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2},\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"]}]"))
+  guard profs is Some(pv) && pv.part is TypedStationPart::Profiles(ps) && ps.length() == 1 && bus_json_equal(pv.head, BusJson::Arr([].take_imm())) else { panic("profiles") }
+  if !typed_station_part_needs_sanitize(pv) || typed_station_part_is_sensitive(pv) { panic("profiles flags") }
+  let cpv = typed_station_part_sanitize_kept(pv)
+  guard cpv.part is TypedStationPart::Profiles(cps) && cps[0].login is None && ps[0].login is Some(_) && !typed_station_part_needs_sanitize(cpv) else { panic("profiles sanitize") }
+  if typed_station_part_same(pv, cpv) { panic("profiles same after sanitize") }
+
+  let mls = typed_station_part_from_base("machineLogins", tst_parse("[{\"runtime\":\"codex\",\"offered\":true,\"usable\":false,\"planText\":\"\",\"email\":\"\"}]"))
+  guard mls is Some(mv) && mv.part is TypedStationPart::MachineLogins(ms) && ms[0].email == Some("") && ms[0].installed is None && typed_station_part_is_sensitive(mv) else { panic("machineLogins") }
+
+  let lgs = typed_station_part_from_base("logins", tst_parse("[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"))
+  guard lgs is Some(lv) && lv.part is TypedStationPart::Logins(ls) && ls[0].created == Some("") && typed_station_part_is_sensitive(lv) else { panic("logins") }
+
+  let ups = typed_station_part_from_base("updates", tst_parse("[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.0\",\"newer\":true,\"updatable\":true,\"state\":\"idle\",\"shownText\":\"0.9\"}]"))
+  guard ups is Some(uv) && uv.part is TypedStationPart::Updates(us) && us[0].latest == Some("1.0") && !typed_station_part_is_sensitive(uv) else { panic("updates") }
+
+  let cps_v = typed_station_part_from_base("copies", tst_parse("{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"))
+  guard cps_v is Some(cv) && cv.part is TypedStationPart::Copies(c) && c.can_retire && bus_json_equal(cv.head, BusJson::Obj([].take_imm())) else { panic("copies") }
+  guard c.backup is Some(cb) && cb.s3.length() == 2 && cb.include_transcripts is None else { panic("copies backup") }
+  if cb.s3[0].force_path_style is Some(_) || cb.s3[0].include_transcripts is Some(_) { panic("s3 omitted flags must stay None") }
+  if cb.s3[1].force_path_style != Some(false) || cb.s3[1].include_transcripts != Some(false) { panic("s3 explicit false flags") }
+
+  if typed_station_part_from_base("unknown", tst_parse("{}")) is Some(_) { panic("unknown part must stay json") }
+  if typed_station_part_from_base("profiles", base_codec::Json::Null) is Some(_) { panic("null part must stay json") }
+  if typed_station_part_from_base("profiles", tst_parse("{}")) is Some(_) { panic("obj profiles must stay json") }
+  if typed_station_part_from_base("archiving", tst_parse("[]")) is Some(_) { panic("arr archiving must stay json") }
+  if typed_view_same(TypedView::StationPart(av), TypedView::StationPart(cv)) { panic("different parts equal") }
+}

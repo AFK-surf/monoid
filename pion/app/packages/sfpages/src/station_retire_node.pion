@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -19,6 +20,107 @@ import "view"
 // done 移出 workspace, the person's own act, which may ask for their signature), then its steps a row each, then the
 // accounts that could not go; a row for each station whose chats come here. Everything said is the core's; a press is a
 // call to it.
+
+///|
+/// Its 迁移 (typed `TypedStationView`).
+fn station_moving_node_t(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView], manager : Bool) -> Unit {
+  let address = match signals::untracked(s) { Some(sv) => sv.station; Option::None => "" }
+  let id_now = signals::computed(fn(_) { match s() { Some(sv) => sv.id; Option::None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_retire_node.pion@stillfail")
+  let copies_now = signals::computed(fn(_) {
+    match s() {
+      Some(sv) => match sv.overview { Some(ov) => ov.copies; Option::None => Option::None }
+      Option::None => Option::None
+    }
+  }, same=sfbase::opt_copies_same, loc="src/sfpages/station_retire_node.pion@stillfail")
+  let copies = fn() { copies_now.get() }
+  let retire = fn() { match copies() { Some(c) => c.retire; Option::None => Option::None } }
+  st_section_node(b, fn() { sf::t("web-pages.stations.retire.section") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      let title = fn() { sf::t("web-pages.stations.retire.to", args=[("name", match retire() { Some(r) => r.to_name; Option::None => "" })]) }
+      g.show(fn() { retire() is Some(_) }, fn(r) {
+        let can = fn() {
+          match retire() {
+            Some(rt) => (manager && rt.done, rt.retriable, rt.cancellable)
+            Option::None => (false, false, false)
+          }
+        }
+        r.pick(can, fn(rr, k) {
+          let (done, again, cancel) = k
+          if done || again || cancel {
+            let on = [("station", address)]
+            sf::corner_row_node(rr, title, fn(e) {
+              e.box(fn(c) {
+                c.row(.Is(true), loc="src/sfpages/station_retire_node.pion@stillfail").gap(.Is(ws_tail_gap), loc="src/sfpages/station_retire_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
+                if done {
+                  let sid = fn() { id_now.get() }
+                  sf::button_node(c, fn() { sf::t("web-pages.stations.retire.remove") }, fn() {
+                    station_remove_ask_t(core, signals::untracked(here), signals::untracked(s))
+                  }, tone=.Primary, busy=fn() { settings::is_doing(core, ["workspace.removeStation"], [("station", sid())]) || station_serverless_deleting(core, here(), sid()) }, loc="src/sfpages/station_retire_node.pion@stillfail")
+                  |> ignore
+                  return
+                }
+                if cancel {
+                  sf::button_node(c, fn() { sf::t("common.cancel") }, fn() {
+                    settings::act(core, sf::t("web-pages.stations.retire.cancelWhat"), "copies.retireCancel", settings::obj([("station", settings::str(address))]))
+                  }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["copies.retireCancel"], on) }, loc="src/sfpages/station_retire_node.pion@stillfail")
+                  |> ignore
+                }
+                if again {
+                  sf::button_node(c, fn() { sf::t("common.retry") }, fn() {
+                    settings::act(core, sf::t("web-pages.stations.retire.againWhat"), "copies.retireAgain", settings::obj([("station", settings::str(address))]))
+                  }, tone=.Primary, busy=fn() { settings::is_doing(core, ["copies.retireAgain"], on) }, loc="src/sfpages/station_retire_node.pion@stillfail")
+                  |> ignore
+                }
+              }, loc="src/sfpages/station_retire_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/station_retire_node.pion@stillfail")
+          } else { said_row_node(rr, title) }
+        }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      g.each(fn() { match retire() { Some(rt) => rt.steps.to_array(); Option::None => [] } }, fn(x) { x.key }, fn(row, x) {
+        row.pick(fn() { x.get().state }, fn(rr, state) {
+          sf::link_row_node(rr, fn() { x.get().label }, fn() { }, note=fn() { x.get().note }, goes=false, lacks=state == "failed", lead=.LeadLine(fn(l) { retire_step_mark(l, state) }), loc="src/sfpages/station_retire_node.pion@stillfail")
+        }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      g.show(fn() { match retire() { Some(rt) => rt.left is Some(_); Option::None => false } }, fn(r) {
+        let left = fn() { match retire() { Some(rt) => rt.left; Option::None => Option::None } }
+        sf::link_row_node(r, fn() { match left() { Some(l) => l.label; Option::None => "" } }, fn() { }, note=fn() { match left() { Some(l) => l.note; Option::None => "" } }, goes=false, lacks=true, lead=.LeadLine(fn(l) { retire_step_mark(l, "failed") }), loc="src/sfpages/station_retire_node.pion@stillfail")
+      }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      g.each(fn() { match copies() { Some(c) => c.taking.to_array(); Option::None => [] } }, fn(x) { x.origin }, fn(row, x) {
+        row.pick(fn() { x.get().level == "amber" }, fn(rr, wrong) {
+          sf::link_row_node(rr, fn() { sf::t("web-pages.stations.retire.from", args=[("name", x.get().name)]) }, fn() { }, note=fn() { x.get().line }, goes=false, lacks=wrong, loc="src/sfpages/station_retire_node.pion@stillfail")
+        }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      }, loc="src/sfpages/station_retire_node.pion@stillfail")
+    }, loc="src/sfpages/station_retire_node.pion@stillfail")
+  })
+}
+
+fn station_moving_shown_t(s : Option[core_bus::TypedStationView]) -> Bool {
+  match s {
+    Some(sv) => match sv.overview {
+      Some(ov) => match ov.copies {
+        Some(c) => c.retire is Some(_) || c.taking.length() > 0
+        Option::None => false
+      }
+      Option::None => false
+    }
+    Option::None => false
+  }
+}
+
+fn station_retire_item_t(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView]) -> Option[sf::MenuItem] {
+  guard station_retire_offered else { return Option::None }
+  guard s is Some(sv) && sv.online else { return Option::None }
+  let can_retire = match sv.overview {
+    Some(ov) => match ov.copies { Some(c) => c.can_retire; Option::None => false }
+    Option::None => false
+  }
+  guard can_retire else { return Option::None }
+  Some(sf::menu_item_of(sf::t("web-pages.stations.retire.menu"), icon="move", further=true, fn() {
+    let min_row = Some(settings::obj([("station", settings::str(sv.station)), ("id", settings::str(sv.id)), ("name", settings::str(sv.name))]))
+    station_retire_start(core, here, min_row)
+  }))
+}
 
 ///|
 /// Its 迁移 (station_view_node's "moving", while `station_moving_shown`) in node `b`: this station being retired, its

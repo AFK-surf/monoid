@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -88,6 +89,108 @@ fn station_dials_of(meters : Array[codec::Json], gpus : Array[codec::Json], busy
   models.extend(collections::arr_map(gpus, fn(g) { settings::text(Some(g), "model") }))
 
   (dials, models)
+}
+
+///|
+/// A meter as its dial from typed host telemetry.
+fn meter_dial_t(m : core_bus::TypedMeter, busy : Bool) -> sf::Dial {
+  let cpu = m.short == "CPU"
+  if cpu && busy {
+    sf::Dial::{
+      number: m.percent.to_string(),
+      unit: "%",
+      fill: m.percent.to_int(),
+      level: m.level,
+      label: sf::t("web-pages.stations.page.cpuBusy"),
+      note: m.total,
+      label_short: sf::t("web-pages.stations.page.cpuBusyShort"),
+      note_short: m.total_short.unwrap_or(""),
+      turns: true,
+    }
+  } else {
+    sf::Dial::{
+      number: m.big,
+      unit: m.unit,
+      fill: 100 - m.left.to_int(),
+      level: m.level,
+      label: m.title,
+      note: m.total,
+      label_short: m.title_short.unwrap_or(""),
+      note_short: m.total_short.unwrap_or(""),
+      turns: cpu,
+    }
+  }
+}
+
+///|
+/// A GPU as its dial from typed host telemetry.
+fn gpu_dial_t(g : core_bus::TypedHostGpu, label : String, busy : Bool) -> sf::Dial {
+  let pct = g.unit == "%"
+  let used = 100 - g.left.to_int()
+  if pct && busy {
+    sf::Dial::{
+      number: used.to_string(),
+      unit: "%",
+      fill: used,
+      level: g.level,
+      label: sf::t("web-pages.stations.page.gpuBusy", args=[("gpu", label)]),
+      note: g.total,
+      label_short: sf::t("web-pages.stations.page.gpuBusyShort", args=[("gpu", label)]),
+      note_short: "",
+      turns: true,
+    }
+  } else {
+    sf::Dial::{
+      number: g.big,
+      unit: g.unit,
+      fill: used,
+      level: g.level,
+      label: g.title,
+      note: g.total,
+      label_short: g.title_short.unwrap_or(""),
+      note_short: "",
+      turns: pct,
+    }
+  }
+}
+
+///|
+/// The machine's meters and its GPUs as one row of dials (typed host telemetry).
+fn station_dials_of_t(meters : ImmArray[core_bus::TypedMeter], gpus : ImmArray[core_bus::TypedHostGpu], busy : Bool) -> (Array[sf::Dial], Array[String]) {
+  let dials = collections::arr_map(meters.to_array(), fn(m) { meter_dial_t(m, busy) })
+  let n = gpus.length()
+  for i, g in gpus.to_array() {
+    let label = if n == 1 { "GPU" } else { "GPU \{i + 1}" }
+    dials.push(gpu_dial_t(g, label, busy))
+  }
+  let models = collections::arr_map(meters.to_array(), fn(_) { "" })
+  models.extend(collections::arr_map(gpus.to_array(), fn(g) { g.model }))
+  (dials, models)
+}
+
+///|
+/// The machine's dials, as typed `host` says them now, the CPU's and percentage GPUs' turned together by a press.
+fn station_dials_node_t(p : view::View, src : sfbase::Source, host : () -> Option[core_bus::TypedHost]) -> Unit {
+  let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_cards.pion@stillfail")
+  let press = fn(_i : Int) { cpu_dial_turn(src) }
+  p.pick(fn() { match host() { Some(h) => h.gpus.length() > 0; Option::None => false } }, fn(d, has_gpus) {
+    if has_gpus {
+      let both = fn() {
+        match host() {
+          Some(h) => station_dials_of_t(h.meters, h.gpus, busy.get())
+          Option::None => ([], [])
+        }
+      }
+      sf::dials_node(d, fn() { both().0 }, details=fn() { both().1 }, columns=3, press=press, loc="src/sfpages/station_cards.pion@stillfail")
+    } else {
+      sf::dials_node(d, fn() {
+        match host() {
+          Some(h) => collections::arr_map(h.meters.to_array(), fn(m) { meter_dial_t(m, busy.get()) })
+          Option::None => []
+        }
+      }, press=press, loc="src/sfpages/station_cards.pion@stillfail")
+    }
+  }, loc="src/sfpages/station_cards.pion@stillfail")
 }
 
 ///|
