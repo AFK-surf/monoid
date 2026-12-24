@@ -589,7 +589,7 @@ fn WaitPool::run_worker(
       Some(PeerConnectForward(job)) => job.run(w, forwards)
       Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
       Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache, forwards)
-      Some(HandoffFileProxy(job)) => job.run()
+      Some(HandoffFileProxy(job)) => job.run(w, forwards)
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
