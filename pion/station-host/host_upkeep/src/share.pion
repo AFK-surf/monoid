@@ -57,8 +57,9 @@ pub enum ShareMsg {
   SlotClaim(String,String,String,Bool,Channel[Result[String,String]])
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
-  // Adopted/reconnected running turn re-registers its borrowed slot (`adoptBorrowedSlot`): profile id, session key.
-  SlotAdopt(String,String,String)
+  // The slots of what a starting station took up from the process before, registered again together: each a profile id,
+  // session key and workspace.
+  SlotsAdopt(ImmArray[(String,String,String)])
   // Quota reset notification (`share.quotaReset`): profile id, idempotency key.
   QuotaReset(String,String)
   // A hosted non-Codex profile signed in anew: bumps share version so copies re-fetch.
@@ -302,6 +303,8 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
     sharing.seed_initial_rosters()
     sharing.pool_reach()
     sharing.pool_said_role()
+    // (before any claim or this station's own turns: what the process before had granted counts from the start)
+    sharing.load_slots(sh_now(Some(w)))
     let _ = ready.send(true)
     sharing.run(Some(w),h)
   })
@@ -371,6 +374,7 @@ fn Sharing::login_updated(self : Sharing, w : Option[World], profile : String) -
 
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pass(w)
+  if self.slots.hosted.length() > 0 { self.local_active_changed(sh_now(w)) }
   while true {
     let wait = self.delay(sh_now(w))
     let got = if wait < 0L { match h.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { h.input.recv_timeout(wait) }
@@ -403,7 +407,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
       Ok(Some(SlotClaim(profile,session,ws,force,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws)
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
-      Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
+      Ok(Some(SlotsAdopt(all))) => self.adopt_borrowed_slots(sh_now(w),all)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
       Ok(Some(LoginUpdated(profile))) => self.login_updated(w,profile)
       Ok(Some(StateJson(reply))) => { let _ = reply.send(base_codec::json_stringify(self.state.to_json())) }
@@ -437,6 +441,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
+  match self.save_slots(w,sh_now(w)) { Ok(_) => (); Err(why) => sh_log(w,"share: the slots granted not kept: " + why) }
   for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
   for bl in self.lending.borrow_waiting { bl.to.tell(Err("station stopping")) }

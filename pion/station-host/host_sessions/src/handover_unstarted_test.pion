@@ -1,0 +1,77 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn hu_input() -> Option[PendingInput] {
+  Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1" })
+}
+
+fn hu_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) { Ok(Some(r)) => int_column(r, "v"); _ => panic(sql) }
+}
+
+test "a turn not begun as the station hands over ends without a word, and the next process keeps its place" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("handover-unstarted")
+  let config = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"lin\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"st-host\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", config.to_bytes()), "config")
+  let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => panic("config json") }
+  let db = hr_open_db(dir)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+  let owner = wt_test_owner(dir)
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1000),(2,'chat','CHAT','2',1000),(3,'chat','CHAT','3',1000)").is_ok(), "threads")
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES('s-open','chat','CHAT/1','claude','cc','m','/tmp','t1',1,1000,1000),('s-late','chat','CHAT/2','claude','cc','m','/tmp','t2',0,1000,1000),('s-on','chat','CHAT/3','claude','cc','m','/tmp','t3',1,1000,1000)").is_ok(), "sessions")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-open','chat',1000),(2,'s-late','chat',1000),(3,'s-on','chat',1000)").is_ok(), "thread_sessions")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1000.1','message','person','lin@example.com','begin',1000),(3,1,'1000.1','message','person','lin@example.com','more',1000)").is_ok(), "entries")
+  debug_assert(db.exec("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s-open',NULL),(3,1,'s-on',NULL)").is_ok(), "deliveries")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-open','s-open',1,'message',1000),('t-on','s-on',3,'message',1000)").is_ok(), "turns")
+  owner.active.set("s-open", hr_mk_running("t-open", 1L, hu_input()))
+  // One whose prompt was written before the station stopped did run: it is still told it was cut.
+  owner.active.set("s-on", hr_mk_running("t-on", 3L, None, opening=false))
+
+  let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
+  finish_remaining_active_stopping_at(None, engine, db, owner, handed, 2001L)
+  debug_assert(!handed.contains("s-open") && !owner.active.contains("s-open"), "nothing of it to follow")
+  debug_assert(hu_count(db, "SELECT COUNT(*) v FROM entries WHERE thread=1 AND author_kind='station'") == 0L, "its chat is told no failure")
+  debug_assert(hu_count(db, "SELECT COUNT(*) v FROM entries WHERE thread=3 AND author_kind='station'") == 1L, "a turn that ran is told as before")
+  debug_assert(hu_count(db, "SELECT COUNT(*) v FROM turns WHERE id='t-open' AND outcome='aborted' AND ended_at=2000") == 1L, "it ended, not failed")
+  debug_assert(hr_running_flag(db, "s-open") == 0 && has_pending_delivery(db, "s-open"), "its words wait for the next process")
+
+  // The next process: the one place of the account is this chat's before any other is let in.
+  let next = wt_test_owner(dir)
+  take_up_unstarted(db, next, 3000L)
+  debug_assert(next.place_kept("s-open", "cc") && !next.place_kept("s-on", "cc"), "only the turn not begun has its place kept")
+  debug_assert(next.borrow.slot_held.get("s-open") == Some("cc") && next.borrow.adopting.length() == 1, "its host is told the slot is still taken")
+  next.borrow.reconcile_slots(next)
+  debug_assert(next.borrow.slot_held.contains("s-open"), "kept until the turn begins")
+  let row = fn(key : String) -> Map[String, base_codec::Json] {
+    match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic(key) }
+  }
+  debug_assert(cap_check_and_enqueue(None, db, next, cfg, None, row("s-late"), "s-late", "claude", "cc", true, 3000L).is_none(), "another chat waits: the account is full")
+  debug_assert(cap_check_and_enqueue(None, db, next, cfg, None, row("s-open"), "s-open", "claude", "cc", true, 3000L) == Some("cc"), "the chat let in before is not queued again")
+  debug_assert(!next.failover.cap_queue.is_queued("s-open") && next.borrow.slot_held.contains("s-open"), "nor its slot let go of")
+
+  // Once begun, its next turn is counted as any other.
+  debug_assert(next.borrow.take_slot("s-open", "cc").is_ok() && !next.place_kept("s-open", "cc"), "the place is used once")
+  next.unclaim("s-open")
+  next.borrow.reconcile_slots(next)
+  debug_assert(!next.borrow.slot_held.contains("s-open"), "a slot no turn holds is let go of")
+
+  // A station that comes back later than a slot lasts, or finds the words gone, keeps nothing.
+  let late = wt_test_owner(dir)
+  take_up_unstarted(db, late, 2001L + UNSTARTED_KEPT_MS)
+  debug_assert(!late.place_kept("s-open", "cc"), "too late")
+  debug_assert(db.exec("UPDATE deliveries SET delivered_at=2500 WHERE session='s-open'").is_ok(), "words given")
+  take_up_unstarted(db, late, 3000L)
+  debug_assert(!late.place_kept("s-open", "cc") && late.borrow.adopting.length() == 0, "no words, no place")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

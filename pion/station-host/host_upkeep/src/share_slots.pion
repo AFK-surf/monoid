@@ -565,13 +565,8 @@ fn Sharing::note_host_slot_epoch(self : Sharing, host : String, epoch : String) 
   self.slots.host_epoch.set(host, epoch)
   let _ = self.slots.unsupported_hosts.remove(host)
   match prev {
-    Some(p) if p != epoch => {
-      let mut has_held = false
-      for s in self.slots.borrowed_held.keys() {
-        if self.slots.borrowed_held[s].host == host { has_held = true; break }
-      }
-      if has_held { self.renew_borrowed_slots_for_host(host) }
-    }
+    // (holding none too: the host started again with the slots it had granted, one let go of meanwhile among them)
+    Some(p) if p != epoch => self.renew_borrowed_slots_for_host(host)
     _ => ()
   }
 }
@@ -700,30 +695,43 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
   let _ = self.plane.ask_to(target_ws, host, req_json, None, host_mesh::Reply::{ queue: self.answers, token: tok, wake: 0L })
 }
 
-/// Re-registers a borrowed slot for an adopted/reconnected running turn (`adoptBorrowedSlot`) so the 120s
-/// `share.slotRenew` heartbeat keeps its lease alive on the host.
+/// Re-registers the borrowed slots of adopted turns (`adoptBorrowedSlot`) so the 120s `share.slotRenew` heartbeat keeps
+/// their leases alive, each host told once of all of them: it drops what a renewal leaves out.
+fn Sharing::adopt_borrowed_slots(self : Sharing, now : Int64, all : ImmArray[(String, String, String)]) -> Unit {
+  let hosts : Map[String, Bool] = Map::new()
+  for one in all {
+    match self.hold_borrowed_slot(now, one.0, one.1, one.2) { Some(host) => hosts.set(host, true); None => () }
+  }
+  for host in hosts.keys() { self.renew_borrowed_slots_for_host(host) }
+}
+
 fn Sharing::adopt_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, ws~ : String = "") -> Unit {
+  self.adopt_borrowed_slots(now, [(profile_id, session, ws)].to_imm())
+}
+
+// The host asked of a slot now held here; none where the profile or its host takes no slots.
+fn Sharing::hold_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, ws : String) -> Option[String] {
   match profile_by_id_disk(self.data, profile_id) {
     Some(p) if borrowed_profile(p) && subscription(p) => {
       let s = jget(p, "share")
       let host = jstr(s, "host")
       let share_id = jstr(s, "id")
-      if host == "" || share_id == "" || self.slots.unsupported_hosts.contains(host) { return }
+      if host == "" || share_id == "" || self.slots.unsupported_hosts.contains(host) { return None }
       let as_ws = if self.is_pool_borrowed(share_id) {
         let slot_as = if ws != "" { ws } else { self.rosters.home }
-        if slot_as == "" { return }
+        if slot_as == "" { return None }
         match self.pool_link_of(host, id=share_id, as_ws=slot_as) {
           Some((_, pick_as)) if pick_as == slot_as => pick_as
-          _ => return
+          _ => return None
         }
       } else {
         ""
       }
       self.slots.borrowed_held.set(session, HeldSlot::{ host: host, as_ws: as_ws, share_id: share_id, profile_id: profile_id })
       if self.slots.next_renew_at < 0L { self.slots.next_renew_at = now + SLOT_RENEW_MS }
-      self.renew_borrowed_slots_for_host(host)
+      Some(host)
     }
-    _ => ()
+    _ => None
   }
 }
 

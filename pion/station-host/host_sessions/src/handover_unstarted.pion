@@ -1,0 +1,76 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+// A turn on a person's words (or a notice) whose process was still opening as the station stopped for the next one:
+// nothing of it was handed to an agent, so it is no failure. It ends here without a word to its chat, its words stay
+// undelivered, and the next process begins them again in the place on its account this one had: neither the account's
+// cap here nor, on a shared account, its host's queues again a chat that was let in already.
+
+let UNSTARTED_DETAIL : String = "other: handed over unstarted"
+
+// How long the place is worth holding: past it the host of a shared account has let go of its slot (SLOT_LEASE_MS).
+let UNSTARTED_KEPT_MS : Int64 = 300000L
+
+let UNSTARTED_SQL : String = "SELECT s.key,s.profile,s.ws FROM sessions s INDEXED BY sessions_live JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.detail='other: handed over unstarted' AND t.outcome='aborted' AND t.ended_at>=?1 AND (COALESCE(t.profile,'')='' OR t.profile=s.profile) ORDER BY t.started_at,t.rowid"
+
+// Whether session `key` still has undelivered words here, so that ending its unstarted turn loses none.
+fn words_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) { Ok(Some(_)) => true; _ => false }
+}
+
+// (`run.pending`: the words this very turn was made for; one going on with work cut off before has none, and is told)
+fn is_unstarted_input(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String]) -> Bool {
+  run.opening && run.pending.is_some() && !run.compact && error == Some("station stopped") && words_wait(db, owner, key)
+}
+
+// Ends such a turn, saying nothing. Its slot on a shared account is not released: the next process takes it up.
+fn end_unstarted(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Result[Unit, String] {
+  e.app.gen().counters.now = now_ms.to_double()
+  finish_with_length(None, db, key, clock_monotonic_us() / 1000L, w_opt, fn() -> Result[Unit, String] {
+    e.end_turn(turn, "aborted", base_codec::json_str(UNSTARTED_DETAIL), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key))
+  })?
+  match owner.active.get(key) {
+    Some(run) if run.turn == turn => {
+      let _ = owner.active.remove(key)
+      sync_owner_read_procs(owner)
+      match w_opt { Some(w) => run.input.release(w); None => () }
+    }
+    _ => ()
+  }
+  wake_turn_waiters(owner, key)
+  Ok(())
+}
+
+// The same of a turn that waits for a login or a new account before its process is started at all.
+fn unstarted_launches(db : sql_db::Db, owner : TurnOwner) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let f = owner.failover
+  for key in f.pending_borrowed_failover.keys() { if f.pending_borrowed_failover[key].pending.is_some() && words_wait(db, owner, key) { out.set(key, true) } }
+  for key in f.pending_afresh_carry.keys() { if f.pending_afresh_carry[key].1.pending.is_some() && words_wait(db, owner, key) { out.set(key, true) } }
+  out
+}
+
+// As the next process starts, before anything new is let in: the place of each such chat held on its account again,
+// first come first, until its turn begins or its words are gone (`cap_order_batches` lets go of the claim).
+fn take_up_unstarted(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit {
+  let rows = match db.all(UNSTARTED_SQL, [sql_db::int64_to_json(now_ms - UNSTARTED_KEPT_MS)]) { Ok(xs) => xs; Err(_) => return }
+  for row in rows {
+    let key = text_column(row, "key")
+    let profile = text_column(row, "profile")
+    if profile == "" || owner.active.contains(key) || !words_wait(db, owner, key) { continue }
+    owner.claim_profile(key, profile)
+    owner.borrow.kept_places.set(key, profile)
+    if host_upkeep::borrowed_subscription_on_disk(owner.data, profile) { owner.borrow.hold_adopted(key, profile, text_column(row, "ws")) }
+  }
+}
+
+// Whether `key` holds the place on `profile` it had in the process before. It lasts as long as its claim does.
+fn TurnOwner::place_kept(self : TurnOwner, key : String, profile : String) -> Bool {
+  if self.borrow.kept_places.get(key) != Some(profile) { return false }
+  match self.failover.in_flight_claims.get(key) {
+    Some((id, at)) => id == profile && self.mono_ms() - at < SLOT_CAPPED_TTL_MS
+    None => false
+  }
+}

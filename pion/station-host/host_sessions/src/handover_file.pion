@@ -842,9 +842,14 @@ fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, 
     owner.failover.tools.retry_due.set(k, PendingToolsRetry::{ key: k, due_ms: now_mono + left_ms, thread_id: tid, trigger_ts: "" })
   }
   owner.model_servers.settled()
-  if owner.failover.account_leases.restore_handover(handed.account_leases, now, owner.borrow.share) {
-    owner.borrow.sync_local_active(owner)
-  }
+  let _ = owner.failover.account_leases.restore_handover(handed.account_leases, now, fn(profile : String, slot : String, ws : String) -> Unit {
+    owner.borrow.adopting.push((profile, slot, ws))
+  })
+  take_up_unstarted(db, owner, now)
+  // (told whole, once every turn, lease and place of the process before is taken up: a count or a renewal of part of
+  // them would open places that are taken)
+  owner.borrow.tell_adopted()
+  owner.borrow.sync_local_active(owner)
 }
 
 fn settle_and_restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
@@ -1007,6 +1012,8 @@ fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine,
           }
         } else if is_aborted_recovery_open(db, owner, key, run, Some("station stopped")) {
           let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
+        } else if is_unstarted_input(db, owner, key, run, Some("station stopped")) {
+          let _ = end_unstarted(w_opt, e, db, owner, key, run.turn, now_ms)
         } else if run.compact {
           let _ = finish_compaction(w_opt, e, db, key, Some("station stopped"), now_ms, owner=Some(owner), data=owner.data)
         } else {
@@ -1026,7 +1033,8 @@ fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::D
 // writes (hub.ts `handOver` settles its actors first): every warm runner let go, left running (`leave` before `stop`),
 // and waited for a while; what its turn said meanwhile taken in (the input it wrote acknowledged, so the next process
 // gives none twice). A turn under way on a runner left is handed over (returned, key to turn id) for the next
-// process to follow; every other turn under way is ended here, the runner's process ending with it, except a non-input
+// process to follow; every other turn under way is ended here, the runner's process ending with it (one not begun yet on
+// words still undelivered without a word: handover_unstarted.pion), except a non-input
 // open aborted before `Written`, which preserves `running=1` and its open turn for the next station.
 fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request], wall_now : () -> Int64, wait_ms~ : Int64 = SETTLE_RUNNERS_MS, lengths~ : Option[TranscriptLengthsGatherer] = None) -> (Map[String, String], Map[String, String]) {
   let log_err = fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } }
@@ -1165,6 +1173,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
       continue
     }
+    if is_unstarted_input(db, owner, key, run, error) {
+      match end_unstarted(w_opt, e, db, owner, key, run.turn, wall_now()) {
+        Ok(_) => ()
+        Err(why) => log_err("handover: a turn not begun not ended: " + why)
+      }
+      continue
+    }
     // (a compaction keeps no turn: it is ended as one, its session idle and its chat told, never handed over unended)
     if run.compact {
       match finish_compaction(w_opt, e, db, key, error, wall_now(), fail_kind=fail_kind, owner=Some(owner), data=owner.data) {
@@ -1178,7 +1193,15 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       Err(why) => log_err("handover: a turn under way not ended: " + why)
     }
   }
+  let unstarted = unstarted_launches(db, owner)
   settle_pending_launches(owner, None, fn(key, turn) {
+    if unstarted.contains(key) {
+      match end_unstarted(w_opt, e, db, owner, key, turn, wall_now()) {
+        Ok(_) => ()
+        Err(why) => log_err("handover: a turn not begun not ended: " + why)
+      }
+      return
+    }
     match w_opt {
       Some(w) => {
         owner.release_slot(key)
