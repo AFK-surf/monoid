@@ -1,0 +1,397 @@
+// Deterministic adversarial real-SQLite tests for bounded jobs sidecar search:
+// - Strict 3-way parity (`prefilter=false` vs `bounded_jobs_page` vs `jobs_sidecar`) covering:
+//   ASCII case-folding, CJK 2-gram & 1-char, `:port`, safe/unsafe integer/REAL/TEXT port
+//   (`unindexed_jobs`), rowid=0, negative & >JOBS_SIDECAR_MAX_ROWID explicit rowids
+//   (`unindexed_jobs`), non-TEXT name/command/cwd (`unindexed_jobs`), short+long multi-word.
+// - Delta rows `(last_rowid, end]` searchable immediately, wake threshold (>=256), overflow (>2048).
+// - Dense hit fallback (`too_many_candidates`, `needs_build=false`, `invalidate_reader=false`).
+// - Mid-pagination `data_version` drift seamless fallback with zero duplicates/gaps.
+// - `BOUNDED_SESSION_CHANGED` semantics preserved on session move between batches.
+// - Corrupt posting CRC32 triggers `invalidate_reader=true` + fail-open parity.
+// - `SearchReadConn::acquire_jobs_sidecar` isolation from entries `current` / `v1-*`.
+// - Non-tail DELETE (`job_ttl_prune`) leaves 0 epoch bump and returns no deleted rows.
+// - Zero `sleep_ms`; closes all handles cleanly.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn jse_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-jse-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn jse_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn jse_init(db : sql_db::Db) -> Unit {
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "session_list")
+  debug_assert(db.run("UPDATE session_list_meta SET complete = 0 WHERE id = 1", []).is_ok(), "incomplete")
+}
+
+fn jse_add_session(db : sql_db::Db, key : String, ws : String) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,?2)",
+      [base_codec::json_str(key), base_codec::json_str(ws)],
+    ).is_ok(),
+    "add session " + key,
+  )
+}
+
+fn jse_build_published(main_db : sql_db::Db, db_path : String, gen : Int64 = 1L) -> String {
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(main_db).is_ok(), "install epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let sc_path = builders_search::jobs_sidecar_gen_path(sc_dir, gen)
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, db_path) {
+    Ok(d) => d
+    Err(e) => panic("open writer: " + e)
+  }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  let fid = sql_db::file_id_of(db_path)
+  while true {
+    match b.step(main_db, sc_w, 32, builders_search::read_jobs_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("legacy")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("rebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("err: " + e)
+    }
+  }
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "verify")
+  let (rc, l, d) = sc_w.wal_checkpoint_truncate()
+  debug_assert(rc == 0 && l == d, "ckpt")
+  let sc_fid = sc_w.opened_file_id().unwrap_or("")
+  let meta_crc = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m.meta_crc; Err(e) => panic(e) }
+  sc_w.close()
+  debug_assert(sql_db::fsync_file(sc_path), "fsync")
+  debug_assert(builders_search::write_jobs_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "seal")
+  builders_search::mark_sidecar_verified(sc_path, sc_fid)
+  let ptr_name = builders_search::jobs_sidecar_gen_filename(gen)
+  debug_assert(
+    station_sys::write_file_atomic(builders_search::jobs_sidecar_current_path(sc_dir), ptr_name.to_bytes(), mode=420, sync=true),
+    "write jobs-current",
+  )
+  sc_path
+}
+
+fn jse_run_bounded(
+  db : sql_db::Db,
+  dir : String,
+  asker : builders_search::Asker,
+  query : String,
+  limit : Int,
+  prefilter : Bool,
+  jobs_sc : Option[sql_db::Db],
+  fid : Option[String],
+) -> (String, (String, Int, Int, Bool, Bool)) {
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir,
+    "/",
+    Some(["job"]),
+    asker,
+    false,
+    builders_search::terms(query),
+    limit,
+    0,
+    prefilter=prefilter,
+    until_ms=Some(9999999999999L),
+    now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=jobs_sc,
+    expected_main_file_id=fid,
+  )
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => return (st.result_raw().join("|"), st.jobs_sidecar_telemetry())
+      builders_search::ReadStepResult::Failed(e) => panic("reading failed (" + query + "): " + e)
+    }
+  }
+  panic("did not finish: " + query)
+}
+
+test "jobs_sidecar e2e: 3-way parity (ASCII, CJK, :port, unindexed_jobs rowids/types, non-tail prune)" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("parity")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  jse_add_session(db, "s2", "other")
+
+  let ok = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      // Negative explicit rowid -> unindexed_jobs
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(-5,'j-neg','s1','negjob','run alphaNeg','/w',NULL,'t-neg','exited',10,'')", [])?
+      // Explicit rowid = 0 -> indexed cleanly
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(0,'j-zero','s1','ZeroRow','pnpm WebPack 部署','/srv',8080,'t-zero','exited',20,'')", [])?
+      // Middle row to be pruned via non-tail DELETE
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(5,'j-pruned','s1','PrunedJob','prunedneedle','/w',NULL,'t-p','exited',25,'')", [])?
+      // Non-safe-integer REAL port -> unindexed_jobs
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-realport','s1','RealPort','run floatport','/w',8080.5,'t-rp','exited',30,'')", [])?
+      // TEXT port -> unindexed_jobs
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(11,'j-txtport','s1','TxtPort','run textport','/w','9091','t-tp','exited',35,'')", [])?
+      // Out-of-safe-int INTEGER port -> unindexed_jobs
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(12,'j-bigport','s1','BigPort','run hugeport','/w',9007199254740993,'t-bp','exited',40,'')", [])?
+      // Non-TEXT command (BLOB) and INTEGER name -> unindexed_jobs
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(13,'j-blobcmd','s1','BlobCmd',X'626C6F627A7A','/w',NULL,'t-bc','exited',45,'')", [])?
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(16,'j-intname','s1',987654,'run intname','/w',NULL,'t-in','exited',46,'')", [])?
+      // CJK 2-gram & 1-char CJK
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(14,'j-cjk','s1','测试任务','执行部署脚本','/项目',3000,'t-cjk','exited',50,'')", [])?
+      // Hidden workspace job (must never appear)
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(15,'j-hidden','s2','WebPack','prunedneedle 部署','/w',8080,'t-hid','exited',55,'')", [])?
+      // Explicit rowid > JOBS_SIDECAR_MAX_ROWID -> unindexed_jobs
+      let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(2147483648,'j-huge-rid','s1','HugeRid','run giantrid','/w',NULL,'t-hr','exited',60,'')", [])?
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok.is_ok(), "seed jobs")
+
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sc_r = match builders_search::open_jobs_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+
+  // Non-tail DELETE (job_ttl_prune) must NOT bump epoch and must return 0 deleted rows.
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(db.run("DELETE FROM jobs WHERE id = 'j-pruned'", []).is_ok(), "non-tail delete")
+  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep0 == ep1, "non-tail delete must not bump epoch")
+
+  let queries = [
+    "webpack",
+    "WebPack",
+    "部署",
+    "测",
+    ":8080",
+    "8080",
+    "alphaneg",
+    "floatport",
+    "textport",
+    "hugeport",
+    "giantrid",
+    "108,111",
+    "987654",
+    "prunedneedle",
+    "pn webpack",
+    "wp",
+    "absentzzz",
+  ]
+  for q in queries {
+    let (r_nopf, _) = jse_run_bounded(db, dir, asker, q, 50, false, None, fid)
+    let (r_base, _) = jse_run_bounded(db, dir, asker, q, 50, true, None, fid)
+    let (r_sc, telem) = jse_run_bounded(db, dir, asker, q, 50, true, Some(sc_r), fid)
+    debug_assert(r_nopf == r_base, "base vs nopf mismatch for " + q)
+    debug_assert(r_base == r_sc, "sidecar vs base mismatch for " + q + ": got=" + r_sc + " want=" + r_base)
+    if q == "wp" {
+      debug_assert(telem.0 == "fallback:short_query" && !telem.3 && !telem.4, "short query fallback")
+    } else {
+      debug_assert(telem.0 == "hit", "expected hit for " + q + ", got " + telem.0)
+    }
+    if q == "prunedneedle" {
+      debug_assert(r_sc == "", "pruned job must not be returned")
+    }
+    if q == "alphaneg" {
+      debug_assert(r_sc.contains("j:j-neg"), "negative rowid unindexed hit")
+    }
+    if q == "giantrid" {
+      debug_assert(r_sc.contains("j:j-huge-rid"), "huge rowid unindexed hit")
+    }
+    if q == "floatport" || q == "textport" || q == "hugeport" {
+      debug_assert(r_sc != "", "unsafe port unindexed hit for " + q)
+    }
+    if q == "108,111" {
+      debug_assert(r_sc.contains("j:j-blobcmd"), "blob command unindexed hit")
+    }
+    if q == "987654" {
+      debug_assert(r_sc.contains("j:j-intname"), "integer name unindexed hit")
+    }
+  }
+
+  sc_r.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar e2e: delta rows, wake threshold, overflow, dense cap, drift fallback, BOUNDED_SESSION_CHANGED, and corrupt CRC" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("delta-conc")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  jse_add_session(db, "s2", "mine")
+
+  // Seed 140 jobs matching "batchhit" (> 2 pages of 64) for pagination drift + BOUNDED_SESSION_CHANGED tests.
+  let ok = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<140 {
+        let sk = if i == 100 { "s2" } else { "s1" }
+        let _ = t.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'batchhit','run batchhit','/w',?3,'exited',?4,'')",
+          [base_codec::json_str("jb-" + i.to_string()), base_codec::json_str(sk), base_codec::json_str("tb-" + i.to_string()), base_codec::json_int(100 + i)],
+        )?
+      }
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok.is_ok(), "seed batchhit")
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sc_r = match builders_search::open_jobs_sidecar_reader(sc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+
+  // 1. Mid-pagination data_version drift: insert a new job on another connection after turn 1,
+  //    verify zero duplicates & zero gaps compared to baseline!
+  let db_writer = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (base_batch, _) = jse_run_bounded(db, dir, asker, "batchhit", 500, true, None, fid)
+  let client = builders_core::ShellClient::new()
+  let st_drift = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("batchhit"), 500, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sc_r), expected_main_file_id=fid,
+  )
+  debug_assert(st_drift.step(db, client) is builders_search::ReadStepResult::Yielded, "turn 1 yields at ProfileRun")
+  debug_assert(st_drift.step(db, client) is builders_search::ReadStepResult::Yielded, "turn 2 yields after sidecar batch 1")
+  debug_assert(st_drift.jobs_sidecar_telemetry().0 == "hit", "sidecar active before drift")
+  debug_assert(
+    db_writer.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('jb-delta-1','s1','deltaonly','run deltatag','/w','td-1','exited',999,'')",
+      [],
+    ).is_ok(),
+    "concurrent insert",
+  )
+  for _ in 0..<200 {
+    match st_drift.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("drift failed: " + e)
+    }
+  }
+  let got_drift = st_drift.result_raw().join("|")
+  debug_assert(got_drift == base_batch, "drift fallback keeps exact parity: got_len=" + got_drift.length().to_string() + " want_len=" + base_batch.length().to_string() + " got=" + got_drift.slice(0, if got_drift.length() < 400 { got_drift.length() } else { 400 }) + " want=" + base_batch.slice(0, if base_batch.length() < 400 { base_batch.length() } else { 400 }))
+  debug_assert(st_drift.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed", "drift telemetry")
+
+  // 2. Delta row is searchable immediately without rebuild!
+  let (r_delta, t_delta) = jse_run_bounded(db, dir, asker, "deltatag", 20, true, Some(sc_r), fid)
+  debug_assert(t_delta.0 == "hit" && t_delta.2 == 1 && !t_delta.3 && r_delta.contains("j:jb-delta-1"), "delta hit")
+
+  // 3. BOUNDED_SESSION_CHANGED preserved when matched job's session moves workspace between turns.
+  let st_move = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("batchhit"), 500, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sc_r), expected_main_file_id=fid,
+  )
+  debug_assert(st_move.step(db, client) is builders_search::ReadStepResult::Yielded, "move turn 1 yields at ProfileRun")
+  debug_assert(st_move.step(db, client) is builders_search::ReadStepResult::Yielded, "move turn 2 yields after sidecar batch 1")
+  debug_assert(st_move.jobs_sidecar_telemetry().0 == "hit", "move sidecar active before session move")
+  debug_assert(db_writer.run("UPDATE sessions SET ws = 'other' WHERE key = 's2'", []).is_ok(), "move s2")
+  match st_move.step(db, client) {
+    builders_search::ReadStepResult::Failed(e) => debug_assert(e.contains("session changed while searching"), "move err: " + e)
+    _ => panic("expected BOUNDED_SESSION_CHANGED")
+  }
+  debug_assert(db_writer.run("UPDATE sessions SET ws = 'mine' WHERE key = 's2'", []).is_ok(), "restore s2")
+
+  // 4. Delta >= 256 wakes background builder while still hitting sidecar.
+  let ok2 = db_writer.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<260 {
+        let _ = t.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1','wakejob','run wakeitem','/w',?2,'exited',?3,'')",
+          [base_codec::json_str("jw-" + i.to_string()), base_codec::json_str("tw-" + i.to_string()), base_codec::json_int(2000 + i)],
+        )?
+      }
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok2.is_ok(), "insert 260 delta")
+  let (_, t_wake) = jse_run_bounded(db, dir, asker, "wakeitem", 20, true, Some(sc_r), fid)
+  debug_assert(t_wake.0 == "hit" && t_wake.2 == 261 && t_wake.3, "delta >= 256 sets needs_build=true while hitting")
+
+  // 5. Dense candidate_cap fallback returns too_many_candidates with needs_build=false.
+  let mut dense_fb = ""
+  builders_search::with_jobs_sidecar_candidates(
+    db, sc_r, builders_search::terms("batchhit"), 1000L, builders_search::read_jobs_sidecar_epoch,
+    fn(lk : builders_search::JobsSidecarLookup) -> Unit {
+      match lk {
+        builders_search::JobsSidecarLookup::Fallback(r) => dense_fb = r
+        _ => ()
+      }
+    },
+    expected_main_file_id=fid,
+    candidate_cap=50,
+  )
+  debug_assert(dense_fb == "too_many_candidates", "candidate_cap fallback: " + dense_fb)
+  debug_assert(!builders_search::sidecar_reason_needs_build(dense_fb), "too_many_candidates must not trigger rebuild")
+  debug_assert(!builders_search::sidecar_reason_invalidates_reader(dense_fb), "too_many_candidates must not invalidate reader")
+
+  // 6. Delta overflow (>2048) returns delta_too_large with needs_build=true.
+  let ok3 = db_writer.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<1800 {
+        let _ = t.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1','ovf','run ovfitem','/w',?2,'exited',?3,'')",
+          [base_codec::json_str("jo-" + i.to_string()), base_codec::json_str("to-" + i.to_string()), base_codec::json_int(5000 + i)],
+        )?
+      }
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok3.is_ok(), "insert overflow delta")
+  let (_, t_ovf) = jse_run_bounded(db, dir, asker, "ovfitem", 20, true, Some(sc_r), fid)
+  debug_assert(t_ovf.0 == "fallback:delta_too_large" && t_ovf.3 && !t_ovf.4, "delta overflow fallback")
+
+  // 7. Corrupt posting CRC32 triggers invalidate_reader=true and fails open cleanly.
+  sc_r.close()
+  let sc_corrupt = match sql_db::Db::attach_isolated(sc_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    sc_corrupt.run("UPDATE postings SET data = X'01020304050607' WHERE rowid >= 0 OR 1 = 1", []).is_ok() ||
+    sc_corrupt.exec("UPDATE postings SET data = X'01020304050607'").is_ok(),
+    "corrupt postings",
+  )
+  let _ = sc_corrupt.wal_checkpoint_truncate()
+  sc_corrupt.close()
+  let sc_r2 = match builders_search::open_jobs_sidecar_reader(sc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  let (r_bad_base, _) = jse_run_bounded(db, dir, asker, "batchhit", 500, true, None, fid)
+  let (r_bad_sc, t_bad) = jse_run_bounded(db, dir, asker, "batchhit", 500, true, Some(sc_r2), fid)
+  debug_assert(r_bad_base == r_bad_sc, "corrupt posting fails open with parity")
+  debug_assert(t_bad.0 == "fallback:corrupt_posting" && t_bad.3 && t_bad.4, "corrupt posting invalidates reader & schedules build")
+
+  // 8. SearchReadConn::acquire_jobs_sidecar stays isolated from entries current/v1-*.
+  let rc = SearchReadConn::new()
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(rc.acquire_sidecar(dir).is_none() && rc.sidecar_status() == "no_sidecar", "entries sidecar absent")
+  builders_search::mark_sidecar_verified(sc_path, sql_db::file_id_of(sc_path).unwrap_or(""))
+  debug_assert(rc.acquire_jobs_sidecar(dir).is_some() && rc.jobs_sidecar_status() == "ok", "jobs sidecar acquired independently")
+  rc.invalidate_jobs_sidecar(evict_verified=true)
+  debug_assert(rc.acquire_jobs_sidecar(dir).is_none() && rc.jobs_sidecar_status() == "not_verified", "evict_verified rejects suspect jobs sidecar")
+  rc.close()
+  let _ = sc_dir
+
+  sc_r2.close()
+  db_writer.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
