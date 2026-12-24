@@ -6,28 +6,35 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const inputs = JSON.parse(readFileSync(new URL("./inputs.json", import.meta.url), "utf8"));
-const excludeExtensions = new Set(
-  (Array.isArray(inputs.excludeExtensions) ? inputs.excludeExtensions : []).map((ext) => String(ext).toLowerCase()),
+const defaultInputsPath = new URL("./inputs.json", import.meta.url);
+const defaultInputs = JSON.parse(readFileSync(defaultInputsPath, "utf8"));
+const excludeSetOf = (data) => new Set(
+  (Array.isArray(data.excludeExtensions) ? data.excludeExtensions : []).map((ext) => String(ext).toLowerCase()),
 );
+const defaultExcludeExtensions = excludeSetOf(defaultInputs);
 
-function isGitWorktree() {
+function isGitWorktree(cwd, env) {
   const res = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd,
+    env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
   return res.status === 0 && res.stdout.trim() === "true";
 }
 
-function readGitBlobs(paths) {
+function readGitBlobs(paths, cwd, env) {
   if (paths.length === 0) return new Map();
   for (const rel of paths) {
     if (rel.includes("\n")) throw new Error(`Unsupported newline in lockfile path: ${JSON.stringify(rel)}`);
   }
   const input = paths.map((rel) => `:./${rel}\n`).join("");
   const res = spawnSync("git", ["cat-file", "--batch"], {
+    cwd,
+    env,
     input,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -61,12 +68,14 @@ function readGitBlobs(paths) {
   return blobs;
 }
 
-function digestGitLocks(patterns) {
+function digestGitLocks(patterns, cwd, env) {
   const entries = [];
   const missing = [];
   const missingSeen = new Set();
   for (const pattern of new Set(patterns)) {
     const res = spawnSync("git", ["ls-files", "-z", "--", `:(glob)${pattern}`], {
+      cwd,
+      env,
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -75,7 +84,7 @@ function digestGitLocks(patterns) {
       throw new Error(`git ls-files failed (${res.status}) for ${pattern}: ${res.stderr.trim()}`);
     }
     for (const rel of new Set(res.stdout.split("\0").filter(Boolean))) {
-      const abs = join(process.cwd(), rel);
+      const abs = join(cwd, rel);
       const stat = lstatSync(abs, { throwIfNoEntry: false });
       if (stat) {
         if (stat.isDirectory()) continue;
@@ -91,7 +100,7 @@ function digestGitLocks(patterns) {
     }
   }
   if (entries.length === 0) return "";
-  const blobs = readGitBlobs(missing);
+  const blobs = readGitBlobs(missing, cwd, env);
   const result = createHash("sha256");
   for (const entry of entries) {
     const bytes = entry.disk !== null ? readFileSync(entry.disk) : blobs.get(entry.rel);
@@ -100,8 +109,8 @@ function digestGitLocks(patterns) {
   return result.digest("hex");
 }
 
-function digest(patterns, fromGitIndex = false, skipExtensions = null) {
-  if (fromGitIndex && isGitWorktree()) return digestGitLocks(patterns);
+function digest(patterns, cwd, env, fromGitIndex = false, skipExtensions = null) {
+  if (fromGitIndex && isGitWorktree(cwd, env)) return digestGitLocks(patterns, cwd, env);
   const result = createHash("sha256");
   let matched = false;
   function visit(path, locks) {
@@ -119,15 +128,23 @@ function digest(patterns, fromGitIndex = false, skipExtensions = null) {
   }
   // A recursive lock pattern includes its root's pion.lock exactly once.
   for (const pattern of new Set(patterns)) {
-    visit(join(process.cwd(), pattern.replace(/\/\*\*(\/pion\.lock)?$/, "")), pattern.endsWith("/**/pion.lock"));
+    visit(join(cwd, pattern.replace(/\/\*\*(\/pion\.lock)?$/, "")), pattern.endsWith("/**/pion.lock"));
   }
   return matched ? result.digest("hex") : "";
 }
 
-const scope = process.argv[2];
-const cfg = Object.hasOwn(inputs, scope) ? inputs[scope] : null;
-if (!cfg || typeof cfg !== "object" || Array.isArray(cfg) || !Array.isArray(cfg.sources)) {
-  throw new Error("Unknown Pion CAS scope");
+export function hashScope(scope, cwd = process.cwd(), inputsPath = defaultInputsPath, env = process.env) {
+  const isDefault = inputsPath === defaultInputsPath;
+  const inputs = isDefault ? defaultInputs : JSON.parse(readFileSync(inputsPath, "utf8"));
+  const excludeExtensions = isDefault ? defaultExcludeExtensions : excludeSetOf(inputs);
+  const cfg = Object.hasOwn(inputs, scope) ? inputs[scope] : null;
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg) || !Array.isArray(cfg.sources)) {
+    throw new Error("Unknown Pion CAS scope");
+  }
+  const { toolchain, sources, locks } = cfg;
+  return [digest([toolchain], cwd, env), digest(sources, cwd, env, false, excludeExtensions), digest(locks, cwd, env, true)].join(":");
 }
-const { toolchain, sources, locks } = cfg;
-console.log([digest([toolchain]), digest(sources, false, excludeExtensions), digest(locks, true)].join(":"));
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  console.log(hashScope(process.argv[2]));
+}
