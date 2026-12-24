@@ -350,7 +350,8 @@ pub struct TypedStationView {
   pub runtimes : ImmArray[TypedRuntimeModels]
   pub overview : Option[TypedStationOverview]
   pub profile_groups : Option[ImmArray[TypedStationProfileGroup]]
-  pub profile_states : ImmArray[TypedProfileStateEntry]
+  /// None where no `profileStates` came: its profiles' own words are shown then.
+  pub profile_states : Option[ImmArray[TypedProfileStateEntry]]
   pub beta_offered : Bool
   pub host : Option[TypedHost]
   pub way : Option[TypedStationWay]
@@ -687,7 +688,7 @@ fn tst_profile_groups_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedS
   }
 }
 
-fn tst_profile_states_of(v : Option[base_codec::Json]) -> ImmArray[TypedProfileStateEntry] {
+fn tst_profile_states_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedProfileStateEntry]] {
   match bfield(v, "profileStates") {
     Some(base_codec::Json::Obj(fields)) => {
       let out : Array[TypedProfileStateEntry] = Array::with_capacity(fields.length())
@@ -696,9 +697,9 @@ fn tst_profile_states_of(v : Option[base_codec::Json]) -> ImmArray[TypedProfileS
           out.push(TypedProfileStateEntry::{ id: f.0, state: tp_profile_state_of(Some(f.1)) })
         }
       }
-      out.take_imm()
+      Some(out.take_imm())
     }
-    _ => [].take_imm()
+    _ => None
   }
 }
 

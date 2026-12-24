@@ -256,34 +256,34 @@ fn drain_targets(core : settings::Core, here : settings::Here, address : String)
 
 ///|
 /// The connects a station's page lists of its overview (StationConnect): those a drain moves.
-fn drain_connects(s : Option[codec::Json]) -> Array[codec::Json] {
-  match settings::field(settings::field(s, "overview"), "connects") {
-    Some(codec::Json::Array(rows)) => rows
-    _ => []
-  }
-}
-
-fn drain_connects_t(s : Option[core_bus::TypedStationView]) -> Array[core_bus::TypedStationConnect] {
+fn drain_connects(s : Option[core_bus::TypedStationView]) -> Array[core_bus::TypedStationConnect] {
   match s {
     Some(sv) => match sv.overview { Some(ov) => ov.connects.to_array(); Option::None => [] }
     Option::None => []
   }
 }
 
-fn station_drain_item_t(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView]) -> Option[sf::MenuItem] {
+///|
+/// Its ⋯'s 准备维护 (station_menu_items'): only while it is online, holds a connect of the workspace, another full
+/// station is online and the viewer is an owner or admin; never where the workspace's org hid its connects from the
+/// person.
+fn station_drain_item(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView]) -> Option[sf::MenuItem] {
   if !sfbase::workspace_feature_allowed(here.workspace, "connects") {
     return Option::None
   }
   guard s is Some(sv) && sv.online else { return Option::None }
   let role = role_of(core, here)
-  let connects = drain_connects_t(s)
+  let connects = drain_connects(s)
   if (role != "owner" && role != "admin") || connects.length() == 0 || drain_targets(core, here, sv.station).length() == 0 {
     return Option::None
   }
-  Some(sf::menu_item_of(sf::t("web-pages.station.drain"), icon="arrow-right", fn() { drain_dialog_t(core, here, sv.station, sv.name, connects) }))
+  Some(sf::menu_item_of(sf::t("web-pages.station.drain"), icon="arrow-right", fn() { drain_dialog(core, here, sv.station, sv.name, connects) }))
 }
 
-fn drain_dialog_t(core : settings::Core, here : settings::Here, address : String, station_name : String, connects : Array[core_bus::TypedStationConnect]) -> Unit {
+///|
+/// Moving a station's connects out before maintenance: the connects it holds on its review card, the full station
+/// online they go to; its answer said as how many moved and, each its own line, why any did not.
+fn drain_dialog(core : settings::Core, here : settings::Here, address : String, station_name : String, connects : Array[core_bus::TypedStationConnect]) -> Unit {
   let targets = drain_targets(core, here, address)
   let picked = signals::signal(match collections::arr_get(targets, 0) { Some(t) => t.0; None => "" })
   let busy = signals::signal(false)
@@ -298,111 +298,6 @@ fn drain_dialog_t(core : settings::Core, here : settings::Here, address : String
         for c in connects {
           let named = c.name
           let team = c.team.unwrap_or("")
-          list.box(fn(row) {
-            sf::style_node(row, fn() { ot_drain_row() })
-            sf::words_node(row, fn() { named }, fn() { ot_review_value }).shrink(.Is(0.0)) |> ignore
-            if team != "" {
-              sf::words_node(row, fn() { team }, fn() { ot_review_team }).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-            }
-          })
-          |> ignore
-        }
-      })
-      |> ignore
-    })
-    sf::field_node(v, fn() { sf::t("web-pages.station.drain.to") }, fn(f) {
-      sf::select_node(f, fn() { picked.get() }, fn() { targets }, fn(x) {
-        picked.set(x)
-        failed.set([])
-        error.set("")
-      }, label=fn() { sf::t("web-pages.station.drain.to") })
-    })
-    v.show(fn() { failed.get().length() > 0 }, fn(p) {
-      p.box(fn(col) {
-        sf::style_node(col, fn() { ot_failed() })
-        for line in failed.get() {
-          sf::words_node(col, fn() { line }, fn() { ot_failed_line }) |> ignore
-        }
-      })
-      |> ignore
-    })
-    nc_bad_node(v, fn() { error.get() })
-  }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=fn() { busy.get() }) |> ignore
-    sf::button_node(v, fn() { sf::t("web-pages.station.drain.do") }, fn() {
-      error.set("")
-      failed.set([])
-      busy.set(true)
-      (core.call)("connect.drain", settings::obj([("station", settings::str(address)), ("to", settings::str(picked.get()))]), fn(r) {
-        busy.set(false)
-        match r {
-          Ok(answer) => {
-            let moved = match settings::field(Some(answer), "moved") { Some(codec::Json::Array(m)) => m.length(); _ => 0 }
-            let lines : Array[String] = []
-            match settings::field(Some(answer), "failed") {
-              Some(codec::Json::Array(rows)) => {
-                for row in rows {
-                  let rid = settings::text(Some(row), "id")
-                  let named = match collections::arr_search_by(connects, fn(c) { c.id == rid }) {
-                    Some(i) => connects[i].name
-                    None => ""
-                  }
-                  lines.push((if named != "" { named } else { rid }) + ": " + settings::text(Some(row), "error"))
-                }
-              }
-              _ => ()
-            }
-            (core.say)(sf::t("web-pages.station.drain.done", args=[("n", moved.to_string())]))
-            if lines.length() == 0 {
-              shut()
-            } else {
-              error.set(sf::t("web-pages.station.drain.failed", args=[("n", lines.length().to_string())]))
-              failed.set(lines)
-            }
-          }
-          Err(e) => error.set(settings::error_text(e))
-        }
-      })
-    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { busy.get() || picked.get() == "" }) |> ignore
-  })
-}
-
-///|
-/// Its ⋯'s 准备维护 (station_menu_items'): only while it is online, holds a connect of the workspace, another full
-/// station is online and the viewer is an owner or admin; never where the workspace's org hid its connects from the
-/// person.
-fn station_drain_item(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Option[sf::MenuItem] {
-  if !sfbase::workspace_feature_allowed(here.workspace, "connects") {
-    return Option::None
-  }
-  let role = role_of(core, here)
-  let address = settings::text(s, "station")
-  if !settings::flag(s, "online") || (role != "owner" && role != "admin") || drain_connects(s).length() == 0 || drain_targets(core, here, address).length() == 0 {
-    return Option::None
-  }
-  Some(sf::menu_item_of(sf::t("web-pages.station.drain"), icon="arrow-right", fn() { drain_dialog(core, here, s) }))
-}
-
-///|
-/// Moving a station's connects out before maintenance: the connects it holds on its review card, the full station
-/// online they go to; its answer said as how many moved and, each its own line, why any did not.
-pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
-  let address = settings::text(s, "station")
-  let targets = drain_targets(core, here, address)
-  let connects = drain_connects(s)
-  let picked = signals::signal(match collections::arr_get(targets, 0) { Some(t) => t.0; None => "" })
-  let busy = signals::signal(false)
-  let error = signals::signal("")
-  let failed : signals::Signal[Array[String]] = signals::signal([])
-  open_dialog_nodes(sf::t("web-pages.station.drain.title"), description=sf::t("web-pages.station.drain.lead"), fn(v, _) {
-    review_card_node(v, fn(card) {
-      review_line_node(card, fn() { sf::t("web-pages.connect.fromStation") }, fn() { settings::text(s, "name") })
-      card.box(fn(list) {
-        sf::style_node(list, fn() { ot_review_field() })
-        sf::words_node(list, fn() { sf::t("web-pages.station.drain.connects") }, fn() { ot_review_label }) |> ignore
-        for c in connects {
-          let named = settings::text(Some(c), "name")
-          let team = settings::text(Some(c), "team")
           list.box(fn(row) {
             sf::style_node(row, fn() { ot_drain_row() })
             sf::words_node(row, fn() { named }, fn() { ot_review_value }).shrink(.Is(0.0)) |> ignore
@@ -450,8 +345,8 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[cod
                 for row in rows {
                   // (each by the name its row in the list had, its id only where the list has none of it)
                   let rid = settings::text(Some(row), "id")
-                  let named = match collections::arr_search_by(connects, fn(c) { settings::text(Some(c), "id") == rid }) {
-                    Some(i) => settings::text(Some(connects[i]), "name")
+                  let named = match collections::arr_search_by(connects, fn(c) { c.id == rid }) {
+                    Some(i) => connects[i].name
                     None => ""
                   }
                   lines.push((if named != "" { named } else { rid }) + ": " + settings::text(Some(row), "error"))

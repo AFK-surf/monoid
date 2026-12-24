@@ -225,7 +225,32 @@ struct McpServed {
 }
 
 ///|
-/// What MCP 服务 shows of the workspace's stations (mcp_tally).
+/// A server the list does not have (yet): what a row made before its server came shows until it does.
+fn mcp_served_none(key : String) -> McpServed {
+  let server = core_bus::TypedMcpServer::{
+    name: "",
+    transport: "",
+    enabled: false,
+    shared: false,
+    command: Option::None,
+    args: Option::None,
+    env: Option::None,
+    url: Option::None,
+    headers: Option::None,
+    status: "",
+    tool_count: 0,
+    tools: [].take_imm(),
+    tools_truncated: false,
+    error: Option::None,
+  }
+  McpServed::{ key, station: codec::Json::Null, server }
+}
+
+///|
+/// What MCP 服务 shows of the workspace's stations (mcp_tally): every server they host (`served`, one object each: its
+/// `key` its station's address and its name, `station` that station's row, `server` as the station says it), how many
+/// stations are away with none of their servers known (`offline`), up but not read yet (`reading`), up (`online`), and
+/// how many of the servers are shared across stations (`shared`).
 #derive(Eq)
 struct McpTally {
   served : Array[McpServed]
@@ -236,6 +261,12 @@ struct McpTally {
 }
 
 ///|
+/// The workspace's stations (`rows`, as its list says them; each one as `read` reads it whole, its overview with its
+/// servers)
+/// told as MCP 服务 shows them: one list of every server, never a station that hosts none; a station away whose servers
+/// were read before keeps them (they are what it last said), one away with none known and one up not read yet counted
+/// apart, so the page never says there is none where it does not know; one up that could not be read is counted with
+/// those away (never waited for without end).
 fn mcp_tally(rows : Array[codec::Json], read : (String) -> settings::Read) -> McpTally {
   let served : Array[McpServed] = []
   let mut offline = 0
@@ -269,6 +300,8 @@ fn mcp_tally(rows : Array[codec::Json], read : (String) -> settings::Read) -> Mc
 }
 
 ///|
+/// Where a server is added unless chosen otherwise, of the stations up in `rows`: this machine's, else the first that
+/// hosts one already (in `served`), else the first; "" where none is up.
 fn mcp_default_host(rows : Array[codec::Json], served : Array[McpServed]) -> String {
   let up = collections::arr_filter(rows, fn(s) { settings::flag(Some(s), "online") })
   for s in up {
@@ -447,9 +480,7 @@ pub fn mcp_servers_page_node(v : view::View, core : settings::Core, here : () ->
           }
         }
         // (as the list has it now; as it was last while its block leaves)
-        let initial = signals::untracked(fn() { collections::ordered_map_get_mapkey(by_key.get(), item) })
-        guard initial is Some(first_v) else { return }
-        let last : signals::Ref[McpServed] = signals::ref_new(first_v)
+        let last : signals::Ref[McpServed] = signals::ref_new(mcp_served_none(item))
         let x = signals::computed(fn(_) {
           match collections::ordered_map_get_mapkey(by_key.get(), item) {
             Some(v) => {
@@ -521,7 +552,10 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now 
   let station_up = fn() { settings::flag(st(), "online") }
   let can_edit = fn() { manager() && station_up() }
   let station_name = fn() { mcp_station_name(st()) }
+  // (its reload on its way: a ring at its row's end, its menu's 重新加载 still meanwhile)
   let reloading = fn() { settings::is_doing(core, ["mcpServers.reload"], [("station", address), ("name", name())]) }
+  // (one switch of it set, `field` to `next`, the other as the server is now, where it may still be changed: it is still
+  // listed, its station up, the viewer an owner or admin)
   let save_flag = fn(what : String, field : String, next : Bool) {
     guard now() is Some(cur) else { return }
     let srv = cur.server
@@ -685,6 +719,7 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
   let enabled = signals::signal(match editing { Some(ed) => ed.enabled; Option::None => true })
   let shared = signals::signal(match editing { Some(ed) => ed.shared; Option::None => false })
   let err_msg : signals::Signal[String] = signals::signal("")
+  // (its save out: the dialog stays, its buttons wait, until the station answered; closed only once it took it)
   let busy : signals::Signal[Bool] = signals::signal(false)
 
   let f_name = ui::Field::new()
@@ -911,6 +946,7 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
           err_msg.set(sf::t("web-pages.stations.mcpReading"))
           return
         }
+        // (one of its name there already: said, never written over)
         let taken = match overview {
           Some(ov) => collections::arr_iter(ov.mcp_servers.to_array()).any(fn(x) { x.name == name })
           Option::None => false

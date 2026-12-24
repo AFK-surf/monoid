@@ -424,6 +424,7 @@ fn pm_station_rows(only : String, st : Option[core_bus::TypedStationView], one :
       out
     }
     Option::None =>
+    // Fallback when profileGroups is absent: exclude borrowed copies (`role == "user"`).
     collections::arr_filter_map(profs, fn(p) {
       match p.share {
         Some(sh) if sh.role == "user" => Option::None

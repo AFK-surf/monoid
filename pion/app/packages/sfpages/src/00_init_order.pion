@@ -17474,7 +17474,7 @@ let init_station_node : Unit = {
         let r = role_of(core, here)
         r == "owner" || r == "admin"
       }
-      station_part_asks(core, here, address, Some(s), manager, part)
+      station_part_asks(core, here, address, sfbase::station_view_of(Some(s)), manager, part)
     })
   }
 }

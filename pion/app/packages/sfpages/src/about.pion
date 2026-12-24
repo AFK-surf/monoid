@@ -365,7 +365,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
           (core.call)(name, params, done)
         }
       } }
-      software_row_node_t(r, guarded_core, address, own, is_mgr, fn() {
+      software_row_node(r, guarded_core, address, own, is_mgr, fn() {
         settings::is_doing(core, ["software.updateAll"], [("station", address)]) ||
         settings::is_doing(core, ["software.update"], [("station", address), ("id", "station")])
       }, fn() { false }, fn() { true }, tips, active_token=active_token)

@@ -136,6 +136,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .Profile(a, id) => profile_node(p, core, here, a, id, on_back=core.pop, frame=frame, width=width, tips=sf::window_tips())
     .NewProfile(a) => new_profile_node(p, core, src, here, a, on_back=core.pop, frame=frame, width=width)
     .Station(a) => station_node(p, core, src, here, a, on_back=core.pop, frame=frame, width=width)
+    .StationMove(a) => station_move_node(p, core, here, a, on_back=core.pop, frame=frame, width=width)
     .Stations => stations_list_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Jobs => jobs_page_node(p, core, here, src=src, on_back=core.pop, frame=frame, width=width)
     .StationsOverview => {

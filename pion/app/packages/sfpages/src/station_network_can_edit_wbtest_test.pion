@@ -17,7 +17,7 @@ test "station network can edit controls the congestion picker and falls back on 
     let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
     settings::station_network_open.set("ws1/st1", true)
     let t = station_part_tester(fn(p) {
-      station_network_node(p, core, "ws1/st1", fn() { sfbase::station_network_from_json(Some(network)) }, manager)
+      station_network_node(p, core, "ws1/st1", fn() { typed_network_of(network) }, manager)
     }, w=390.0, h=600.0, platform=2)
     t.run_for(ui::move_most_ms)
     let managed = sf::t("web-pages.stations.network.orgManaged")

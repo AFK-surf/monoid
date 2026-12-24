@@ -90,7 +90,10 @@ test "typed_station decodes full fields, preserves empty string vs absent, and n
   if ov.profiles[0].makers.length() != 2 || ov.profiles[0].makers[0].maker != Some(TypedMaker::{ id: "anthropic" }) || ov.profiles[0].makers[1].maker != None { panic("makers null entry") }
   if ov.mcp_servers[0].args != Some([].take_imm()) || ov.mcp_servers[0].headers != None { panic("mcp args/headers") }
   guard ov.permissions is Some(perm) && perm.note == Some("") else { panic("permissions note") }
-  if sv.profile_states.length() != 1 || sv.profile_states[0].state.kind != Some("manual") { panic("profileStates") }
+  match sv.profile_states {
+    Some(states) => if states.length() != 1 || states[0].state.kind != Some("manual") { panic("profileStates") }
+    None => panic("profileStates absent")
+  }
   if !typed_station_needs_sanitize(sv) { panic("station needs sanitize") }
   let clean = typed_station_sanitize_kept(sv)
   if typed_station_needs_sanitize(clean) { panic("cleaned station still needs sanitize") }
@@ -143,4 +146,15 @@ test "typed_station_part handles all 6 known parts, rejects unknown/null/wrong-s
   if typed_station_part_from_base("profiles", tst_parse("{}")) is Some(_) { panic("obj profiles must stay json") }
   if typed_station_part_from_base("archiving", tst_parse("[]")) is Some(_) { panic("arr archiving must stay json") }
   if typed_view_same(TypedView::StationPart(av), TypedView::StationPart(cv)) { panic("different parts equal") }
+}
+
+test "a station saying its accounts' states empty is not one that says none of them" {
+  let of = fn(text : String) {
+    match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => typed_station_from_base(j).profile_states
+      _ => panic("bad json")
+    }
+  }
+  if of("{}") is Some(_) || of("{\"profileStates\":null}") is Some(_) { panic("said none") }
+  guard of("{\"profileStates\":{}}") is Some(xs) && xs.length() == 0 else { panic("said empty") }
 }

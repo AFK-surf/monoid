@@ -206,7 +206,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       "to" =>
       station_move_to_node(b, core, address, to, targets, fn() { if chosen() { view() } else { Option::None } }, fn() {
         match signals::untracked(s) {
-          Some(_) => station_remove_ask_t(core, signals::untracked(here), signals::untracked(s))
+          Some(_) => station_remove_ask(core, signals::untracked(here), signals::untracked(s))
           Option::None => ()
         }
       })
@@ -589,19 +589,11 @@ fn station_move_section(b : view::View, core : settings::Core, address : String)
 }
 
 ///|
-/// Its ⋯'s 迁移到另一台 station (typed `TypedStationView`).
-fn station_move_item_t(core : settings::Core, s : Option[core_bus::TypedStationView]) -> Option[sf::MenuItem] {
+/// Its ⋯'s 迁移到另一台 station (station_menu_items'), while it is online and offers moving; None otherwise.
+fn station_move_item(core : settings::Core, s : Option[core_bus::TypedStationView]) -> Option[sf::MenuItem] {
   guard (core.move_on)() && sfbase::move_offered_t(s) else { return Option::None }
   match s {
     Some(sv) => Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, fn() { (core.push)(.StationMove(sv.station)) }))
     Option::None => Option::None
   }
-}
-
-///|
-/// Its ⋯'s 迁移到另一台 station (station_menu_items'), while it is online and offers moving; None otherwise.
-fn station_move_item(core : settings::Core, s : Option[codec::Json]) -> Option[sf::MenuItem] {
-  guard (core.move_on)() && settings::move_offered(s) else { return Option::None }
-  let address = settings::text(s, "station")
-  Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, fn() { (core.push)(.StationMove(address)) }))
 }

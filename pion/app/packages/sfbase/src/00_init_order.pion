@@ -39328,3 +39328,8 @@ let folder_sort_gen : signals::Ref[Int] = signals::ref_new(0)
 // origin: folder_order.pion
 // monoid-process-global: the generations of list_compact_said
 let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
+
+// (settings' own readers of a station and its sign-ins read them so where they come typed: station_json.pion)
+let init_station_json : Unit = {
+  settings::typed_said.v = station_said_json
+}

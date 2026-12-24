@@ -1,0 +1,236 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// A native app's `station` and `stationPart` come typed, the JSON beside them an empty head: whatever still reads that
+// head sees a station of nothing, and no fixture says so (theirs are the web's JSON). Here the fixture's are stripped as
+// the native bus strips them, and each page that reads one is drawn both ways.
+
+///|
+/// The heads handed out, each with its typed view, and what they were made of (a value said again is its same head).
+struct StrippedSaid {
+  heads : Array[(codec::Json, core_bus::TypedView)]
+  by_text : collections::OrderedMap[String, codec::Json]
+}
+
+fn StrippedSaid::new() -> StrippedSaid {
+  StrippedSaid::{ heads: [], by_text: collections::ordered_map_new() }
+}
+
+fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : codec::Json) -> codec::Json {
+  let text = v.stringify()
+  let key = topic + "/" + part + "/" + text
+  match collections::ordered_map_get_mapkey(self.by_text, key) {
+    Some(h) => return h
+    Option::None => ()
+  }
+  let base = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + text)
+  }
+  let view = if topic == "station" {
+    if v is codec::Json::Object(_) { Some(core_bus::TypedView::Station(core_bus::typed_station_from_base(base))) } else { Option::None }
+  } else {
+    collections::opt_map(core_bus::typed_station_part_from_base(part, base), fn(p) { core_bus::TypedView::StationPart(p) })
+  }
+  let head = match view {
+    Some(tv) => {
+      let h = if v is codec::Json::Array(_) { codec::Json::Array([]) } else { codec::Json::Object(collections::ordered_map_new()) }
+      self.heads.push((h, tv))
+      h
+    }
+    Option::None => v
+  }
+  self.by_text.set(key, head)
+  head
+}
+
+/// `s`, its stations and their parts stripped.
+fn StrippedSaid::over(self : StrippedSaid, s : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let got = (s.topic_read)(name, params)
+    if name != "station" && name != "stationPart" {
+      return got
+    }
+    let part = settings::text(Some(codec::Json::Object(params)), "part")
+    sfbase::Topic::{ ..got, value: collections::opt_map(got.value, fn(v) { self.strip(name, part, v) }) }
+  } }
+}
+
+/// What `run` gives while the heads are found by who they are, as the native core finds them.
+fn[T] StrippedSaid::found(self : StrippedSaid, run : () -> T) -> T {
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    for h in self.heads {
+      if physical_equal(h.0, v) {
+        return Some(h.1)
+      }
+    }
+    was(v)
+  }
+  let out = run()
+  sfbase::chats_typed_lookup.v = was
+  out
+}
+
+fn stripped_drawn(t : ui::Tester) -> Array[String] {
+  let out = collections::arr_map(t.words(), fn(w) { "\{w.0}@\{w.1.to_int()},\{w.2.to_int()} \{w.3.to_int()}x\{w.4.to_int()}" })
+  out.extend(collections::arr_map(t.drawn_rects(), fn(r) { "rect \{r.0.to_int()},\{r.1.to_int()} \{r.2.to_int()}x\{r.3.to_int()}" }))
+  out
+}
+
+fn stripped_first_apart(a : Array[String], b : Array[String]) -> String {
+  let mut i = 0
+  while i < a.length() && i < b.length() {
+    if a[i] != b[i] { return "JSON \{a[i]} / stripped \{b[i]}" }
+    i += 1
+  }
+  "JSON \{a.length()} things / stripped \{b.length()}"
+}
+
+///|
+test "each page that reads a station or a part of one draws a stripped one as it draws its JSON" {
+  let st = "ws1/st1"
+  // (its name, its route, the station's part shown, the fixture's mode, whether it reads a typed one)
+  let pages : Array[(String, settings::Route, String, String, Bool)] = [
+    ("overview", .Station(st), "overview", "settings", true),
+    ("station settings", .Station(st), "settings", "settings", true),
+    ("station settings, its versions", .Station(st), "settings", "settings-station-versions", true),
+    ("processes", .Station(st), "processes", "settings", true),
+    ("station offline", .Station(st), "overview", "settings-station-offline", true),
+    ("station only running tasks", .Station(st), "overview", "settings-station-tasks", false),
+    ("profiles of one", .Profiles(st), "", "settings", true),
+    ("profiles of one, their states", .Profiles(st), "", "settings-profiles-states", true),
+    ("profiles", .Profiles(""), "", "settings", false),
+    ("profiles managed", .ProfilesManage(st), "", "settings-profiles-manage", false),
+    ("profiles overview", .ProfilesOverview, "", "settings", false),
+    ("new profile", .NewProfile(st), "", "settings", true),
+    ("profile", .Profile(st, "cc"), "", "settings", false),
+    ("mcp", .McpServers, "", "settings-mcp", true),
+    ("archiving", .Archiving, "", "settings", true),
+    ("station archiving", .StationArchiving(st), "", "settings", true),
+    ("backup", .Backup, "", "settings-backup", true),
+    ("station backup", .StationBackup(st), "", "settings-backup-station", true),
+    ("move", .StationMove(st), "", "settings", true),
+    ("stations", .Stations, "", "settings", false),
+    ("stations overview", .StationsOverview, "", "settings", false),
+    ("about", .About, "", "settings", false),
+  ]
+  let faults : Array[String] = []
+  for page in pages {
+    let (name, route, part, mode, reads) = page
+    for at in [(390.0, 2), (1280.0, 0)] {
+      let (w, platform) = at
+      let ready = fn() { if part != "" { settings::station_parts.put(st, part) } }
+      let json = setting_tester(route, w, platform=platform, mode=mode, h=2400.0, ready=ready)
+      json.run_for(ui::move_most_ms)
+      let as_json = stripped_drawn(json)
+      let said = StrippedSaid::new()
+      let as_typed = said.found(fn() {
+        let t = setting_tester(route, w, platform=platform, mode=mode, h=2400.0, ready=ready, over_pages=fn(s) { said.over(s) })
+        t.run_for(ui::move_most_ms)
+        stripped_drawn(t)
+      })
+      if as_json != as_typed {
+        faults.push("\{name} \{w.to_int()}: " + stripped_first_apart(as_json, as_typed))
+      }
+      if reads && said.heads.is_empty() {
+        faults.push("\{name} \{w.to_int()}: no station was read")
+      }
+    }
+  }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "a station's card over its name in a chat draws a stripped station as it draws its JSON, in every state" {
+  let faults : Array[String] = []
+  for case in peek_cases() {
+    let (name, change) = case
+    let body = fn(b : view::View) { settings::station_peek_card_node(b, peek_at, fn() { 0 }) }
+    let as_json = peek_drawn(peek_new(change, body))
+    let said = StrippedSaid::new()
+    let as_typed = said.found(fn() {
+      peek_drawn(peek_new(fn(topic, v) {
+        let got = change(topic, v)
+        if topic == "station" { collections::opt_map(got, fn(x) { said.strip("station", "", x) }) } else { got }
+      }, body))
+    })
+    if said.heads.is_empty() { faults.push(name + ": no station was read") }
+    if as_json != as_typed { faults.push(name + ": " + stripped_first_apart(as_json, as_typed)) }
+  }
+  // (its 文件 rested on: its folders beside it)
+  let menu = "android-misc.drive.title"
+  let body = fn(b : view::View) { settings::station_peek_card_node(b, peek_at, fn() { 0 }) }
+  let as_json = peek_drawn(peek_new(fn(_, v) { v }, body, menu=menu))
+  let said = StrippedSaid::new()
+  let as_typed = said.found(fn() {
+    peek_drawn(peek_new(fn(topic, v) { if topic == "station" { collections::opt_map(v, fn(x) { said.strip("station", "", x) }) } else { v } }, body, menu=menu))
+  })
+  if as_json != as_typed { faults.push("its folders: " + stripped_first_apart(as_json, as_typed)) }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "opening a stripped station's page waits for what opening its JSON waits for" {
+  let asked = fn(stripped : Bool, part : String) -> Array[String] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let src = sffixture::fixture("settings")
+    settings::station_parts.put("ws1/st1", part)
+    let said = StrippedSaid::new()
+    let v = settings::station_of(sfbase::settings_core(src, rig_workspace), settings::here_of(sfbase::settings_core(src, rig_workspace), rig_workspace.id, rig_workspace.name), "ws1/st1")
+    guard v is Some(whole) else { panic("the fixture's station") }
+    said.found(fn() {
+      let s = if stripped { said.strip("station", "", whole) } else { whole }
+      collections::arr_map((sfbase::station_open_more.v)(src, rig_workspace, "ws1/st1", s), fn(a) { a.0 + codec::Json::Object(a.1).stringify() })
+    })
+  }
+  for part in ["overview", "settings", "processes"] {
+    let json = asked(false, part)
+    let typed = asked(true, part)
+    if json != typed { panic("\{part}: JSON " + json.join(" ") + " / stripped " + typed.join(" ")) }
+    if part == "overview" && json.is_empty() { panic(part + ": nothing asked") }
+  }
+}
+
+///|
+test "a station's archiving: still connecting until its part comes, an older station's once it says none" {
+  let row = settings::obj([("station", settings::str("ws1/st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("overview", settings::obj([]))])
+  let words = fn(part : (Bool, Option[core_bus::TypedArchivingView])) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let t = station_part_tester(fn(p) {
+      archiving_row_node(p, core, fn() { 0 }, fn() { Some(row) }, fn() { part })
+    }, w=390.0, h=200.0, platform=2)
+    (t.find(sf::t("common.connecting")) is Some(_), t.find(sf::t("web-pages.archiving.upgrade")) is Some(_))
+  }
+  if words((false, Option::None)) != (true, false) { panic("its part not come: connecting") }
+  if words((true, Option::None)) != (false, true) { panic("its part come, saying none: to be updated") }
+}
+
+///|
+test "a joined station's home said empty is a name, one not said is another workspace's" {
+  sf::set_words(sfbase::fill)
+  let of = fn(kv : Array[(String, codec::Json)]) { joined_text(typed_station_of(settings::obj(kv))) }
+  let joined = ("joined", codec::Json::True)
+  if of([joined, ("home", settings::str(""))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "")]) { panic("home said empty") }
+  if of([joined, ("home", settings::str("Maple"))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "Maple")]) { panic("home named") }
+  if of([joined]) != sf::t("web-pages.stations.joinedElsewhere") || of([joined, ("home", codec::Json::Null)]) != sf::t("web-pages.stations.joinedElsewhere") { panic("home not said") }
+  if of([("home", settings::str("Maple"))]) != "" { panic("its home is here") }
+}

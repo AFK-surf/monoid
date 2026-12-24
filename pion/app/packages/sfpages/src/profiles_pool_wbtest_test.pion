@@ -53,7 +53,7 @@ test "pool account station readiness keeps local and remote availability checks"
   ]
   for scenario in scenarios {
     let (p, st, expected) = scenario
-    if pl_station_profile_usable(Some(p), Some(st), "ws1", by_id) != expected {
+    if pl_station_profile_usable(typed_profile_from(p), Some(st), "ws1", by_id) != expected {
       panic("unexpected station readiness: " + p.stringify())
     }
   }

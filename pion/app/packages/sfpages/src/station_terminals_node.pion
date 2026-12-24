@@ -76,97 +76,22 @@ pub fn terminals_here() -> Bool {
   }
 }
 
-fn terminals_offered_t(core : settings::Core, s : Option[core_bus::TypedStationView]) -> Bool {
-  (core.terminals_on)() &&
-  (match s {
-    Some(sv) => match sv.overview {
-      Some(ov) => ov.features.to_array().contains("terminal")
-      Option::None => false
-    }
-    Option::None => false
-  })
-}
-
-fn terminals_shown_t(s : Option[core_bus::TypedStationView], v : Option[codec::Json]) -> Bool {
-  (match s { Some(sv) => sv.online; Option::None => false }) &&
-  settings::flag(v, "known") &&
-  !settings::flag(v, "outdated") &&
-  terminals_here()
-}
-
-fn terminals_to_show_t(core : settings::Core, address : String, s : Option[core_bus::TypedStationView]) -> Bool {
-  guard terminals_offered_t(core, s) && (match s { Some(sv) => sv.online; Option::None => false }) && terminals_here() else { return false }
-  let v = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-  settings::flag(v, "known") && !settings::flag(v, "outdated") && (settings::flag(v, "open") || settings::items(v, "terminals").length() > 0)
-}
-
-fn station_terminal_rows_node_sliced(g : view::View, core : settings::Core, address : String, online : () -> Bool, offered : () -> Bool) -> Unit {
-  guard (core.terminals_on)() else { return }
-  let tr = fn() { (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get() }
-  let v = fn() { tr().value }
-  let shown = fn() { offered() && online() && settings::flag(v(), "known") && !settings::flag(v(), "outdated") && terminals_here() }
-  let terminals = fn() { if shown() { settings::items(v(), "terminals") } else { [] } }
-  g.each(terminals, fn(t) { settings::text(Some(t), "id") }, fn(row, t) {
-    let tv = fn() { Some(t.get()) }
-    let id = settings::text(signals::untracked(tv), "id")
-    sf::link_row_node(row, fn() { terminal_title(tv()) }, fn() {
-      let cur = signals::untracked(tr)
-      if cur.is_confirmed_known() &&
-      collections::arr_iter(settings::items(cur.value, "terminals")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "ended") }) {
-        sfbase::open_page(.Terminal(sfbase::TerminalAt::{ station: address, terminal: id, watch: !settings::flag(cur.value, "open"), cwd: settings::text(signals::untracked(tv), "cwd") }))
-      }
-    }, note=fn() { terminal_note(tv()) }, goes=!settings::flag(signals::untracked(tv), "ended"), lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
-  }, loc="src/sfpages/station_terminals_node.pion@stillfail")
-  g.show(fn() { shown() && settings::flag(v(), "open") }, fn(n) {
-    sf::link_row_node(n, fn() { sf::t("web-pages.terminal.openRow") }, fn() {
-      let cur = signals::untracked(tr)
-      if cur.is_confirmed_known() && settings::flag(cur.value, "open") {
-        sfbase::open_page(.Terminal(sfbase::TerminalAt::{ station: address, terminal: "new", watch: false, cwd: "" }))
-      }
-    }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
-  }, loc="src/sfpages/station_terminals_node.pion@stillfail")
-}
-
-fn station_terminal_rows_node_t(g : view::View, core : settings::Core, address : String, s : () -> Option[core_bus::TypedStationView]) -> Unit {
-  let online = signals::computed(fn(_) { match s() { Some(sv) => sv.online; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_terminals_node.pion@stillfail")
-  let offered = signals::computed(fn(_) { terminals_offered_t(core, s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_terminals_node.pion@stillfail")
-  station_terminal_rows_node_sliced(g, core, address, fn() { online.get() }, fn() { offered.get() })
-}
-
 ///|
 /// Whether station `s` offers its terminals here: asked for (not in a replay of a run from before: the source's
 /// `asks_terminals`), and advertised by the station (its overview's `features`, graduated on every channel 2026-12-04).
-fn terminals_offered(core : settings::Core, s : Option[codec::Json]) -> Bool {
-  (core.terminals_on)() && settings::station_capability(s, "terminal")
-}
-
-///|
-/// Whether station `s` (whole) shows its terminals' rows: up, one from after terminals (`v`, the topic's value), and
-/// this device's host keeps them.
-fn terminals_shown(s : Option[codec::Json], v : Option[codec::Json]) -> Bool {
-  settings::flag(s, "online") && settings::flag(v, "known") && !settings::flag(v, "outdated") && terminals_here()
-}
-
-///|
-/// Whether station `address`'s overview has its terminals to show (station_overview_keys'): asked for (not in a replay
-/// of a run from before), this device's host keeping them, and the station saying it has terminals, some open or one
-/// to open here.
-fn terminals_to_show(core : settings::Core, address : String, s : Option[codec::Json]) -> Bool {
-  // (an away station's not asked: its page asks what it shows, station_part_asks')
-  guard terminals_offered(core, s) && settings::flag(s, "online") && terminals_here() else { return false }
-  let v = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-  settings::flag(v, "known") && !settings::flag(v, "outdated") && (settings::flag(v, "open") || settings::items(v, "terminals").length() > 0)
+fn terminals_offered(core : settings::Core, s : Option[core_bus::TypedStationView]) -> Bool {
+  (core.terminals_on)() && station_has_terminals(s)
 }
 
 ///|
 /// Station `address`'s terminals in group `g` (station_all_screens_node's), `s` the station whole: a row each, then
 /// 打开终端.
-fn station_terminal_rows_node(g : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json]) -> Unit {
+fn station_terminal_rows_node(g : view::View, core : settings::Core, address : String, online : () -> Bool, offered : () -> Bool) -> Unit {
   // (not in a replay of a run from before the app asked for them: @sfcore's STILLFAIL_TERMINALS)
   guard (core.terminals_on)() else { return }
   let tr = fn() { (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get() }
   let v = fn() { tr().value }
-  let shown = fn() { terminals_offered(core, s()) && settings::flag(s(), "online") && terminals_shown(s(), v()) }
+  let shown = fn() { offered() && online() && settings::flag(v(), "known") && !settings::flag(v(), "outdated") && terminals_here() }
   let terminals = fn() { if shown() { settings::items(v(), "terminals") } else { [] } }
   g.each(terminals, fn(t) { settings::text(Some(t), "id") }, fn(row, t) {
     let tv = fn() { Some(t.get()) }

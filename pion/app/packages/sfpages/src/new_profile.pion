@@ -235,7 +235,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       }, loc="src/sfpages/new_profile.pion@stillfail")
       "stations" => new_profile_stations_node(b, core, src, here, station, online)
       "machine" =>
-      machine_offers_node(b, core, station, s, fn() {
+      machine_offers_node(b, core, station, fn() { collections::opt_map(s(), fn(sv) { sv.name }).unwrap_or("") }, fn() {
         match s() {
           Some(sv) => match sv.overview { Some(ov) => Some(ov.machine_logins); Option::None => Option::None }
           Option::None => Option::None
@@ -768,11 +768,11 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
 /// `b`: one kept in a file used as it is (a profile on the machine's login, `profile.useMachineLogin`, its page in this
 /// one's place), one kept only in the keychain offered as a sign-in with the same account (`sign_in`, by its runtime). A
 /// refused one is said so. A list card's row each, as the profiles' list has them (machine_offers_list_node), titled by
-/// the station as the providers' groups under it are (pick_group_node). `logins`: those of station `s`'s overview (as its page has it, or that part alone where a list shows
-/// every station's).
-fn machine_offers_node(b : view::View, core : settings::Core, station : String, s : () -> Option[core_bus::TypedStationView], logins : () -> Option[ImmArray[core_bus::TypedMachineLogin]], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
+/// the station (`name`) as the providers' groups under it are (pick_group_node). `logins`: those of its overview (as
+/// its page has it, or that part alone where a list shows every station's).
+fn machine_offers_node(b : view::View, core : settings::Core, station : String, name : () -> String, logins : () -> Option[ImmArray[core_bus::TypedMachineLogin]], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
   machine_offers_list_node(b, core, station, fn() {
-    sf::t("web-pages.profiles.machineSignedIn", args=[("station", match s() { Some(sv) if sv.name != "" => sv.name; _ => sf::t("web-main.machine.this") })])
+    sf::t("web-pages.profiles.machineSignedIn", args=[("station", match name() { "" => sf::t("web-main.machine.this"); n => n })])
   }, logins, fn(id) { profile_made(core, station, id) }, sign_in, tips, frame=fn(x, heading, body) {
     sf::style_node(x, fn() { ap_offers() }, loc="src/sfpages/new_profile.pion@stillfail")
     sf::pick_group_node(x, heading, body, loc="src/sfpages/new_profile.pion@stillfail")
@@ -823,7 +823,8 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
           |> ignore
           row.show(fn() { online() && !console_only() }, fn(m) {
             // (its logins offered, as the profiles' list the place holds says them)
-            machine_offers_node(m, core, address, fn() { collections::opt_map(sv(), sfbase::station_view_from_json) }, fn() { Some(sfbase::machine_logins_from_json(codec::Json::Array(settings::profiles_offers_of(profiles(), address)))) }, fn(rt) {
+            let logins = signals::computed(fn(_) { Some(sfbase::machine_logins_from_json(codec::Json::Array(settings::profiles_offers_of(profiles(), address)))) }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_profile.pion@stillfail")
+            machine_offers_node(m, core, address, fn() { settings::text(sv(), "name") }, fn() { logins.get() }, fn(rt) {
               // the machine's login signed in again as its vendor's plan, on the add page
               add_profile_start.set(address, [("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))])
               (core.push)(.NewProfile(address))

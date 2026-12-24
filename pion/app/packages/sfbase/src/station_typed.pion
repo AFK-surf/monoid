@@ -179,10 +179,6 @@ fn st_search_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationSearch]
   Some(core_bus::TypedStationSearch::{ files: settings::text(v, "files"), personal: settings::flag(v, "personal") })
 }
 
-pub fn station_network_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedStationNetwork] {
-  st_network_of(v)
-}
-
 fn st_network_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNetwork] {
   if !ct_is_obj(v) { return Option::None }
   Some(core_bus::TypedStationNetwork::{ congestion: settings::text(v, "congestion"), can_edit: ct_opt_bool(v, "canEdit") })
@@ -360,7 +356,7 @@ fn st_profile_groups_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::Ty
   }
 }
 
-fn st_profile_states_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedProfileStateEntry] {
+fn st_profile_states_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedProfileStateEntry]] {
   match settings::field(v, "profileStates") {
     Some(codec::Json::Object(fields)) => {
       let out : Array[core_bus::TypedProfileStateEntry] = Array::with_capacity(fields.length())
@@ -374,9 +370,9 @@ fn st_profile_states_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedProf
           Option::None => break
         }
       }
-      out.take_imm()
+      Some(out.take_imm())
     }
-    _ => [].take_imm()
+    _ => Option::None
   }
 }
 

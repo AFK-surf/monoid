@@ -9,14 +9,6 @@ pub fn station_part_typed_of(v : codec::Json) -> Option[core_bus::TypedStationPa
   }
 }
 
-pub fn opt_station_part_same(a : Option[core_bus::TypedStationPartView], b : Option[core_bus::TypedStationPartView]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || core_bus::typed_station_part_same(x, y)
-    (Option::None, Option::None) => true
-    _ => false
-  }
-}
-
 pub fn opt_archiving_same(a : Option[core_bus::TypedArchivingView], b : Option[core_bus::TypedArchivingView]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
@@ -41,14 +33,6 @@ pub fn opt_software_same(a : Option[core_bus::TypedSoftwareVersion], b : Option[
   }
 }
 
-pub fn opt_updates_same(a : Option[ImmArray[core_bus::TypedSoftwareVersion]], b : Option[ImmArray[core_bus::TypedSoftwareVersion]]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (Option::None, Option::None) => true
-    _ => false
-  }
-}
-
 pub fn opt_profiles_same(a : Option[ImmArray[core_bus::TypedProfile]], b : Option[ImmArray[core_bus::TypedProfile]]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
@@ -66,14 +50,6 @@ pub fn opt_profile_same(a : Option[core_bus::TypedProfile], b : Option[core_bus:
 }
 
 pub fn opt_machine_logins_same(a : Option[ImmArray[core_bus::TypedMachineLogin]], b : Option[ImmArray[core_bus::TypedMachineLogin]]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (Option::None, Option::None) => true
-    _ => false
-  }
-}
-
-pub fn opt_profile_state_same(a : Option[core_bus::TypedProfileState], b : Option[core_bus::TypedProfileState]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
     (Option::None, Option::None) => true
@@ -136,13 +112,6 @@ pub fn station_part_profiles_of(v : Option[codec::Json]) -> Option[ImmArray[core
 pub fn station_part_machine_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
   match station_part_view_of("machineLogins", v) {
     Some(sp) => match sp.part { core_bus::TypedStationPart::MachineLogins(ls) => Some(ls); _ => Option::None }
-    Option::None => Option::None
-  }
-}
-
-pub fn station_part_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]] {
-  match station_part_view_of("logins", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::Logins(ls) => Some(ls); _ => Option::None }
     Option::None => Option::None
   }
 }

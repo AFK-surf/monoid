@@ -323,7 +323,7 @@ test "stationPart: stripped TypedView::StationPart heads render backup upgrade v
   }
   let ok_parts =
   sfbase::station_part_archiving_of(Some(ar_head)) is Some(_) &&
-  sfbase::station_part_logins_of(Some(lg_head)) is Some(_) &&
+  sfbase::station_part_view_of("logins", Some(lg_head)) is Some(_) &&
   sfbase::station_part_updates_of(Some(up_head)) is Some(_) &&
   sfbase::station_part_profiles_of(Some(pf_head)) is Some(_) &&
   sfbase::station_part_machine_logins_of(Some(ml_head)) is Some(_) &&
@@ -410,7 +410,7 @@ test "RPC station writes: software.channel, runtime.setEnabled, search.setPerson
       done(Ok(codec::Json::Object(collections::ordered_map_new())))
     },
   }, rig_workspace)
-  let net_val = sfbase::station_network_from_json(Some(str_parse_app("{\"congestion\":\"cubic\",\"canEdit\":true}")))
+  let net_val = typed_network_of(str_parse_app("{\"congestion\":\"cubic\",\"canEdit\":true}"))
   settings::station_network_open.set("ws1/st1", true)
   let tnw = station_part_tester(fn(p) {
     station_network_node(p, nw_core, "ws1/st1", fn() { net_val }, true)

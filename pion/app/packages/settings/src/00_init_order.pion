@@ -14926,3 +14926,7 @@ let key_ask_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark
 
 // origin: vault_prompts.mbt:301:1:37:37
 let key_ask_where : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
+
+/// A `station` or `stationPart` value as the JSON this package reads: itself where it came so, else what it reads of the
+/// typed view it came with (its own fields stripped), put here by sfbase (its station_json.pion).
+pub let typed_said : signals::Ref[(codec::Json) -> codec::Json] = signals::ref_new(fn(v) { v })
