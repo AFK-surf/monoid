@@ -321,7 +321,7 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
     let setup_json = gcc_parse_bc(gcc_env_get(spec.env.to_array(), "STILLFAIL_PI_SETUP"))
     let provider_json = prop(setup_json, "provider")
     let model_json = match prop(provider_json, "models") {
-      Array(arr) if arr.length() > 0 => arr[0]
+      Arr(arr) if arr.length() > 0 => arr[0]
       _ => panic(id + ": provider.models[0] missing")
     }
     let compat = prop(model_json, "compat")
