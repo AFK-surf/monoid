@@ -35,6 +35,9 @@ let OWED_END_FIRST_MS : Int64 = 1000L
 
 let OWED_END_MOST_MS : Int64 = 30000L
 
+// How long the ends owed may take to be written and told at one go; the rest is tried later, or handed on.
+let OWED_ENDS_GO_MS : Int64 = 1000L
+
 fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [] } }
 
 fn OwedEnd::args(self : OwedEnd) -> Array[base_codec::Json] {
@@ -75,6 +78,10 @@ fn OwedEnds::hand_on(self : OwedEnds) -> Array[base_codec::Json] {
   out
 }
 
+fn owes_end(owed : Option[OwedEnds], key : String) -> Bool {
+  match owed { Some(o) => o.by.contains(key); None => false }
+}
+
 fn OwedEnd::put_off(self : OwedEnd, now_mono_ms : Int64) -> Unit {
   let mut wait = OWED_END_FIRST_MS
   for _ in 0..<self.tries { if wait < OWED_END_MOST_MS { wait = wait * 2L } }
@@ -94,11 +101,12 @@ fn OwedEnds::delay(self : OwedEnds, now_mono_ms : Int64) -> Int64 {
   least
 }
 
-// The ends owed that are due, written, and each told once as it is. `last`: every one, waiting for the store as any
-// write does, as the station stops or takes up what was handed on; else a store still locked is not waited for.
+// The ends owed that are due (`all`: every one, as the station stops), written, and each told once as it is. A locked
+// store is never waited for, and once found locked no other is tried: a stop has 20 s for all it does, and hands on
+// what is left.
 fn settle_owed_ends(
   w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64,
-  last~ : Bool = false,
+  all~ : Bool = false,
   slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
   lengths~ : Option[TranscriptLengthsGatherer] = None,
 ) -> Unit {
@@ -108,17 +116,21 @@ fn settle_owed_ends(
   let due : Array[OwedEnd] = []
   for key in e.owed.by.keys() {
     let o = e.owed.by[key]
-    if last || o.due_mono_ms <= now_mono_ms { due.push(o) }
+    if all || o.due_mono_ms <= now_mono_ms { due.push(o) }
   }
+  let began = owner.mono_ms()
+  let mut held = false
   for o in due {
-    match write_owed_end(w_opt, e, db, owner, o, last, lengths) {
+    if held || owner.mono_ms() - began >= OWED_ENDS_GO_MS { o.put_off(now_mono_ms); continue }
+    match write_owed_end(w_opt, e, db, owner, o, lengths) {
       Ok(wrote) => {
         let _ = e.owed.by.remove(o.key)
         if wrote { owed_end_told(w_opt, db, owner, o, slack_live, true) }
       }
       Err(why) => {
         o.put_off(now_mono_ms)
-        owed_end_log(w_opt, o.key, o.turn, why)
+        owed_end_log(w_opt, o.key, o.turn, why.message)
+        held = sql_db::is_busy(why)
       }
     }
   }
@@ -129,8 +141,8 @@ fn owed_end_log(w_opt : Option[World], key : String, turn : String, why : String
   match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, tried again: " + why); None => () }
 }
 
-// Whether it was written here: not where something else ended the turn meanwhile.
-fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, o : OwedEnd, wait : Bool, lengths : Option[TranscriptLengthsGatherer]) -> Result[Bool, String] {
+// Whether it was written here, with no wait for a lock: not where something else ended the turn meanwhile.
+fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, o : OwedEnd, lengths : Option[TranscriptLengthsGatherer]) -> Result[Bool, sql_db::SqlError] {
   let k = base_codec::json_str(o.key)
   let write = fn() -> Result[Bool, sql_db::SqlError] {
     let row = match db.first("SELECT kind,thread,profile FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? {
@@ -151,14 +163,12 @@ fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, own
     match ended { Ok(_) => Ok(true); Err(why) => Err(sql_db::sql_error(5, why)) }
   }
   let clock = e.app.gen().counters.now
-  let done = if wait { write() } else {
-    // (both connections: the engine writes on its own)
-    station_store::try_now_db(db, fn() -> Result[Bool, sql_db::SqlError] {
-      match e.app.gen().resources.db { Some(own) => station_store::try_now_db(own, write); None => write() }
-    })
-  }
+  // (both connections: the engine writes on its own)
+  let done = station_store::try_now_db(db, fn() -> Result[Bool, sql_db::SqlError] {
+    match e.app.gen().resources.db { Some(own) => station_store::try_now_db(own, write); None => write() }
+  })
   e.app.gen().counters.now = clock
-  match done { Ok(wrote) => Ok(wrote); Err(err) => Err(err.message) }
+  done
 }
 
 // What follows a turn's end once the store has it, which was not done as the write failed. `latest` false: a turn began

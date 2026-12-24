@@ -478,12 +478,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if !stop_intents_ok {
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
       }
-      // (before any turn still open is taken for one cut off)
+      // (before any turn still open is taken for one cut off; one not written now is left to its retry)
       engine.owed.take_up(handed.owed_ends)
-      settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), last=true, slack_live~, lengths=Some(lengths))
+      settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
       let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
-      settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed))
       say_handover(w,db,owner,handed,turns_open)
       // Slots may already be free after a restart, with no future release to wake the queue.
       if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
@@ -2571,8 +2571,11 @@ fn actor_handle_ended_with(
   }
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), owe=true) {
     Err(e) => {
-      match engine.owed.by.get(key) { Some(o) if o.turn == turn => o.put_off(now_mono_ms); _ => () }
-      owed_end_log(w_opt, key, turn, e)
+      match engine.owed.by.get(key) {
+        Some(o) if o.turn == turn => { o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
+        // (its row was not even read, so nothing is owed: closed as the next turn or the next start finds it open)
+        _ => match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, and its row not read: " + e); None => () }
+      }
     }
     _ => ()
   }

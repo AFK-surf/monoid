@@ -148,6 +148,31 @@ test "orphan_turns: no self-started turn opens beside a nudge waiting for its ac
   jno_rm_dir(owner.data)
 }
 
+test "orphan_turns: a resume owed since a restart closes no turn suspended meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("resume-beside-suspended", runtime="claude", initial="copy")
+  let db = st.db
+  let run = owner.active["s"]
+  let _ = owner.active.remove("s")
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
+  owner.failover.pending_borrowed_failover.set("s", failover_launch(row, run, [], None))
+  let resume = fn() -> Unit {
+    auto_resume_turn_with(None, db, owner, "s", "before", 1L, fn(_) { false }, fn(_, _, _) {
+      match engine.start_turn_for(9000L, "resumed", base_codec::json_str("s"), "resume", base_codec::json_obj([])) { Ok(_) => Ok(ResumeTurnOutcome::Started); Err(e) => Err((500, e)) }
+    }, 9000L)
+  }
+  let open = fn() -> String { ot_said(db, "SELECT id AS said FROM turns WHERE session_key='s' AND ended_at IS NULL ORDER BY id") }
+  resume()
+  debug_assert(open() == "t", "the suspended turn goes on alone: " + open())
+  debug_assert(!owner.interrupted.contains("s"), "and nobody is asked to resume it")
+  let _ = owner.failover.pending_borrowed_failover.remove("s")
+  resume()
+  debug_assert(open() == "resumed", "resumed once nothing is suspended: " + open())
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}
+
 test "orphan_turns: a wait whose open turn cannot be closed is tried again" (w : World) {
   station_sys::set_world(w)
   let data = scratch("orphan-retry")

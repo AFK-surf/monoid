@@ -844,9 +844,9 @@ fn seed_handed_tools_unheard(owner : TurnOwner, handed : ClaimedHandover) -> Uni
   for k in handed.tools_unheard.keys() { owner.failover.tools.handed_unheard.set(k, true) }
 }
 
-fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
+fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   close_all_orphan_turns(db, owner)
-  restore_waiting_timers(db, owner, handed.waiting, now, now_mono)
+  restore_waiting_timers(db, owner, handed.waiting, now, now_mono, owed~)
   restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
   take_up_notices(db, owner, handed.notices, now)
   for k in handed.tools_restarts.keys() { owner.failover.tools.restarts.set(k, handed.tools_restarts[k]) }
@@ -866,9 +866,9 @@ fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, 
   owner.borrow.sync_local_active(owner)
 }
 
-fn settle_and_restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
+fn settle_and_restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   handed.settle()
-  restore_handed(db, owner, handed, now, now_mono)
+  restore_handed(db, owner, handed, now, now_mono, owed~)
 }
 
 // The mid-turn waiting timers each handed-over active-turn session names (key -> (turn_id, midWaitingMs, midWaitingSeconds, midWaitingDeclSeq)).
@@ -1229,7 +1229,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   })
   match w_opt { Some(w) => settle_auth_recheck_for_handover(w, e, db, owner); None => () }
   // (what is still owed after this goes in handover.json)
-  settle_owed_ends(w_opt, e, db, owner, owner.mono_ms(), last=true, lengths~)
+  settle_owed_ends(w_opt, e, db, owner, owner.mono_ms(), all=true, lengths~)
   (handed, told)
 }
 

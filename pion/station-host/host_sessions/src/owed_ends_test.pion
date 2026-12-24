@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 import "sqlite_ffi"
@@ -27,8 +28,8 @@ fn owe_rig(name : String) -> OweRig {
   rig
 }
 
-fn owe_station(data : String, db : sql_db::Db) -> OweRig {
-  let owner = wt_test_owner(data)
+fn owe_station(data : String, db : sql_db::Db, clock~ : ActorClock = ActorClock::new(1700000000000L, 0L)) -> OweRig {
+  let owner = br_clock_owner(wt_test_owner(data), clock)
   let told : Array[String] = []
   owner.opener = Some(fn(turn : String, _ : String, state : String, _ : String) -> Unit { told.push(turn + ":" + state) })
   let engine = r2_test_engine(data, owner.events)
@@ -146,9 +147,120 @@ test "owed_ends: a station that stops meanwhile writes the end, or hands it to t
   let next = owe_station(old.data, old.db)
   let (handed, _) = claim_handover_file(old.data + "/run")
   next.engine.owed.take_up(handed.owed_ends)
-  settle_owed_ends(None, next.engine, next.db, next.owner, 5L, last=true)
+  settle_owed_ends(None, next.engine, next.db, next.owner, 5L)
   close_all_orphan_turns(next.db, next.owner)
   debug_assert(next.turn("t") == "completed/all_done/61000", next.turn("t"))
   debug_assert(next.told.join(",") == "t:all_done", "told once: " + next.told.join(","))
   next.close()
+}
+
+// `n` sessions, "s1" on, whose turns "t1" on ended at 61000 saying `declared`: their ends are owed, none written.
+fn owe_many(r : OweRig, n : Int, declared : String) -> Unit {
+  let handed : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    let (key, turn) = ("s" + i.to_string(), "t" + i.to_string())
+    ot_session(r.db, key, 1L)
+    r2_seed_turn(r.db, key, turn, "cc", "input", 1000L)
+    jno_must_run(r.db, "UPDATE turns SET declared=?1,wait_seconds=60 WHERE id=?2", [base_codec::json_str(declared), base_codec::json_str(turn)])
+    handed.push(OwedEnd::{
+      key, turn, status: "completed", detail: base_codec::json_null(), declared: base_codec::json_str(declared), wait_seconds: base_codec::json_int(60),
+      at: 61000L, error: None, notice: None, due_mono_ms: 0L, tries: 0,
+    }.to_json())
+  }
+  r.engine.owed.take_up(handed)
+}
+
+fn OweRig::busy_timeout(self : OweRig, ms : Int) -> Unit {
+  debug_assert(self.db.set_busy_timeout_ms(ms).is_ok())
+  match self.engine.app.gen().resources.db { Some(own) => debug_assert(own.set_busy_timeout_ms(ms).is_ok()); None => panic("no store") }
+}
+
+test "owed_ends: a stop waits for no lock, however many are owed, and hands them all on" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("owed-many")
+  let r = owe_station(data, wt_setup_db(data))
+  owe_many(r, 4, "all_done")
+  // One end that waited for the lock as any write does would take all of this.
+  r.busy_timeout(5000)
+  owe_locked(r.db, fn() -> Unit {
+    let began = clock_monotonic_us()
+    settle_owed_ends(None, r.engine, r.db, r.owner, 0L, all=true)
+    debug_assert(clock_monotonic_us() - began < 5000000L, "waited for the lock")
+  })
+  let tries = r.engine.owed.by["s1"].tries
+  debug_assert(tries == 1 && r.engine.owed.by["s4"].tries == 1 && r.engine.owed.delay(0L) == 1000L, "each put off")
+  r.busy_timeout(0)
+  owe_locked(r.db, fn() -> Unit {
+    let (left, told) = settle_for_handover_at(None, r.engine, r.db, r.owner, r.owner.box, fn() -> Int64 { 70000L }, wait_ms=0L)
+    let _ = hand_over(w, r.data, r.db, r.owner, left, told, owed_ends=r.engine.owed.hand_on())
+  })
+  let (handed, _) = claim_handover_file(r.data + "/run")
+  debug_assert(handed.owed_ends.length() == 4, "handed on: " + handed.owed_ends.length().to_string())
+  debug_assert(r.told.length() == 0, "nothing told")
+  r.close()
+}
+
+test "owed_ends: what is written at one go is bounded, the rest handed on" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("owed-bound")
+  let clock = ActorClock::new(1700000000000L, 0L)
+  let r = owe_station(data, wt_setup_db(data), clock~)
+  owe_many(r, 3, "all_done")
+  r.owner.opener = Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { clock.advance(OWED_ENDS_GO_MS) })
+  settle_owed_ends(None, r.engine, r.db, r.owner, 0L, all=true)
+  debug_assert(clock.now_mono() == OWED_ENDS_GO_MS, "one alone took its time")
+  debug_assert(r.engine.owed.hand_on().length() == 2, "the others are handed on")
+  r.close()
+}
+
+test "owed_ends: a station that starts on a locked store takes no owed end for one cut off, and keeps its wait" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("owed-start")
+  let r = owe_station(data, wt_setup_db(data))
+  owe_many(r, 1, "waiting")
+  owe_locked(r.db, fn() -> Unit { settle_owed_ends(None, r.engine, r.db, r.owner, 0L) })
+  let handed : Map[String, (Int64, Int64)] = Map::new()
+  handed.set("s1", (30000L, 60L))
+  close_all_orphan_turns(r.db, r.owner)
+  restore_waiting_timers(r.db, r.owner, handed, 70000L, 0L, owed=Some(r.engine.owed))
+  let open = ot_said(r.db, "SELECT id AS said FROM turns WHERE ended_at IS NULL")
+  debug_assert(open == "t1", "closed as cut off")
+  debug_assert(match r.owner.waiting.get("s1") { Some(t) => t.due_mono_ms == 30000L; None => false }, "its wait goes on")
+  settle_owed_ends(None, r.engine, r.db, r.owner, 1000L)
+  debug_assert(ot_said(r.db, "SELECT outcome||'/'||declared||'/'||ended_at AS said FROM turns") == "completed/waiting/61000")
+  debug_assert(r.owner.waiting.contains("s1"), "still waiting")
+  r.close()
+}
+
+test "owed_ends: phones are told of the end, and its hidden chat shown, once it is written and once alone" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("owed-told")
+  debug_assert(station_sys::mkdir_p(data + "/shell") && host_native::acquire_shell(data + "/shell"), "shell")
+  // (with the index of last messages, which what phones are told reads)
+  let r = owe_station(data, su_open_db(data + "/stillfail.db"))
+  ot_session(r.db, "s", 1L)
+  jno_must_run(r.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_by,created_at,default_hidden) VALUES(1,'chat','CHAT','1','s','lin@example.com',1,1)", [])
+  jno_must_run(r.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1)", [])
+  jno_must_run(r.db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','person','lin@example.com','go',900),(1,2,'1.2','message','agent','s','which one?',50000)", [])
+  r2_seed_turn(r.db, "s", "t", "cc", "input", 1000L)
+  jno_must_run(r.db, "UPDATE turns SET declared='block' WHERE id='t'", [])
+  r.owner.active.set("s", r2_make_run("cc", "t", ["cc"]))
+  debug_assert(r.owner.cmft.pool.is_none(), "told on the actor itself")
+  r.owner.failover.cloud_notifier.since = 1L
+  let state = fn() -> String {
+    let phones = r.owner.failover.cloud_notifier.waiting.length().to_string()
+    phones + "/" + ot_said(r.db, "SELECT CAST(default_hidden AS TEXT) AS said FROM threads") + "/" + r.told.length().to_string()
+  }
+  r.ends(None, 61000L)
+  debug_assert(state() == "0/1/0", "nothing before it is written: " + state())
+  settle_owed_ends(None, r.engine, r.db, r.owner, 11000L)
+  debug_assert(state() == "1/0/1", "each told as it is written: " + state())
+  // Hidden again by hand: a second telling would show it.
+  jno_must_run(r.db, "UPDATE threads SET default_hidden=1", [])
+  settle_owed_ends(None, r.engine, r.db, r.owner, 99000L)
+  debug_assert(state() == "1/1/1", "none told again: " + state())
+  cloud_notify_turn_ended(None, r.db, data, r.owner, "s", 99000L)
+  debug_assert(state() == "1/1/1", "nor by a later look at the same end: " + state())
+  host_native::release_shell()
+  r.close()
 }
