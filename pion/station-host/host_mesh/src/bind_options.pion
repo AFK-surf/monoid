@@ -160,14 +160,14 @@ pub fn cloud_json_has_other_station(cloud : base_codec::Json) -> Bool {
   }
   let self_id = station_common::json_str_field(cloud, "station").unwrap_or("")
   if json_list_has_other_station(base_codec::json_get(cloud, "peers"), self_id) ||
-    json_list_has_other_station(base_codec::json_get(cloud, "rigs"), self_id) {
+  json_list_has_other_station(base_codec::json_get(cloud, "rigs"), self_id) {
     return true
   }
   match base_codec::json_get(cloud, "joined") {
     Some(Arr(js)) => {
       for j in js {
         if json_list_has_other_station(base_codec::json_get(j, "peers"), self_id) ||
-          json_list_has_other_station(base_codec::json_get(j, "rigs"), self_id) {
+        json_list_has_other_station(base_codec::json_get(j, "rigs"), self_id) {
           return true
         }
       }

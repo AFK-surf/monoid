@@ -200,10 +200,11 @@ test "software: verify_software enforces owner, freshness, and persisted monoton
 }
 
 test "rig.network: parses, verifies, persists networkSeq floor, and dispatches on_network" {
-  let owner = mk_test_owner("lin@example.com")
-  let ws = "ws-net"
-  let rig_id = "aa".repeat(32)
-  let peer = "bb".repeat(32)
+  let rc = default_rig_crypto()
+  let owner = make_person("lin@example.com", 44, rc.lock_crypto)
+  let ws = "01NETWS001"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let now_s = 1_750_000_000L
   let now_ms = now_s * 1000L
   let body = network_body_to_json(NetworkBody::{ v: 1, sub: "lin@example.com", ws: ws, rig: rig_id, dht: false, seq: 7L, at: now_s })
@@ -212,13 +213,14 @@ test "rig.network: parses, verifies, persists networkSeq floor, and dispatches o
     Some(p) => assert_true(!p.body.dht && p.body.seq == 7L, "parsed network body")
     None => panic("parse_signed_network failed")
   }
-  let store : Ref[Option[String]] = Ref::{ val: None }
+  let kept_box : Array[Option[String]] = [None]
+  let rig_ws = RigWs::{ id: rig_id, workspace: ws, owner: "lin@example.com", person: owner.genesis }
   let g = RigGrants::new(GrantsDeps::{
-    read_text: fn() -> Option[String] { store.val },
-    write_text: fn(s : String) -> Result[Unit, String] { store.val = Some(s); Ok(()) },
+    read_text: fn() -> Option[String] { kept_box[0] },
+    write_text: fn(s : String) -> Result[Unit, String] { kept_box[0] = Some(s); Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
-    self_for: fn(w : String) -> Option[RigWs] { if w == ws { Some(RigWs::{ ws: ws, rig: rig_id, owner: "lin@example.com", person: owner.root }) } else { None } },
-    workspaces: fn() -> Array[RigWs] { [RigWs::{ ws: ws, rig: rig_id, owner: "lin@example.com", person: owner.root }] },
+    self_for: fn(w : String) -> Option[RigWs] { if w == ws { Some(rig_ws) } else { None } },
+    workspaces: fn() -> Array[RigWs] { [rig_ws] },
     busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
     stop: fn(_w : String, _s : String, _se : String) -> Unit {},
     running: fn() -> Array[RunningChat] { [] },
@@ -226,7 +228,7 @@ test "rig.network: parses, verifies, persists networkSeq floor, and dispatches o
     cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
     changed: fn(_w : String) -> Unit {},
     held: false,
-    crypto: mk_test_crypto(),
+    crypto: rc,
   })
   let _ = g.take_chain(ws, Some(owner.chain))
   let seen_dht : Array[Bool] = []
