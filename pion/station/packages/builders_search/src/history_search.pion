@@ -77,6 +77,8 @@ pub struct HistStats {
   pub total_sessions : Int
   pub files : Int
   pub bytes : Int64
+  pub prefilter_skips : Int
+  pub prefilter_misses : Int
 }
 
 fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
@@ -116,6 +118,8 @@ pub struct HistoriesStepper {
   mut sessions_inspected : Int
   mut files : Int
   mut bytes : Int64
+  mut prefilter_skips : Int
+  mut prefilter_misses : Int
   mut fast_counted_lines : Int
 }
 
@@ -162,6 +166,8 @@ pub fn HistoriesStepper::new(
     sessions_inspected: 0,
     files: 0,
     bytes: 0L,
+    prefilter_skips: 0,
+    prefilter_misses: 0,
     fast_counted_lines: 0,
   }
 }
@@ -182,6 +188,8 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     total_sessions: self.total_sessions,
     files: self.files,
     bytes: self.bytes,
+    prefilter_skips: self.prefilter_skips,
+    prefilter_misses: self.prefilter_misses,
   }
 }
 
@@ -205,7 +213,6 @@ struct HistDriver {
   text_next : (base_codec::Json) -> Result[Option[String], String]
   text_close : (base_codec::Json) -> Unit
   text_stat : Option[(String) -> Option[HistFileStamp]]
-  text_clean_eof_kind : Option[(base_codec::Json) -> Option[Bool]]
   wall_ms : Option[() -> Int64]
   thread_of : (base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String]
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]
@@ -839,6 +846,7 @@ fn HistoriesStepper::step_mentions_with(
       ms.tail = []
       // Lock-free empty-cache fast path: skip `text_stat` and mutex when no bloom entries exist.
       // Interactive search never builds blooms synchronously; warming runs off-path.
+      let mut already_cached = false
       if hist_prefilter_has_entries() {
         let mut stable_stamp : Option[HistFileStamp] = None
         match (driver.text_stat, driver.wall_ms) {
@@ -862,6 +870,7 @@ fn HistoriesStepper::step_mentions_with(
             match hist_prefilter_lookup_skip(fpath, st, ms.left) {
               Some(true) => {
                 // Cache hit: definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
+                self.prefilter_skips = self.prefilter_skips + 1
                 if !self.keep_with(driver, is_cancelled) {
                   return self.partial_result_with(driver, ms.key)
                 }
@@ -878,13 +887,20 @@ fn HistoriesStepper::step_mentions_with(
                 }
                 continue
               }
-              Some(false) | None => ()
+              Some(false) => {
+                already_cached = true
+              }
+              None => ()
             }
           }
           None => ()
         }
       }
       ms.prefilter_skips = 0
+      self.prefilter_misses = self.prefilter_misses + 1
+      if !already_cached {
+        hist_prefilter_enqueue_warm(fpath)
+      }
       // Open file for chunked reading (`lines: false`)
       self.files = self.files + 1
       let open_t0 = (driver.now_us)()
@@ -1289,12 +1305,6 @@ pub fn hist_step_prod(
         Some(Some((is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec))) => {
           Some(HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec })
         }
-        _ => None
-      }
-    }),
-    text_clean_eof_kind: Some(fn(hid : base_codec::Json) -> Option[Bool] {
-      match hid {
-        base_codec::Json::Num(n, _) => host_shim::text_clean_eof_kind_local(n.to_int64())
         _ => None
       }
     }),

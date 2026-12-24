@@ -300,6 +300,7 @@ fn work_key(work : ReadIndexWork) -> String {
     SearchScope => KEY_SEARCH_SCOPE
     SessionListAudit => KEY_SESSION_LIST_AUDIT
     SearchSidecar => KEY_SEARCH_SIDECAR
+    HistoryPrefilter => KEY_HISTORY_PREFILTER
     PageLetters(tid) => page_letters_key(tid)
     ClosedCards(tid) => closed_cards_key(tid)
     PeopleSince(tid) => people_since_key(tid)
@@ -477,6 +478,7 @@ fn ReadIndexBuilder::step_worker_session(
   turn_scans : Map[String, builders_requested::TurnScan],
   stats : Option[ReadIndexWorkerStats],
   sidecar_state : Option[SearchSidecarWorkerState] = None,
+  hist_pf_state : Option[HistoryPrefilterWorkerState] = None,
 ) -> WorkerStepOutcome {
   if should_retry_workspace_activity_ready(self.db_path) {
     let _ = flush_workspace_activity_ready(self.db_path)
@@ -485,6 +487,40 @@ fn ReadIndexBuilder::step_worker_session(
   let work = self.next_work()
   match work {
     NoneWork if !has_stale => return WorkerStepOutcome::Idle
+    _ => ()
+  }
+  // Keep history prefilter completely decoupled from `stillfail.db` (never attach it here).
+  match work {
+    HistoryPrefilter if !has_stale => {
+      if self.handover_open.load() == 0 {
+        return WorkerStepOutcome::Idle
+      }
+      self.bg_busy.store(1)
+      if self.fg_writes.load() > 0 {
+        self.bg_busy.store(0)
+        return WorkerStepOutcome::Progressed
+      }
+      self.begin_work_key(KEY_HISTORY_PREFILTER)
+      let st = match hist_pf_state {
+        Some(s) => s
+        None => HistoryPrefilterWorkerState::new()
+      }
+      let stepped = self.step_history_prefilter(st, w_opt=w_opt)
+      self.bg_busy.store(0)
+      match stepped {
+        Ok(true) => self.finish_work_with(work, Ok(()))
+        Ok(false) => ()
+        Err(e) => {
+          let msg = step_error_text(e)
+          match w_opt {
+            Some(w) => io_eprintln(w, "read_index_builder: " + KEY_HISTORY_PREFILTER + " failed: " + msg)
+            None => ()
+          }
+          self.finish_work_with(work, Err(msg))
+        }
+      }
+      return WorkerStepOutcome::Progressed
+    }
     _ => ()
   }
   // upjobs creates temporary tables. Keep those off the worker's long-lived connection.
@@ -525,6 +561,7 @@ fn ReadIndexBuilder::step_worker_session(
     turn_scans=Some(turn_scans),
     on_err=Some(log_err),
     sidecar_state=sidecar_state,
+    hist_pf_state=hist_pf_state,
     w_opt=w_opt,
   )
   if temporary { db.close(); slot[0] = None }
@@ -557,10 +594,11 @@ fn ReadIndexBuilder::run_worker_loop(
   let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
   let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
   let sidecar_state = SearchSidecarWorkerState::new()
+  let hist_pf_state = HistoryPrefilterWorkerState::new()
   // (no step since this thread last handed its allocator caches back: an idle wait then blocks with no deadline)
   let mut trimmed_idle = true
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
-    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats, sidecar_state=Some(sidecar_state)) {
+    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats, sidecar_state=Some(sidecar_state), hist_pf_state=Some(hist_pf_state)) {
       WorkerStepOutcome::Progressed => {
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
@@ -614,6 +652,7 @@ fn ReadIndexBuilder::run_worker_loop(
     }
   }
   sidecar_state.close_db_discard()
+  hist_pf_state.flush_on_stop(self.db_path, w_opt=w_opt)
   match db_opt[0] {
     Some(d) => { d.close(); db_opt[0] = None }
     None => ()

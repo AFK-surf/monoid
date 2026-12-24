@@ -1,0 +1,323 @@
+// End-to-end tests for Wave P3e off-path history prefilter scheduling on `ReadIndexBuilder`:
+// - Priority strictly after `KEY_SEARCH_SIDECAR` and zero `stillfail.db` attachment/coupling.
+// - Full closed loop: cold search enqueues paths (0 inserts, 0 skips, misses==2) -> off-path warm
+//   (1 file/step, yields Ok(false)) -> persists `history-bloom-v1.db` -> sidecar GC leaves it intact
+//   -> memory clear simulating restart -> startup hydrate -> hot search skips (`files==0`, `bytes==0`,
+//   `prefilterSkips==2`) while real matching word still hits 100%.
+// - `fg_writes > 0` yields immediately without popping; disk free < 256 MiB pauses with backoff.
+// - Strictly zero-PII logs (no file paths, session keys, or query strings).
+
+import "base_codec"
+import "builders_core"
+import "builders_requested"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rip_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-rip-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn rip_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn rip_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+}
+
+fn rip_hist_stats_from_logs(logs : Array[(String, Array[(String, base_codec::Json)])]) -> base_codec::Json {
+  for entry in logs {
+    if entry.0 == "search summary" {
+      for kv in entry.1 {
+        if kv.0 == "histStats" {
+          return kv.1
+        }
+      }
+    }
+  }
+  panic("missing search summary histStats")
+}
+
+fn rip_num(j : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(j, k) {
+    Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+    _ => panic("missing numeric key " + k)
+  }
+}
+
+fn rip_seed_fixture(dir : String) -> sql_db::Db {
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rip_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1-secret','ember','t','claude','cc','/w/s','tok1',1,2,'rs1','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s2-secret','ember','t','claude','cc','/w/s','tok2',1,1,'rs2','W');",
+    ).is_ok(),
+    "seed sessions",
+  )
+  rip_write(
+    prof + "/projects/-w-s/rs1.jsonl",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"alpha_only_in_rs1\"}]}}\n",
+  )
+  rip_write(
+    prof + "/projects/-w-s/rs2.jsonl",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"secret_real_needle_rs2\"}]}}\n",
+  )
+  db
+}
+
+test "read_index_history_prefilter: priority after sidecar and zero stillfail.db attach" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  let dir = rip_tmp("prio")
+  let missing_db = dir + "/nonexistent-stillfail.db"
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(missing_db, stop, handover_open=true)
+
+  // Startup preenqueue includes KEY_HISTORY_PREFILTER strictly after KEY_SEARCH_SIDECAR.
+  let keys = startup_preenqueue_keys()
+  let mut sc_idx = -1
+  let mut pf_idx = -1
+  for i in 0..<keys.length() {
+    if keys[i] == KEY_SEARCH_SIDECAR { sc_idx = i }
+    if keys[i] == KEY_HISTORY_PREFILTER { pf_idx = i }
+  }
+  debug_assert(sc_idx >= 0 && pf_idx > sc_idx, "KEY_HISTORY_PREFILTER must follow KEY_SEARCH_SIDECAR")
+
+  // next_work() picks SearchSidecar before HistoryPrefilter (after clearing default JobEnds seed).
+  b.finish_work(ReadIndexWork::JobEnds)
+  b.enqueue_keys([KEY_HISTORY_PREFILTER, KEY_SEARCH_SIDECAR])
+  debug_assert(b.next_work() is ReadIndexWork::SearchSidecar, "SearchSidecar must preempt HistoryPrefilter")
+  b.finish_work(ReadIndexWork::SearchSidecar)
+  debug_assert(b.next_work() is ReadIndexWork::HistoryPrefilter, "HistoryPrefilter runs after SearchSidecar")
+
+  // step_worker_session handles HistoryPrefilter without attaching `stillfail.db`.
+  let db_opt : Array[Option[sql_db::Db]] = [None]
+  let cc = builders_requested::Cc::new()
+  let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  let hist_pf_state = HistoryPrefilterWorkerState::new()
+  let outcome = b.step_worker_session(None, db_opt, cc, said_scans, turn_scans, None, hist_pf_state=Some(hist_pf_state))
+  debug_assert(outcome is WorkerStepOutcome::Progressed, "step_worker_session progressed")
+  debug_assert(db_opt[0].is_none(), "HistoryPrefilter must not attach stillfail.db")
+  debug_assert(sql_db::file_id_of(missing_db).is_none(), "HistoryPrefilter must not create stillfail.db")
+  debug_assert(sql_db::file_id_of(builders_search::history_bloom_dir_for_db(missing_db)).is_none(), "empty hydrate must not create search-index dir")
+
+  rip_cleanup(dir)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+}
+
+test "read_index_history_prefilter: full closed loop cold -> warm -> persist -> restart hydrate -> hot skip & real hit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  let dir = rip_tmp("loop")
+  let db_path = dir + "/stillfail.db"
+  let db = rip_seed_fixture(dir)
+  // Wait past the 2s racy-clean window so real wall_ms accepts both mtime and ctime without overrides.
+  sleep_ms(w, 2100)
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : host_upkeep::UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let stop = host_runtime::CancelToken::new()
+  let cache = host_upkeep::SearchAgainCache::new()
+  let typing = host_upkeep::DbSearchTypingState::new()
+  let corpus = host_upkeep::SearchCorpusState::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  register_search_index_enqueuer_for(builder)
+
+  // 1. Cold search enqueues both paths, performs 0 inserts, 0 skips, and reports prefilterMisses==2.
+  let raw_absent = "{\"query\":\"completely_absent_zzz\",\"kinds\":[\"history\"],\"limit\":5}"
+  let _ = match host_upkeep::run_local_search_with(
+    db, dir, stop, viewer, raw_absent, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("cold search: " + e) }
+  let hs_cold = rip_hist_stats_from_logs(logs)
+  debug_assert(rip_num(hs_cold, "files") == 2L, "cold files==2")
+  debug_assert(rip_num(hs_cold, "bytes") > 0L, "cold bytes>0")
+  debug_assert(rip_num(hs_cold, "prefilterSkips") == 0L, "cold prefilterSkips==0")
+  debug_assert(rip_num(hs_cold, "prefilterMisses") == 2L, "cold prefilterMisses==2")
+  debug_assert(builders_search::history_prefilter_stats().inserts == 0L, "cold search must not insert bloom")
+  debug_assert(builders_search::hist_prefilter_pending_count() == 2, "cold search enqueued 2 paths")
+
+  // Check search_asks received the history_prefilter wakeup tuple element.
+  builder.finish_work(ReadIndexWork::JobEnds)
+  builder.take_search_asks()
+  debug_assert(builder.next_work() is ReadIndexWork::HistoryPrefilter, "search woke KEY_HISTORY_PREFILTER")
+
+  // 2. Off-path warm steps: hydrate (no DB yet), warm 1 file/step (Ok(false)), flush & finish (Ok(true)).
+  let pf_logs : Array[String] = []
+  let cap_pf_log = fn(line : String) -> Unit { pf_logs.push(line) }
+  let st = HistoryPrefilterWorkerState::new()
+  let free_ok = fn(_p : String) -> Option[Int64] { Some(1073741824L) }
+
+  debug_assert(builder.step_history_prefilter(st, disk_free_fn=free_ok, log_fn=Some(cap_pf_log)) is Ok(false), "hydrate step yields because queue non-empty")
+  debug_assert(builder.step_history_prefilter(st, disk_free_fn=free_ok, log_fn=Some(cap_pf_log)) is Ok(false), "warm file 1 yields")
+  debug_assert(builders_search::hist_prefilter_pending_count() == 1, "exactly 1 file warmed per step")
+  debug_assert(builder.step_history_prefilter(st, disk_free_fn=free_ok, log_fn=Some(cap_pf_log)) is Ok(false), "warm file 2 yields")
+  debug_assert(builders_search::hist_prefilter_pending_count() == 0, "queue drained after 2nd step")
+  debug_assert(builder.step_history_prefilter(st, disk_free_fn=free_ok, log_fn=Some(cap_pf_log)) is Ok(true), "empty queue flushes and completes")
+
+  let sc_dir = builders_search::history_bloom_dir_for_db(db_path)
+  let bloom_db = builders_search::history_bloom_db_path(sc_dir)
+  debug_assert(sql_db::file_id_of(bloom_db).is_some(), "history-bloom-v1.db persisted")
+
+  // Sidecar GC must NOT delete history-bloom-v1.db.
+  rip_write(sc_dir + "/v1-1.db", "old-sidecar")
+  rip_write(sc_dir + "/v1-2.db", "new-sidecar")
+  cleanup_old_sidecar_gens(sc_dir, 2L)
+  debug_assert(sql_db::file_id_of(sc_dir + "/v1-1.db").is_none(), "old sidecar gen cleaned")
+  debug_assert(sql_db::file_id_of(bloom_db).is_some(), "history-bloom-v1.db survives sidecar GC")
+
+  // 3. Simulate restart: wipe in-memory cache and hydrate from disk via a fresh worker state.
+  builders_search::clear_history_prefilter_cache()
+  debug_assert(!builders_search::hist_prefilter_has_entries(), "memory cache cleared")
+  let st2 = HistoryPrefilterWorkerState::new()
+  debug_assert(builder.step_history_prefilter(st2, disk_free_fn=free_ok, log_fn=Some(cap_pf_log)) is Ok(true), "hydrate completes cleanly")
+  debug_assert(builders_search::history_prefilter_stats().entries == 2, "2 entries hydrated")
+
+  // 4. Hot search skips both files (files==0, bytes==0, prefilterSkips==2, prefilterMisses==0).
+  logs.clear()
+  let _ = match host_upkeep::run_local_search_with(
+    db, dir, stop, viewer, raw_absent, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("hot absent search: " + e) }
+  let hs_hot = rip_hist_stats_from_logs(logs)
+  debug_assert(rip_num(hs_hot, "files") == 0L, "hot files==0")
+  debug_assert(rip_num(hs_hot, "bytes") == 0L, "hot bytes==0")
+  debug_assert(rip_num(hs_hot, "prefilterSkips") == 2L, "hot prefilterSkips==2")
+  debug_assert(rip_num(hs_hot, "prefilterMisses") == 0L, "hot prefilterMisses==0")
+
+  // 5. Real matching word still hits 100% after restart hydrate.
+  logs.clear()
+  let raw_hit = "{\"query\":\"secret_real_needle_rs2\",\"kinds\":[\"history\"],\"limit\":5}"
+  let r_hit = match host_upkeep::run_local_search_with(
+    db, dir, stop, viewer, raw_hit, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("hot hit search: " + e) }
+  debug_assert(r_hit.contains("secret_real_needle_rs2") && r_hit.contains("\"kind\":\"history\""), "real hit returned: " + r_hit)
+  let hs_hit = rip_hist_stats_from_logs(logs)
+  debug_assert(rip_num(hs_hit, "prefilterSkips") == 1L && rip_num(hs_hit, "prefilterMisses") == 1L, "rs1 skipped, rs2 scanned & hit")
+
+  // Verify zero PII in worker logs.
+  for line in pf_logs {
+    debug_assert(
+      !line.contains(dir) &&
+      !line.contains("rs1.jsonl") &&
+      !line.contains("rs2.jsonl") &&
+      !line.contains("secret_real_needle_rs2") &&
+      !line.contains("completely_absent_zzz"),
+      "PII leaked into history prefilter log: " + line,
+    )
+  }
+
+  unregister_search_index_enqueuer_for(db_path)
+  db.close()
+  host_native::release_shell()
+  rip_cleanup(dir)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+}
+
+test "read_index_history_prefilter: fg_writes yield, low_disk backoff, and flush_on_stop" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  let dir = rip_tmp("guards")
+  let db_path = dir + "/stillfail.db"
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let pf_logs : Array[String] = []
+  let cap_log = fn(line : String) -> Unit { pf_logs.push(line) }
+  let clock = [10000L]
+  let now_fn = fn() -> Int64 { clock[0] }
+  let free_ok = fn(_p : String) -> Option[Int64] { Some(1073741824L) }
+  let free_low = fn(_p : String) -> Option[Int64] { Some(HISTORY_PREFILTER_MIN_FREE_BYTES - 1L) }
+  let st = HistoryPrefilterWorkerState::new()
+
+  // Initial hydrate.
+  debug_assert(b.step_history_prefilter(st, now_ms=now_fn, disk_free_fn=free_ok, log_fn=Some(cap_log)) is Ok(true), "initial hydrate")
+
+  // fg_writes > 0 yields immediately without popping.
+  builders_search::hist_prefilter_enqueue_warm(dir + "/queued-secret.jsonl")
+  b.begin_fg_write()
+  debug_assert(b.step_history_prefilter(st, now_ms=now_fn, disk_free_fn=free_ok, log_fn=Some(cap_log)) is Ok(false), "fg_writes yields")
+  debug_assert(builders_search::hist_prefilter_pending_count() == 1, "fg_writes did not pop queue")
+  b.end_fg_write()
+
+  // Low disk pauses with exponential backoff and zero-PII log.
+  debug_assert(b.step_history_prefilter(st, now_ms=now_fn, disk_free_fn=free_low, log_fn=Some(cap_log)) is Ok(true), "low_disk pauses")
+  debug_assert(st.backoff_until_ms == 10000L + HISTORY_PREFILTER_RETRY_BASE_MS, "first backoff = 30s")
+  debug_assert(builders_search::hist_prefilter_pending_count() == 1, "low_disk did not pop queue")
+
+  clock[0] = 15000L
+  debug_assert(b.step_history_prefilter(st, now_ms=now_fn, disk_free_fn=free_ok, log_fn=Some(cap_log)) is Ok(true), "still in backoff")
+  debug_assert(builders_search::hist_prefilter_pending_count() == 1, "backoff did not pop queue")
+
+  // Second low_disk after expiry doubles backoff (60s).
+  clock[0] = 40000L
+  debug_assert(b.step_history_prefilter(st, now_ms=now_fn, disk_free_fn=free_low, log_fn=Some(cap_log)) is Ok(true), "second low_disk")
+  debug_assert(st.backoff_until_ms == 40000L + HISTORY_PREFILTER_RETRY_BASE_MS * 2L, "second backoff = 60s")
+
+  // flush_on_stop persists staged entries cleanly.
+  let snap_bb = builders_search::HistPrefilterSnapshot::{
+    path: dir + "/stop-flush.jsonl",
+    stamp: builders_search::HistFileStamp::{
+      is_zst: false,
+      size: 120L,
+      ino: 99L,
+      mtime_ms: 10000L,
+      mtime_nsec: 0,
+      ctime_ms: 10000L,
+      ctime_nsec: 0,
+    },
+    bits: Bytes::new(512),
+  }
+  st.staged.push(snap_bb)
+  st.warmed_count = 1
+  st.batch_bytes = 512
+  st.flush_on_stop(db_path, now_ms=now_fn, disk_free_fn=free_ok, log_fn=Some(cap_log))
+  debug_assert(st.staged.length() == 0, "staged cleared on stop flush")
+  let bloom_db = builders_search::history_bloom_db_path(builders_search::history_bloom_dir_for_db(db_path))
+  debug_assert(sql_db::file_id_of(bloom_db).is_some(), "stop flush created history-bloom-v1.db")
+
+  let mut saw_low_disk = false
+  for line in pf_logs {
+    if line.contains("reason=low_disk") { saw_low_disk = true }
+    debug_assert(!line.contains(dir) && !line.contains("queued-secret.jsonl") && !line.contains("stop-flush.jsonl"), "PII leaked: " + line)
+  }
+  debug_assert(saw_low_disk, "expected low_disk log")
+
+  rip_cleanup(dir)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+}

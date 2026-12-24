@@ -368,7 +368,7 @@ fn UpkeepRoutes::dispatch(
         }
         _ => ()
       }
-      let (res, _, _, sidecar_telem, _) = search_query_with_meta(
+      let (res, _, _, sidecar_telem, q_obs) = search_query_with_meta(
         db,
         data,
         t,
@@ -386,8 +386,9 @@ fn UpkeepRoutes::dispatch(
           None => ()
         }
       }
-      if t_needs_build || acq_needs_build {
-        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=true, now_ms=host_shim::now_ms())
+      let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::hist_prefilter_pending_count() > 0
+      if t_needs_build || acq_needs_build || hist_pf_pending {
+        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), history_prefilter_pending=hist_pf_pending, now_ms=host_shim::now_ms())
       }
       Ok(res.to_json())
     }
