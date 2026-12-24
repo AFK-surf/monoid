@@ -491,6 +491,7 @@ fn publish_overview(
 ) -> Unit {
   if is_rig_station(w, data) { return }
   let publish_overview_once = fn() -> Bool {
+    let (from, cpu_from) = (clock_monotonic_us() / 1000L, sql_db::thread_cpu_ns() / 1000000L)
     phase(PHASE_PUBLISH_FILES)
     refresh_connect_bots(owner, data, connects)
     let loaded = disk_json(w, data + "/config.json")
@@ -520,7 +521,7 @@ fn publish_overview(
         me.overviews.emails = batch.emails.current
         if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
         me.tell_overview(payload)
-        let made = me.overviews.made
+        let made = me.overviews.cost
         made.begin(me.clients.length())
         me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
           let from = clock_monotonic_us()
@@ -531,6 +532,11 @@ fn publish_overview(
           made.view((clock_monotonic_us() - from) / 1000L)
           view
         }, now=Some(owner.wall_ms(w)))
+        let now = clock_monotonic_us() / 1000L
+        match me.overviews.sources.told((me.overviews.source)(), now, now - from, sql_db::thread_cpu_ns() / 1000000L - cpu_from) {
+          Some(fields) => host_upkeep::station_log_info(w, "sessions", "overview publications by source", fields)
+          None => ()
+        }
       }
       None => ()
     }

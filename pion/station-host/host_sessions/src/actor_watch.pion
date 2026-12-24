@@ -3,6 +3,7 @@ import "host_runtime"
 import "host_shim"
 import "host_upkeep"
 import "proc"
+import "sql_db"
 import "station_ops"
 import "station_sys"
 
@@ -22,6 +23,8 @@ struct ActorWatch {
   phase : AtomicInt
   // What the member overviews it is making cost so far (overview_made.pion).
   made : OverviewMade
+  // The processor time a long step took (step_cost.pion).
+  cost : StepCost
   quit : Channel[Bool]
 }
 
@@ -222,7 +225,7 @@ fn step_label(step : Int, req_kind : String, sub_step : Int = 0, phase : Int = 0
 
 fn ActorWatch::new() -> ActorWatch {
   let rounds = AtomicInt::new(0)
-  ActorWatch::{ rounds, made: OverviewMade::new(rounds), step: AtomicInt::new(STEP_STARTING), req_kind: Mutex::new(""), sub_step: AtomicInt::new(0), phase: AtomicInt::new(0), quit: Channel::new(1) }
+  ActorWatch::{ rounds, made: OverviewMade::new(rounds), cost: StepCost::new(), step: AtomicInt::new(STEP_STARTING), req_kind: Mutex::new(""), sub_step: AtomicInt::new(0), phase: AtomicInt::new(0), quit: Channel::new(1) }
 }
 
 fn ActorWatch::request(self : ActorWatch) -> String {
@@ -232,6 +235,7 @@ fn ActorWatch::request(self : ActorWatch) -> String {
 }
 
 fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
+  self.cost.next(self.rounds.load(), self.step.load(), clock_monotonic_us() / 1000L, sql_db::thread_cpu_ns() / 1000000L)
   let _ = self.rounds.fetch_add(1)
   self.at_request("")
   self.sub_step.store(0)
@@ -248,6 +252,13 @@ fn ActorWatch::at_sub(self : ActorWatch, sub : Int) -> Unit {
 // The part of a long call it is on (`PHASE_*`; 0: past it), within whatever step or request made the call.
 fn ActorWatch::at_phase(self : ActorWatch, phase : Int) -> Unit {
   self.phase.store(phase)
+}
+
+// What the actor is on, as a stall there is named: who began a publication of the overview (overview_sources.pion).
+fn ActorWatch::source(self : ActorWatch) -> String {
+  let step = self.step.load()
+  let part = detail_name(step, self.request(), self.sub_step.load(), 0)
+  if part == "" { step_name(step) } else { part }
 }
 
 // The request the actor took on this `STEP_REQUEST` (`request_name`), said with the step should it stall on it.
@@ -427,6 +438,9 @@ fn end_sample(w : World, sampling : Option[(proc::Child, String)]) -> Unit {
   }
 }
 
+// Said for a machine that counts no waits (macOS, Windows, an old Linux), so that its stall is not read as one of an idle machine.
+let NO_PRESSURE : String = "not available on this system"
+
 fn watch_fields(step : Int, req_kind : String, elapsed_ms : Int64, pressure : String, sub_step : Int = 0, phase : Int = 0, still : Array[String] = []) -> Array[(String, base_codec::Json)] {
   let fields = [
     ("elapsedSec", base_codec::json_int64(elapsed_ms / 1000L)),
@@ -438,7 +452,7 @@ fn watch_fields(step : Int, req_kind : String, elapsed_ms : Int64, pressure : St
   let sub_name = if step == STEP_REQUEST { if within == "" { "" } else { detail_name(step, req_kind, sub_step, phase) } } else { detail_name(step, req_kind, sub_step, phase) }
   if sub_name != "" { fields.push(("subStep", base_codec::json_str(sub_name))) }
   if still.length() > 0 { fields.push(("stillRunning", host_upkeep::names_json(still))) }
-  if pressure != "" { fields.push(("pressure", base_codec::json_str(pressure))) }
+  fields.push(("pressure", base_codec::json_str(if pressure == "" { NO_PRESSURE } else { pressure })))
   fields
 }
 
@@ -489,17 +503,22 @@ struct StallSaid {
   req_kind : String
   sub_step : Int
   phase : Int
+  // What the machine's waits stood at before it: a wait for more time (`io_grace`) counts them anew, the stall does not.
+  pressure : Option[station_ops::Pressure]
 }
 
 fn StallSaid::since(self : StallSaid, from : Int64) -> StallSaid {
-  StallSaid::{ round: self.round, from, step: self.step, req_kind: self.req_kind, sub_step: self.sub_step, phase: self.phase }
+  StallSaid::{ ..self, from }
 }
 
 fn StallSaid::label(self : StallSaid) -> String { step_label(self.step, self.req_kind, sub_step=self.sub_step, phase=self.phase) }
 
-// What the line says as it went on: how long it stood, seen at the watch's next look (WATCH_LOOK_MS).
-fn StallSaid::ended(self : StallSaid, now : Int64, made : OverviewMade) -> Array[(String, base_codec::Json)] {
-  with_made(watch_fields(self.step, self.req_kind, now - self.from, "", sub_step=self.sub_step, phase=self.phase), made, self.round)
+// What the line says as it went on: how long it stood, seen at the watch's next look (WATCH_LOOK_MS), what the machine
+// waited for meanwhile, and the processor time the actor had: little of it in a long stall is a wait, not work.
+fn StallSaid::ended(self : StallSaid, now : Int64, pressure : String, made : OverviewMade, cost : StepCost) -> Array[(String, base_codec::Json)] {
+  let fields = with_made(watch_fields(self.step, self.req_kind, now - self.from, pressure, sub_step=self.sub_step, phase=self.phase), made, self.round)
+  for f in cost.fields(self.round) { fields.push(f) }
+  fields
 }
 
 // The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on,
@@ -579,8 +598,9 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
     if rounds != seen {
       match said {
         Some(s) => {
-          io_eprintln(w, "sessions actor: went on after a stall of " + ((now - s.from) / 1000L).to_string() + " s, on " + s.label())
-          host_upkeep::station_log_warn(w, "sessions", "sessions actor went on after a stall", s.ended(now, self.made))
+          let pressure = watch_pressure(s.pressure)
+          io_eprintln(w, "sessions actor: went on after a stall of " + ((now - s.from) / 1000L).to_string() + " s, on " + s.label() + pressure)
+          host_upkeep::station_log_warn(w, "sessions", "sessions actor went on after a stall", s.ended(now, pressure, self.made, self.cost))
         }
         None => ()
       }
@@ -603,7 +623,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       let phase = self.phase.load()
       let (next_since, next_renewed, granted) = io_grace(since, renewed, delta, now)
       if granted {
-        if said is None { said = Some(StallSaid::{ round: seen, from: since, step, req_kind, sub_step, phase }) }
+        if said is None { said = Some(StallSaid::{ round: seen, from: since, step, req_kind, sub_step, phase, pressure: since_pressure }) }
         since = next_since
         renewed = next_renewed
         since_pressure = now_pressure
@@ -619,7 +639,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
     if said.is_some() || !stalled(step, now - since) { continue }
     let sub_step = self.sub_step.load()
     let phase = self.phase.load()
-    said = Some(StallSaid::{ round: seen, from: since, step, req_kind, sub_step, phase })
+    said = Some(StallSaid::{ round: seen, from: since, step, req_kind, sub_step, phase, pressure: since_pressure })
     let pressure_suffix = watch_pressure(since_pressure)
     let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
     // (said first: a sample takes seconds, and may not be had at all)

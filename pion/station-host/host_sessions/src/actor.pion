@@ -223,7 +223,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // Outer lifecycle scope: open the shell side lane and start `run_shell_side` + `ActorWatch` before `ready`.
   let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
-  remoting.events.overviews.made = watch.made
+  remoting.events.overviews.cost = watch.made
+  remoting.events.overviews.source = fn() -> String { watch.source() }
   let mut startup_err : Option[String] = None
   let mut engine_closed = false
   let mut engine_failed = false
