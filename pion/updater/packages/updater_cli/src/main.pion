@@ -3012,6 +3012,9 @@ fn watch_slot_trial(
 /// - it is the trial's process (`trial_pid`, the PID the launch answered) or none is known yet (`trial_pid <= 0`);
 /// - the receipt it writes still names the trial's build, which `confirm_health` checks against `trial_build`.
 fn adopts_trial(st : UpdaterState, pid : Int64, bundle_path_opt : Option[String]) -> Bool {
+  if updater_sys::os_name() != "darwin" {
+    return false
+  }
   if st.trial_nonce.length() == 0 || st.target_path.length() == 0 {
     return false
   }
@@ -3023,6 +3026,12 @@ fn adopts_trial(st : UpdaterState, pid : Int64, bundle_path_opt : Option[String]
   }
   if !updater_sys::exists(join_path(st.target_path, "Contents/Info.plist")) {
     return false
+  }
+  match dir_build_id(st.target_path) {
+    Some(b) => if b != st.trial_build {
+      return false
+    }
+    None => return false
   }
   if !updater_sys::mac_pid_in_bundle(pid, st.target_path) {
     return false

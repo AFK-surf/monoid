@@ -490,15 +490,22 @@ echo "E2E 4i PASS: commit-health enforces nonce during watched trial and accepts
 if [ "$(uname -s)" = Darwin ]; then
   T9A="$work/e2e-commit-adopt"
   mkdir -p "$T9A/state" "$T9A/Apps/App.app/Contents/MacOS" "$T9A/backup/prev.bundle/Contents/MacOS"
-  printf '<plist/>\n' > "$T9A/Apps/App.app/Contents/Info.plist"
-  printf '<plist/>\n' > "$T9A/backup/prev.bundle/Contents/Info.plist"
-  cp /bin/sleep "$T9A/Apps/App.app/Contents/MacOS/App"
-  cp /bin/sleep "$T9A/backup/prev.bundle/Contents/MacOS/App"
-  # A copy of a system binary inside a bundle keeps Apple's signature and is killed at exec: sign the copies ad hoc.
-  codesign -f -s - "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/backup/prev.bundle/Contents/MacOS/App" 2>/dev/null
-  "$T9A/Apps/App.app/Contents/MacOS/App" 30 &
+  cat > "$T9A/Apps/App.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>901</string></dict></plist>
+PLIST
+  cat > "$T9A/backup/prev.bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>900</string></dict></plist>
+PLIST
+  # Built here (the linker signs it ad hoc): a copy of a system binary is killed at exec inside a bundle, and on some
+  # macOS releases even once re-signed ad hoc.
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9A/sample.c"
+  cc -o "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/sample.c"
+  cp "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/backup/prev.bundle/Contents/MacOS/App"
+  "$T9A/Apps/App.app/Contents/MacOS/App" &
   IN_PID=$!
-  "$T9A/backup/prev.bundle/Contents/MacOS/App" 30 &
+  "$T9A/backup/prev.bundle/Contents/MacOS/App" &
   OUT_PID=$!
   adopt_state() {
     printf '{"schemaVersion":1,"phase":"trial","currentBuild":900,"previousBuild":900,"pendingBuild":0,"trialBuild":901,"trialNonce":"adopt-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
@@ -520,6 +527,18 @@ if [ "$(uname -s)" = Darwin ]; then
   adopt 902 "$IN_PID" "$T9A/Apps/App.app" || true
   if grep -q 'adopt-nonce' "$T9A/state/health.json" 2>/dev/null; then echo "FAIL: adopted another build than the trial's" >&2; exit 1; fi
   grep -q '"phase":"trial"' "$T9A/state/state.json"
+  # A target bundle whose CFBundleVersion does not match trial_build must never be adopted without a nonce.
+  cat > "$T9A/Apps/App.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>900</string></dict></plist>
+PLIST
+  adopt_state 0
+  if adopt 901 "$IN_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a target bundle whose CFBundleVersion did not match trial_build" >&2; exit 1; fi
+  cat > "$T9A/Apps/App.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>901</string></dict></plist>
+PLIST
+  adopt_state "$IN_PID"
   adopt 901 "$IN_PID" "$T9A/Apps/App.app"
   grep -q '"phase":"committed"' "$T9A/state/state.json"
   grep -q 'adopt-nonce' "$T9A/state/health.json"
