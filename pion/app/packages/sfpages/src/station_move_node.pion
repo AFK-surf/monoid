@@ -161,12 +161,13 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       call("move.start", [("to", settings::str(signals::untracked(to))), ("module", settings::str(id)), ("all", codec::Json::True)])
     }
   }
-  // (迁移 and 重试 alike: that item moved, what it needs first)
+  // (迁移 and 重试 alike: a chat moved light, its files staying, as from its own menu; any other item with what it needs
+  // first)
   let item_act = fn(m : String, id : String, action : String) {
     if action == "back" {
       call("move.back", [("from", settings::str(signals::untracked(to))), ("module", settings::str(m)), ("item", settings::str(id))])
     } else {
-      call("move.start", [("to", settings::str(signals::untracked(to))), ("module", settings::str(m)), ("item", settings::str(id)), ("withNeeds", codec::Json::True)])
+      call("move.start", [("to", settings::str(signals::untracked(to))), ("module", settings::str(m)), ("item", settings::str(id)), if m == "chats" { ("files", settings::str("without")) } else { ("withNeeds", codec::Json::True) }])
     }
   }
   // its ⋯: 全部迁移 and 全部迁回, each asked once, naming the station and how many

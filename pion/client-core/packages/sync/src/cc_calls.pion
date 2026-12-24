@@ -125,6 +125,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     Some(ev) => return Some(ev)
     None => ()
   }
+  match self.light_move_gate(id, call_name, params) {
+    Some(ev) => return Some(ev)
+    None => ()
+  }
   self.move_start_noted(id, call_name, params)
   // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
   self.begin_call_doing(id, call_name, params)
