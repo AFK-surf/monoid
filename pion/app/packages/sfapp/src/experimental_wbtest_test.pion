@@ -95,13 +95,13 @@ test "实验性功能's page: its switches, each off by default and on and off a
     let (t, src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
     let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "experimental"), id) is Some(codec::Json::True) }
-    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "工作区插件", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型"] {
+    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "工作区插件", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型", "monoid.link"] {
       if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
     }
     for label in ["Arc 风格侧栏", "2026 圣诞回顾"] {
       if t.query(.Switch, label=label) is Some(_) { panic("\{at}: \{label} is everyone's, no switch") }
     }
-    if !(t.all(.Switch).length() == 8) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+    if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
     if !(t.query(.Switch, label="试用新对话页") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:84: \{at}: no 试用新对话页") }
     if !(t.query(.Switch, label="试用新输入框") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:85: \{at}: no 试用新输入框") }
     if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("agentClickModel")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
@@ -357,13 +357,13 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
 
 ///|
 test "实验性功能 agyFileInput: outer link row opens workspace picker dialog with per-workspace and all-workspaces toggles; non-managers read-only" {
-  // (windows tall enough that the row under the eight switches is on screen)
+  // (windows tall enough that the row under the nine switches is on screen)
   for win in [(390.0, 1280.0, 2), (1280.0, 960.0, 0)] {
     let (w, h, platform) = win
     let (t, _src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
-    // Outer page keeps only the 8 per-device switches; agyFileInput is a link row showing status summary.
-    if !(t.all(.Switch).length() == 8) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
+    // Outer page keeps only the 9 per-device switches; agyFileInput is a link row showing status summary.
+    if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
     if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:335: \{at}: row title") }
     if !(t.find("未开启") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:336: \{at}: initially off") }
 
