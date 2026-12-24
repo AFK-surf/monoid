@@ -566,20 +566,13 @@ fn resolve_recap_prompt_times(
   if !has_entries {
     return Ok((None, None))
   }
-  let has_letter = match readops_core::one(db, "SELECT 1 AS x FROM pragma_table_info('entries') WHERE name = 'letter' LIMIT 1", []) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
+  let (has_letter, has_from_bot) = match db.has_columns([("entries", "letter"), ("entries", "from_bot")]) {
+    Ok(got) => (got[0], got[1])
+    Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let has_from_bot = match readops_core::one(db, "SELECT 1 AS x FROM pragma_table_info('entries') WHERE name = 'from_bot' LIMIT 1", []) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
-  }
-  let has_people_idx = match readops_core::one(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = 'entries_people_by_n' LIMIT 1", []) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
+  let has_people_idx = match db.has_schema("index", "entries_people_by_n") {
+    Ok(b) => b
+    Err(e) => return Err(readops_core::map_sql_err(e))
   }
 
   let tz_ms = tz * 60000L
