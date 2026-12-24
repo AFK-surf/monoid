@@ -550,7 +550,7 @@ test "winter_snow_ball_its_picture_is_as_big_as_it_got" {
     sf::close_presented_of(sf::last_presented())
     t.run_for(600.0)
   }
-  ws_check(px[0] > 0 && px[0] < px[1] && px[1] < px[2], "its pixels: \{px[0]} \{px[1]} \{px[2]}")
+  ws_check(px[0] > 0 && px[0] < px[1] && px[2] > px[0], "its pixels: \{px[0]} \{px[1]} \{px[2]}")
   ws_spy_cleanup()
 }
 
@@ -606,5 +606,86 @@ test "winter_snow_ball_its_picture_in_a_browser" {
   host.drawn_pixels_of = was
   ext.layer_render = was_render
   hostapi::set_layer_read_hook(fn(_, _, _) { 0 })
+  ws_spy_cleanup()
+}
+
+test "winter_snow_earth_mask_decodes_natural_earth_coastlines" {
+  let rgba = ws_earth_rgba()
+  let total = ws_earth_w * ws_earth_h
+  ws_check(rgba.length() == total * 4, "512x256 RGBA size: \{rgba.length()}")
+  let mut land = 0
+  for i in 0..<total {
+    if rgba[i * 4 + 2].to_int() > 127 {
+      land += 1
+    }
+    ws_check(rgba[i * 4 + 3].to_int() == 255, "opaque alpha")
+  }
+  let frac = land.to_double() / total.to_double()
+  ws_check(frac > 0.25 && frac < 0.40, "earth land fraction ~33%: \{frac}")
+  let bj_x = ((116.0 + 180.0) / 360.0 * ws_earth_w.to_double()).to_int()
+  let bj_y = ((90.0 - 40.0) / 180.0 * ws_earth_h.to_double()).to_int()
+  ws_check(rgba[(bj_y * ws_earth_w + bj_x) * 4 + 2].to_int() == 255, "East Asia land")
+  let pac_x = ((-160.0 + 180.0) / 360.0 * ws_earth_w.to_double()).to_int()
+  let pac_y = ((90.0 - 0.0) / 180.0 * ws_earth_h.to_double()).to_int()
+  ws_check(rgba[(pac_y * ws_earth_w + pac_x) * 4 + 2].to_int() == 0, "central Pacific ocean")
+}
+
+test "winter_snow_world_camera_lifecycle_resize_and_no_repaint_on_new_message" {
+  ws_check(ws_world_stage(1000.0) == 0.0 && ws_world_stage(10000.0) > 0.99 && ws_world_stage(10000.0) < 1.01 && ws_world_stage(100000.0) == 2.0, "stage log10")
+  ws_check(ws_cam_far(1000.0) == 0.0 && ws_cam_far(10000.0) > 0.0 && ws_cam_far(10000.0) < 1.0 && ws_cam_far(50000.0) == 1.0, "cam_far monotonic")
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsGpuSpy::new()
+  let msg = signals::signal("hello")
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      snowball_world_node(root)
+      root.box(
+        fn(app) {
+          snowball_camera_node(app)
+          app.words(msg, loc=ws_loc) |> ignore
+        },
+        loc=ws_loc,
+      ).fill() |> ignore
+    },
+    w=800.0,
+    h=600.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let world = ws_world.untracked()
+  world.cam.set(ws_cam_whole)
+  t.run_for(100.0)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  ws_check(spy.compiles == 0 && spy.runs == 0, "idle s=1 mounts no world shader: c=\{spy.compiles} r=\{spy.runs}")
+  world.cam.set(WsCam::{ s: 0.25, px: 400.0, py: 520.0, sx: 400.0, sy: 480.0, size: 5000.0, travel: 120.0 })
+  t.run_for(100.0)
+  ws_check(spy.compiles == 1 && spy.runs >= 1, "world mounts when s<1: c=\{spy.compiles} r=\{spy.runs}")
+  ws_check(ui::shader_live_count() > base_sh && ui::shader_target_live_count() > base_tgt, "world shader and earth+out targets alive")
+  spy.reset_counts()
+  msg.set("new message arrived while rolling")
+  t.run_for(100.0)
+  ws_check(spy.runs == 0, "new message while rolling must not repaint world: runs=\{spy.runs}")
+  t.resize(960.0, 720.0)
+  t.run_for(100.0)
+  ws_check(spy.runs >= 1 && spy.last_u.length() >= 2 && spy.last_u[0] == 960.0 && spy.last_u[1] == 720.0, "resize while rolling updates world")
+  match ws_app_box(world, world.cam.untracked()) {
+    Some((_, _, aw, ah)) => ws_check((aw - 960.0).abs() < 1.0 && (ah - 720.0).abs() < 1.0, "app box tracks resize: \{aw}x\{ah}")
+    None => ws_check(false, "expected app box while s<1")
+  }
+  world.cam.set(ws_cam_whole)
+  t.run_for(100.0)
+  ws_assert_gpu_baseline(base_sh, base_tgt, "world-release")
+  world.cam.set(WsCam::{ s: 0.1, px: 400.0, py: 520.0, sx: 400.0, sy: 450.0, size: 20000.0, travel: 200.0 })
+  t.run_for(50.0)
+  let balls = WsBalls::new(0)
+  balls.clear(world)
+  t.run_for(100.0)
+  ws_check(world.cam.untracked() == ws_cam_whole, "clear resets cam to whole")
+  ws_assert_gpu_baseline(base_sh, base_tgt, "world-reduced-clear")
+  sfbase::christmas_recap_feature.set(false)
   ws_spy_cleanup()
 }

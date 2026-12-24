@@ -1,0 +1,165 @@
+import "ui"
+import "view"
+
+// Equirectangular 512 x 256 land mask rasterized from Natural Earth 110m Physical Vectors — Land
+// (110m_physical/ne_110m_land, version 4.1.0, https://www.naturalearthdata.com, Public Domain),
+// RLE-packed and base64-encoded (~3 KB raw). Unpacked on demand into a ShaderTarget texture:
+// R = 3x3 anti-aliased land coverage, G = shallow coastal shelf blur, B = raw land mask, A = 255.
+
+let ws_earth_w : Int = 512
+
+let ws_earth_h : Int = 256
+
+fn ws_b64_val(c : Int) -> Int {
+  if c >= 65 && c <= 90 {
+    c - 65
+  } else if c >= 97 && c <= 122 {
+    c - 71
+  } else if c >= 48 && c <= 57 {
+    c + 4
+  } else if c == 43 {
+    62
+  } else if c == 47 {
+    63
+  } else {
+    -1
+  }
+}
+
+fn ws_earth_rgba() -> Bytes {
+  let b64 = ws_earth_rle_b64.to_bytes()
+  let rle : Array[Int] = []
+  let mut i = 0
+  let n = b64.length()
+  while i + 3 < n {
+    let a = ws_b64_val(b64[i].to_int())
+    let b = ws_b64_val(b64[i + 1].to_int())
+    let c = ws_b64_val(b64[i + 2].to_int())
+    let d = ws_b64_val(b64[i + 3].to_int())
+    i += 4
+    if a >= 0 && b >= 0 {
+      rle.push((a << 2) | (b >> 4))
+      if c >= 0 {
+        rle.push(((b & 15) << 4) | (c >> 2))
+        if d >= 0 {
+          rle.push(((c & 3) << 6) | d)
+        }
+      }
+    }
+  }
+  let total = ws_earth_w * ws_earth_h
+  let mask : FixedArray[Int] = FixedArray::make(total, 0)
+  let mut pos = 0
+  let mut bit = 0
+  let mut ri = 0
+  let rn = rle.length()
+  while ri < rn && pos < total {
+    let b0 = rle[ri]
+    ri += 1
+    let run = if (b0 & 128) != 0 && ri < rn {
+      let b1 = rle[ri]
+      ri += 1
+      ((b0 & 127) << 8) | b1
+    } else {
+      b0
+    }
+    let end = (pos + run).min(total)
+    if bit != 0 {
+      for k in pos..<end {
+        mask[k] = 1
+      }
+    }
+    pos = end
+    bit = 1 - bit
+  }
+  // Horizontal box blur (radius 4, wrapped in longitude) for coastal shelf.
+  let tmp : FixedArray[Int] = FixedArray::make(total, 0)
+  for y in 0..<ws_earth_h {
+    let row = y * ws_earth_w
+    let mut sum = 0
+    for j in 0..<9 {
+      let x = (j - 4 + ws_earth_w) % ws_earth_w
+      sum += mask[row + x]
+    }
+    for x in 0..<ws_earth_w {
+      tmp[row + x] = sum
+      let sub_x = (x - 4 + ws_earth_w) % ws_earth_w
+      let add_x = (x + 5) % ws_earth_w
+      sum += mask[row + add_x] - mask[row + sub_x]
+    }
+  }
+  let out = Bytes::new(total * 4)
+  for y in 0..<ws_earth_h {
+    let row = y * ws_earth_w
+    let ym = (y - 1).max(0) * ws_earth_w
+    let yp = (y + 1).min(ws_earth_h - 1) * ws_earth_w
+    for x in 0..<ws_earth_w {
+      let xm = (x - 1 + ws_earth_w) % ws_earth_w
+      let xp = (x + 1) % ws_earth_w
+      let aa = mask[row + x] * 4 + mask[row + xm] + mask[row + xp] + mask[ym + x] + mask[yp + x] + mask[ym + xm] + mask[ym + xp] + mask[yp + xm] + mask[yp + xp]
+      let mut shelf = 0
+      for j in 0..<9 {
+        let yy = (y + j - 4).max(0).min(ws_earth_h - 1)
+        shelf += tmp[yy * ws_earth_w + x]
+      }
+      let k = (row + x) * 4
+      out[k] = ((aa * 255 + 6) / 12).to_byte()
+      out[k + 1] = ((shelf * 255 + 40) / 81).to_byte()
+      out[k + 2] = (mask[row + x] * 255).to_byte()
+      out[k + 3] = (255).to_byte()
+    }
+  }
+  out
+}
+
+///|
+/// Creates and binds the 512 x 256 Natural Earth land mask texture to `v` (freed when `v` unmounts).
+fn ws_earth_tex(v : view::View) -> ui::ShaderTarget {
+  let tex = ui::ShaderTarget::new(ws_earth_w, ws_earth_h)
+  tex.bind(v)
+  tex.upload_rgba(ws_earth_rgba(), ws_earth_w, ws_earth_h) |> ignore
+  tex
+}
+
+let ws_earth_rle_b64 : String =
+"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" +
+"BBuBywsVIIH2BI3R"

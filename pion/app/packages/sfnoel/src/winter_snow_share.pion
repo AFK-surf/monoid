@@ -118,7 +118,7 @@ fn ws_share_ball_node(v : view::View, share : WsShare, shown : Double, mid : Dou
 ///|
 /// One pass of the night it lies in, over all of the picture in `v`: `front` false the sky, the hills, the pines and the
 /// snow under it; true what is in front of it (its warm edge, the drift, the lights strung over it, the nearer flakes).
-fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, share : WsShare, front : Bool, shown : Double, mid : Double, much : Double, ground : Double) -> Unit {
+fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, share : WsShare, front : Bool, shown : Double, mid : Double, much : Double, ground : Double, earth_in : Array[Int]) -> Unit {
   let pw = (ws_share_w * ws_share_scale).ceil().to_int()
   let ph = (ws_share_h * ws_share_scale).ceil().to_int()
   let tgt = ui::ShaderTarget::new(pw, ph)
@@ -137,7 +137,7 @@ fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, share : WsShare, f
     ws_share_pines_seen(shown),
     ws_world_stage(share.size.to_double()),
   ]
-  if sh.run(tgt, uniforms=u) {
+  if sh.run(tgt, uniforms=u, inputs=earth_in) {
     v.box(fn(b) {
       b.over_at(.Is((Some(0.0), Some(0.0), None, None)), loc=ws_loc).width(.Is(Some(ws_share_w)), loc=ws_loc).height(.Is(Some(ws_share_h)), loc=ws_loc) |> ignore
       ui::shader_view(b, tgt) |> ignore
@@ -158,16 +158,19 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
     // (how far from the least to the biggest drawn: the night's warm light grows with it)
     let much = ((shown - ws_share_ball_least) / (ws_share_ball_most - ws_share_ball_least)).max(0.0).min(1.0)
     let scene = ws_compile(ws_share_scene_shader_src())
-    match scene {
+    let earth_in = match scene {
       Some(sh) => {
         sh.bind(card)
-        ws_share_scene_node(card, sh, share, false, shown, mid, much, ground)
+        let earth_tex = ws_earth_tex(card)
+        let ins = [earth_tex.texture_id()]
+        ws_share_scene_node(card, sh, share, false, shown, mid, much, ground, ins)
+        ins
       }
-      None => ()
+      None => []
     }
     ws_share_ball_node(card, share, shown, mid)
     match scene {
-      Some(sh) => ws_share_scene_node(card, sh, share, true, shown, mid, much, ground)
+      Some(sh) => ws_share_scene_node(card, sh, share, true, shown, mid, much, ground, earth_in)
       None => ()
     }
     let line = fn(said : () -> String, x : Double, y : Double, size : Double, weight : Int, ink : Int64) {
@@ -277,12 +280,8 @@ fn ws_share_scene_shader_src() -> String {
   "  float on_ball = 1.0 - smoothstep(0.93, 0.97, l);\n" +
   "  if (on_ball > 0.0) {\n" +
   "    vec2 n = d / max(l, 0.001);\n" +
-  "    float rim = pow(smoothstep(0.50, 0.96, l), 1.6) * max(dot(n, vec2(0.92, 0.38)), 0.0);\n" +
-  "    o = sc_add(o, warm, rim * 0.50 * on_ball * (1.0 - smoothstep(0.6, 1.1, st)));\n" +
-  "    float cold = pow(smoothstep(0.62, 0.96, l), 2.0) * max(dot(n, vec2(-0.55, -0.83)), 0.0);\n" +
-  "    o = sc_add(o, vec3(0.55, 0.70, 1.0), cold * 0.16 * on_ball);\n" +
-  "    vec2 sp = d - vec2(-0.36, -0.42);\n" +
-  "    o = sc_add(o, vec3(1.0, 1.0, 1.0), exp(-dot(sp, sp) / 0.06) * 0.12 * on_ball);\n" +
+  "    float rim = pow(smoothstep(0.55, 0.96, l), 1.6) * max(dot(n, vec2(0.92, 0.38)), 0.0);\n" +
+  "    o = sc_add(o, warm, rim * 0.38 * on_ball * (1.0 - smoothstep(0.5, 1.0, st)));\n" +
   "  }\n" +
   "  float fy = sc_front_y(p.x, u2.y);\n" +
   "  float drift = 1.0 - smoothstep(1.2, 1.6, st);\n" +
