@@ -56,6 +56,7 @@ fn ClientCore::chats_project(
   out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   match a.work { Some(w) => w.makes += 1; None => () }
+  self.rows_memo.lap_project()
   views::project_chats(
     self.db,
     a.ws,
@@ -228,7 +229,6 @@ fn ClientCore::chats_project_arc(
             if views::personal_arc_has_top(made) || !views::personal_loose_has_rest(loose_sum) {
               return sql::SqlResult::Ok(made)
             }
-            self.rows_memo.lap_let_go()
           }
         }
       }

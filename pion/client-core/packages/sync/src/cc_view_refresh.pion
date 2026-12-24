@@ -177,7 +177,7 @@ pub fn ClientCore::report_chat_update(self : ClientCore, held_ms : Int64, from :
 pub struct ChatListWork {
   now : () -> Int64
   started : Int64
-  /// What had them made again: `changed` (only the chats named, whatever told of them), `header`, or a whole list's cause.
+  /// What had them made again: `changed` (asked for named chats, whatever told of them; it can still take in every chat), `header`, or a whole list's cause.
   why : String
   mut compute : Int64
   mut rows : Int64

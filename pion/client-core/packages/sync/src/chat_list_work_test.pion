@@ -34,11 +34,10 @@ test "a chat list projected twice counts its rows' time once" {
   gp_must(work.rows == 120L && work.compute == 240L, "rows " + work.rows.to_string() + " of " + work.compute.to_string())
 }
 
-test "a list projected twice says the time of each part once, its first grouping no part of the second's choosing" {
-  let rt = effect::Runtime::new()
-  let core = clw_twice(rt)
+/// `topic`'s list made under a reported refresh whose clock's readings each come twice as long after the one before as
+/// that one did, so a part's time says which stretches it is: its projections, its parts and their whole time.
+fn clw_parts(core : ClientCore, topic : protocol::Topic) -> (ChatListWork, String, Int64) {
   let _ = core.take_client_spans()
-  // (each reading comes twice as long after the one before as that one did, so a part's time says which stretches it is)
   let at = [0L, 1000L, -1L]
   core.set_spent_clock_us(Some(fn() -> Int64 {
     if at[2] < 0L { at[2] = at[0] } else { at[0] += at[1]; at[1] *= 2L }
@@ -47,19 +46,52 @@ test "a list projected twice says the time of each part once, its first grouping
   // (the statements by a clock that stands: they read this one no more)
   sql::statements(core.db.shell).clock = fn() -> Int64 { 0L }
   let work = core.start_chat_list_work(why="event")
-  gp_must(core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work~) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  gp_must(core.answer_chats_topic(1L, topic, core.own_topic_host(), work~) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
   let w = match work { Some(w) => w; None => panic("reported") }
-  gp_must(w.makes == 2, "the list is projected twice: " + w.makes.to_string())
   let laps = match w.from { Some(from) => from.laps; None => panic("timed") }
-  let said = [laps.pick, laps.read, laps.build, laps.group]
-  let ms = said[0].to_string() + " " + said[1].to_string() + " " + said[2].to_string() + " " + said[3].to_string()
+  gp_must(laps.pick + laps.read + laps.build + laps.group == at[0] - at[2], "the parts are the whole time: " + (at[0] - at[2]).to_string())
+  (w, clw_said(w), at[0] - at[2])
+}
+
+/// The time `w` says of each part.
+fn clw_said(w : ChatListWork) -> String {
+  let laps = match w.from { Some(from) => from.laps; None => panic("timed") }
+  laps.pick.to_string() + " " + laps.read.to_string() + " " + laps.build.to_string() + " " + laps.group.to_string()
+}
+
+test "a list projected twice says the time of each part once, its first grouping no part of the second's choosing" {
+  let rt = effect::Runtime::new()
+  let core = clw_twice(rt)
+  let (w, ms, whole) = clw_parts(core, clw_topic())
+  gp_must(w.makes == 2, "the list is projected twice: " + w.makes.to_string())
   // choosing 1 + 16, reading 2 + 32, building 4 + 64, grouping 8 + 128
-  gp_must(ms == "17000 34000 68000 136000", "each part: " + ms)
-  gp_must(said[0] + said[1] + said[2] + said[3] == at[0] - at[2], "the parts are the whole time: " + (at[0] - at[2]).to_string())
+  gp_must(ms == "17000 34000 68000 136000" && whole == 255000L, "each part: " + ms)
   rt.advance(60)
-  core.finish_chat_list_work(work)
+  core.finish_chat_list_work(Some(w))
   let told = base_codec::json_stringify(base_codec::json_arr(core.take_client_spans()))
   for want in ["pick\":17", "read\":34", "build\":68", "group\":136"] { gp_must(told.contains("\"stillfail.ms.chats." + want), want + " in " + told) }
+}
+
+test "an Arc list of no workspace reads its pinned first, each projection's grouping no part of the next one's choosing" {
+  let rows : Array[base_codec::Json] = []
+  // (more pinned than are read first, `ARC_PINS_FIRST`: they are projected twice, then the list)
+  for i in 0..<26 {
+    let at = 1790000000000L - i.to_int64() * 1000L
+    rows.push(gp_chat("p" + i.to_string(), i + 1, "", at, pinned=if i < 20 { Some(at) } else { None }))
+  }
+  let (core, _) = ok_core(effect::Runtime::new(), rows)
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str("")), ("groupBy", base_codec::json_str("arc"))] }
+  let (w, ms, whole) = clw_parts(core, topic)
+  gp_must(w.makes == 3, "its pinned are projected twice, then the list: " + w.makes.to_string())
+  // choosing 1 + 16 + 256, reading 2 + 32 + 512, building 4 + 64 + 1024, grouping 8 + 128 + 2048
+  gp_must(ms == "273000 546000 1092000 2184000" && whole == 4095000L, "each part: " + ms)
+  // (another list of the same refresh begins anew, 8192 on, the 4096 between the two in no part)
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  let _ = core.answer_chats_topic(2L, topic, core.own_topic_host(), work=Some(w))
+  gp_must(clw_said(w) == "2236689000 4473378000 8946756000 17893512000", "both lists: " + clw_said(w))
 }
 
 test "a slow refresh of chat lists says its parts and counts, and nothing a chat says" {

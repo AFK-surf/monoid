@@ -438,7 +438,7 @@ fn emit_topic_refresh_sliced(
   RefreshLeft::Done
 }
 
-/// Why chat lists are made again, as it is reported: the chats that changed alone, the header, what was left behind while
+/// Why chat lists are made again, as it is reported: asked for named chats, the header, what was left behind while
 /// the app was hidden, or the cause the frame said (`FrameRefresh.why`) of a whole list.
 fn chat_list_why(why : Option[String], keyed : Bool, header_only : Bool, deferred_only : Bool) -> String {
   if header_only { "header" } else if keyed { "changed" } else if deferred_only { "shown" } else { why.unwrap_or("whole") }

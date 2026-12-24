@@ -17,6 +17,8 @@ enum ListLap {
 pub struct ListLaps {
   now : () -> Int64
   mut at : Int64
+  /// Whether a list was projected since `begin`.
+  mut projected : Bool
   pub mut pick : Int64
   pub mut read : Int64
   pub mut build : Int64
@@ -27,12 +29,13 @@ pub struct ListLaps {
 }
 
 pub fn ListLaps::new(now : () -> Int64) -> ListLaps {
-  ListLaps::{ now, at: 0L, pick: 0L, read: 0L, build: 0L, group: 0L, kept: 0 }
+  ListLaps::{ now, at: 0L, projected: false, pick: 0L, read: 0L, build: 0L, group: 0L, kept: 0 }
 }
 
 /// The time from here on is a list's.
 pub fn ListLaps::begin(self : ListLaps) -> Unit {
   self.at = (self.now)()
+  self.projected = false
 }
 
 /// The time since the last part ended is what ends the list.
@@ -52,10 +55,16 @@ fn ListLaps::took(self : ListLaps, part : ListLap) -> Unit {
   }
 }
 
-/// A list just made is let go of and projected again: what was spent on it since its rows were made was its own grouping,
-/// no part of the next one's choosing.
-pub fn RowsMemo::lap_let_go(self : RowsMemo) -> Unit {
-  self.lap(ListLap::Group)
+/// A list is projected from here on. One projected before it since `begin` (the pinned read first, a list let go of and
+/// made again) ends here: what was spent since its rows were made was its own grouping, no part of this one's choosing.
+pub fn RowsMemo::lap_project(self : RowsMemo) -> Unit {
+  match self.laps {
+    Some(laps) => {
+      if laps.projected { laps.took(ListLap::Group) }
+      laps.projected = true
+    }
+    None => ()
+  }
 }
 
 /// A row counted as taken as it was is made again after all; `disk` where it came from disk.
