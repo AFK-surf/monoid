@@ -163,33 +163,67 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
   Ok(args.join(" "))
 }
 
-// Convert `PlaneInbox::rosters_to` JSON (`{current, all_workspaces|workspaces: [{workspace, stations}]}`) into
+// Convert `PlaneInbox::rosters_to` JSON (`{current, home, all_workspaces|workspaces: [{workspace, stations}], inbound_controllers}`) into
 // the `(rosters, current)` arguments `#remote` `revoke` expects (`[{workspace, peers}]`, Bool).
 // Prefers `all_workspaces` (which includes joined rig and org-oneway workspaces, matching Node `cloud.memberships()`)
 // so roster updates do not revoke running remote tasks in joined tasks-only workspaces.
+// Merges revocation-only `inbound_controllers` strictly into `home`'s `peers` entry (never into non-home workspaces)
+// so B does not kill tasks dispatched by admitted org one-way controller A, yet stops them once A is revoked.
 fn remote_revoke_rosters_json(rosters_doc : base_codec::Json) -> (base_codec::Json, Bool) {
   let current = prop(rosters_doc, "current") is Bool(true)
+  let home = field(rosters_doc, "home")
+  let inbound_ids : Array[String] = []
+  for ic in values(prop(rosters_doc, "inbound_controllers")) {
+    let id = match ic {
+      Str(s) => s
+      Obj(_) => field(ic, "id")
+      _ => ""
+    }
+    if id != "" && !inbound_ids.contains(id) {
+      inbound_ids.push(id)
+    }
+  }
   let out : Array[base_codec::Json] = []
   let source = match prop(rosters_doc, "all_workspaces") {
     Arr(items) => items
     _ => values(prop(rosters_doc, "workspaces"))
   }
+  let mut saw_home = false
   for item in source {
     let ws = field(item, "workspace")
     if ws == "" { continue }
     let peers : Array[base_codec::Json] = []
+    let seen : Array[String] = []
     for st in values(prop(item, "stations")) {
-      match st {
-        Str(id) if id != "" => peers.push(base_codec::json_str(id))
-        Obj(_) => {
-          let id = field(st, "id")
-          if id != "" { peers.push(base_codec::json_str(id)) }
+      let id = match st {
+        Str(s) => s
+        Obj(_) => field(st, "id")
+        _ => ""
+      }
+      if id != "" && !seen.contains(id) {
+        seen.push(id)
+        peers.push(base_codec::json_str(id))
+      }
+    }
+    if home != "" && ws == home {
+      saw_home = true
+      for ic_id in inbound_ids {
+        if !seen.contains(ic_id) {
+          seen.push(ic_id)
+          peers.push(base_codec::json_str(ic_id))
         }
-        _ => ()
       }
     }
     out.push(base_codec::json_obj([
       ("workspace", base_codec::json_str(ws)),
+      ("peers", base_codec::json_arr(peers)),
+    ]))
+  }
+  if home != "" && !saw_home && inbound_ids.length() > 0 {
+    let peers : Array[base_codec::Json] = []
+    for ic_id in inbound_ids { peers.push(base_codec::json_str(ic_id)) }
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(home)),
       ("peers", base_codec::json_arr(peers)),
     ]))
   }

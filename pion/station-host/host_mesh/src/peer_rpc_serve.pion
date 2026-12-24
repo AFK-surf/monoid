@@ -55,7 +55,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
       let mut allowed=false
       if is_peer_http {
         for m in self.client.store.memberships(secs.to_double()) {
-          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() || org_oneway_forward_peer(self.client.store,m.workspace,id,secs) || inbound_controller_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() || org_oneway_forward_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
         }
       } else {
         if self.client.store.peers_current && !self.client.store.removed() {

@@ -45,9 +45,9 @@ fn inbound_ctrl_write_guard(method : String, request : base_codec::Json) -> Opti
     | "session.create.speed"
     | "session.create.preset.speed"
     | "session.create.preset.tui" => {
-      match prop(request, "led") {
-        Null | Bool(false) => None
-        _ => Some("inbound controller cannot create led chats")
+      match base_codec::json_get(request, "led") {
+        Some(base_codec::Json::Bool(false)) => None
+        _ => Some("inbound controller must explicitly set led=false")
       }
     }
     "session.configure" => {
@@ -235,7 +235,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       if req.inbound_controller {
         match inbound_ctrl_write_guard(method, request) {
           Some(why) => Err(reject(why))
-          None => peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))
+          None => peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner),inbound_controller=true)
         }
       } else {
         peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))

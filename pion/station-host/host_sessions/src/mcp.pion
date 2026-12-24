@@ -33,6 +33,10 @@ fn mcp_tool_hidden_for_session(isolated : Bool, name : String, external : Bool =
   (isolated && (name == "org_control" || station_tools::host_chat_tools().contains(name))) || (external && plugin_external_refused(name))
 }
 
+fn mcp_org_control_allowed(isolated : Bool, has_plane : Bool, data : String) -> Bool {
+  !isolated && has_plane && org_control_enabled_on_disk(data)
+}
+
 fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, external : Bool = false, org_control : Bool = false) -> Result[station_tools::ToolDecl, String] {
   if mcp_tool_hidden_for_session(isolated, target, external=external) { return Err("unknown tool " + target) }
   if !feedback && (target == "feedback_send" || target == "feedback_reply") { return Err("unknown tool: " + target) }
@@ -792,9 +796,13 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         }
       }
       "org_control" => {
-        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done,box:Some(owner.box)}
-        if waits.submit(Tool(call)) { return None }
-        text_result("the station is busy; ask again shortly",true)
+        if !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) {
+          text_result("unknown tool: org_control", true)
+        } else {
+          let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done,box:Some(owner.box)}
+          if waits.submit(Tool(call)) { return None }
+          text_result("the station is busy; ask again shortly",true)
+        }
       }
       "station_rescue" => {
         match parse_rescue_params(coerced) {

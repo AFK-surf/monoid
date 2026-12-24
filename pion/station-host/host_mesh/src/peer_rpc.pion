@@ -929,11 +929,20 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   // Include joined rig and org-oneway workspaces for remote task roster revocation (Node `followRoster` uses `cloud.memberships()`),
   // while keeping `workspaces` scoped to `full_memberships` for copies/move/connects.
   let all_workspaces = rosters_workspaces_json(store.memberships(secs_f), station)
+  // Separate revocation-only field: org one-way inbound controller station IDs admitted for B's home workspace.
+  // Never mixed into `workspaces` or `all_workspaces` or any non-revocation roster consumer.
+  let inbound_controllers : Array[base_codec::Json] = []
+  if store.peers_current && !store.removed() && store.home().is_some() {
+    for ic in store.inbound_controllers() {
+      inbound_controllers.push(base_codec::json_str(ic.id))
+    }
+  }
   base_codec::json_obj([
     ("station",base_codec::json_str(station)),("station_name",base_codec::json_str(station_name)),("home",base_codec::json_str(store.home().unwrap_or(""))),("home_name",base_codec::json_str(home_name)),
     ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),("rig",base_codec::json_bool(rig)),
     ("workspaces",base_codec::json_arr(workspaces)),
     ("all_workspaces",base_codec::json_arr(all_workspaces)),
+    ("inbound_controllers",base_codec::json_arr(inbound_controllers)),
     ("share_workspaces", match store.org_policy() {
       Some(org) if !org.allow_external_xshare => station_common::json_str_arr(org.workspaces)
       _ => base_codec::json_null()

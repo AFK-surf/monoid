@@ -76,42 +76,67 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
   None
 }
 
-/// Methods an org one-way controller station (Workspace A) may invoke on a controlled station (Workspace B).
-/// Hard-denies sync, lock, memory, share, ways, marks, replica, records, person, handoff, notice, and unknown methods.
+/// Exact allowlist of methods an org one-way controller station (Workspace A) may invoke on a controlled station (Workspace B).
+/// Default-deny: no prefix wildcards. Hard-denies sync/lock/memory/share/ways/marks/replica/records/person/handoff/notice,
+/// connect cluster mutations (`connect.take`, `connect.moved`, `connect.holds`, etc.), rig lifecycle/delegation
+/// (`rig.hello`, `rig.changed`, `rig.add`, `rig.delegate.*`, etc.), reverse callbacks (`task.changed`, `vault.used`, `vault.done`),
+/// and all unknown methods.
 pub fn inbound_controller_method(method : String) -> Bool {
-  if method == "describe" ||
-  method == "session.list" ||
-  method == "session.read" ||
-  method == "session.file" ||
-  method == "session.put" ||
-  method == "session.open" ||
-  method == "session.message" ||
-  method == "session.create" ||
-  method == "session.create.preset" ||
-  method == "session.create.speed" ||
-  method == "session.create.preset.speed" ||
-  method == "session.create.preset.tui" ||
-  method == "session.archive" ||
-  method == "session.configure" ||
-  method == "session.close" ||
-  method == "session.size" ||
-  method == "thread.classify" ||
-  method == "search.query" ||
-  method == "skill.read" ||
-  method == "projects.names" {
-    return true
+  match method {
+    // Describe, session reads/writes (non-led enforced in peer_sessions/peer_chat_writes), search, skills, projects
+    "describe"
+    | "session.list"
+    | "session.read"
+    | "session.file"
+    | "session.put"
+    | "session.open"
+    | "session.message"
+    | "session.create"
+    | "session.create.preset"
+    | "session.create.speed"
+    | "session.create.preset.speed"
+    | "session.create.preset.tui"
+    | "session.archive"
+    | "session.configure"
+    | "session.close"
+    | "session.size"
+    | "thread.classify"
+    | "search.query"
+    | "skill.read"
+    | "projects.names"
+    // Remote task execution & file transfer
+    | "task.prepare"
+    | "task.start"
+    | "task.get"
+    | "task.gets"
+    | "task.log"
+    | "task.stop"
+    | "task.files"
+    | "task.collected"
+    | "task.list"
+    | "task.mirrors"
+    | "task.clean"
+    | "file.get"
+    | "file.put"
+    // Directory sync for remote tasks
+    | "sync.begin"
+    | "sync.put"
+    | "sync.commit"
+    | "sync.abort"
+    | "sync.changes"
+    | "sync.base"
+    | "sync.have"
+    | "sync.manifest"
+    // Read-only rig/connect inspection
+    | "rig.describe"
+    | "connect.list"
+    // Forward vault RPCs (reverse callbacks vault.used/vault.done denied)
+    | "vault.capabilities"
+    | "vault.run"
+    | "vault.capture"
+    | "vault.revoke" => true
+    _ => false
   }
-  if method.starts_with("task.") ||
-  method.starts_with("file.") ||
-  method.starts_with("sync.") ||
-  method.starts_with("device.") ||
-  method.starts_with("rig.") ||
-  method.starts_with("vault.") ||
-  method.starts_with("connect.") ||
-  method.starts_with("job.") {
-    return true
-  }
-  false
 }
 
 /// On a controlled station (B), returns the matching controller entry when `ws` is B's home workspace and `id`
