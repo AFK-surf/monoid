@@ -3157,13 +3157,13 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
   for (const panel of said) {
     for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
-    for (const key of ["picker.screen_recording", "picker.screen_recording.title", "picker.accessibility", "picker.accessibility.title"]) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) {
       // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
       assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
       assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
     }
-    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
-      assert.ok(panel[`permission_flow.${key}`], key);
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.title", "picker.accessibility.title", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste", "picker.copy_missing", "picker.copied_control", "picker.copied_list", "picker.accessibility.astray", "picker.step_done", "picker.close"]) {
+      assert.ok(panel[`permission_flow.${key}`] && !/[{%]/.test(panel[`permission_flow.${key}`]!), key);
     }
   }
   // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
@@ -3179,15 +3179,15 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
     "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
   ]);
-  // Its two buttons named alike are told apart: the + menu's (add this app) and the next window's (not to be pressed).
-  const menu = ["Choose App…”", "「选取App…」", "「選擇 App⋯」", "「アプリを選択…」", "‘앱 선택…’"];
-  const next = ["Choose Apps”", "「选取App」", "「選擇App」", "「アプリを選択」", "‘앱 선택’"];
-  const override = ["Override System Protections", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
+  // The second step names the button to press; the + menu's own (add this app) is named only where the path was copied,
+  // never in a step: the next window's blue button is named almost alike.
+  const menu = ["Choose App…", "选取App…", "選擇 App⋯", "アプリを選択…", "앱 선택…"];
+  const override = ["Override…", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
   for (const [at, panel] of said.entries()) {
-    const second = panel["permission_flow.picker.accessibility"]!.split("\n")[1]!;
-    assert.ok(second.includes(override[at]!) && second.includes(next[at]!), second);
-    assert.ok(!panel["permission_flow.picker.accessibility"]!.includes(menu[at]!));
-    assert.ok(panel["permission_flow.picker.accessibility.missing"]!.includes(menu[at]!));
+    const steps = panel["permission_flow.picker.accessibility"]!;
+    assert.ok(steps.split("\n")[1]!.includes(`**${override[at]!}**`), steps);
+    assert.ok(!steps.includes(menu[at]!), steps);
+    for (const key of ["accessibility.missing", "copied_control"]) assert.ok(panel[`permission_flow.picker.${key}`]!.includes(menu[at]!), key);
   }
 });
 
