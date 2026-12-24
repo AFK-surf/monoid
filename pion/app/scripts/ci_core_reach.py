@@ -3,11 +3,11 @@
 
 The merge queue tests the very commit that main then gets, but it cannot save main's caches, so main builds the same
 tests again to save them. `pion-client-core-test` keeps the queue's snapshot as an artifact named by the commit, and
-main takes it as its baseline: pionc builds everything and runs only tests whose fingerprint the snapshot does not hold.
+main, with that snapshot in hand, builds every test without running one and saves the snapshot as its own.
 
   ci_core_reach.py check FILE   exit 1 unless FILE is a verified snapshot
   ci_core_reach.py take FILE    put the snapshot of the queue's run of GITHUB_SHA at FILE; without one, or on any
-                                error, leave FILE (main's own baseline) as it is. Always exits 0.
+                                error, make no FILE (main then tests as before). Always exits 0.
 """
 from __future__ import annotations
 
@@ -88,13 +88,13 @@ def main(argv: list[str]) -> int:
     try:
         run = take(Path(path), env["GITHUB_REPOSITORY"], env["GITHUB_SHA"], env["GITHUB_TOKEN"],
                    env.get("GITHUB_API_URL", "https://api.github.com"))
-    except Exception as e:  # (without it, main tests against its own baseline)
+    except Exception as e:  # (without it, main tests as before)
         print(f"client-core reach: cannot take the merge queue's snapshot ({type(e).__name__}: {e})")
         return 0
     if run is None:
         print("client-core reach: the merge queue left no snapshot of this commit")
     else:
-        print(f"client-core reach: baseline from merge queue run {run}, which tested this commit")
+        print(f"client-core reach: snapshot of merge queue run {run}, which tested this commit")
     return 0
 
 

@@ -483,7 +483,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
     "pion/app/scripts/ci_core_reach.py": ("ui_check", "client_core_test"),
-    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
+    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
     "pion/app/scripts/cold-start-web.mjs": ("web_build",),

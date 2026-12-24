@@ -6806,6 +6806,16 @@ jobs:
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
+      # The merge queue tested this very commit. With its snapshot, main builds what it must save and tests nothing twice.
+      # In the background, beside the caches' restores: the tests never wait for it, and take it only if it is there whole.
+      - name: Start taking the merge queue's client-core reach snapshot (main push)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take \
+            "$RUNNER_TEMP/queue-reach.json" > "$RUNNER_TEMP/queue-reach.log" 2>&1 < /dev/null &
+
       # Pure source/Node/system-cc checks (zero dependency on pionc, linker, git-cache, cas-cache or reach-cache):
       # start them right after node so they overlap toolchain, linker and cache restores (~7.9s).
       - name: Start structure gate, generators' checks and secure natives in background
@@ -7002,15 +7012,6 @@ jobs:
           restore-keys: |
             ${{ steps.cas-key.outputs.reach_prefix }}-
 
-      # The merge queue tested this very commit. With its snapshot, main builds what it must save and tests nothing twice.
-      - name: Take the merge queue's client-core reach snapshot (main push)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        timeout-minutes: 1
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take "$HOME/.cache/pion-reach/client-core-linux-x64/reach.json"
-
       # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
       # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
       # and binaries only when the whole pool ends, so a cut round's finished ones are saved unindexed, and the next
@@ -7176,15 +7177,25 @@ jobs:
                 test_args+=(--write-reach "$reach_out")
               fi
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
-              if [ -s "$reach_in" ]; then
-                echo "Using client-core reach baseline on main push: $reach_in"
-                test_args+=(--affected-from "$reach_in")
+              cat "$RUNNER_TEMP/queue-reach.log" 2>/dev/null || true
+              rm -f "$reach_out"
+              if [ -s "$RUNNER_TEMP/queue-reach.json" ]; then
+                # (`--no-run`, not `--affected-from`: that compiles and links nothing of a package with no test to run,
+                # and the CAS saved here would lack what the next commits build on)
+                echo "The merge queue passed this commit's tests: building them for the CAS, running none"
+                cp "$RUNNER_TEMP/queue-reach.json" "$reach_out"
+                test_args+=(--no-run)
                 : > "$RUNNER_TEMP/cas-affected-used"
               else
-                echo "No client-core reach baseline restored on main push; running full suite"
+                if [ -s "$reach_in" ]; then
+                  echo "Using client-core reach baseline on main push: $reach_in"
+                  test_args+=(--affected-from "$reach_in")
+                  : > "$RUNNER_TEMP/cas-affected-used"
+                else
+                  echo "No client-core reach baseline restored on main push; running full suite"
+                fi
+                test_args+=(--write-reach "$reach_out")
               fi
-              rm -f "$reach_out"
-              test_args+=(--write-reach "$reach_out")
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; }; then
               # Run full suite on dispatch/schedule so all packages refresh `testbin` mtimes before
               # `pack-ci --used-since "$JOB_START_EPOCH"` and publish a verified reach snapshot.
@@ -7217,6 +7228,8 @@ jobs:
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, generators' checks or secure natives failed ($RC_NATIVE)"
           [ "$RC_FMT" -eq 0 ] || echo "::error::pion/client-core fmt check failed ($RC_FMT)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core release tests failed ($RC)"
+          # (main can do without the queue's snapshot: no upload begins with the job's time nearly gone)
+          [ $((JOB_END - T2)) -lt 8 ] || echo "keep_reach=true" >> "$GITHUB_OUTPUT"
           [ "$RC" -eq 0 ] && [ "$RC_FMT" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
 
       - name: Stop background native and fmt checks if skipped or failed
@@ -7292,7 +7305,7 @@ jobs:
           key: ${{ steps.save-budget.outputs.key }}
 
       - name: Keep the client-core reach snapshot for main (merge_group)
-        if: github.event_name == 'merge_group' && steps.test.outcome == 'success'
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true'
         uses: actions/upload-artifact@v7
         timeout-minutes: 1
         continue-on-error: true
