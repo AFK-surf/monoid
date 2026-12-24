@@ -1624,6 +1624,93 @@ export class CmftConnectRuntime {
     turn.lastConfirmed = frame;
   }
 
+  /// Restores the single inbound frame owning persisted `session_mcp_json` (`_session_mcp_frame_id`)
+  /// when adopting an ordinary-router turn with a trusted window. Older frames stay fail-closed;
+  /// any strictly later inbound delivery in this turn latches `unnamedBlocked`.
+  private restoreAdoptedMcpFrame(turn: ActiveTurn, cc: CmftSessionRow, windowUntrusted: boolean): void {
+    if (!turn.ordinaryRouter || turn.overflowed || windowUntrusted) return;
+    if (!this.deps.connectServerUrl) return;
+    const frameId = readSessionMcpFrameId(cc.metaJson);
+    if (frameId === "" || cc.connectId === "" || cc.sessionMcpJson.length <= 2) return;
+    const serverUrl = this.deps.connectServerUrl(cc.connectId);
+    if (!serverUrl) return;
+    let cftUrl = "";
+    let cftHeaders: Record<string, string> | null = null;
+    try {
+      const parsed = JSON.parse(cc.sessionMcpJson);
+      if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) return;
+      const validated = validateConnectSessionMcp(parsed, serverUrl);
+      const cftHttp = validated.find((s) => s.name === "cft" && s.config.type === "http");
+      if (!cftHttp || Object.keys(cftHttp.headers).length === 0) return;
+      cftUrl = cftHttp.config.url;
+      cftHeaders = { ...cftHttp.headers };
+    } catch {
+      return;
+    }
+    const db = this.deps.store.db;
+    let tok: CmftFrameToken;
+    let dr: { thread?: number; n?: number; delivered_at?: number | null; rid?: number } | undefined;
+    try {
+      const inbound = db
+        .prepare("SELECT thread_key, metadata_json FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1")
+        .get(frameId, turn.chatKey) as { thread_key?: string; metadata_json?: string } | undefined;
+      if (!inbound || typeof inbound.metadata_json !== "string") return;
+      const meta = JSON.parse(inbound.metadata_json);
+      if (!isPlainObject(meta)) return;
+      const inboundTk = typeof inbound.thread_key === "string" && inbound.thread_key !== "" ? inbound.thread_key : turn.threadKey;
+      if (!isOrdinaryCmftRouter(meta, inboundTk)) return;
+      dr = db
+        .prepare(
+          `SELECT d.thread, d.n, d.delivered_at, d.rowid AS rid
+           FROM deliveries d
+           JOIN entries e ON e.thread = d.thread AND e.n = d.n
+           WHERE d.session = ?1 AND e.ts = ?2
+           ORDER BY d.delivered_at DESC, d.rowid DESC
+           LIMIT 1`,
+        )
+        .get(turn.chatKey, frameId) as { thread?: number; n?: number; delivered_at?: number | null; rid?: number } | undefined;
+      if (!dr || typeof dr.thread !== "number" || typeof dr.n !== "number") return;
+      tok = {
+        frameId,
+        thread: dr.thread,
+        n: dr.n,
+        metadata: meta,
+        sourceMessageId: strField(meta, "source_message_id").trim(),
+        cftUrl,
+        cftHeaders,
+      };
+    } catch {
+      return;
+    }
+    if (dr.delivered_at === null || dr.delivered_at === undefined) {
+      this.stageFrame(turn.chatKey, tok);
+      return;
+    }
+    if (typeof dr.delivered_at !== "number" || typeof dr.rid !== "number") return;
+    if (dr.delivered_at > turn.batchAfterDeliveredAt || (dr.delivered_at === turn.batchAfterDeliveredAt && dr.rid > turn.batchAfterRowid)) {
+      if (turn.confirmedFrameIds.size < CMFT_TURN_FRAMES_MAX) turn.confirmedFrameIds.add(tok.frameId);
+      this.applyConfirmedFrame(turn, tok);
+      if (turn.confirmedLog.length < CMFT_TURN_FRAMES_MAX) turn.confirmedLog.push(tok);
+      else turn.confirmedLogTruncated = true;
+      this.syncCftHeaders(turn.chatKey, tok);
+      try {
+        const later = db
+          .prepare(
+            `SELECT 1 FROM deliveries d
+             JOIN entries e ON e.thread = d.thread AND e.n = d.n
+             JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+             WHERE d.session = ?1 AND d.delivered_at IS NOT NULL
+               AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3))
+             LIMIT 1`,
+          )
+          .get(turn.chatKey, dr.delivered_at, dr.rid);
+        if (later !== undefined) turn.unnamedBlocked = true;
+      } catch {
+        turn.unnamedBlocked = true;
+      }
+    }
+  }
+
   private syncCftHeaders(chatKey: string, frame: CmftFrameToken | null): void {
     if (!frame?.cftUrl || !frame.cftHeaders || Object.keys(frame.cftHeaders).length === 0) return;
     const cft = this.sessionServers.get(chatKey)?.get("cft");
