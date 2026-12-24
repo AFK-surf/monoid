@@ -1,0 +1,106 @@
+fn sz_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("secure_zero_test: " + msg)
+  }
+}
+
+fn sz_all_zero(b : Bytes) -> Bool {
+  for i in 0..<b.length() {
+    if b[i].to_int() != 0 {
+      return false
+    }
+  }
+  true
+}
+
+fn sz_build_raw(id : Int64, kind : Int, text : String, payload : Bytes) -> Bytes {
+  let tb = text.to_bytes()
+  let raw = Bytes::new(13 + tb.length() + payload.length())
+  for i in 0..<8 {
+    raw[i] = ((id >> (i * 8)) & 0xffL).to_int() as Byte
+  }
+  raw[8] = kind as Byte
+  let tn = tb.length()
+  for i in 0..<4 {
+    raw[9 + i] = ((tn >> (i * 8)) & 0xff) as Byte
+  }
+  for i in 0..<tb.length() {
+    raw[13 + i] = tb[i]
+  }
+  for i in 0..<payload.length() {
+    raw[13 + tb.length() + i] = payload[i]
+  }
+  raw
+}
+
+test "parse_secure_frame wipes raw transport buffer on valid and malformed frames" {
+  let secret = "top-secret-key-bytes".to_bytes()
+  let raw = sz_build_raw(42L, 1, "{}", secret)
+  match parse_secure_frame(raw) {
+    Some((id, frame)) => {
+      sz_must(id == 42L && frame.kind == 1 && frame.text == "{}", "parsed header")
+      sz_must(bytes_same(frame.bytes, secret), "frame keeps extracted payload")
+      sz_must(sz_all_zero(raw), "raw transport buffer must be zeroed after slicing")
+    }
+    None => panic("expected valid frame")
+  }
+
+  let short_raw = "short-secret".to_bytes()
+  sz_must(parse_secure_frame(short_raw).is_none(), "short frame rejected")
+  sz_must(sz_all_zero(short_raw), "short raw buffer must be zeroed")
+
+  let bad_len = sz_build_raw(7L, 1, "{}", secret)
+  bad_len[9] = 0xff as Byte
+  bad_len[10] = 0x7f as Byte
+  sz_must(parse_secure_frame(bad_len).is_none(), "truncated text length rejected")
+  sz_must(sz_all_zero(bad_len), "malformed raw buffer must be zeroed")
+}
+
+test "decode_secure_get_many, decode_secure_past, and decode_secure_get wipe temporary plaintext buffers" {
+  // getMany success: slices returned intact, combined f.bytes wiped
+  let payload = "AAABBBB".to_bytes()
+  let f_many = SecureFrame::{ kind: 1, text: "{\"sizes\":[3,-1,4]}", bytes: payload }
+  match decode_secure_get_many(3, f_many) {
+    Ok(vs) => {
+      sz_must(vs.length() == 3, "3 entries")
+      sz_must(
+        (match vs[0] { Some(b) => bytes_same(b, "AAA".to_bytes()); None => false }) &&
+        vs[1].is_none() &&
+        (match vs[2] { Some(b) => bytes_same(b, "BBBB".to_bytes()); None => false }),
+        "slices intact",
+      )
+      sz_must(sz_all_zero(f_many.bytes), "combined getMany payload must be zeroed")
+    }
+    Err(e) => panic("unexpected getMany err: " + e)
+  }
+
+  // getMany error (sizes mismatch & split_values overrun): f.bytes wiped
+  let bad_many = SecureFrame::{ kind: 1, text: "{\"sizes\":[3,99]}", bytes: "AAABBBB".to_bytes() }
+  sz_must(decode_secure_get_many(2, bad_many).is_err(), "overrun must fail")
+  sz_must(sz_all_zero(bad_many.bytes), "failed getMany payload must be zeroed")
+
+  let wrong_count = SecureFrame::{ kind: 1, text: "{\"sizes\":[7]}", bytes: "SECRET!".to_bytes() }
+  sz_must(decode_secure_get_many(2, wrong_count).is_err(), "count mismatch must fail")
+  sz_must(sz_all_zero(wrong_count.bytes), "mismatched getMany payload must be zeroed")
+
+  // past success and -1 entry failure: f.bytes wiped
+  let f_past = SecureFrame::{ kind: 1, text: "{\"sizes\":[2,3]}", bytes: "XXYYY".to_bytes() }
+  match decode_secure_past(f_past) {
+    Ok(vs) => {
+      sz_must(vs.length() == 2 && bytes_same(vs[0], "XX".to_bytes()) && bytes_same(vs[1], "YYY".to_bytes()), "past slices intact")
+      sz_must(sz_all_zero(f_past.bytes), "combined past payload must be zeroed")
+    }
+    Err(e) => panic("unexpected past err: " + e)
+  }
+
+  let bad_past = SecureFrame::{ kind: 1, text: "{\"sizes\":[2,-1,3]}", bytes: "XXYYY".to_bytes() }
+  sz_must(decode_secure_past(bad_past).is_err(), "past with -1 must fail")
+  sz_must(sz_all_zero(bad_past.bytes), "failed past payload must be zeroed")
+
+  // get error / none / bad kind: f.bytes wiped
+  let get_err = SecureFrame::{ kind: 2, text: "denied", bytes: "LEAK".to_bytes() }
+  sz_must(decode_secure_get(get_err).is_err() && sz_all_zero(get_err.bytes), "get err wipes bytes")
+
+  let get_none = SecureFrame::{ kind: 0, text: "{\"none\":true}", bytes: "LEAK".to_bytes() }
+  sz_must(decode_secure_get(get_none) == Ok(None) && sz_all_zero(get_none.bytes), "get none wipes bytes")
+}
