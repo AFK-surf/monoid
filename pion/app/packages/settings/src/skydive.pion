@@ -351,6 +351,7 @@ pub fn skydive_profile_lease_needs_refresh(expires_at_ms : Int64, now_ms : Int64
 pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
   SkydiveUiState::{
     ..s,
+    session_gen: -1,
     phase: "idle",
     online: false,
     paused: false,
@@ -365,6 +366,9 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
     confirm_action: "",
     confirm_remaining_ms: 0,
     confirm_total_ms: 0,
+    draft: "",
+    drafts: [],
+    draft_nonce: 0,
     steps: [],
     step_copies: [],
   }
@@ -909,15 +913,15 @@ pub fn skydive_is_capsule_window(what : String) -> Bool {
 
 ///|
 /// Build the `invar` window spec JSON for the non-activating floating Skydive QCC capsule.
-/// Starts at `skydive_quick_cua_height(0.0, 0.0)` (480×82), positions above Dock/taskbar when `work`
-/// is non-empty, enables hit-rect pass-through (`ignoresMouseEvents: false`), and sets
-/// `excludeFromOwnCapture` on macOS (0) / `excludeFromCapture` on Windows (3).
+/// Uses the full transparent panel size `skydive_quick_cua_size()` (480×440) so runtime layout changes
+/// never call `window_set_frame`, positions above Dock/taskbar when `work` is non-empty, enables
+/// hit-rect pass-through (`ignoresMouseEvents: false`), and sets `excludeFromOwnCapture` on macOS (0) /
+/// `excludeFromCapture` on Windows (3).
 pub fn skydive_capsule_window_spec(
   platform : Int,
   work~ : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0),
 ) -> String {
-  let w = skydive_quick_cua_size().0
-  let h = skydive_quick_cua_height(0.0, 0.0)
+  let (w, h) = skydive_quick_cua_size()
   let pairs : Array[(String, codec::Json)] = [
     ("role", codec::Json::String("skydive-capsule")),
     ("skydiveCapsule", codec::Json::True),
@@ -1097,7 +1101,7 @@ pub fn skydive_format_hotkey_accel(code : Int, mods : Int) -> Option[String] {
 ///|
 /// Capsule state predicates.
 pub fn skydive_capsule_is_running(s : SkydiveUiState) -> Bool {
-  s.phase == "connecting" || s.phase == "working" || s.phase == "confirming"
+  s.phase == "connecting" || s.phase == "listening" || s.phase == "working" || s.phase == "confirming"
 }
 
 pub fn skydive_capsule_can_pause(s : SkydiveUiState) -> Bool {
@@ -1138,21 +1142,7 @@ pub fn skydive_capsule_reduce(s : SkydiveUiState, action : String, arg : String)
     if skydive_capsule_can_resume(s) { SkydiveUiState::{ ..s, paused: false } } else { s }
     "set_mic" =>
     SkydiveUiState::{ ..s, mic_on: arg == "1" }
-    "stop" =>
-    SkydiveUiState::{
-      ..s,
-      phase: "idle",
-      paused: false,
-      activity: "",
-      title: "",
-      speech: "",
-      agent_message: "",
-      level: 0.0,
-      confirm_id: "",
-      confirm_action: "",
-      confirm_remaining_ms: 0,
-      confirm_total_ms: 0,
-    }
+    "stop" => skydive_reset_session_fields(s)
     "submit" => {
       let trimmed = utf16::trim(arg, chars=" \t\r\n")
       if trimmed == "" {

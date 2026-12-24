@@ -86,8 +86,8 @@ test "skydive_capsule_window_spec sets non-activating panel and platform capture
       if text(Some(v), "level") != "status" {
         panic("macOS capsule spec must use status window level")
       }
-      if number(Some(v), "w") != 480.0 || number(Some(v), "h") != 82.0 {
-        panic("macOS capsule spec must start at skydive_quick_cua_height(0, 0) (480x82)")
+      if number(Some(v), "w") != 480.0 || number(Some(v), "h") != 440.0 {
+        panic("macOS capsule spec must use full skydive_quick_cua_size (480x440)")
       }
     }
     Err(_) => panic("macOS capsule spec must be valid JSON")
@@ -95,8 +95,8 @@ test "skydive_capsule_window_spec sets non-activating panel and platform capture
   let positioned = skydive_capsule_window_spec(0, work=(100.0, 25.0, 1440.0, 875.0))
   match codec::parse_json(positioned) {
     Ok(v) => {
-      if number(Some(v), "x") != 580.0 || number(Some(v), "y") != 814.0 || number(Some(v), "w") != 480.0 || number(Some(v), "h") != 82.0 {
-        panic("positioned capsule spec mismatch against skydive_quick_cua_frame")
+      if number(Some(v), "x") != 580.0 || number(Some(v), "y") != 456.0 || number(Some(v), "w") != 480.0 || number(Some(v), "h") != 440.0 {
+        panic("positioned capsule spec mismatch against skydive_quick_cua_frame(work, 440)")
       }
     }
     Err(_) => panic("positioned capsule spec must be valid JSON")
@@ -999,4 +999,79 @@ test "skydive_codex_profile_choices passes through quota and reauth_text for Wor
   if text(row_got[0].quota, "state") != "blocked" || text(row_got[0].quota, "detail") != "Weekly limit reached" || row_got[0].reauth_text != "Sign in again" {
     panic("ProfileRow did not pass through quota and reauth_text")
   }
+}
+
+test "skydive listening phase is running, submits via send_text, and stop clears all session fields" {
+  reset()
+  let sent : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    start_prompt: fn(p) { sent.v.push("start:" + p); true },
+    send_text: fn(p) { sent.v.push("send:" + p); true },
+    stop: fn() { sent.v.push("stop") },
+  })
+  let listening = SkydiveUiState::{
+    ..skydive_default_state(),
+    capsule_open: true,
+    session_gen: 7,
+    draft: "Pending follow-up",
+    drafts: ["Pending follow-up"],
+    draft_nonce: 3,
+    phase: "listening",
+    online: true,
+    mic_on: true,
+    level: 0.72,
+    annotations_count: 2,
+    activity: "Listening",
+    title: "Voice task",
+    speech: "I am listening",
+    agent_message: "I am listening",
+    confirm_id: "cmd-9",
+    confirm_action: "Confirm action",
+    confirm_remaining_ms: 3000,
+    confirm_total_ms: 8000,
+    steps: [("Opened Finder", "working")],
+    step_copies: ["Opened Finder full"],
+  }
+  if !skydive_capsule_is_running(listening) {
+    panic("phase == listening must count as running")
+  }
+  if !skydive_capsule_can_stop(listening) || !skydive_capsule_can_pause(listening) {
+    panic("phase == listening must allow stop and pause")
+  }
+  let paused_listening = SkydiveUiState::{ ..listening, paused: true }
+  if !skydive_capsule_can_resume(paused_listening) || skydive_capsule_can_pause(paused_listening) {
+    panic("paused listening state must allow resume and disallow pause")
+  }
+  skydive_set_state(listening)
+  if !skydive_capsule_submit("Open Calendar") {
+    panic("submit while listening must succeed")
+  }
+  if sent.v != ["send:Open Calendar"] {
+    panic("submit while listening must call send_text instead of start_prompt, got " + sent.v.join(","))
+  }
+  let stopped = skydive_capsule_reduce(listening, "stop", "")
+  if stopped.phase != "idle" || stopped.online || stopped.paused || stopped.mic_on {
+    panic("stop must reset phase, online, paused, and mic_on")
+  }
+  if stopped.session_gen != -1 || stopped.draft != "" || !stopped.drafts.is_empty() || stopped.draft_nonce != 0 {
+    panic("stop must reset session_gen, draft, drafts, and draft_nonce")
+  }
+  if stopped.activity != "" || stopped.title != "" || stopped.speech != "" || stopped.agent_message != "" {
+    panic("stop must clear activity, title, speech, and agent_message")
+  }
+  if stopped.level != 0.0 || stopped.annotations_count != 0 {
+    panic("stop must clear level and annotations_count")
+  }
+  if stopped.confirm_id != "" || stopped.confirm_action != "" || stopped.confirm_remaining_ms != 0 || stopped.confirm_total_ms != 0 {
+    panic("stop must clear confirm fields")
+  }
+  if !stopped.steps.is_empty() || !stopped.step_copies.is_empty() {
+    panic("stop must clear steps and step_copies")
+  }
+  let reset_fields = skydive_reset_session_fields(listening)
+  if reset_fields.session_gen != -1 || reset_fields.draft != "" || !reset_fields.drafts.is_empty() || reset_fields.draft_nonce != 0 {
+    panic("skydive_reset_session_fields must reset session_gen, draft, drafts, and draft_nonce")
+  }
+  reset()
 }
