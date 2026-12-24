@@ -99,6 +99,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
+  let letter_changes : Array[LetterChange] = []
+  let notifications : Array[(String, base_codec::Json, Bool)] = []
   let memory_events : Array[(String, base_codec::Json, Bool)] = []
   let trace_sends = match self.woke.reports { Some(r) => r.sends.length() > 0; None => false }
   let live_thread_entries : Array[(Int, Array[Int])] = []
@@ -366,6 +368,20 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         }
       }
     }
+    // Keep the same coalescing and delivery order, but save letters before the cursor can commit.
+    for event in coalesce_memory_letters(memory_events) {
+      if event.0 == "letters" {
+        match keep_letters_event(b, self.station, event.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(None) => continue
+          sql::SqlResult::Ok(Some(change)) => {
+            letter_changes.push(change)
+            if !change.changed { continue }
+          }
+        }
+      }
+      notifications.push(event)
+    }
     // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
     // from it. Not where the station said it missed some (read afresh now, `snapshot`'s `reading`).
     // Keep the old cursor while it would pass a shared row still waiting for marks in memory.
@@ -417,6 +433,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      for change in letter_changes { change.publish(self) }
       self.note_sse_burst_written(burst_wrote[0])
       let after_entry = self.db.table_generation("entry")
       if before_entry != after_entry {
@@ -562,7 +579,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         let cb = self.on_workload_changed
         cb()
       }
-      for event in coalesce_memory_letters(memory_events) {
+      for event in notifications {
         let (name, data, again) = event
         if name == "send-session" || name == "send-thread" {
           self.send_activity(name, data)
