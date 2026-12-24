@@ -4,6 +4,11 @@
 // (an app put back to an older version), it makes that trigger again as it knew it and writes records whose column stays
 // as it was; and the rows such an app kept before the column was added were given none. So the column is taken at its
 // word only once the rows were looked through (`folder_columns_ready`), and looked through again after such an app.
+// Till then a list reads the records whole of the rows the folders' index finds (`chat_pin_folder`), and of no other:
+// one filed in its record whose column is empty is in no folder's list past the recent rows until the task gives it
+// its column. One gap is left: an app from before the column, then one that has it but not this task, then this one
+// finds `chat_folders` still "1". A row left wrong so is counted in the folder its column names, and shown in neither
+// where that is folded or past the page, until its station writes it again.
 import "base_codec"
 import "sql"
 

@@ -57,7 +57,8 @@ struct ChatsWindows {
   folder_soon_ws : Map[String, (Int64, Int64)]
   /// The personal Arc lists made of their windows (`views::personal_arc_kept`).
   arc_made : views::PersonalArcMemo
-  /// Every filed chat read whole: what a list that reads fewer is checked against. Only tests set it.
+  /// Every filed chat read whole, till the account is let go of: a list that read fewer had one of them to show
+  /// (`chats_project_arc`). Tests set it for what such a list is checked against.
   mut filed_whole : Bool
   /// The lists whose runtimes were looked up last, by reference (`list_known`).
   known : Array[ListKnown]
@@ -83,6 +84,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.bases.clear()
   self.made.clear()
   self.turns.clear()
+  self.filed_whole = false
   self.forget_made()
 }
 

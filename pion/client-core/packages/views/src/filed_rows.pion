@@ -33,11 +33,13 @@ fn FiledAsk::same(self : FiledAsk, other : FiledAsk) -> Bool {
   self.keeps.mine == other.keeps.mine && self.keeps.hidden == other.keeps.hidden && self.keeps.watching == other.keeps.watching
 }
 
-/// Which rows of a `FiledAsk` are stubs: each by its `memo_key`, its place among the rows.
+/// Which rows of a `FiledAsk` are stubs: each by its `memo_key`, its place among the rows. `named`: chosen by the keys
+/// some were asked under too (`FiledChoice::named`), which the rows do not say.
 struct FiledPick {
   rows : Array[store::ArcApartRow]
   stubs : Array[Option[b::Json]]
   slim : Map[String, Int]
+  named : Bool
 }
 
 /// The stubs made last, each beside the row it was made of, and the choice made last with all it was made by.
@@ -53,7 +55,7 @@ struct FiledKept {
   mut asked : Option[FiledAsk]
   mut paging : String
   mut picked : Option[FiledPick]
-  /// The chats a folder's manual order names by the key they were asked under (`filed_named`), as `chat` stands.
+  /// The chats a folder's manual order names by the key they were asked under (`FiledChoice::named`), as `chat` stands.
   named : store::DbKeyedCache[Array[String]]
 }
 
@@ -170,11 +172,13 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   let kept = self.filed
   let plain = marks.pins.length() == 0 && over.none()
   let paging = personal_arc_paging(pg)
+  // (one chosen by keys looked up is let go of once `chat` moved, before any other choice looks some up again)
+  if kept.picked is Some(p) && p.named && !kept.named.is_current(db) { kept.picked = None }
   if plain && kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging {
     return sql::SqlResult::Ok(p)
   }
   let by_state = store::folder_sort_parse(pg.folder_sort) is Status(_)
-  let choice = FiledChoice::{ rows: ask.rows, stubs: kept.stubs_of(ask.rows), by: Map::new() }
+  let choice = FiledChoice::{ rows: ask.rows, stubs: kept.stubs_of(ask.rows), by: Map::new(), looked: false }
   let folders = b::json_get(ask.doc, "folders").unwrap_or(b::json_obj([]))
   let live : Map[String, Bool] = Map::new()
   for i in 0..<ask.rows.length() {
@@ -196,7 +200,7 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   for f in choice.by.keys() {
     for i in choice.by.get(f).unwrap_or([]) { slim.set(memo_key(ask.rows[i].station, ask.rows[i].id), i) }
   }
-  let picked = FiledPick::{ rows: ask.rows, stubs: choice.stubs, slim }
+  let picked = FiledPick::{ rows: ask.rows, stubs: choice.stubs, slim, named: choice.looked }
   if plain {
     kept.asked = Some(ask)
     kept.paging = paging
@@ -238,6 +242,8 @@ struct FiledChoice {
   rows : Array[store::ArcApartRow]
   stubs : Array[Option[b::Json]]
   by : Map[String, Array[Int]]
+  /// Whether a key was looked up (`named`).
+  mut looked : Bool
 }
 
 /// Take out the rows that can be among those shown. The list shows its first rows, folder by folder as `arc_groups`
@@ -268,7 +274,7 @@ fn FiledChoice::page(self : FiledChoice, db : sql::Sql, named : store::DbKeyedCa
     if rows.length() > left {
       // (one its order names by the key it was asked under is placed by its record: made whole, as many as there are)
       let by_hand = j_arr(manual, fid)
-      let whole = match filed_named(db, named, self.rows, rows, by_hand) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(w) => w }
+      let whole = match self.named(db, named, rows, by_hand) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(w) => w }
       if whole.length() > 0 {
         let rest : Array[Int] = []
         for i in rows { if !whole.contains(memo_key(self.rows[i].station, self.rows[i].id)) { rest.push(i) } }
@@ -310,13 +316,13 @@ let FILED_NAMED : String = "SELECT c.station, c.id FROM json_each(?1) AS k CROSS
 
 /// The chats (`memo_key`s) a folder's manual order names by a key they were asked under (`manual_at`): what it names
 /// that is none of its rows' ids, looked up by `chat_client`. A chat gone is looked for so too, and found nowhere.
-fn filed_named(db : sql::Sql, held : store::DbKeyedCache[Array[String]], rows : Array[store::ArcApartRow], at : Array[Int], by_hand : Array[b::Json]) -> sql::SqlResult[Map[String, Bool]] {
+fn FiledChoice::named(self : FiledChoice, db : sql::Sql, held : store::DbKeyedCache[Array[String]], at : Array[Int], by_hand : Array[b::Json]) -> sql::SqlResult[Map[String, Bool]] {
   let out : Map[String, Bool] = Map::new()
   if by_hand.length() == 0 { return sql::SqlResult::Ok(out) }
   let ids : Map[String, Bool] = Map::new()
   let stations : Array[String] = []
   for i in at {
-    let r = rows[i]
+    let r = self.rows[i]
     ids.set(r.station + "/" + r.id, true)
     if !stations.contains(r.station) { stations.push(r.station) }
   }
@@ -328,6 +334,7 @@ fn filed_named(db : sql::Sql, held : store::DbKeyedCache[Array[String]], rows : 
     }
   }
   if asked.length() == 0 { return sql::SqlResult::Ok(out) }
+  self.looked = true
   let key = b::json_stringify(b::json_arr(asked))
   let found = match held.hit(db, key) {
     Some(f) => f

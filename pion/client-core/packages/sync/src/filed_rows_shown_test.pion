@@ -161,6 +161,7 @@ test "filed rows: a list made again whole says its runtimes and its stations at 
   let core = p.0.core
   core.rows_memo = views::RowsMemo::new()
   core.chats_windows.forget_made()
+  core.chats_windows.filed_whole = false
   let host = core.own_topic_host()
   let briefs : Array[views::StationBrief] = []
   for b in core.confirmed_station_briefs(OPS_WS, is_online=host.is_online, lang=Some(host.lang)) { briefs.push(views::StationBrief::{ ..b, running: 1 }) }
@@ -174,6 +175,52 @@ test "filed rows: a list made again whole says its runtimes and its stations at 
   let once : Map[String, Bool] = Map::new()
   for st in working { once.set(st, true) }
   gp_must(working.length() > 0 && working.length() == once.length(), "stations at work: " + working.join(", "))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+/// The list as `value` has it, the way it was made and how many times.
+fn fs_made(s : FcSide) -> (String, String, Int) {
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+  match s.core.answer_chats_topic(0L, topic, s.core.own_topic_host(), window=Some(s.window), work=Some(work)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path], work.makes)
+    _ => panic("no list")
+  }
+}
+
+test "filed rows: a list made again whole is made whole at once after, till the account is let go of" {
+  let p = fs_pair()
+  let _ = fs_step(p, FcCmd::Window(3), "three rows")
+  let drift = fn(folder : String) {
+    for s in [p.0, p.1] {
+      for id in ["s0c0", "s0c6"] { s.run("UPDATE chat SET json = json_set(json, '$.pinFolder', ?3), made = -made WHERE station = ?1 AND id = ?2", [base_codec::json_str(pa_station(0)), base_codec::json_str(id), base_codec::json_str(folder)]) }
+      let _ = s.core.db.flush_soon()
+      s.core.rows_memo = views::RowsMemo::new()
+      s.core.chats_windows.forget_made()
+    }
+  }
+  // (their columns say `f1`, and nothing that the rows are to be looked through)
+  drift("f3")
+  let (_, path, makes) = fs_made(p.0)
+  gp_must(path == "stub" && makes == 2, "first: " + path + ", made " + makes.to_string() + " times")
+  // (a chat that has no part in it: one made anew each time)
+  for n in 1..<4 {
+    for s in [p.0, p.1] { s.step(FcCmd::Row(2, 1, 0, 0, 1, 2 * n)) }
+    let (a, path, makes) = fs_made(p.0)
+    gp_must(path == "stub" && makes == 1, "after: " + path + ", made " + makes.to_string() + " times")
+    let (b, _, _) = fs_made(p.1)
+    gp_must(a == b, "after: " + fc_differ(a, b))
+  }
+  // (what the lists were made of let go of is not the account)
+  drift("f1")
+  gp_must(fs_made(p.0).1 == "stub", "whole while the account is open")
+  p.0.core.chats_windows.clear()
+  let (_, path, makes) = fs_made(p.0)
+  gp_must(path == "narrow" && makes == 1, "another account: " + path + ", made " + makes.to_string() + " times")
+  p.0.core.chats_windows.filed_whole = true
+  p.0.core.clear_account_scoped_runtime_state()
+  gp_must(!p.0.core.chats_windows.filed_whole, "let go of with the account")
   p.0.shell.dispose()
   p.1.shell.dispose()
 }

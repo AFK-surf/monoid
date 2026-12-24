@@ -129,7 +129,9 @@ fn ClientCore::chats_project_arc(
     pg.arc = true
     let made = self.personal_arc_list(a, filter, changed_keys, header_only, working, pg, window, self.chats_windows.filed_whole)
     if made is sql::SqlResult::Ok(_) && self.chats_windows.arc_made.stub {
-      // (a chat listed by its columns came among those shown: the list is made again of every row whole)
+      // (a chat listed by its columns came among those shown, which only columns not their records' do: the list is made
+      // again of every row whole, and so is each after it while the account is open)
+      self.chats_windows.filed_whole = true
       return self.personal_arc_list(a, filter, None, false, working, pg, window, true)
     }
     return made

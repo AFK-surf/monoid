@@ -64,6 +64,8 @@ enum FcCmd {
   Moved(Int, Int, Int)
   /// What another writer does to the rows themselves (`FC_RAW`).
   Raw(Int, Int, Int)
+  /// The key a chat was asked under given (its `ck-`), or taken away, as this core writes it: no other column of it moves.
+  Key(Int, Int, Bool)
   /// A write whose deferred commit is lost.
   Lost(Int, Int)
   /// The folders' index not made yet (`true`), or made.
@@ -124,6 +126,7 @@ fn fc_show(c : FcCmd) -> String {
     FcCmd::Open(k, i) => ints("Open", [k, i]) + ")"
     FcCmd::Moved(k, i, to) => ints("Moved", [k, i, to]) + ")"
     FcCmd::Raw(k, i, w) => ints("Raw", [k, i, w]) + ")"
+    FcCmd::Key(k, i, on) => ints("Key", [k, i]) + ", " + on.to_string() + ")"
     FcCmd::Lost(k, i) => ints("Lost", [k, i]) + ")"
     FcCmd::Later(b) => "FcCmd::Later(" + b.to_string() + ")"
     FcCmd::Older(k, i, f) => ints("Older", [k, i, f]) + ")"
@@ -163,7 +166,7 @@ fn fc_cmds(rng : prop::Rng, steps : Int) -> Array[FcCmd] {
   let out : Array[FcCmd] = []
   for _i in 0..<steps {
     let (k, i) = (rng.below(3), rng.below(FC_CHATS))
-    let a = rng.below(114)
+    let a = rng.below(118)
     // (a row told at the time it had, `fc_side`: then no column of the list's order says that it moved)
     // (what one step seldom comes to alone, about one filed chat past what is shown)
     if a >= 105 && a < 108 {
@@ -181,6 +184,13 @@ fn fc_cmds(rng : prop::Rng, steps : Int) -> Array[FcCmd] {
         ]
         _ => [FcCmd::Row(k, i, f, 1, 17, 0), FcCmd::Act(k, i + 1, 3)]
       } { out.push(c) }
+      continue
+    }
+    // (one its folder's order names by a key, given or taken away after)
+    if a >= 114 {
+      let (j, on) = (3 * (i / 3), rng.chance(0.7))
+      if rng.chance(0.5) { for c in [FcCmd::Key(k, j, !on), FcCmd::Hand(1 + rng.below(3), [(k, j, true), (rng.below(3), rng.below(FC_CHATS), false)])] { out.push(c) } }
+      out.push(FcCmd::Key(k, j, on))
       continue
     }
     out.push(
@@ -349,6 +359,10 @@ fn FcSide::step(self : FcSide, c : FcCmd) -> Unit {
     FcCmd::Open(k, i) => self.ask("client.focus", "\"visible\":true,\"chat\":{\"station\":\"" + pa_station(k) + "\",\"session\":\"" + fc_id(k, i) + "\"}")
     FcCmd::Moved(k, i, to) => { let _ = store::put_moved(core.db, pa_station(k), fc_id(k, i), Some(store::MovedTo::{ station: pa_station(to), thread: Some(i + 1), there: None, at: Some(1L), came: false })) }
     FcCmd::Raw(k, i, what) => self.run(FC_RAW[what], [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i))])
+    FcCmd::Key(k, i, on) => {
+      let key = if on { base_codec::json_str("ck-" + fc_id(k, i)) } else { base_codec::json_null() }
+      self.run("UPDATE chat SET client_key = ?3, json = CASE WHEN ?3 IS NULL THEN json_remove(json, '$.clientKey') ELSE json_set(json, '$.clientKey', ?3) END, made = -made WHERE station = ?1 AND id = ?2", [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i)), key])
+    }
     FcCmd::Lost(k, i) => {
       let _ = core.db.flush_soon()
       let _ = core.db.run_soon("UPDATE chat SET pin_folder = NULL, unread = 1 WHERE station = ? AND id = ?", [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i))], fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} })
@@ -486,6 +500,8 @@ test "filed rows: what this device lays over a chat past those shown, one case e
     ("pinned before it is told", [FcCmd::Window(3), FcCmd::Mark(0, 21, true), FcCmd::Row(0, 21, 1, 0, 1, 300)]),
     ("open past the window", [FcCmd::Window(3), FcCmd::Open(0, 18), FcCmd::Fold(1), FcCmd::Open(0, 0)]),
     ("named by its key", [FcCmd::Window(3), FcCmd::Hand(1, [(0, 18, true), (2, 6, true)])]),
+    // (given it after its folder was ordered, and taken from it: nothing else of its row says so)
+    ("named by a key given after", [FcCmd::Window(3), FcCmd::Key(0, 18, false), FcCmd::Hand(1, [(0, 18, true)]), FcCmd::Key(0, 18, true), FcCmd::Key(0, 18, false)]),
     // (told of only while a row shown has it: not in a folder folded, nor past the window)
     ("a runtime not known", [FcCmd::Fold(1), FcCmd::Row(0, 18, 1, 0, 257, 0), FcCmd::Fold(0), FcCmd::Row(1, 19, 1, 0, 257, 0), FcCmd::Window(2), FcCmd::Window(60), FcCmd::Row(0, 18, 1, 0, 1, 0)]),
     ("a runtime not known, in the chat open", [FcCmd::Window(2), FcCmd::Row(0, 18, 1, 0, 257, 390), FcCmd::Open(0, 18), FcCmd::Fold(1), FcCmd::Open(0, 0)]),
