@@ -618,7 +618,6 @@ jobs:
           if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
           import sys
           EXACT = {
-              "pion/client-core/packages/core_runtime/native/env_renamed.h",
               "pion/client-core/packages/core_runtime/native/core_data_dir.h",
               ".github/workflows/pion-ui.yml",
           }
@@ -663,7 +662,6 @@ jobs:
           if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
           import sys
           EXACT = {
-              "pion/client-core/packages/core_runtime/native/env_renamed.h",
               "pion/client-core/packages/core_runtime/native/core_data_dir.h",
               "bin/stillfail.ps1",
               ".github/workflows/pion-ui.yml",
