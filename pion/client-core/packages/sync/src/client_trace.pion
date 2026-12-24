@@ -66,14 +66,15 @@ fn ClientReports::start_span(
   } else {
     false
   }
+  let consent = r.consent()
   ClientSpan::{
     trace_id: if child { parts[1] } else { r.trace_random_hex(16) },
     span_id: r.trace_random_hex(8),
     parent_id: if child { parts[2] } else { "" },
     // The TypeScript client's default sampling rate is 1. Keep local spans before consent,
     // while downstream requests continue to say 00 until consent is known.
-    sampled: r.on != Some(false),
-    told: r.on == Some(true) && (!child || flags % 2 == 1),
+    sampled: consent != Some(false),
+    told: consent == Some(true) && (!child || flags % 2 == 1),
     generation: r.generation,
     name,
     kind,
@@ -95,7 +96,7 @@ fn ClientSpan::header(s : ClientSpan, live : Bool = true) -> (String, String) {
 }
 
 fn ClientReports::may_send_sampled(r : ClientReports, generation : Int64) -> Bool {
-  r.on == Some(true) && generation == r.generation
+  r.consent() == Some(true) && generation == r.generation
 }
 
 /// A span ended is said as it was (`trace.ts` `end()`): its attributes go out by reference with it, so nothing is put after.
@@ -115,7 +116,7 @@ fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
     return
   }
   s.ended = true
-  if !s.sampled || r.on == Some(false) || s.generation != r.generation || r.spans.length() >= CLIENT_SPANS_MOST {
+  if !s.sampled || r.consent() == Some(false) || s.generation != r.generation || r.spans.length() >= CLIENT_SPANS_MOST {
     return
   }
   let now = r.trace_now()
@@ -576,7 +577,9 @@ fn client_span_hooks(reports : ClientReports, span : ClientSpan) -> mesh::Span {
   }
 }
 
-pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::Json, trace_clock : Option[() -> Int64] = None) -> Unit {
+/// `prefs`: what the device keeps, as it is known now; `unread`: the host's cell of `device/prefs` not read yet;
+/// `undecided`: it never kept a choice (`ReportsConsent.undecided`).
+pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::Json, trace_clock : Option[() -> Int64] = None, unread : Option[Array[Bool]] = None, undecided : Bool = false) -> Unit {
   match trace_clock {
     Some(now) => {
       let wall = self.rt.now()
@@ -586,12 +589,14 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
     None => ()
   }
   self.client_reports.enabled = true
-  if base_codec::json_get(prefs, "reports") is Some(base_codec::Json::Str("off")) {
-    self.stop_client_reporting()
-  }
+  let device = self.client_reports.device
+  match unread { Some(cell) => device.unread = cell; None => () }
+  device.undecided = undecided
+  device.keep(prefs_reports_off(prefs))
+  self.settle_client_reporting()
 }
 
-/// A new account uses the device's trace clock and consent. Its spans stay with its own account.
+/// A new account uses the device's trace clock and shares its consent. Its spans stay with its own account.
 pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientCore) -> Unit {
   if !other.client_reports.enabled {
     return
@@ -599,9 +604,8 @@ pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientC
   self.client_reports.enabled = true
   self.client_reports.trace_clock = other.client_reports.trace_clock
   self.client_reports.on = other.client_reports.on
-  if other.client_reports.on == Some(false) {
-    self.stop_client_reporting()
-  }
+  self.client_reports.device = other.client_reports.device
+  self.settle_client_reporting()
 }
 
 pub fn ClientCore::client_personal_loaded(self : ClientCore, done : () -> Unit) -> Unit {
@@ -618,5 +622,5 @@ pub fn ClientCore::client_personal_loaded(self : ClientCore, done : () -> Unit) 
 }
 
 pub fn ClientCore::client_tracing(self : ClientCore) -> Bool {
-  self.client_reports.enabled && self.client_reports.on != Some(false)
+  self.client_reports.enabled && self.client_reports.consent() != Some(false)
 }

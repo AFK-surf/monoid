@@ -73,7 +73,7 @@ fn ClientReports::cancel_station_read(r : ClientReports, st : String) -> Unit {
 }
 
 fn ClientReports::begin_station_read(r : ClientReports, st : String) -> Unit {
-  if !r.enabled || r.on == Some(false) {
+  if !r.enabled || r.consent() == Some(false) {
     return
   }
   r.cancel_station_read(st)
