@@ -1019,3 +1019,124 @@ test "a damaged account with no meta table yet is made again all the same" {
     Err(e) => panic("a missing meta table stopped the rebuild: " + e)
   }
 }
+
+test "account rebuild persists rescued rows before delete and recovers them after a failed commit or checkpoint" {
+  let key = "db-damaged/account-u-a"
+  for failure in ["COMMIT", "PRAGMA wal_checkpoint(TRUNCATE)"] {
+    let h = Harness::new()
+    let draft_row = base_codec::json_arr([base_codec::json_str("st"), base_codec::json_str("c1"), base_codec::json_str("unsent draft")])
+    let outbox_row = base_codec::json_arr([base_codec::json_str("st"), base_codec::json_int(7), base_codec::json_str("[{\"id\":\"o1\"}]")])
+    let marker = base_codec::json_obj([("error", base_codec::json_str("SQLITE_CORRUPT"))])
+    match write_storage_json(h.sh, key, marker) { Ok(_) => (); Err(e) => panic(e) }
+    h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+      if stmt == "SELECT station, chat, json FROM draft" && h.deleted.length() == 0 { return Some([draft_row]) }
+      if stmt == "SELECT station, thread, json FROM outbox" && h.deleted.length() == 0 { return Some([outbox_row]) }
+      if stmt.starts_with("INSERT OR REPLACE INTO draft") { h.fail_sql.push(failure) }
+      None
+    })
+    match open_account_db_slot(h.sh, "account-u-a") {
+      Err(_) => ()
+      Ok(_) => panic("expected rebuild failure at " + failure)
+    }
+    rap_must(h.deleted == ["account-u-a"], "first pass deleted old DB before failing at " + failure)
+    match read_storage_json_state(h.sh, key) {
+      StorageRead::Found(doc) => {
+        rap_must(opt_str_param(doc, "error") == Some("SQLITE_CORRUPT"), "error preserved")
+        rap_must(decode_rescued_tables(doc).is_some(), "rescued snapshot persisted in damage marker")
+      }
+      _ => panic("damage marker missing after failed " + failure)
+    }
+    // Second open sees an empty/deleted DB on disk: must restore directly from persisted snapshot in `db-damaged/<name>`.
+    h.extra_sql.clear()
+    h.fail_sql.clear()
+    let restored_drafts : Array[String] = []
+    let restored_outbox : Array[String] = []
+    h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+      if stmt == "INSERT OR REPLACE INTO draft (station, chat, json) VALUES (?, ?, ?)" {
+        restored_drafts.push(base_codec::json_stringify(base_codec::json_arr(p)))
+      }
+      if stmt == "INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, ?, ?)" {
+        restored_outbox.push(base_codec::json_stringify(base_codec::json_arr(p)))
+      }
+      None
+    })
+    h.canned.set("PRAGMA wal_checkpoint(TRUNCATE)", [base_codec::json_arr([base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0)])])
+    let (db, ro) = match open_account_db_slot(h.sh, "account-u-a") {
+      Ok(slot) => slot
+      Err(e) => panic("reopen after failed " + failure + " failed: " + e)
+    }
+    rap_must(!ro && !db.temporary, "reopened healthy disk DB")
+    rap_must(restored_drafts == ["[\"st\",\"c1\",\"unsent draft\"]"], "draft restored from persisted marker")
+    rap_must(restored_outbox == ["[\"st\",7,\"[{\\\"id\\\":\\\"o1\\\"}]\"]"], "outbox restored from persisted marker")
+    match read_storage_json_state(h.sh, key) {
+      StorageRead::Absent => ()
+      _ => panic("damage marker not cleared after successful recovery")
+    }
+    db.close()
+  }
+}
+
+test "account rebuild leaves original DB untouched if persisting rescued snapshot fails" {
+  let h = Harness::new(hold_damage=true)
+  h.sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
+    if op == "storage.set" && base_codec::json_get(args, "key") is Some(base_codec::Json::Str("db-damaged/account-u-a")) {
+      h.sh.fail(id, "disk full")
+    }
+    None
+  })
+  match rebuild_account(h.sh, "account-u-a", "") {
+    Err(_) => rap_must(h.deleted.length() == 0, "original DB must not be deleted if snapshot write fails")
+    Ok(_) => panic("rebuild succeeded despite snapshot write failure")
+  }
+  h.sh.stop_observing_calls()
+}
+
+test "sign-out keeps pending_delete while removing a rescued damage marker fails and restores no rows on re-sign-in" {
+  let fail_del = [true]
+  let h = Harness::new(fail_damage_delete=Some(fail_del))
+  let _ = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  let key = "db-damaged/account-u-b"
+  let rescued = [
+    RescuedTable::{
+      name: "draft",
+      columns: "station, chat, json",
+      rows: [[base_codec::json_str("st"), base_codec::json_str("c1"), base_codec::json_str("stale draft")]],
+    },
+    RescuedTable::{
+      name: "outbox",
+      columns: "station, thread, json",
+      rows: [[base_codec::json_str("st"), base_codec::json_int(7), base_codec::json_str("[{\"id\":\"old-outbox\"}]")]],
+    },
+  ]
+  let marker = marker_with_rescued(Some(base_codec::json_obj([("error", base_codec::json_str("SQLITE_CORRUPT"))])), rescued)
+  match write_storage_json(h.sh, key, marker) { Ok(_) => (); Err(e) => panic(e) }
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a")], sids)
+  pool_forget_db(sess, "u-b")
+  rap_must(sess.pool.pending_delete.get("u-b").is_some(), "deletion must remain owed when marker removal fails")
+  rap_must(match read_storage_json_state(h.sh, key) { StorageRead::Found(_) => true; _ => false }, "marker still present after failed delete")
+  let restored : Array[String] = []
+  h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt.starts_with("INSERT OR REPLACE INTO draft") || stmt.starts_with("INSERT OR REPLACE INTO outbox") {
+      restored.push(stmt)
+    }
+    None
+  })
+  // Re-sign-in while marker delete still fails: open must refuse.
+  rap_must(match sess.pool.open(h.sh, "u-b") { Err(_) => true; Ok(_) => false }, "open must refuse while marker removal fails")
+  rap_must(sess.pool.pending_delete.get("u-b").is_some() && sess.pool.slot("u-b").is_none(), "still pending_delete and not opened")
+  rap_must(restored.length() == 0, "nothing restored during refused open")
+  // Once marker delete succeeds, re-sign-in opens cleanly and restores zero rescued rows.
+  fail_del[0] = false
+  let fresh = match sess.pool.open(h.sh, "u-b") {
+    Ok(slot) => slot
+    Err(e) => panic("re-sign-in after marker removal failed: " + e)
+  }
+  rap_must(!fresh.db.temporary && sess.pool.pending_delete.get("u-b").is_none(), "opened cleanly and cleared pending_delete")
+  rap_must(match read_storage_json_state(h.sh, key) { StorageRead::Absent => true; _ => false }, "marker removed on purge")
+  rap_must(restored.length() == 0, "no rescued rows restored after sign-out: " + restored.join(" "))
+  sess.pool.close("u-b")
+}
