@@ -6,7 +6,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { CodexDriver } from "../src/agents/codex.ts";
+import { CodexDriver, CodexUnanswered } from "../src/agents/codex.ts";
 import { GO_ON_AFTER_FAILED } from "../src/agents/instructions.ts";
 import { allLeft } from "../src/agents/runner.ts";
 import type { AgentSession, OpenOptions, RuntimeEvent, TurnOutcome } from "../src/agents/runtime.ts";
@@ -642,6 +642,112 @@ test("failed: what was said meanwhile goes on by itself where the turn is known 
     await r.quiet();
     const prompts = r.codex.sessions.flatMap((s) => s.prompts);
     assert.deepEqual(prompts.map((p) => p.includes("still there?")), [false, true]);
+  } finally {
+    await r.close();
+  }
+});
+
+for (const what of ["a message", "a job's notice"]) for (const then of ["a place comes free", "they press 重试 again", "one more message comes first"]) test(`never started: 重试 with ${what} held, its account full, goes on as ${then}`, async () => {
+  const time = testClock();
+  const r = new Rig({ maxNudges: 0, clock: time.clock });
+  try {
+    r.edit((raw) => {
+      raw.profiles[1].access = { kind: "subscription" };
+      raw.profiles[1].maxConcurrentSessions = 1;
+    });
+    const m = message({ text: "start task" });
+    await r.accept(m, "gpt");
+    await settle();
+    const key = sessionKey("gpt", m.channel, m.threadTs);
+    const first = r.codex.last();
+    first.unsteerable = true;
+    if (what === "a message") await r.accept(message({ text: "still there?", threadTs: m.threadTs }), "gpt");
+    else r.hub.notify(key, "still there?");
+    await settle();
+    first.unsteerable = false;
+    first.end({ kind: "failed", reason: "other", message: "Codex did not answer turn/start", unanswered: true });
+    await r.quiet();
+    const beside = message({ text: "another task", ts: "7000.1", threadTs: "7000.1" });
+    await r.accept(beside, "gpt");
+    await r.quiet();
+    const other = r.codex.last();
+    assert.ok(other !== first && other.busyNow, "the one place is taken");
+    const given = () => r.codex.sessions.filter((s) => s !== other).flatMap((s) => [...s.prompts, ...s.steers]);
+    const press = async () => {
+      const about = r.store.lastTurn(key)!.about!;
+      await r.hub.retryFailed(key, about.thread, about.seq);
+      await r.quiet();
+    };
+    await press();
+    assert.equal(r.store.lastTurn(key)!.detail, "other: session_cap", "waits for a place");
+    assert.equal(given().length, 1, "nothing goes past the queue");
+    if (then === "a place comes free") {
+      other.end({ kind: "failed", reason: "other", message: "it broke" });
+      await r.quiet();
+    } else if (then === "they press 重试 again") await press();
+    else {
+      await r.accept(message({ text: "go on then", threadTs: m.threadTs }), "gpt");
+      await r.quiet();
+    }
+    const after = given().slice(1).join("\n");
+    assert.ok(after.includes(GO_ON_AFTER_FAILED), `told to look first: ${after}`);
+    assert.ok(after.indexOf(GO_ON_AFTER_FAILED) < after.indexOf("still there?"), after);
+    assert.equal(after.split("still there?").length - 1, 1, after);
+    if (then === "one more message comes first") assert.equal(after.split("go on then").length - 1, 1, after);
+    assert.equal(after.includes("start task"), false, "never given again");
+    assert.equal(r.store.hasPending(key), false);
+  } finally {
+    await r.close();
+  }
+});
+
+for (const fails of ["once", "every time"]) test(`never started: 重试 whose start times out ${fails} is made again with what was held`, async () => {
+  const time = testClock();
+  const r = new Rig({ maxNudges: 0, clock: time.clock });
+  try {
+    const m = message({ text: "start task" });
+    await r.accept(m, "gpt");
+    await settle();
+    const key = sessionKey("gpt", m.channel, m.threadTs);
+    const first = r.codex.last();
+    first.unsteerable = true;
+    await r.accept(message({ text: "still there?", threadTs: m.threadTs }), "gpt");
+    await settle();
+    first.end({ kind: "failed", reason: "other", message: "Codex did not answer turn/start", unanswered: true });
+    first.events({ type: "closed", why: "its app-server was replaced" });
+    await r.quiet();
+    let tries = 0;
+    r.codex.openGate = async () => {
+      tries++;
+      if (tries === 1 || fails === "every time") throw new CodexUnanswered("thread/start");
+    };
+    const given = () => r.codex.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    const press = async () => {
+      const about = r.store.lastTurn(key)!.about!;
+      await r.hub.retryFailed(key, about.thread, about.seq);
+      await r.quiet();
+    };
+    await press();
+    assert.equal(tries, 1);
+    assert.equal(given().length, 1);
+    for (const seconds of fails === "once" ? [30] : [30, 60, 120]) {
+      await time.adjust(seconds * SECOND);
+      await r.quiet();
+    }
+    if (fails === "every time") {
+      assert.equal(tries, 4, "a few times");
+      await time.adjust(20 * MINUTE);
+      await r.quiet();
+      assert.equal(tries, 4, "then left for a person");
+      assert.equal(given().length, 1, "what waits is held still");
+      r.codex.openGate = undefined;
+      await press();
+    } else assert.equal(tries, 2, "made again by itself");
+    const after = given().slice(1).join("\n");
+    assert.ok(after.includes(GO_ON_AFTER_FAILED) && after.indexOf(GO_ON_AFTER_FAILED) < after.indexOf("still there?"), after);
+    assert.equal(after.split("still there?").length - 1, 1, after);
+    assert.equal(after.includes("start task"), false);
+    assert.equal(r.store.hasPending(key), false);
   } finally {
     await r.close();
   }

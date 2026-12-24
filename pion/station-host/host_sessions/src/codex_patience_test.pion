@@ -61,7 +61,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
   let mut n = 0
   let hear = fn() -> Unit {
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
+      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); WordsOut(_, turn) => rig.told.push("out " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
     }
   }
   let io = AgentIo::{
@@ -265,19 +265,19 @@ test "patience: words Codex may have at work are never given again as their turn
       // (another chat on the same app-server, so it is kept)
       if n == 5 { rig.give("chat:b", "b-1", "") }
       if n == 20 {
-        debug_assert(!rig.told.contains("given a-1"), how + ": not before Codex answers")
+        debug_assert(!rig.told.contains("given a-1") && !rig.told.contains("out a-1"), how + ": not before Codex answers")
         if how == "stopped" { host_runtime::cancel(first.stop) }
         if how == "given up on" { rig.out.push("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"\",\"willRetry\":true,\"error\":{\"message\":\"You've hit your usage limit.\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}") }
       }
     })
     let of_a : Array[String] = []
     for t in rig.told { if t.ends_with(" a-1") { of_a.push(t) } }
-    let want = if how == "refused" { ["ended a-1"] } else { ["given a-1", "ended a-1"] }
+    let want = if how == "refused" { ["ended a-1"] } else { ["out a-1", "ended a-1"] }
     debug_assert(of_a == want, how + ": " + of_a.join(","))
   }
 }
 
-test "patience: words written as their app-server goes count as given, those that could not be written do not" (w : World) {
+test "patience: words written as their app-server goes count as given, perhaps to nobody, those that could not be written do not" (w : World) {
   station_sys::set_world(w)
   for how in ["another request fails", "it exits", "stopped as it exits", "not written"] {
     let rig = cp_rig()
@@ -295,9 +295,9 @@ test "patience: words written as their app-server goes count as given, those tha
     codex_actor_cleanup(rig.account, rig.state, result=result)
     let of_a : Array[String] = []
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Written(_, "a-1") => of_a.push("given"); Ended(_, "a-1", _, _) => of_a.push("ended"); _ => () }
+      match r { Written(_, "a-1") => of_a.push("given"); WordsOut(_, "a-1") => of_a.push("out"); Ended(_, "a-1", _, _) => of_a.push("ended"); _ => () }
     }
-    let want = if how == "not written" { ["ended"] } else { ["given", "ended"] }
+    let want = if how == "not written" { ["ended"] } else { ["out", "ended"] }
     debug_assert(of_a == want, how + ": " + of_a.join(","))
   }
 }

@@ -31,7 +31,8 @@ import "parse_codex"
 // One that left a turn waiting so, others being on it, is asked for a sign of life (`codex_probe`): with none in
 // `CODEX_START_MS` it is ended with all of them, those whose prompt was not written started again elsewhere.
 // Its words count as given once Codex answers `turn/start` (`codex_given`), but a turn ended with that answer still out
-// may have them at work: they count as given then too (`codex_words_out`). Only what Codex
+// may have them at work, or nobody has: they count as given then too (`codex_words_out`), and what goes on by itself is
+// told to read the chat first (unread_words.pion). Only what Codex
 // refused, or could not be written to it, is given again.
 
 let CODEX_START_MS : Int64 = 120000L
@@ -239,7 +240,7 @@ fn codex_words_out(state : CodexState, turn : ThreadTurn) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Started(t) if t.request.input.turn == input.turn => { let _ = input.report(Request::Written(input.key,input.turn)); return }
+      Started(t) if t.request.input.turn == input.turn => { let _ = input.report(Request::WordsOut(input.key,input.turn)); return }
       _ => ()
     }
   }

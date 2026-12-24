@@ -1,0 +1,27 @@
+import "sql_db"
+
+// A turn whose words were written to its agent and not answered before the agent went (`Request::WordsOut`, codex_patience.pion):
+// they count as given and are never given again, yet nobody may have read them. Whatever goes on by itself after it says
+// so (`with_unread_words`). Known from the end of the turn's detail in the store, so a restart does not lose it.
+let WORDS_UNREAD : String = " (its prompt was not answered)"
+
+let READ_CHAT_FIRST : String = "What people last said may never have reached you, so if it is not in front of you, read the chat first."
+
+fn words_unread(owner : TurnOwner, key : String, run : Running) -> Bool {
+  // (one told so whose own prompt never went leaves the next as unsure)
+  owner.failover.words_out.get(key) == Some(run.turn) || (run.opening && run.prompt.contains(READ_CHAT_FIRST))
+}
+
+fn unread_detail(owner : TurnOwner, key : String, run : Running, detail : String) -> String {
+  if words_unread(owner, key, run) { detail + WORDS_UNREAD } else { detail }
+}
+
+fn with_unread_words(words : String, unread : Bool) -> String {
+  if unread { words + " " + READ_CHAT_FIRST } else { words }
+}
+
+// Its agent went with `turn`'s words unanswered: given, as `Written` says, but perhaps to nobody.
+fn handle_words_out(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  owner.failover.words_out.set(key, turn)
+  handle_turn_written(db, owner, key, turn, at_ms)
+}

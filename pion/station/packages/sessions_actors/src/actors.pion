@@ -48,6 +48,9 @@ pub struct QueuedRetry {
   pub codex_retried : Bool
   pub passive : Bool
   pub fresh : Bool
+  /// A person's 重试 of a turn given up on: had before what waited with that turn, which follows it in the same turn
+  /// (`start_kept_retry_k`). Any other gives way to what came since.
+  pub held : Bool
 }
 
 pub struct DeferredEnd {

@@ -224,6 +224,8 @@ pub enum Request {
   AccountClosed(String,Int)
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
+  // Its words written and its agent gone before it answered them: given, perhaps to nobody (unread_words.pion).
+  WordsOut(String,String)
   WarmBackground(String,String,Bool)
   // What a session's process has in its background now: its key, the process's stamp, the list (background_work.pion).
   BackgroundTasks(String,String,String)

@@ -2103,6 +2103,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(true) => remoting.notified=true
                 Ok(false) => ()
               }
+              Some(WordsOut(key,turn)) => match handle_words_out(db,owner,key,turn,clock_now_ms(w)) {
+                Err(err) => io_eprintln(w,err.message)
+                Ok(true) => remoting.notified=true
+                Ok(false) => ()
+              }
               Some(Read(key,turn)) => match handle_turn_read(db,owner,key,turn,at_ms=clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(true) => remoting.notified=true
