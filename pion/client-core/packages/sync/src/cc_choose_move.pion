@@ -58,9 +58,12 @@ fn ClientCore::choose_with_elsewhere(
   }
   if to.length() == 0 { return (options, false) }
   let manages = self.choose_manages(station)
+  let uninstalled = present::uninstalled_runtimes(self.choose_overview_or_null(station))
   let have : Array[base_codec::Json] = []
   for i in 0..<options.length() {
-    if i < here || (manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending")) { have.push(options[i]) }
+    // (nor one to borrow that nothing installed here would run)
+    let lends = manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending") && !present::option_unrunnable_in(uninstalled, options[i])
+    if i < here || lends { have.push(options[i]) }
   }
   self.preload_profiled_overviews(addrs, fit=true)
   let takes : Map[String, Bool] = Map::new()
@@ -76,7 +79,9 @@ fn ClientCore::choose_with_elsewhere(
       let takes_chat = match takes.get(st) {
         Some(t) => t
         None => {
-          let t = route != "move" || store::station_switches_chats(self.choose_overview_or_null(st))
+          // (one that does not say it takes the model would take the chat and drop some of what was picked)
+          let ov = self.choose_overview_or_null(st)
+          let t = route != "move" || (store::station_switches_chats(ov) && store::station_moves_with_model(ov))
           takes.set(st, t)
           t
         }
@@ -133,10 +138,16 @@ enum ChooseGone {
   Kept(base_codec::Json)
 }
 
-fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String) -> Result[Option[ChooseGone], protocol::CoreError] {
+/// `shown`: the call's params, whose `route` and `to` are what the person was shown as they pressed: refused where the
+/// way to the model is another by now.
+fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, shown : base_codec::Json) -> Result[Option[ChooseGone], protocol::CoreError] {
   let v = self.choose_pick_now(station, of_name, full=false)?
   let option = present::cj_at(v, "borrowOption")
   let route = present::elsewhere_route(option)
+  let at = cj_string(present::cj_at(option, "borrow"), "station").unwrap_or("")
+  if cj_string(shown, "route") is Some(was) && (was != route || (route != "" && cj_string(shown, "to") != Some(at))) {
+    return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
+  }
   if route == "" { return Ok(None) }
   let view = present::cj_at(v, "borrow")
   if !present::cj_true(view, "allowed") { return Err(invalid_params(cj_string(view, "why").unwrap_or(""))) }
@@ -150,10 +161,18 @@ fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String) 
     if !present::cj_none(present::cj_at(d, f)) { picks.push((f, present::cj_at(d, f))) }
   }
   let settings = base_codec::json_obj(picks)
+  // (what the panel shows none of is said as none: left out, the chat would keep what its model before had)
+  let whole = present::cj_fields(settings)
+  for f in ["effort", "context", "tui"] {
+    if present::cj_none(present::cj_at(d, f)) { whole.push((f, base_codec::Json::Null)) }
+  }
+  if present::cj_none(present::cj_at(d, "fast")) && present::cj_none(present::cj_at(d, "speed")) { whole.push(("speed", base_codec::Json::Null)) }
   let o = match present::choose_of(of_name, self.lang) { Ok(x) => x; Err(e) => return Err(invalid_params(e)) }
   match o {
     present::ChooseOf::Session(key) => Ok(Some(ChooseGone::Asked(base_codec::json_obj([
-      ("station", base_codec::json_str(station)), ("key", base_codec::json_str(key)), ("to", base_codec::json_str(to)), ("settings", settings),
+      ("station", base_codec::json_str(station)), ("key", base_codec::json_str(key)), ("to", base_codec::json_str(to)), ("settings", base_codec::json_obj(whole)),
+      // (the person chose this station: one kept to a station is not let go wherever its accounts run out)
+      ("unlockAuto", base_codec::json_bool(false)),
     ]), name, settings)))
     _ => {
       let scope_ws = choose_scope_of(station)

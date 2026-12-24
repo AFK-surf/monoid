@@ -168,7 +168,7 @@ pub fn station_switches_chats(overview : base_codec::Json) -> Bool {
 }
 
 /// Whether it can hand one over with the model to run there (`settings` of `POST /sessions/:key/handoff`); one that does
-/// not say so would hand the chat over and drop the model.
+/// not say so would hand the chat over and drop the model, or take one and drop some of what was picked with it.
 pub fn station_moves_with_model(overview : base_codec::Json) -> Bool {
   station_has_capability(overview, "chatModelHandoff")
 }

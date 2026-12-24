@@ -66,7 +66,10 @@ pub fn elsewhere_options(
         if k == asked { here = if used_up { if here == 0 { 1 } else { here } } else { 2 } }
         let keeps = match held {
           None => false
-          Some(i) => if k == asked && s.station == prefer { used_up } else { used_up || cj_none(cj_at(out[i], "spent")) }
+          Some(i) => {
+            let stands = cj_none(cj_at(out[i], "spent"))
+            if k == asked && s.station == prefer { used_up && stands } else { used_up || stands }
+          }
         }
         if keeps { continue }
         let fields = cj_fields(o)

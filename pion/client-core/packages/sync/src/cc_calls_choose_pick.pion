@@ -1157,7 +1157,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     }
     "pick.borrow" => {
       let of_name = field("of")
-      match self.choose_go(station, of_name) {
+      match self.choose_go(station, of_name, params) {
         Ok(None) => ()
         Ok(Some(ChooseGone::Kept(said))) => return ok(said)
         Ok(Some(ChooseGone::Asked(op_params, name, picks))) => {

@@ -447,10 +447,19 @@ fn pick_committed(station : String, of : String, contents : TriplePanel, close :
 fn go_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
   let key = pick_save_key(station, of)
   if contents.committed || sfbase::doing(key) { return }
-  sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
+  sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
     pick_gone_said(Some(result))
     pick_committed(station, of, contents, close)
   })
+}
+
+/// `pick.borrow`'s params with the way to the model `borrow` shows (its route, none where it borrows, and its station):
+/// the core refuses where the way is another by the press, so nobody who agreed to borrow moves a chat.
+fn pick_way(station : String, of : String, borrow : Option[codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  let p = pick_params(station, of)
+  p.set("route", codec::Json::String(settings::text(borrow, "route")))
+  p.set("to", codec::Json::String(settings::text(settings::field(borrow, "station"), "station")))
+  p
 }
 
 /// What `pick.borrow` answered of a model gone to (`said`: where the chat runs now), told; false where it was borrowed.
@@ -4266,7 +4275,7 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
       r.show(fn() { sfbase::doing(dkey) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::button_node(r, fn() { action }, fn() {
         if pick_move_refused(src, station, of, chat) { return }
-        sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
+        sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
           if !pick_gone_said(Some(result)) {
             sfbase::toast_later(sf::t("web-main.model.borrowed"))
             ui::haptic(.Confirm)
