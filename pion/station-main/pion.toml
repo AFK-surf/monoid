@@ -114,3 +114,6 @@ fork = { path = "../rules/packages/fork" }
 history = { path = "../rules/packages/history" }
 lock = { path = "../rules/packages/lock" }
 vault = { path = "../rules/packages/vault" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]
