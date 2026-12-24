@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { Clock, Duration, Effect } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { platform } from "../platform/index.ts";
 
 export const HELPER_APP = "still.fail Helper.app";
 /// How long a started app has to answer, at most.
@@ -118,7 +119,7 @@ async function readLockNoFollow(lockPath: string): Promise<LockRead> {
 }
 
 export interface EvictOps {
-  platform?: string;
+  os?: string;
   selfPid?: number;
   realDir?: string;
   readLock?: () => Promise<LockRead>;
@@ -131,7 +132,7 @@ export interface EvictOps {
 }
 
 export interface WaitExitOps {
-  platform?: string;
+  os?: string;
   selfPid?: number;
   realDir?: string;
   maxMs?: number;
@@ -174,10 +175,10 @@ async function waitPidExit(
 }
 
 export async function waitHelperExit(pid: number, dir: string, ops: WaitExitOps = {}): Promise<void> {
-  const platform = ops.platform ?? process.platform;
+  const os = ops.os ?? platform.os;
   const selfPid = ops.selfPid ?? process.pid;
   const isCancelled = ops.isCancelled ?? (() => false);
-  if (platform !== "darwin" || isCancelled() || pid <= 1 || pid === selfPid) return;
+  if (os !== "macos" || isCancelled() || pid <= 1 || pid === selfPid) return;
   const readLock = ops.readLock ?? (() => readLockNoFollow(join(dir, "helper.lock")));
   if ((await readLock()).state !== "ok" || isCancelled()) return;
   const isLive = ops.isLive ?? defaultIsLive;
@@ -190,9 +191,9 @@ export async function waitHelperExit(pid: number, dir: string, ops: WaitExitOps 
 }
 
 export async function evictOrphanHelper(dir: string, ops: EvictOps = {}): Promise<EvictResult> {
-  const platform = ops.platform ?? process.platform;
+  const os = ops.os ?? platform.os;
   const isCancelled = ops.isCancelled ?? (() => false);
-  if (platform !== "darwin" || isCancelled()) return "clear";
+  if (os !== "macos" || isCancelled()) return "clear";
   const readLock = ops.readLock ?? (() => readLockNoFollow(join(dir, "helper.lock")));
   const lock = await readLock();
   if (lock.state === "missing") return "clear";

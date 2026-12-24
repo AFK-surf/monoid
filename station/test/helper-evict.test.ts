@@ -52,13 +52,14 @@ test("evictOrphanHelper handles symlink locks, dead PIDs, 2500ms SIGTERM, and re
     const realTarget = join(base, "real.lock");
     writeFileSync(realTarget, "300\n");
     symlinkSync(realTarget, join(dir, "helper.lock"));
-    const symResult = await evictOrphanHelper(dir, { platform: "darwin" });
+    const symResult = await evictOrphanHelper(dir, { os: "macos" });
     assert.equal(symResult, "still-held");
+    assert.equal(await evictOrphanHelper(dir, { os: "linux" }), "clear");
 
     // Dead PID returns "clear" with zero ps calls.
     let psCalls = 0;
     const deadResult = await evictOrphanHelper("/tmp/foo", {
-      platform: "darwin",
+      os: "macos",
       readLock: async () => ({ state: "ok", text: "200\n" }),
       isLive: () => false,
       psComm: async () => (psCalls++, "/tmp/foo/stillfail-helper"),
@@ -70,7 +71,7 @@ test("evictOrphanHelper handles symlink locks, dead PIDs, 2500ms SIGTERM, and re
     // Reused PID (live non-helper) is not signaled and returns "clear".
     const reusedSigs: string[] = [];
     const reusedResult = await evictOrphanHelper("/tmp/foo", {
-      platform: "darwin",
+      os: "macos",
       realDir: "/tmp/foo",
       selfPid: 999,
       readLock: async () => ({ state: "ok", text: "201\n" }),
@@ -85,7 +86,7 @@ test("evictOrphanHelper handles symlink locks, dead PIDs, 2500ms SIGTERM, and re
     // ps failure while PID is still live returns "still-held" (unknown), never "clear".
     const unknownLiveSigs: string[] = [];
     const unknownLiveResult = await evictOrphanHelper("/tmp/foo", {
-      platform: "darwin",
+      os: "macos",
       realDir: "/tmp/foo",
       selfPid: 999,
       readLock: async () => ({ state: "ok", text: "202\n" }),
@@ -99,7 +100,7 @@ test("evictOrphanHelper handles symlink locks, dead PIDs, 2500ms SIGTERM, and re
 
     // ps failure after PID already exited returns "clear".
     const unknownDeadResult = await evictOrphanHelper("/tmp/foo", {
-      platform: "darwin",
+      os: "macos",
       realDir: "/tmp/foo",
       selfPid: 999,
       readLock: async () => ({ state: "ok", text: "203\n" }),
@@ -115,7 +116,7 @@ test("evictOrphanHelper handles symlink locks, dead PIDs, 2500ms SIGTERM, and re
     const sigs: string[] = [];
     let live = true;
     const evictPromise = evictOrphanHelper("/tmp/foo", {
-      platform: "darwin",
+      os: "macos",
       realDir: "/tmp/foo",
       selfPid: 999,
       readLock: async () => ({ state: "ok", text: "301\n" }),
@@ -140,13 +141,13 @@ test("evictOrphanHelper handles symlink locks, dead PIDs, 2500ms SIGTERM, and re
     assert.equal(ownedChecks, 2);
     assert.deepEqual(sigs, ["301:SIGTERM", "301:SIGKILL"]);
 
-    // Identity changed before SIGKILL -> refuses SIGKILL and returns "still-held".
+    // Identity changed before SIGKILL -> refuses SIGKILL and returns "clear".
     const time2 = testClock();
     let owned2 = 0;
     const sigs2: string[] = [];
     let done2 = false;
     const p2 = evictOrphanHelper("/tmp/foo", {
-      platform: "darwin",
+      os: "macos",
       realDir: "/tmp/foo",
       selfPid: 999,
       readLock: async () => ({ state: "ok", text: "302\n" }),
@@ -207,7 +208,7 @@ test("HelperApp respects still-held lock, connected hello busy, #pendingRestart,
       dir: psFailDir,
       evict: () =>
         evictOrphanHelper(psFailDir, {
-          platform: "darwin",
+          os: "macos",
           realDir: psFailDir,
           selfPid: 999,
           isLive: () => true,
@@ -320,7 +321,7 @@ test("HelperApp respects still-held lock, connected hello busy, #pendingRestart,
     // 4) Default waitHelperExit ignores FakeHelper fake pid 100 immediately.
     let psCalls = 0;
     await waitHelperExit(100, dir, {
-      platform: "darwin",
+      os: "macos",
       readLock: async () => ({ state: "missing" }),
       psComm: async () => (psCalls++, "/tmp/other/stillfail-helper"),
     });
