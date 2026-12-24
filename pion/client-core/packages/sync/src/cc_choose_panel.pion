@@ -1444,6 +1444,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if pins.length() > 0 { out.push(("pins", choose_combo_views(pins))) }
   out.push(("liked", base_codec::json_arr(liked)))
   out.push(("makers", base_codec::json_arr(makers)))
+  if agg.is_none() && choose_hub_workspace(station) == "" {
+    let pgroups = present::pick_profile_groups(shown, overview, if fixed { value_rt } else { None }, current_id)
+    if pgroups.length() > 0 { out.push(("profiles", base_codec::json_arr(pgroups))) }
+  }
   let block = if choose_hub_workspace(station) != "" { base_codec::Json::Null } else { self.choose_safe_mode_block(station, None) }
   if !present::cj_none(block) {
     out.push(("safeModeBlock", block))

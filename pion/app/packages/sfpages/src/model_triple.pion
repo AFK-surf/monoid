@@ -68,6 +68,8 @@ struct TriplePanel {
   field : ui::Field
   kind : signals::Signal[String]
   all : signals::Signal[Bool]
+  by_profile : signals::Signal[Bool]
+  profile_kind : signals::Signal[String]
   sidekick : signals::Signal[Bool]
   mut pick : Option[codec::Json]
   shown : collections::OrderedMap[String, String]
@@ -436,7 +438,8 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
   })
 }
 
-fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit) -> Unit {
+fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit, profile_bind? : Option[(String, String)]) -> Unit {
+  let profile_bind = match profile_bind { Some(x) => x, None => Option::None }
   if settings::flag(option, "unrunnable") {
     triple.open = ""
     close()
@@ -448,6 +451,7 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
     p.set("model", codec::Json::Null)
     p.set("runtime", codec::Json::String("acp"))
     p.set("profile", codec::Json::String(settings::text(option, "acpProfile")))
+    p.set("profiles", codec::Json::Null)
   } else if settings::text(option, "availability") != "borrowable" {
     match settings::field(option, "usual") {
       Some(codec::Json::Object(u)) => {
@@ -465,6 +469,15 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
     }
     if triple_is_acp_only(option) && settings::text(Some(codec::Json::Object(p)), "runtime") == "" {
       p.set("runtime", codec::Json::String("acp"))
+    }
+    match profile_bind {
+      Some((pid, rt)) => {
+        if rt != "" {
+          p.set("runtime", codec::Json::String(rt))
+        }
+        p.set("profile", codec::Json::String(pid))
+      }
+      Option::None => ()
     }
   }
   pick_draft(src, station, of, contents, p)
@@ -539,6 +552,8 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     field: ui::Field::new(),
     kind: signals::signal(triple_no_kind),
     all: signals::signal(false),
+    by_profile: signals::signal(false),
+    profile_kind: signals::signal(triple_no_kind),
     sidekick: signals::signal(false),
     pick: Option::None,
     shown: collections::ordered_map_new(),
@@ -906,6 +921,7 @@ struct TripleSearchEntry {
   maker_title : String
   ids : Array[String]
   runtimes : Array[String]
+  profiles : Array[String]
 }
 
 fn triple_build_model_index(options : Array[codec::Json]) -> TripleModelIndex {
@@ -945,18 +961,35 @@ fn triple_index_model_of(idx : TripleModelIndex, id : String) -> Option[codec::J
 
 struct TripleSearchIndex {
   makers : Array[codec::Json]
+  profiles : Array[codec::Json]
   entries : Array[TripleSearchEntry]
 }
 
-fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::Json], previous : Option[TripleSearchIndex]) -> TripleSearchIndex {
+fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::Json], profiles : Array[codec::Json], previous : Option[TripleSearchIndex]) -> TripleSearchIndex {
   // A delta usually replaces one option. Each entry keeps its option, so only reuse it for that exact object.
   let old = match previous {
-    Some(index) if physical_equal(kinds, index.makers) => index.entries
+    Some(index) if physical_equal(kinds, index.makers) && physical_equal(profiles, index.profiles) => index.entries
     _ => []
   }
   let maker_titles : collections::OrderedMap[String, String] = collections::ordered_map_new()
   for k in kinds {
     maker_titles.set(settings::text(Some(k), "id"), utf16::to_lower(settings::text(Some(k), "title")))
+  }
+  let model_profiles : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  for p in profiles {
+    let pv = Some(p)
+    let pid = settings::text(pv, "id")
+    let pname = utf16::to_lower(settings::text(pv, "name"))
+    if pname == "" { continue }
+    for item in settings::items(pv, "models") {
+      if item is codec::Json::String(ms) {
+        let key = if ms == "" { "\u{0000}acp-default:" + pid } else { ms }
+        match collections::ordered_map_get_mapkey(model_profiles, key) {
+          Some(list) => if !list.contains(pname) { list.push(pname) }
+          Option::None => model_profiles.set(key, [pname])
+        }
+      }
+    }
   }
   let out : Array[TripleSearchEntry] = []
   for i, o in options {
@@ -980,6 +1013,12 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
         runtimes_lower.push(utf16::to_lower(settings::runtime_label(s)))
       }
     }
+    let pkey = if settings::flag(ov, "acpDefault") {
+      "\u{0000}acp-default:" + settings::text(ov, "acpProfile")
+    } else {
+      settings::text(ov, "model")
+    }
+    let profiles_lower = collections::ordered_map_get_mapkey(model_profiles, pkey).unwrap_or([])
     out.push(TripleSearchEntry::{
       option: o,
       name: utf16::to_lower(settings::text(ov, "name")),
@@ -989,9 +1028,10 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
       maker_title: collections::ordered_map_get_mapkey(maker_titles, raw_maker).unwrap_or(""),
       ids: ids_lower,
       runtimes: runtimes_lower,
+      profiles: profiles_lower,
     })
   }
-  TripleSearchIndex::{ makers: kinds, entries: out }
+  TripleSearchIndex::{ makers: kinds, profiles: profiles, entries: out }
 }
 
 fn triple_option_id(o : Option[codec::Json]) -> String {
@@ -1098,8 +1138,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let searching = fn() { words() != "" }
   let kinds_c = items("makers")
   let kinds = fn() { kinds_c.get() }
+  let profiles_src = items("profiles")
+  let profiles = fn() { profiles_src.get() }
+  let has_profiles = fn() { profiles().length() > 1 }
   let model_index_c = signals::computed_by(fn(_) { triple_build_model_index(options()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
-  let search_index_c = signals::computed_by(fn(was) { triple_build_search_index(options(), kinds(), was) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+  let search_index_c = signals::computed_by(fn(was) { triple_build_search_index(options(), kinds(), profiles(), was) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
   let listed_c = signals::computed(fn(_) {
     let w = words()
     if w == "" {
@@ -1132,6 +1175,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         if !hit {
           for let mut ri = 0; ri < entry.runtimes.length(); ri = ri + 1 {
             if entry.runtimes[ri].contains(tok) {
+              hit = true
+              break
+            }
+          }
+        }
+        if !hit {
+          for let mut pi = 0; pi < entry.profiles.length(); pi = pi + 1 {
+            if entry.profiles[pi].contains(tok) {
               hit = true
               break
             }
@@ -1182,8 +1233,17 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // their makers, a maker's models a step past them (2026-11-02 用户「我 20 个 provider 你怎么排」)
   let flat = fn() { kinds().length() < 2 || options().length() <= triple_flat_most }
   let has_first = fn() { !combos().is_empty() || !liked().is_empty() }
+  let by_profile_now = fn() {
+    if !has_profiles() {
+      false
+    } else if sheet {
+      at == "profiles" || at.starts_with("profile:") || (at == "all" && contents.by_profile.get())
+    } else {
+      contents.by_profile.get()
+    }
+  }
   let all = fn() {
-    searching() || (!flat() && ((if sheet { at != "" } else { contents.all.get() }) || !has_first()))
+    searching() || by_profile_now() || (!flat() && ((if sheet { at != "" } else { contents.all.get() }) || !has_first()))
   }
   // (the kind asked for: a step's, else the one chosen in the panel; none asked for is no maker's id: the makers with
   // none known, 其他, have the id "", 2026-11-10 用户「怎么其它厂商里又有个 anthropic」)
@@ -1210,6 +1270,104 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }
   }
   let kind_open = fn() { !sheet || kind_asked() != triple_no_kind }
+  let profile_asked = fn() {
+    if !sheet {
+      contents.profile_kind.get()
+    } else if at.starts_with("profile:") {
+      utf16::exact_view(at, start=8)
+    } else {
+      triple_no_kind
+    }
+  }
+  let profile_now = fn() {
+    let ps = profiles()
+    let asked = profile_asked()
+    if collections::arr_iter(ps).any(fn(p) { settings::text(Some(p), "id") == asked }) {
+      asked
+    } else {
+      let cur = settings::text(settings::field(v(), "draft"), "profile")
+      if cur != "" && collections::arr_iter(ps).any(fn(p) { settings::text(Some(p), "id") == cur }) {
+        cur
+      } else {
+        let mut active = ""
+        for p in ps {
+          if settings::flag(Some(p), "current") {
+            active = settings::text(Some(p), "id")
+            break
+          }
+        }
+        if active != "" {
+          active
+        } else {
+          collections::opt_map(collections::arr_get(ps, 0), fn(p) { settings::text(Some(p), "id") }).unwrap_or("")
+        }
+      }
+    }
+  }
+  let profile_open = fn() { !sheet || profile_asked() != triple_no_kind }
+  let profile_option_of = fn(pid : String, m : String) -> Option[codec::Json] {
+    if m == "" {
+      model_of("\u{0000}acp-default:" + pid)
+    } else {
+      match model_of(m) {
+        Some(o) => Some(o)
+        Option::None => model_of("\u{0000}acp-model:" + m)
+      }
+    }
+  }
+  let profile_series_c = signals::computed(fn(_) -> Array[(String, Array[(codec::Json, String)])] {
+    let pid = profile_now()
+    let mut group : Option[codec::Json] = Option::None
+    for p in profiles() {
+      if settings::text(Some(p), "id") == pid {
+        group = Some(p)
+        break
+      }
+    }
+    let out : Array[(String, Array[(codec::Json, String)])] = []
+    match group {
+      Option::None => out
+      Some(g) => {
+        let gv = Some(g)
+        let default_rt = settings::text(gv, "runtime")
+        let rt_map = settings::field(gv, "modelRuntimes")
+        for item in settings::items(gv, "models") {
+          guard item is codec::Json::String(m) else { continue }
+          match profile_option_of(pid, m) {
+            Option::None => ()
+            Some(o) => {
+              let rt = {
+                let ov_rt = settings::text(rt_map, m)
+                if ov_rt != "" { ov_rt } else { default_rt }
+              }
+              let who = match settings::text(Some(o), "family") {
+                "" => sf::t("web-main.model.otherSeries")
+                f => f
+              }
+              let mut found : Option[Int] = Option::None
+              for let mut i = 0; i < out.length(); i = i + 1 {
+                if out[i].0 == who {
+                  found = Some(i)
+                  break
+                }
+              }
+              match found {
+                Some(i) => out[i].1.push((o, rt))
+                Option::None => out.push((who, [(o, rt)]))
+              }
+            }
+          }
+        }
+        out
+      }
+    }
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+  let profile_series = fn() { profile_series_c.get() }
+  let profile_by_series_c = signals::computed(fn(_) {
+    let s = profile_series()
+    s.length() > 1 && collections::arr_iter(s).any(fn(x) { x.1.length() > 1 })
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
+  let profile_by_series = fn() { profile_by_series_c.get() }
   // a maker's models by their series (2026-11-02 用户「要保留模型分组，opus 系列之类的」) where a series has more than
   // one: a name over each of two series of one model each said every name twice (2026-11-10)
   let series_c = signals::computed(fn(_) -> Array[(String, Array[codec::Json])] {
@@ -1482,7 +1640,15 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // up from what opened it (a sheet's too) starts at its foot, nearest the hand, those used most there, wherever the
   // one picked is (2026-11-27 用户「默认滚到最下面吧，手机往上操作不方便」); else at the one picked.
   let level_now = fn() {
-    (if !all() { "first" } else if kind_open() { "all/" + kind() } else { "all" }) + (if up { "/up" } else { "" })
+    (if !all() {
+      "first"
+    } else if by_profile_now() {
+      if profile_open() { "profile/" + profile_now() } else { "profiles" }
+    } else if kind_open() {
+      "all/" + kind()
+    } else {
+      "all"
+    }) + (if up { "/up" } else { "" })
   }
   let led : signals::Ref[Option[String]] = signals::ref_new(Option::None)
   let bring_key = fn() -> String {
@@ -1673,21 +1839,239 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       }, loc="src/sfpages/model_triple.pion@stillfail")
     })
   }
+  // the profiles, a row each: its mark, its name (+ quota/plan subline), how many models it offers; the one browsed lit
+  let profile_rows = fn(parent : view::View, most : () -> Double) {
+    scroll(parent, most, false, fn(col) {
+      col.each(profiles, fn(p) { settings::text(Some(p), "id") }, at_once=true, fn(r, p) {
+        let pid = settings::text(Some(p.untracked()), "id")
+        let pv = fn() { Some(p.get()) }
+        let title = fn() { settings::text(pv(), "name") }
+        let sub_text = fn() {
+          let q = settings::text(settings::field(pv(), "quotaLine"), "text")
+          if q != "" { q } else { settings::text(pv(), "planText") }
+        }
+        let sub_style = fn() {
+          match settings::text(settings::field(pv(), "quotaLine"), "level") {
+            "amber" => ui::text_style(size=.Xs2, color=.WarnInk, wrap=false, w=.Cut)
+            "red" => ui::text_style(size=.Xs2, color=.Danger, wrap=false, w=.Cut)
+            _ => triple_usual
+          }
+        }
+        let on = fn() { profile_open() && pid == profile_now() }
+        triple_option_node(r, title, on, fn(row) {
+          row.box(fn(tc) {
+            sf::style_node(tc, fn() { triple_name_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+            tc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            tc.box(fn(hd) {
+              sf::style_node(hd, fn() { triple_name_line() }, loc="src/sfpages/model_triple.pion@stillfail")
+              hd.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              hd.box(fn(m) {
+                sf::style_node(m, fn() { triple_kind_mark() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+                m.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+                m.pick(fn() { (settings::text(pv(), "mark"), settings::text(pv(), "runtime")) }, fn(mk, k) {
+                  sf::maker_mark_node(mk, k.0, k.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+                }, loc="src/sfpages/model_triple.pion@stillfail")
+              }, loc="src/sfpages/model_triple.pion@stillfail")
+              |> ignore
+              sf::words_node(hd, title, fn() { if on() { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
+              .cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail")
+              .allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/model_triple.pion@stillfail")
+            |> ignore
+            tc.show(fn() { sub_text() != "" }, fn(sb) {
+              sb.padding(.Is((triple_mark_room, 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              sf::words_node(sb, sub_text, sub_style, loc="src/sfpages/model_triple.pion@stillfail")
+              .cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail")
+              .allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/model_triple.pion@stillfail")
+          }, loc="src/sfpages/model_triple.pion@stillfail")
+          |> ignore
+        }, trail=fn(e) {
+          sf::words_node(e, fn() { settings::items(pv(), "models").length().to_string() }, fn() { triple_usual }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, checks=false, press=fn() {
+          if sheet {
+            step(signals::untracked(title), "profile:" + pid)
+          } else {
+            contents.profile_kind.set(pid)
+          }
+        })
+        |> ignore
+      }, loc="src/sfpages/model_triple.pion@stillfail")
+    })
+  }
+  // the models of the selected profile, each binding both model and that profile on click
+  let profile_model_rows = fn(parent : view::View, most : () -> Double) {
+    let entries_c = signals::computed(fn(_) -> (String, collections::OrderedMap[String, (codec::Json, String)], Array[String]) {
+      let pid = profile_now()
+      let by_key : collections::OrderedMap[String, (codec::Json, String)] = collections::ordered_map_new()
+      let out : Array[String] = []
+      let named = profile_by_series()
+      for s in profile_series() {
+        if named {
+          out.push("series/" + s.0)
+        }
+        for pair in s.1 {
+          let id = triple_option_id(Some(pair.0))
+          let k = "pmodel/" + pid + "\u{0001}" + id
+          by_key.set(k, pair)
+          out.push(k)
+        }
+      }
+      if out.is_empty() {
+        out.push("none")
+      }
+      (pid, by_key, out)
+    }, same=fn(a, b) { a.0 == b.0 && a.2 == b.2 && physical_equal(a.1, b.1) }, loc="src/sfpages/model_triple.pion@stillfail")
+    let keys_c = signals::computed(fn(_) { entries_c.get().2 }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
+    let place : view::ListPlace[String] = view::ListPlace::new()
+    let spent_row_h = fn() {
+      let (_, ui_line) = ui::tree_theme().text_size(.Ui)
+      let (_, meta_line) = ui::tree_theme().text_size(.Meta)
+      sf::dmax(sf::theme().rows.pick, 2.0 * ui::Space::px(.S1) + ui_line + ui::Space::px(.SPx) + meta_line) + sf::lit_apart
+    }
+    let est_of = fn(k : String) -> Option[Double] {
+      guard k.starts_with("pmodel/") else { return Option::None }
+      match collections::ordered_map_get_mapkey(entries_c.get().1, k) {
+        Some((o, _)) if settings::text(settings::field(Some(o), "spent"), "text") != "" => Some(spent_row_h())
+        _ => Option::None
+      }
+    }
+    let room = sf::panel_list_node(parent, fn() { keys_c.get() }, fn(r, k) {
+      if k.starts_with("series/") {
+        triple_column_head_node(r, utf16::exact_view(k, start=7))
+      } else if k.starts_with("pmodel/") {
+        let rest = utf16::exact_view(k, start=7)
+        let sep = utf16::find(rest, "\u{0001}").unwrap_or(0)
+        let pid = utf16::exact_view(rest, start=0, end=sep)
+        let id = utf16::exact_view(rest, start=sep + 1)
+        let rt_of = fn() {
+          match collections::ordered_map_get_mapkey(entries_c.get().1, k) {
+            Some((_, rt)) => rt
+            Option::None => ""
+          }
+        }
+        let rt0 = signals::untracked(rt_of)
+        let p_current = fn(mid : String) -> Bool {
+          if !current(mid) { return false }
+          let d = settings::field(v(), "draft")
+          if settings::text(d, "profile") != pid || !settings::items(d, "profiles").is_empty() {
+            return false
+          }
+          let r = rt_of()
+          r == "" || settings::text(d, "runtime") == r
+        }
+        triple_model_row_node(r, src, station, of, contents, v, fn() {
+          match collections::ordered_map_get_mapkey(entries_c.get().1, k) {
+            Some((o, _)) => Some(o)
+            Option::None => model_of(id)
+          }
+        }, id, p_current, names_w, saved, close, tips, show_picked=fn() { true }, profile_bind=Some((pid, rt0)))
+      } else {
+        r.box(fn(e) {
+          sf::style_node(e, fn() { triple_empty() }, loc="src/sfpages/model_triple.pion@stillfail")
+          sf::words_node(e, fn() { sf::t("web-main.model.noMatch") }, fn() { triple_muted }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+        |> ignore
+      }
+    }, est=signals::untracked(row_h), est_by=row_h, est_of=est_of, most=most, place=place, bleed=false, gap=sf::lit_apart, at_once=true, loc="src/sfpages/model_triple.pion@stillfail")
+    room
+    .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
+    |> ignore
+    room.reacts(fn() { Some((level_now(), "pmodel/" + profile_now() + "\u{0001}" + picked())) }, fn(target) {
+      match target {
+        Some((level, key)) =>
+        if collections::ordered_map_get_mapkey(contents.shown, at).unwrap_or("") != level {
+          contents.shown.set(at, level)
+          sf::list_place_reveal(place, keys_c.untracked(), key, signals::untracked(row_h), fallback_room=signals::untracked(most))
+        }
+        Option::None => ()
+      }
+    })
+  }
+  let view_mode_seg = fn(parent : view::View) {
+    sf::seg_node(parent, fn() { [sf::t("web-main.model.byModel"), sf::t("web-main.model.byProfile")] }, fn() { if by_profile_now() { 1 } else { 0 } }, fn(i) {
+      contents.by_profile.set(i == 1)
+    }, each_own=true, loc="src/sfpages/model_triple.pion@stillfail")
+    |> sf::comma_concentric_at_node(sf::comma_control_corner, loc="src/sfpages/model_triple.pion@stillfail")
+  }
+  let foot_link_btn = fn(parent : view::View, label : () -> String, icon : String, lead_icon : Bool, picked_words : Bool, press : () -> Unit) {
+    sf::action_box_node(parent, label, fn(_) { press() }, fn(a) {
+      sf::style_node(a, fn() { ui::css("row px=S2_5 py=S1 gap=S1 align=ACenter").then(ui::style(min_h=.Fixed(sf::theme().rows.pick), radius=sf::menu_item_radius())) }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+      sf::hover_ground_node(a, lit=Some(fn() { sf::lit_node(a) }))
+      motion::press_feel(a, live=fn() { true }, hovers=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      if lead_icon {
+        sf::icon_node(a, icon, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      }
+      sf::words_node(a, label, fn() { if picked_words { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      if !lead_icon {
+        sf::icon_node(a, icon, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/model_triple.pion@stillfail")
+    |> ignore
+  }
   // the way to all of them, at the foot of the first level's models (2026-11-02 用户「全部模型的位置需要讲究一下」: as
   // a list's 「查看全部」 is)
   let to_all = fn(parent : view::View) {
-    triple_option_node(parent, fn() { sf::t("web-main.model.allModels") }, fn() { false }, // (its chevron right after its words: 「全部模型的箭头跟在文字后面」)
-      fn(row) {
-        sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_words }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      }, checks=false, press=fn() {
-        if sheet {
-          step(sf::t("web-main.model.allModels"), "all")
-        } else {
-          contents.all.set(true)
-        }
-    })
-    |> ignore
+    parent.pick(at_once=true, fn() { (flat(), has_profiles()) }, fn(x, mode) {
+      match mode {
+        (false, false) =>
+        triple_option_node(x, fn() { sf::t("web-main.model.allModels") }, fn() { false }, // (its chevron right after its words: 「全部模型的箭头跟在文字后面」)
+          fn(row) {
+            sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_words }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+          }, checks=false, press=fn() {
+            if sheet {
+              step(sf::t("web-main.model.allModels"), "all")
+            } else {
+              contents.by_profile.set(false)
+              contents.all.set(true)
+            }
+        })
+        |> ignore
+        (true, true) =>
+        triple_option_node(x, fn() { sf::t("web-main.model.byProfile") }, fn() { false }, fn(row) {
+          sf::words_node(row, fn() { sf::t("web-main.model.byProfile") }, fn() { triple_words }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+          sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, checks=false, press=fn() {
+          if sheet {
+            step(sf::t("web-main.model.byProfile"), "profiles")
+          } else {
+            contents.by_profile.set(true)
+          }
+        })
+        |> ignore
+        (false, true) =>
+        x.box(fn(row) {
+          sf::style_node(row, fn() { ui::css("row w=Full align=ACenter justify=JBetween gap=S1") }, loc="src/sfpages/model_triple.pion@stillfail")
+          foot_link_btn(row, fn() { sf::t("web-main.model.allModels") }, "chevron-right", false, false, fn() {
+            if sheet {
+              contents.by_profile.set(false)
+              step(sf::t("web-main.model.allModels"), "all")
+            } else {
+              contents.by_profile.set(false)
+              contents.all.set(true)
+            }
+          })
+          foot_link_btn(row, fn() { sf::t("web-main.model.byProfile") }, "chevron-right", false, false, fn() {
+            if sheet {
+              contents.by_profile.set(true)
+              step(sf::t("web-main.model.allModels"), "all")
+            } else {
+              contents.by_profile.set(true)
+              contents.all.set(true)
+            }
+          })
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+        |> ignore
+        (true, false) => ()
+      }
+    }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   // the first level: those used most under their name, the starred, the rest of a few, each group apart from the next,
   // the configurations used most nearest what opened the panel; each row by its key, so one taken out of those used
@@ -1792,14 +2176,21 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       sf::style_node(h, fn() { ui::css("row w=Full align=ACenter justify=JBetween") }, loc="src/sfpages/model_triple.pion@stillfail")
       h.box(fn(n) {
         sf::style_node(n, fn() { ui::css("px=S2_5") }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
-        sf::words_node(n, fn() { sf::t("android-chat.new.frequent") }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        sf::words_node(n, fn() { if flat() { sf::t("android-chat.new.model") } else { sf::t("android-chat.new.frequent") } }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
-      let title = sf::t("web-main.model.allModels")
-      sf::action_box_node(h, fn() { title }, fn(_) { step(title, "all") }, fn(a) {
+      let label = fn() { if flat() { sf::t("web-main.model.byProfile") } else { sf::t("web-main.model.allModels") } }
+      sf::action_box_node(h, label, fn(_) {
+        if signals::untracked(flat) {
+          step(sf::t("web-main.model.byProfile"), "profiles")
+        } else {
+          contents.by_profile.set(false)
+          step(sf::t("web-main.model.allModels"), "all")
+        }
+      }, fn(a) {
         sf::style_node(a, fn() { ui::css("row px=S2_5 gap=S1 align=ACenter").then(ui::style(min_h=.Fixed(44.0), radius=sf::menu_item_radius())) }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
         motion::press_feel(a, live=fn() { true }, hovers=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        sf::words_node(a, fn() { title }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        sf::words_node(a, label, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         sf::icon_node(a, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
@@ -1853,9 +2244,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       if !sheet {
         room.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }
+      let has_foot_nav = fn() { !flat() || has_profiles() }
       room
       .height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.pion@stillfail")
-      .lies_along(.By(fn() { if level_h() || (!sheet && !flat()) { .Between } else { .Start } }), loc="src/sfpages/model_triple.pion@stillfail")
+      .lies_along(.By(fn() { if level_h() || (!sheet && has_foot_nav()) { .Between } else { .Start } }), loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
       // (the way to all of them under them in a sheet as tall as it is laid out: its row and the line over it, as far
       // over that as under it; one row's room alone left the sheet's body taller than the sheet holds, scrolling it
@@ -1864,10 +2256,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         if sheet { row_h() + 2.0 * ui::Space::px(.S1_5) + triple_rule_thick } else { row_h() }
       }
       if sheet {
-        room.show(at_once=true, fn() { !flat() && !first_keys().is_empty() }, fn(h) { first_head(h) }, loc="src/sfpages/model_triple.pion@stillfail")
+        room.show(at_once=true, fn() { has_foot_nav() && !first_keys().is_empty() }, fn(h) { first_head(h) }, loc="src/sfpages/model_triple.pion@stillfail")
       }
       // (a sheet's cut in the middle of a row, so more of them over it is seen)
-      scroll(room, fn() { if sheet { (triple_first_sheet_rows + (if flat() { 2.0 } else { 0.0 })) * row_h() } else if flat() { list_most() } else { list_most() - to_all_h() } }, up, fn(scrolled) {
+      scroll(room, fn() { if sheet { (triple_first_sheet_rows + (if has_foot_nav() { 0.0 } else { 2.0 })) * row_h() } else if !has_foot_nav() { list_most() } else { list_most() - to_all_h() } }, up, fn(scrolled) {
         // (the room between them each row's own: triple_first_gap)
         // (the room past the row at the panel's far end from what opened it taken back: none there, whichever row is
         // there as rows come and go, nothing of any row's said again at once)
@@ -1968,7 +2360,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           }, loc="src/sfpages/model_triple.pion@stillfail")
         }, loc="src/sfpages/model_triple.pion@stillfail")
       })
-      room.show(fn() { !sheet && !flat() }, fn(ta) {
+      room.show(fn() { !sheet && has_foot_nav() }, fn(ta) {
         ta.show(at_once=true, fn() { !first_keys().is_empty() }, fn(d) {
           sf::style_node(d, fn() { triple_to_all_rule() }, loc="src/sfpages/model_triple.pion@stillfail")
           triple_across(d, sheet, has_params)
@@ -2000,33 +2392,74 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         room.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }
       room.height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      // (the way back: beside what opened it a row over them; a step's head has its back key)
-      let back_to = fn() { !searching() && !sheet && has_first() }
-      room.show(at_once=true, back_to, fn(bk) {
-        triple_option_node(bk, fn() { sf::t("web-main.model.allModels") }, fn() { false }, fn(row) {
-          sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_picked }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        }, checks=false, press=fn() { contents.all.set(false) })
+      // (the way back and, where multiple profiles exist, the By-model / By-profile switch)
+      let has_back = fn() { !searching() && !sheet && (has_first() || flat()) }
+      let top_bar = fn() { !searching() && !sheet && (has_back() || has_profiles()) }
+      room.show(at_once=true, top_bar, fn(bk) {
+        bk.pick(at_once=true, has_profiles, fn(x, has_p) {
+          if !has_p {
+            triple_option_node(x, fn() { sf::t("web-main.model.allModels") }, fn() { false }, fn(row) {
+              sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_picked }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            }, checks=false, press=fn() {
+              contents.all.set(false)
+              contents.by_profile.set(false)
+            })
+            |> ignore
+          } else {
+            x.box(fn(bar) {
+              sf::style_node(bar, fn() { ui::css("row w=Full align=ACenter justify=JBetween gap=S2") }, loc="src/sfpages/model_triple.pion@stillfail")
+              bar.box(fn(left) {
+                left.show(at_once=true, has_back, fn(bkn) {
+                  foot_link_btn(bkn, fn() { if flat() { sf::t("android-chat.new.model") } else { sf::t("web-main.model.allModels") } }, "chevron-left", true, true, fn() {
+                    contents.all.set(false)
+                    contents.by_profile.set(false)
+                  })
+                }, loc="src/sfpages/model_triple.pion@stillfail")
+              }, loc="src/sfpages/model_triple.pion@stillfail")
+              |> ignore
+              bar.box(fn(right) {
+                right.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+                view_mode_seg(right)
+              }, loc="src/sfpages/model_triple.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/model_triple.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, loc="src/sfpages/model_triple.pion@stillfail")
+      // In a mobile sheet's "all" step, let the person switch between makers and profiles in place.
+      let sheet_seg = fn() { sheet && !searching() && at == "all" && has_profiles() }
+      room.show(at_once=true, sheet_seg, fn(sg) {
+        sg.box(fn(h) {
+          sf::style_node(h, fn() { ui::css("row w=Full px=S2_5 pb=S1_5") }, loc="src/sfpages/model_triple.pion@stillfail")
+          view_mode_seg(h)
+        }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
-      // (beside what opened it, browsing makers, the line under the way back over them as well: its room taken from theirs)
+      // (beside what opened it, browsing makers/profiles, the line under the top bar as well: its room taken from theirs)
       let most = fn() {
-        (if back_to() { list_most() - row_h() } else { list_most() }) -
+        (if top_bar() || sheet_seg() { list_most() - row_h() } else { list_most() }) -
         (if !sheet && !searching() { 2.0 * sf::panel_pad + triple_rule_thick } else { 0.0 })
       }
-      room.pick(at_once=true, fn() { (searching(), sheet && kind_asked() == triple_no_kind) }, fn(x, k) {
+      room.pick(at_once=true, fn() {
+        let prof = by_profile_now()
+        (searching(), prof, sheet && (if prof { profile_asked() == triple_no_kind } else { kind_asked() == triple_no_kind }))
+      }, fn(x, k) {
         x.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         if !sheet {
           x.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         }
         match k {
-          (true, _) => model_rows(x, most)
-          (false, true) => kind_rows(x, most)
-          (false, false) if sheet => model_rows(x, most)
-          (false, false) => {
+          (true, _, _) => model_rows(x, most)
+          (false, false, true) => kind_rows(x, most)
+          (false, false, false) if sheet => model_rows(x, most)
+          (false, true, true) => profile_rows(x, most)
+          (false, true, false) if sheet => profile_model_rows(x, most)
+          (false, prof, false) => {
             // (a line under the way back across the column, from the panel's left edge to the line between the
-            // columns, as the one over 全部模型 › is; the one between the makers and their models down from it to the
-            // panel foot's, meeting both)
+            // columns, as the one over 全部模型 › is; the one between the makers/profiles and their models down from it
+            // to the panel foot's, meeting both)
             x.box(fn(d) {
               sf::style_node(d, fn() { triple_browse_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail")
               triple_across(d, sheet, has_params)
@@ -2038,7 +2471,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               br.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
               br.box(fn(kc) {
                 sf::style_node(kc, fn() { triple_kinds_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
-                kind_rows(kc, most)
+                if prof { profile_rows(kc, most) } else { kind_rows(kc, most) }
               }, loc="src/sfpages/model_triple.pion@stillfail")
               |> ignore
               br.box(fn(r) {
@@ -2048,7 +2481,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               |> ignore
               br.box(fn(mc) {
                 sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
-                model_rows(mc, most)
+                if prof { profile_model_rows(mc, most) } else { model_rows(mc, most) }
               }, loc="src/sfpages/model_triple.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2268,7 +2701,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       }
       if sheet {
         // (the search, where the panel's head has none: a sheet's, its head its own)
-        if at == "all" {
+        if at == "all" || at == "profiles" {
           body.show(fn() { options().length() > 8 }, fn(sb) {
             sf::style_node(sb, fn() { triple_search() }, loc="src/sfpages/model_triple.pion@stillfail")
             sf::panel_search_input_node(sb, contents.field, fn() { sf::t("web-main.model.search") }, edited=fn(_) { contents.search_at.set(0) }, submitted=fn(_) { search_enter() }, step=fn(d) {
@@ -3508,21 +3941,26 @@ fn triple_sidekick_groups(v : Option[codec::Json]) -> Array[SidekickGroup] {
 /// station it comes from; beside it at its end its star, lit while it is starred: pressed, starred or not (`pick.like`).
 /// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
 /// what was set by hand in the panel since it opened, where it takes it.
-fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id : String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool, plain? : Bool, first? : Bool) -> Unit {
+fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id : String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool, plain? : Bool, first? : Bool, profile_bind? : Option[(String, String)]) -> Unit {
   // (`first`: in the first list, where a star not lit is offered on the row picked and under the hand alone)
   let first = match first { Some(x) => x, None => false }
   // (`plain`: a sheet's first list, to pick in alone: starred, a mark after its name; starred or not from its menu, held)
   let plain = match plain { Some(x) => x, None => false }
   let show_picked = match show_picked { Some(x) => x, None => fn() { true } }
   let active = match active { Some(x) => x, None => fn() { false } }
+  let profile_bind = match profile_bind { Some(x) => x, None => Option::None }
 
   let is_current = fn() { current(id) }
   let picked = fn() { is_current() && show_picked() }
   let name = fn() { settings::text(o(), "name") }
   let runs = fn() {
-    match collections::arr_get(settings::items(o(), "runtimes"), 0) {
-      Some(codec::Json::String(r)) => r
-      _ => settings::text(settings::field(v(), "value"), "runtime")
+    match profile_bind {
+      Some((_, rt)) if rt != "" => rt
+      _ =>
+      match collections::arr_get(settings::items(o(), "runtimes"), 0) {
+        Some(codec::Json::String(r)) => r
+        _ => settings::text(settings::field(v(), "value"), "runtime")
+      }
     }
   }
   // how it would run picked, after its name (the core's: as it last ran here; one never run here, how it was set by
@@ -3538,18 +3976,25 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     } else if is_current() && contents.small {
       ""
     } else {
-      if plain { triple_spaced(settings::text(o(), "usualText")) } else { settings::text(o(), "usualText") }
+      match profile_bind {
+        Some((_, rt)) => if rt != "" && settings::items(o(), "runtimes").length() > 1 { settings::runtime_short(rt) } else { "" }
+        Option::None => if plain { triple_spaced(settings::text(o(), "usualText")) } else { settings::text(o(), "usualText") }
+      }
     }
   }
   let liked = fn() { settings::flag(o(), "liked") }
   // pressed: picked
   let go = fn() {
     let option = signals::untracked(o)
-    if !settings::flag(option, "unrunnable") && settings::text(option, "availability") != "borrowable" && pick_double(r, contents, "model:" + id) {
+    let click_key = match profile_bind {
+      Some((pid, _)) => "profile:" + pid + ":" + id
+      Option::None => "model:" + id
+    }
+    if !settings::flag(option, "unrunnable") && settings::text(option, "availability") != "borrowable" && pick_double(r, contents, click_key) {
       confirm_pick(src, station, of, contents, saved, close, allow_unchanged=true)
     } else if !signals::untracked(picked) || settings::flag(option, "unrunnable") || pick_offered(contents, v) {
       contents.pressed.set(("model/" + id, id))
-      pick_model(src, station, of, contents, option, close)
+      pick_model(src, station, of, contents, option, close, profile_bind=profile_bind)
     }
   }
   if first {

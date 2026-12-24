@@ -1,0 +1,164 @@
+// Profile-grouped view of a model control's runnable options (`PickView.profiles`).
+// Deduplicated once per profile in configured `overview.profiles` order so the UI can switch
+// between By Model and By Profile without repeating accounts under every model option.
+
+import "base_codec"
+
+struct ProfileGroupAcc {
+  id : String
+  name : String
+  plan_text : Option[String]
+  kind : Option[String]
+  mark : Option[String]
+  runtime : String
+  runtimes : Array[String]
+  current : Bool
+  quota_line : Option[base_codec::Json]
+  models : Array[String]
+  model_runtimes : Array[(String, base_codec::Json)]
+  mut last_opt : Int
+  first_seen : Int
+}
+
+/// Build `PickView.profiles` from the control's internal `shown` options (which carry `accounts[rt]`).
+/// Runs in O(sum of profile occurrences across `shown`) using hash-map lookup per profile id.
+pub fn pick_profile_groups(
+  shown : Array[base_codec::Json],
+  overview : base_codec::Json,
+  fixed_runtime : Option[String],
+  current_id : Option[String],
+) -> Array[base_codec::Json] {
+  let groups : Array[ProfileGroupAcc] = []
+  let by_id : Map[String, Int] = Map::new()
+  for oi in 0..<shown.length() {
+    let opt = shown[oi]
+    if cj_string(opt, "availability") == Some("borrowable") {
+      continue
+    }
+    let model = match cj_string(opt, "model") {
+      Some(m) if m.length() > 0 => m
+      _ => if cj_true(opt, "acpDefault") { "" } else { continue }
+    }
+    let accs_obj = cj_at(opt, "accounts")
+    if cj_none(accs_obj) {
+      continue
+    }
+    let rts = ch_strings(cj_arr(opt, "runtimes"))
+    for ri in 0..<rts.length() {
+      let rt = rts[ri]
+      match fixed_runtime {
+        Some(f) if f != rt => continue
+        _ => ()
+      }
+      let lines = cj_arr(accs_obj, rt)
+      for ai in 0..<lines.length() {
+        let a = lines[ai]
+        let pid = match cj_string(a, "id") {
+          Some(s) if s.length() > 0 => s
+          _ => continue
+        }
+        match by_id.get(pid) {
+          Some(gi) => {
+            let g = groups[gi]
+            if !ch_has(g.runtimes, rt) {
+              g.runtimes.push(rt)
+            }
+            if g.last_opt != oi {
+              g.last_opt = oi
+              g.models.push(model)
+              if rt != g.runtime {
+                g.model_runtimes.push((model, base_codec::json_str(rt)))
+              }
+            }
+          }
+          None => {
+            let name = match cj_string(a, "name") {
+              Some(s) => s
+              None => pid
+            }
+            let ql = match cj_get(a, "quotaLine") {
+              Some(q) if !cj_none(q) => Some(q)
+              _ => None
+            }
+            let gi = groups.length()
+            by_id.set(pid, gi)
+            groups.push(ProfileGroupAcc::{
+              id: pid,
+              name,
+              plan_text: cj_text(a, "planText"),
+              kind: cj_string(a, "kind"),
+              mark: cj_string(a, "mark"),
+              runtime: rt,
+              runtimes: [rt],
+              current: Some(pid) == current_id,
+              quota_line: ql,
+              models: [model],
+              model_runtimes: [],
+              last_opt: oi,
+              first_seen: gi,
+            })
+          }
+        }
+      }
+    }
+  }
+  if groups.is_empty() {
+    return []
+  }
+  // Preserve `overview.profiles` order (Settings order), then first-seen order for any others.
+  let emitted : Array[Bool] = Array::make(groups.length(), false)
+  let order : Array[Int] = Array::with_capacity(groups.length())
+  let ov_profiles = cj_arr(overview, "profiles")
+  for i in 0..<ov_profiles.length() {
+    match cj_string(ov_profiles[i], "id") {
+      Some(pid) => match by_id.get(pid) {
+        Some(gi) if !emitted[gi] => {
+          emitted[gi] = true
+          order.push(gi)
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  for gi in 0..<groups.length() {
+    if !emitted[gi] {
+      order.push(gi)
+    }
+  }
+  let out : Array[base_codec::Json] = Array::with_capacity(order.length())
+  for idx in order {
+    let g = groups[idx]
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(g.id)),
+      ("name", base_codec::json_str(g.name)),
+    ]
+    match g.plan_text {
+      Some(pt) => fields.push(("planText", base_codec::json_str(pt)))
+      None => ()
+    }
+    match g.kind {
+      Some(k) => fields.push(("kind", base_codec::json_str(k)))
+      None => ()
+    }
+    match g.mark {
+      Some(m) => fields.push(("mark", base_codec::json_str(m)))
+      None => ()
+    }
+    fields.push(("runtime", base_codec::json_str(g.runtime)))
+    fields.push(("runtimes", ch_str_arr(g.runtimes)))
+    if g.current {
+      fields.push(("current", base_codec::json_bool(true)))
+    }
+    match g.quota_line {
+      Some(ql) => fields.push(("quotaLine", ql))
+      None => ()
+    }
+    fields.push(("models", ch_str_arr(g.models)))
+    if g.model_runtimes.length() > 0 {
+      fields.push(("modelRuntimes", base_codec::json_obj(g.model_runtimes)))
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}

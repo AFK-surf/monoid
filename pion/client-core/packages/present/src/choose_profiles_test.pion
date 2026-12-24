@@ -1,0 +1,75 @@
+// Tests for `pick_profile_groups` (`PickView.profiles` deduplication, ordering, multi-runtime, fixed runtime, acpDefault).
+
+import "base_codec"
+
+fn pg_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("choose_profiles_test: " + msg)
+  }
+}
+
+fn pg_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    Ok(v) => v
+    Err(e) => panic("invalid json: " + e)
+  }
+}
+
+test "pick_profile_groups deduplicates profiles in overview order, records modelRuntimes, skips borrowable, and handles acpDefault" {
+  let now = 1791280000000L
+  let ov = pg_json(
+    "{\"profiles\":[" +
+    "{\"id\":\"p-proxy\",\"name\":\"Proxy Relay\",\"enabled\":true,\"providerMark\":\"openai\",\"runtimes\":[\"codex\",\"claude\"],\"access\":{\"kind\":\"api-provider\"},\"models\":[\"gpt-6-astra\",\"claude-sonnet-5\"]}," +
+    "{\"id\":\"p-sub\",\"name\":\"OpenAI Pro\",\"enabled\":true,\"providerMark\":\"openai\",\"runtimes\":[\"codex\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\",\"plan\":\"pro\"},\"models\":[\"gpt-6-astra\"]}," +
+    "{\"id\":\"p-claude\",\"name\":\"Claude Max\",\"enabled\":true,\"providerMark\":\"anthropic\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-5\"]}," +
+    "{\"id\":\"p-acp\",\"name\":\"My ACP\",\"enabled\":true,\"runtimes\":[\"acp\"],\"access\":{\"kind\":\"env\"},\"models\":[]}" +
+    "]}",
+  )
+  let opts = station_models(ov, now, "en")
+  // Append a borrowable option from another station to ensure it is skipped.
+  let shown : Array[base_codec::Json] = []
+  for o in opts {
+    shown.push(o)
+  }
+  shown.push(pg_json("{\"model\":\"other-model\",\"availability\":\"borrowable\",\"runtimes\":[\"codex\"],\"accounts\":{}}"))
+
+  let groups = pick_profile_groups(shown, ov, None, Some("p-sub"))
+  pg_must(groups.length() == 4, "expected 4 profile groups, got " + groups.length().to_string())
+  for g in groups {
+    pg_must(conforms_shape("PickProfileGroup", g), "PickProfileGroup must conform to shape: " + base_codec::json_stringify(g))
+  }
+  // Order matches overview.profiles: p-proxy, p-sub, p-claude, p-acp.
+  pg_must(cj_string(groups[0], "id") == Some("p-proxy"), "first group should be p-proxy")
+  pg_must(cj_string(groups[1], "id") == Some("p-sub"), "second group should be p-sub")
+  pg_must(cj_string(groups[2], "id") == Some("p-claude"), "third group should be p-claude")
+  pg_must(cj_string(groups[3], "id") == Some("p-acp"), "fourth group should be p-acp")
+
+  // p-proxy runs models on both codex and claude; primary runtime is first seen, non-primary recorded in modelRuntimes.
+  let p0_models = ch_strings(cj_arr(groups[0], "models"))
+  pg_must(p0_models.length() == 2, "p-proxy should have 2 deduplicated models")
+  let p0_rts = ch_strings(cj_arr(groups[0], "runtimes"))
+  pg_must(p0_rts.length() == 2 && ch_has(p0_rts, "codex") && ch_has(p0_rts, "claude"), "p-proxy runtimes")
+  pg_must(cj_in(groups[0], "modelRuntimes"), "p-proxy should emit modelRuntimes for secondary runtime")
+  let p0_primary = cj_string(groups[0], "runtime").unwrap_or("")
+  let secondary_model = if p0_primary == "codex" { "claude-sonnet-5" } else { "gpt-6-astra" }
+  let secondary_rt = if p0_primary == "codex" { "claude" } else { "codex" }
+  pg_must(cj_string(cj_at(groups[0], "modelRuntimes"), secondary_model) == Some(secondary_rt), "secondary runtime mapping")
+
+  // p-sub is marked current, carries planText, and omits modelRuntimes (single runtime).
+  pg_must(cj_true(groups[1], "current"), "p-sub should be current")
+  pg_must(!cj_in(groups[0], "current"), "non-current profile omits current")
+  pg_must(cj_string(groups[1], "planText") == Some("Pro"), "p-sub planText")
+  pg_must(!cj_in(groups[1], "modelRuntimes"), "single-runtime profile omits modelRuntimes")
+  pg_must(ch_strings(cj_arr(groups[1], "models")) == ["gpt-6-astra"], "p-sub models")
+
+  // p-acp carries empty-string model key for acpDefault.
+  pg_must(cj_string(groups[3], "runtime") == Some("acp"), "p-acp runtime")
+  pg_must(ch_strings(cj_arr(groups[3], "models")) == [""], "p-acp acpDefault model entry")
+
+  // Fixed runtime filters out profiles that do not run on that runtime (p-claude, p-acp excluded).
+  let fixed_codex = pick_profile_groups(shown, ov, Some("codex"), None)
+  pg_must(fixed_codex.length() == 2, "fixed codex leaves 2 profiles")
+  pg_must(cj_string(fixed_codex[0], "id") == Some("p-proxy") && cj_string(fixed_codex[1], "id") == Some("p-sub"), "fixed codex keeps p-proxy and p-sub")
+  pg_must(cj_string(fixed_codex[0], "runtime") == Some("codex"), "p-proxy runtime under fixed codex")
+  pg_must(!cj_in(fixed_codex[0], "modelRuntimes"), "p-proxy under fixed codex omits modelRuntimes")
+}

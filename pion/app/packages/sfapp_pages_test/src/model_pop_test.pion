@@ -2752,3 +2752,199 @@ test "small, many models: a configuration starred while its model was not keeps 
   t.click(.Button, label="取消收藏 " + combo)
   t.run_for(ui::move_most_ms)
 }
+
+///|
+fn pick_profile_group_json(id : String, name : String, runtime : String, mark : String, plan_text : String, quota : Option[(String, String)], models : Array[String]) -> codec::Json {
+  let m = collections::ordered_map_from_array([
+    ("id", codec::Json::String(id)),
+    ("name", codec::Json::String(name)),
+    ("runtime", codec::Json::String(runtime)),
+    ("mark", codec::Json::String(mark)),
+    ("models", codec::Json::Array(collections::arr_map(models, fn(x) { codec::Json::String(x) }))),
+  ])
+  if plan_text != "" { m.set("planText", codec::Json::String(plan_text)) }
+  match quota {
+    Some((text, level)) => m.set("quotaLine", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(text)), ("level", codec::Json::String(level))])))
+    Option::None => ()
+  }
+  codec::Json::Object(m)
+}
+
+///|
+fn model_pop_with_profiles(mode : String, groups : Array[codec::Json], calls : Array[(String, codec::Json)], w : Double, h : Double, platform : Int, lang~ : String = "zh", scale~ : Double = 1.0) -> ui::Tester {
+  let base = sfapp::fixture_app(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
+    settings::fixture_followed()
+    let snap = base.topic(topic, params).get().snapshot()
+    match snap.value {
+      Some(codec::Json::Object(o)) if topic == "pick" => {
+        let m = o.copy()
+        m.set("profiles", codec::Json::Array(groups))
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  }, call: fn(name, params, done) {
+    calls.push((name, params))
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", lang)])
+  t.set_font_scale(scale)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "wide, by-profile view: switches between makers and profiles, binds model + runtime + profile, and aligns panel lines" {
+  let groups = [
+    pick_profile_group_json("p-copilot", "GitHub Copilot", "copilot", "copilot", "Pro", Some(("85% left", "ok")), ["gpt-6-astra", "claude-sonnet-5"]),
+    pick_profile_group_json("p-codex", "Codex 订阅", "codex", "openai", "Plus", Some(("20% left", "amber")), ["gpt-6-astra"]),
+    pick_profile_group_json("p-claude", "Claude 订阅", "claude", "anthropic", "Max", None, ["claude-sonnet-5", "kimi-for-coding"]),
+  ]
+  for lang in ["zh", "en"] {
+    for scale in [1.0, 1.3] {
+      let calls : Array[(String, codec::Json)] = []
+      let t = model_pop_with_profiles("newchat-providers-model", groups, calls, 1280.0, 800.0, 0, lang=lang, scale=scale)
+      let what = "by-profile \{lang} \{dmath::format_double_shortest(scale)}"
+      if t.query(.Button, label=sf::t("web-main.model.allModels")) is None { panic("\{what}: allModels footer link missing") }
+      if t.query(.Button, label=sf::t("web-main.model.byProfile")) is None { panic("\{what}: byProfile footer link missing") }
+      t.click(.Button, label=sf::t("web-main.model.byProfile"))
+      t.run_for(ui::move_most_ms)
+      if t.query(.Button, label="GitHub Copilot") is None { panic("\{what}: GitHub Copilot row missing") }
+      if t.query(.Button, label="Codex 订阅") is None { panic("\{what}: Codex 订阅 row missing") }
+      all_level_lines_meet(t, what + " profile")
+      let faults = t.audit()
+      if !faults.is_empty() { panic("\{what} profile audit:\n" + faults.join("\n")) }
+      t.click(.Button, label="Codex 订阅")
+      t.run_for(ui::move_most_ms)
+      calls.clear()
+      t.click(.Button, label="GPT-6 Astra")
+      t.run_for(ui::move_most_ms)
+      let sets = collections::arr_filter(calls, fn(c) { c.0 == "pick.set" && settings::text(Some(c.1), "model") == "gpt-6-astra" })
+      if sets.length() != 1 { panic("\{what}: expected 1 pick.set for gpt-6-astra, got \{sets.length()}") }
+      let p = Some(sets[0].1)
+      if settings::text(p, "runtime") != "codex" { panic("\{what}: runtime not bound to codex") }
+      if settings::text(p, "profile") != "p-codex" { panic("\{what}: profile not bound to p-codex") }
+      if settings::field(p, "profiles").is_some() { panic("\{what}: profiles field must not be sent alongside profile") }
+      if sffixture::new_fix.d_profile != "p-codex" { panic("\{what}: fixture draft profile not updated: \{sffixture::new_fix.d_profile}") }
+      // Switch back to By Model via segmented control
+      t.click(.Radio, label=sf::t("web-main.model.byModel"))
+      t.run_for(ui::move_most_ms)
+      if t.query(.Button, label="Anthropic") is None { panic("\{what}: Anthropic maker missing after switching to By Model") }
+      all_level_lines_meet(t, what + " maker")
+      // Back to first level
+      t.click(.Button, label=sf::t("web-main.model.allModels"))
+      t.run_for(ui::move_most_ms)
+      if t.query(.Button, label=sf::t("web-main.model.byProfile")) is None { panic("\{what}: did not return to first level") }
+    }
+  }
+}
+
+///|
+test "wide, flat model panel: by-profile link opens profile browser and binds profile" {
+  let groups = [
+    pick_profile_group_json("p-codex", "Codex 订阅", "codex", "openai", "Plus", Some(("50% left", "ok")), ["gpt-6"]),
+    pick_profile_group_json("p-claude", "Claude 订阅", "claude", "anthropic", "Max", None, ["claude-opus-5-5", "claude-sonnet-5"]),
+  ]
+  for lang in ["zh", "en"] {
+    for scale in [1.0, 1.3] {
+      let calls : Array[(String, codec::Json)] = []
+      let t = model_pop_with_profiles("newchat-model", groups, calls, 1280.0, 800.0, 0, lang=lang, scale=scale)
+      let what = "flat by-profile \{lang} \{dmath::format_double_shortest(scale)}"
+      if t.query(.Button, label=sf::t("web-main.model.allModels")) is Some(_) { panic("\{what}: flat panel should not show allModels") }
+      if t.query(.Button, label=sf::t("web-main.model.byProfile")) is None { panic("\{what}: flat panel with multiple profiles should show byProfile") }
+      t.click(.Button, label=sf::t("web-main.model.byProfile"))
+      t.run_for(ui::move_most_ms)
+      all_level_lines_meet(t, what)
+      let faults = t.audit()
+      if !faults.is_empty() { panic("\{what} audit:\n" + faults.join("\n")) }
+      t.click(.Button, label="Codex 订阅")
+      t.run_for(ui::move_most_ms)
+      calls.clear()
+      t.click(.Button, label="GPT-6")
+      t.run_for(ui::move_most_ms)
+      let sets = collections::arr_filter(calls, fn(c) { c.0 == "pick.set" && settings::text(Some(c.1), "model") == "gpt-6" })
+      if sets.length() != 1 || settings::text(Some(sets[0].1), "profile") != "p-codex" || settings::text(Some(sets[0].1), "runtime") != "codex" {
+        panic("\{what}: flat by-profile pick did not bind p-codex")
+      }
+      // Clicking By Model in the segmented control returns to the flat model list
+      t.click(.Radio, label=sf::t("web-main.model.byModel"))
+      t.run_for(ui::move_most_ms)
+      if t.query(.Button, label="Opus 5.5") is None { panic("\{what}: switching back to By Model should restore flat model list") }
+    }
+  }
+}
+
+///|
+test "small, by-profile view: mobile sheet switches makers/profiles in all step and navigates flat profiles" {
+  // 1) !flat(): allModels -> seg switch to By Profile -> tap profile -> pick model
+  let groups_many = [
+    pick_profile_group_json("p-copilot", "GitHub Copilot", "copilot", "copilot", "Pro", Some(("85% left", "ok")), ["gpt-6-astra", "claude-sonnet-5"]),
+    pick_profile_group_json("p-codex", "Codex 订阅", "codex", "openai", "Plus", None, ["gpt-6-astra"]),
+  ]
+  let calls : Array[(String, codec::Json)] = []
+  let t = model_pop_with_profiles("newchat-providers-model", groups_many, calls, 390.0, 844.0, 2)
+  t.click(.Button, label=sf::t("web-main.model.allModels"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Radio, label=sf::t("web-main.model.byProfile"))
+  t.run_for(ui::move_most_ms)
+  let faults1 = t.audit()
+  if !faults1.is_empty() { panic("mobile all->profile list audit:\n" + faults1.join("\n")) }
+  t.click(.Button, label="Codex 订阅")
+  t.run_for(ui::move_most_ms)
+  let faults2 = t.audit()
+  if !faults2.is_empty() { panic("mobile profile models audit:\n" + faults2.join("\n")) }
+  calls.clear()
+  t.click(.Button, label="GPT-6 Astra")
+  t.run_for(ui::move_most_ms)
+  let sets = collections::arr_filter(calls, fn(c) { c.0 == "pick.set" && settings::text(Some(c.1), "model") == "gpt-6-astra" })
+  if sets.length() != 1 || settings::text(Some(sets[0].1), "profile") != "p-codex" {
+    panic("mobile !flat by-profile pick did not bind p-codex")
+  }
+  // 2) flat(): header byProfile -> profile list -> tap profile -> pick model
+  let groups_flat = [
+    pick_profile_group_json("p-codex", "Codex 订阅", "codex", "openai", "Plus", None, ["gpt-6"]),
+    pick_profile_group_json("p-claude", "Claude 订阅", "claude", "anthropic", "Max", None, ["claude-opus-5-5", "claude-sonnet-5"]),
+  ]
+  let calls2 : Array[(String, codec::Json)] = []
+  let t2 = model_pop_with_profiles("newchat-model", groups_flat, calls2, 390.0, 844.0, 2)
+  t2.click(.Button, label=sf::t("web-main.model.byProfile"))
+  t2.run_for(ui::move_most_ms)
+  let faults3 = t2.audit()
+  if !faults3.is_empty() { panic("mobile flat profile list audit:\n" + faults3.join("\n")) }
+  t2.click(.Button, label="Codex 订阅")
+  t2.run_for(ui::move_most_ms)
+  calls2.clear()
+  t2.click(.Button, label="GPT-6")
+  t2.run_for(ui::move_most_ms)
+  let sets2 = collections::arr_filter(calls2, fn(c) { c.0 == "pick.set" && settings::text(Some(c.1), "model") == "gpt-6" })
+  if sets2.length() != 1 || settings::text(Some(sets2[0].1), "profile") != "p-codex" {
+    panic("mobile flat by-profile pick did not bind p-codex")
+  }
+}
+
+///|
+test "wide, model search: matches profile names from PickView.profiles" {
+  let groups = [
+    pick_profile_group_json("p-tokyo", "Proxy Relay Tokyo", "dsh", "deepseek", "", None, ["deepseek-v4-1-flash"]),
+    pick_profile_group_json("p-claude", "Claude Direct", "claude", "anthropic", "Max", None, ["claude-sonnet-5"]),
+  ]
+  let calls : Array[(String, codec::Json)] = []
+  let t = model_pop_with_profiles("newchat-providers-model", groups, calls, 1280.0, 800.0, 0)
+  t.click(.TextField, label="搜索模型")
+  t.type_text("Tokyo")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="DeepSeek V4.1 Flash") is None { panic("search by profile name did not match DeepSeek V4.1 Flash") }
+  if t.query(.Button, label="Sonnet 5") is Some(_) { panic("search by profile name should not match unrelated Sonnet 5") }
+}
+
+///|
+test "single-profile guard: model panel with at most one profile hides by-profile toggle" {
+  let one = [pick_profile_group_json("p-only", "Only Profile", "claude", "anthropic", "", None, ["claude-sonnet-5"])]
+  let calls : Array[(String, codec::Json)] = []
+  let t = model_pop_with_profiles("newchat-providers-model", one, calls, 1280.0, 800.0, 0)
+  if t.query(.Button, label=sf::t("web-main.model.byProfile")) is Some(_) { panic("single profile should not show byProfile on first level") }
+  t.click(.Button, label=sf::t("web-main.model.allModels"))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Radio, label=sf::t("web-main.model.byProfile")) is Some(_) { panic("single profile should not show byProfile seg in all level") }
+}
