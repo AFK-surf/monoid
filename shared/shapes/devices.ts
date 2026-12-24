@@ -244,6 +244,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["here", "bool", { default: true, doc: "On the device asking." }],
     ["agent", "bool", { default: true, doc: "An agent's: not ended from here." }],
     ["may", "bool", { default: true, doc: "The viewer may end it or make it only look (a member who may drive the screen; a person's view)." }],
+    ["mine", opt("bool"), { doc: "A view of the viewer's own account, on this device or another." }],
   ], { doc: "One view of a screen, for a person to see where it is open and let it go ( \"Who is on a screen\")." }),
   ScreenDisplay: struct([
     ["id", "u32"],
