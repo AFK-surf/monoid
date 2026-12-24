@@ -835,7 +835,10 @@ export const AgentsLive = (control: Control) =>
         storePath: join(data, "stillfail.db"),
         isMemoryPressed: () => memoryHolding(),
       });
-      const gardenSync = new GardenSync(data, managedMcp, gardenChatSync);
+      const gardenSync = new GardenSync(data, managedMcp, gardenChatSync, (ws) => {
+        const s = pages(ws);
+        return s && s.origin ? sessionPage(s, ws, "") : "";
+      });
       remote.setMcp((peer, req, workspace) => managedMcp.handlePeer(peer, req as Record<string, unknown>, workspace));
       const mcpAsks = new ManagedMcpAsks({
         managedMcp,

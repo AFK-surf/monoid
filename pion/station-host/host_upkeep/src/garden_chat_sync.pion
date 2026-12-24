@@ -16,6 +16,8 @@ struct GcBinding {
   garden : station_cloud::CloudGarden
   cancel : host_runtime::CancelToken
   gen : Int64
+  // Where the workspace's chats have their pages (`<origin>/o/<ws>/<station>/`), "" where they have none.
+  page_base : String
 }
 
 struct GcTargetPause {
@@ -154,14 +156,18 @@ pub fn GardenChatSync::sync_bindings(
   self : GardenChatSync,
   home_ws : String,
   bindings : Array[(String, station_cloud::CloudGarden)],
+  page_base~ : (String) -> String = fn(_ : String) -> String { "" },
 ) -> Unit {
   if self.stopped.load() != 0 { return }
   let to_cancel : Array[host_runtime::CancelToken] = []
+  let bases : Array[String] = []
+  for pair in bindings { bases.push(page_base(pair.0)) }
   self.state.with_lock(fn(st) {
     st.home_ws = home_ws
     let next : Map[String, GcBinding] = Map::new()
-    for pair in bindings {
-      let (ws, raw_g) = pair
+    for i in 0..<bindings.length() {
+      let (ws, raw_g) = bindings[i]
+      let base = bases[i]
       if !garden_eligible_ws(ws) { continue }
       let g = gc_norm_garden(raw_g)
       if g.origin == "" || g.token == "" { continue }
@@ -174,12 +180,15 @@ pub fn GardenChatSync::sync_bindings(
               _ => ()
             }
           }
-          next.set(tk, GcBinding::{ ws: ws, target_key: tk, garden: g, cancel: prev.cancel, gen: prev.gen })
+          // A new generation reads every chat again: each names its page. Pages not known for now leave the ones named.
+          let base = if base == "" { prev.page_base } else { base }
+          let gen = if prev.page_base == base { prev.gen } else { st.next_gen = st.next_gen + 1L; st.next_gen }
+          next.set(tk, GcBinding::{ ws: ws, target_key: tk, garden: g, cancel: prev.cancel, gen: gen, page_base: base })
         }
         None => {
           let _ = st.target_pauses.remove(tk)
           st.next_gen = st.next_gen + 1L
-          next.set(tk, GcBinding::{ ws: ws, target_key: tk, garden: g, cancel: host_runtime::CancelToken::child(self.stop), gen: st.next_gen })
+          next.set(tk, GcBinding::{ ws: ws, target_key: tk, garden: g, cancel: host_runtime::CancelToken::child(self.stop), gen: st.next_gen, page_base: base })
         }
       }
     }
