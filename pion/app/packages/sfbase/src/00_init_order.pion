@@ -6811,6 +6811,9 @@ let words_keys : String =
 "web-pages.profiles.disabledHereShort\u{1e}" +
 "web-pages.profiles.enableAllAction\u{1e}" +
 "web-pages.profiles.enableAllModels\u{1e}" +
+"web-pages.profiles.enableHere\u{1e}" +
+"web-pages.profiles.enableHereNote\u{1e}" +
+"web-pages.profiles.enableHereTitle\u{1e}" +
 "web-pages.profiles.enableModel\u{1e}" +
 "web-pages.profiles.enableNewestModels\u{1e}" +
 "web-pages.profiles.env\u{1e}" +
@@ -7075,6 +7078,7 @@ let words_keys : String =
 "web-pages.profiles.useMachineTip\u{1e}" +
 "web-pages.profiles.usedBy\u{1e}" +
 "web-pages.profiles.verifiedAdded\u{1e}" +
+"web-pages.profiles.withheldCutNote\u{1e}" +
 "web-pages.profiles.workspaces.lead\u{1e}" +
 "web-pages.progress.duringTurn\u{1e}" +
 "web-pages.progress.duringTurnNote\u{1e}" +
@@ -12367,6 +12371,9 @@ let en_packed : String =
 "Disabled here\u{1e}" +
 "Enable all\u{1e}" +
 "enable all models\u{1e}" +
+"Enable in this workspace\u{1e}" +
+"Re-enable it so chats here can use it again.\u{1e}" +
+"Disabled in this workspace\u{1e}" +
 "Enable {model}\u{1e}" +
 "select the newest models\u{1e}" +
 "Environment variables\u{1e}" +
@@ -12631,6 +12638,7 @@ let en_packed : String =
 "Uses this machine's sign-in as is, and follows it if you switch accounts or sign out there\u{1e}" +
 "Used by\u{1e}" +
 "Verified and added\u{1e}" +
+"The disabled workspace list is incomplete, so changes are disabled here to avoid re-enabling other workspaces.\u{1e}" +
 "This station is also in the workspaces below. Turn one on to let its chats use this account.\u{1e}" +
 "Remind while working\u{1e}" +
 "When on, an agent that posts nothing for longer than the interval during a running turn is reminded within that turn.\u{1e}" +
@@ -17911,6 +17919,9 @@ let ja_packed : String =
 "ここでは無効\u{1e}" +
 "すべて有効にする\u{1e}" +
 "すべてのモデルを有効化\u{1e}" +
+"このワークスペースで有効化\u{1e}" +
+"再度有効にすると、ここでのチャットで再び使用されます。\u{1e}" +
+"このワークスペースでは無効です\u{1e}" +
 "{model} を有効化\u{1e}" +
 "最新モデルのみ選択\u{1e}" +
 "環境変数\u{1e}" +
@@ -18175,6 +18186,7 @@ let ja_packed : String =
 "このマシンのサインインをそのまま使用します。このマシンでアカウントの切り替えやサインアウトを行うと自動的に反映されます\u{1e}" +
 "使用中の接続\u{1e}" +
 "確認して Profile を追加しました\u{1e}" +
+"無効化されたワークスペース一覧が不完全なため、他のワークスペースを誤って有効化しないよう、ここでは変更できません。\u{1e}" +
 "この station は以下のワークスペースにも参加しています。オンにすると、そのワークスペースのチャットでもこのアカウントを使用できます。\u{1e}" +
 "実行中も通知\u{1e}" +
 "オンにすると、1 ターンの実行中に間隔を超えてメッセージを送っていない agent にも、そのターン内で通知します。\u{1e}" +
@@ -23455,6 +23467,9 @@ let ko_packed : String =
 "여기서 사용 안 함\u{1e}" +
 "모두 사용\u{1e}" +
 "모든 모델 사용\u{1e}" +
+"이 워크스페이스에서 활성화\u{1e}" +
+"다시 활성화하면 여기의 채팅에서 다시 사용할 수 있습니다.\u{1e}" +
+"이 워크스페이스에서 비활성화됨\u{1e}" +
 "{model} 사용\u{1e}" +
 "최신 모델만 선택\u{1e}" +
 "환경 변수\u{1e}" +
@@ -23719,6 +23734,7 @@ let ko_packed : String =
 "이 기기의 로그인을 그대로 사용하며, 이 기기에서 계정을 전환하거나 로그아웃하면 함께 반영됩니다\u{1e}" +
 "사용 중인 연결\u{1e}" +
 "확인 및 Profile 추가됨\u{1e}" +
+"비활성화된 워크스페이스 목록이 불완전하여 다른 워크스페이스가 다시 활성화되지 않도록 여기서는 변경할 수 없습니다.\u{1e}" +
 "이 station은 아래 워크스페이스에도 참여 중입니다. 켜면 해당 워크스페이스의 대화에서도 이 계정을 사용할 수 있습니다.\u{1e}" +
 "실행 중에도 알림\u{1e}" +
 "켜면 한 턴 실행 중 간격을 넘겨 메시지를 보내지 않은 agent도 그 턴 안에서 알림을 받습니다.\u{1e}" +
@@ -28999,6 +29015,9 @@ let zh_packed : String =
 "此处已停用\u{1e}" +
 "全部启用\u{1e}" +
 "全选\u{1e}" +
+"在此 workspace 启用\u{1e}" +
+"重新启用后，这里的对话会恢复使用它。\u{1e}" +
+"当前 workspace 已停用此账号\u{1e}" +
 "启用 {model}\u{1e}" +
 "只选最新\u{1e}" +
 "环境变量\u{1e}" +
@@ -29263,6 +29282,7 @@ let zh_packed : String =
 "使用这台机器的登录，无需再次登录；在这台机器上切换账号或退出登录时，它也会随之更新\u{1e}" +
 "使用它的连接\u{1e}" +
 "已验证并添加 Profile\u{1e}" +
+"停用列表未完整加载，暂无法在此修改，以免误恢复其他 workspace。\u{1e}" +
 "这台 station 也加入了下面的 workspace。打开后，那里的对话也能使用这个账号。\u{1e}" +
 "运行中也提醒\u{1e}" +
 "开启后，agent 在一轮运行中超过间隔没有发消息时，会在这一轮里收到提醒。\u{1e}" +
@@ -34543,6 +34563,9 @@ let zh_tw_packed : String =
 "此處已停用\u{1e}" +
 "全部啟用\u{1e}" +
 "全選\u{1e}" +
+"在此 workspace 啟用\u{1e}" +
+"重新啟用後，這裡的對話會恢復使用它。\u{1e}" +
+"目前 workspace 已停用此帳號\u{1e}" +
 "啟用 {model}\u{1e}" +
 "只選最新\u{1e}" +
 "環境變數\u{1e}" +
@@ -34807,6 +34830,7 @@ let zh_tw_packed : String =
 "使用這台機器的登入，無需再次登入；在這台機器上切換帳號或登出時，它也會隨之更新\u{1e}" +
 "使用它的連線\u{1e}" +
 "已驗證並新增 Profile\u{1e}" +
+"停用清單未完整載入，暫無法在此修改，以免誤恢復其他 workspace。\u{1e}" +
 "這台 station 也加入了下方的 workspace。開啟後，那裡的對話也能使用這個帳號。\u{1e}" +
 "執行中也提醒\u{1e}" +
 "開啟後，agent 在一輪執行中超過間隔沒有發訊息時，會在這一輪裡收到提醒。\u{1e}" +

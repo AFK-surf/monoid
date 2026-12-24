@@ -9026,6 +9026,33 @@ let init_window_keys_docked : Unit = {
   signals::register_reactive_context(window_keys_docked_capture)
 }
 
+// Window-coordinate bounds of the active bottom toast stack in a window, kept per window so
+// scrollable pages reserve room only when their viewport intersects the toast stack.
+
+#derive(Eq)
+struct ToastCover {
+  left : Double
+  top : Double
+  right : Double
+  bottom : Double
+  foot_clear : Double
+}
+
+fn toast_cover_same(a : Option[ToastCover], b : Option[ToastCover]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) =>
+    x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom && x.foot_clear == y.foot_clear
+    _ => false
+  }
+}
+
+let toast_cover_room : signals::Ref[signals::Signal[Option[ToastCover]]] = signals::ref_new(signals::signal(Option::None, same=toast_cover_same))
+
+let init_toast_cover_room : Unit = {
+  ui::window_kept_ref(toast_cover_room, fn() { signals::signal(Option::None, same=toast_cover_same) })
+}
+
 ///|
 // untracked_read_known: the creation snapshots read untracked before invar's [STRICT_READ_UNTRACKED] (view::untracked_read_known;
 // counts only fall, as clock_read_known's)

@@ -3741,6 +3741,8 @@ test "a withheld home workspace keeps its modal row when the other workspace onl
   t.frame()
   t.click(.Button, label="完成")
   t.run_for(motion::presence_out_ms)
+  // (its row goes on its way, the rows under it moving up with it)
+  t.run_for(ui::move_most_ms)
   if !(t.find("对此 workspace 停用") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:4517: expected true") }
   if !(t.find("可用 workspace") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:4518: expected true") }
   if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:4519") }
@@ -5154,4 +5156,420 @@ test "批量管理 model policy requires the account's own model controls and a 
   let h = settings::obj([("profileModelPolicy", codec::Json::True), ("modelsReading", codec::Json::True)])
   let page = ProfileModelPages::{ head: Some(h), rows: settings::obj([]), series: [], named: [], complete: true }
   if pb_model_change(page, "allowlist", "") != .Unconfirmed { panic("wait until the initial probe finishes") }
+}
+
+///|
+test "W101: disabled machine profile offers direct enable in this workspace and hides red disable menu item" {
+  for screen in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = screen
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Profile("ws1/st1", "cc"), w, h=2400.0, platform=platform, mode="settings-profile-machine-off", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      } }
+    })
+    if !(t.find("对此 workspace 停用") is Some(_)) { panic("W101: disabledHere pill missing at w=\{w}") }
+    if !(t.find("当前 workspace 已停用此账号") is Some(_)) { panic("W101: enable-here card title missing at w=\{w}") }
+    if !(t.query(.Button, label="在此 workspace 启用") is Some(_)) { panic("W101: direct enable button missing at w=\{w}") }
+    t.click(.Button, label="更多")
+    presented_in(t)
+    if !(t.query(.MenuItem, label="在此 workspace 启用") is Some(_)) { panic("W101: enable menu item missing at w=\{w}") }
+    if !(t.query(.MenuItem, label="停用") is Option::None) { panic("W101: misleading red disable item shown at w=\{w}") }
+    // Dismiss menu and use the primary card button
+    t.press("Escape")
+    t.run_for(motion::presence_out_ms)
+    t.click(.Button, label="在此 workspace 启用")
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 1 && calls[0].0 == "profile.put") { panic("W101: expected single profile.put call at w=\{w}") }
+    let input = settings::field(Some(calls[0].1), "input")
+    if settings::has(input, "enabled") { panic("W101: machine profile enable must not send enabled field at w=\{w}") }
+    if !(settings::field(input, "withheld") == Some(codec::Json::Array([]))) { panic("W101: expected withheld=[] at w=\{w}") }
+    if !(t.find("对此 workspace 停用") is Option::None) { panic("W101: disabledHere still shown after enable at w=\{w}") }
+    if !(t.find("当前 workspace 已停用此账号") is Option::None) { panic("W101: enable-here card title still shown after enable at w=\{w}") }
+    if !(t.query(.Button, label="在此 workspace 启用") is Option::None) { panic("W101: enable button still shown after enable at w=\{w}") }
+    if !(t.audit() == []) { panic("W101: audit failed at w=\{w}") }
+  }
+}
+
+///|
+test "W101: non-manager viewing disabled machine profile sees no enable card and no empty more menu" {
+  let memberships_member : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::False), ("loading", codec::Json::False), ("canJoin", codec::Json::False), ("workspaces", codec::Json::Array([]))]))
+  let as_member = fn(v : codec::Json) -> codec::Json {
+    match v {
+      codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "role") && collections::ordered_map_get_mapkey(o, "role") == Some(codec::Json::String("owner")) => {
+        let p = o.copy()
+        p.set("role", codec::Json::String("member"))
+        codec::Json::Object(p)
+      }
+      _ => v
+    }
+  }
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      if name == "memberships" {
+        return sfbase::Topic::{ value: Some(memberships_member), version: 1, error: Option::None }
+      }
+      let r = s.topic(name, params).get().snapshot()
+      if name == "workspace" {
+        sfbase::Topic::{ ..r, value: collections::opt_map(r.value, as_member) }
+      } else {
+        r
+      }
+    } }
+  })
+  if !(t.query(.Button, label="在此 workspace 启用") is Option::None) { panic("W101: non-manager saw enable button") }
+  if !(t.query(.Button, label="更多") is Option::None) { panic("W101: non-manager saw empty more menu") }
+  if !(t.audit() == []) { panic("W101: non-manager audit failed") }
+}
+
+///|
+test "W101: globally disabled non-machine and borrowed copy profiles keep existing behavior" {
+  let t_dis = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-disabled")
+  if !(t_dis.query(.Button, label="在此 workspace 启用") is Option::None) { panic("W101: globally disabled non-machine should not show enable-here card") }
+  t_dis.click(.Button, label="更多")
+  presented_in(t_dis)
+  if !(t_dis.query(.MenuItem, label="管理启停") is Some(_)) { panic("W101: globally disabled non-machine lost 管理启停 menu") }
+  if !(t_dis.query(.MenuItem, label="删除 Profile") is Some(_)) { panic("W101: globally disabled non-machine lost 删除 menu") }
+  if !(t_dis.audit() == []) { panic("W101: globally disabled audit failed") }
+  let t_copy = setting_tester(.Profile("ws1/st1", "bx"), 1280.0, h=2400.0, mode="settings-profile-copy-workspaces")
+  if !(t_copy.query(.Button, label="在此 workspace 启用") is Option::None) { panic("W101: copy profile should not show enable-here card") }
+  if !(t_copy.audit() == []) { panic("W101: copy audit failed") }
+}
+
+///|
+test "W102: quota check feedback only reports updated on state ok and never fakes success" {
+  sfbase::reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let ok_res = quota_check_feedback(settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([]))]))
+  if !(ok_res == (true, "已更新额度")) { panic("W102: expected ok updated toast, got \{ok_res.1}") }
+  let unavail_detail = quota_check_feedback(settings::obj([("state", settings::str("unavailable")), ("detail", settings::str("请求超时，已中止"))]))
+  if unavail_detail.0 || unavail_detail.1.contains("已更新额度") || !unavail_detail.1.contains("请求超时，已中止") { panic("W102: bad unavailable feedback: \{unavail_detail.1}") }
+  let unavail_bare = quota_check_feedback(settings::obj([("state", settings::str("unavailable"))]))
+  if unavail_bare.0 || unavail_bare.1.contains("已更新额度") || !unavail_bare.1.contains("无法获取额度") { panic("W102: bad bare unavailable feedback: \{unavail_bare.1}") }
+  let blocked_res = quota_check_feedback(settings::obj([("state", settings::str("blocked")), ("detail", settings::str("本周额度已用完"))]))
+  if blocked_res.0 || blocked_res.1.contains("已更新额度") || !blocked_res.1.contains("本周额度已用完") { panic("W102: bad blocked feedback: \{blocked_res.1}") }
+  let unsup_res = quota_check_feedback(settings::obj([("state", settings::str("unsupported"))]))
+  if unsup_res.0 || unsup_res.1.contains("已更新额度") { panic("W102: unsupported must not toast updated: \{unsup_res.1}") }
+  let empty_res = quota_check_feedback(settings::obj([]))
+  if empty_res.0 || empty_res.1.contains("已更新额度") { panic("W102: empty object must not toast updated: \{empty_res.1}") }
+  let null_res = quota_check_feedback(codec::Json::Null)
+  if null_res.0 || null_res.1.contains("已更新额度") { panic("W102: null must not toast updated: \{null_res.1}") }
+  // Interactive click on 重新查询额度 in settings-profile-quota-failed
+  let reply : signals::Ref[codec::Json] = signals::ref_new(settings::obj([("state", settings::str("unavailable")), ("detail", settings::str("请求超时，已中止"))]))
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "profile.quota" {
+        done(Ok(reply.v))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="重新查询额度")
+  t.frame()
+  let fail_said = sfbase::app.toast.get().words
+  if fail_said.contains("已更新额度") || !fail_said.contains("请求超时，已中止") { panic("W102: click unavailable toasted: \{fail_said}") }
+  reply.v = settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([]))])
+  t.click(.Button, label="重新查询额度")
+  t.frame()
+  let ok_said = sfbase::app.toast.get().words
+  if ok_said != "已更新额度" { panic("W102: click ok toasted: \{ok_said}") }
+  if !(t.audit() == []) { panic("W102: quota click audit failed") }
+}
+
+///|
+test "W102: quota failure trouble card suppresses duplicate quota error row and hides empty section" {
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed")
+  if !(t.find("额度查询失败") is Some(_)) { panic("W102: missing top trouble card") }
+  if !(t.find("无法获取额度") is Option::None) { panic("W102: duplicate 无法获取额度 card still rendered") }
+  let timeout_hits = collections::arr_filter(t.words(), fn(w) { w.0 == "请求超时，已中止" }).length()
+  if timeout_hits != 1 { panic("W102: expected single timeout detail, got \{timeout_hits}") }
+  if !(t.find("使用它的连接") is Some(_)) { panic("W102: expected heading switched to 使用它的连接") }
+  if !(t.find("星火助手") is Some(_)) { panic("W102: connected user row missing") }
+  if !(t.audit() == []) { panic("W102: quota dedup audit failed") }
+  // Without usedBy, the entire section card is hidden instead of rendering empty.
+  let t_empty = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-quota-failed", over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" && r.value is Some(codec::Json::Object(page)) && page.get("profile") is Some(codec::Json::Object(profile)) {
+        let changed = profile.copy()
+        changed.set("usedBy", codec::Json::Array([]))
+        let out = page.copy()
+        out.set("profile", codec::Json::Object(changed))
+        sfbase::Topic::{ ..r, value: Some(codec::Json::Object(out)) }
+      } else {
+        r
+      }
+    } }
+  })
+  if !(t_empty.find("额度查询失败") is Some(_)) { panic("W102: empty usedBy missing trouble card") }
+  if !(t_empty.find("无法获取额度") is Option::None) { panic("W102: empty usedBy showed duplicate error") }
+  if !(t_empty.find("使用它的连接") is Option::None) { panic("W102: empty usedBy rendered orphan section") }
+  if collections::arr_filter(t_empty.words(), fn(w) { w.0 == "额度" }).length() > 0 { panic("W102: empty usedBy rendered orphan quota heading") }
+  if !(t_empty.audit() == []) { panic("W102: empty usedBy audit failed") }
+  // When sign-in card owns the leading slot (not trouble.action == quota), quota row still renders.
+  let t_login = setting_tester(.Profile("ws1/st1", "cx"), 1280.0, h=2400.0, mode="settings-profile-quota-login")
+  if !(t_login.find("无法获取额度") is Some(_)) { panic("W102: quota-login lost quota unavailable row") }
+  if !(t_login.audit() == []) { panic("W102: quota-login audit failed") }
+}
+
+///|
+fn w101_patch_profile_json(p : codec::Json, patch : (collections::OrderedMap[String, codec::Json]) -> Unit) -> codec::Json {
+  match p {
+    codec::Json::Object(o) => {
+      let next = o.copy()
+      patch(next)
+      codec::Json::Object(next)
+    }
+    _ => p
+  }
+}
+
+///|
+fn w101_patch_source(s : sfbase::Source, patch_profile : (collections::OrderedMap[String, codec::Json]) -> Unit, patch_detail? : (collections::OrderedMap[String, codec::Json]) -> Unit, patch_station? : (collections::OrderedMap[String, codec::Json]) -> Unit, station_ws? : codec::Json) -> sfbase::Source {
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let r = (s.topic_read)(name, params)
+    if name == "memberships" && station_ws is Some(ws_arr) && r.value is Some(codec::Json::Object(mo)) {
+      let next = mo.copy()
+      next.set("stationWorkspaces", ws_arr)
+      return sfbase::Topic::{ ..r, value: Some(codec::Json::Object(next)) }
+    }
+    if name == "profileDetail" && r.value is Some(codec::Json::Object(page)) {
+      let next = page.copy()
+      if page.get("profile") is Some(p) {
+        next.set("profile", w101_patch_profile_json(p, patch_profile))
+      }
+      if page.get("station") is Some(codec::Json::Object(st)) {
+        let next_st = st.copy()
+        if patch_station is Some(ps) { ps(next_st) }
+        if st.get("overview") is Some(codec::Json::Object(ov)) && ov.get("profiles") is Some(codec::Json::Array(arr)) {
+          let next_ov = ov.copy()
+          next_ov.set("profiles", codec::Json::Array(collections::arr_map(arr, fn(item) {
+            if settings::text(Some(item), "id") == "cc" { w101_patch_profile_json(item, patch_profile) } else { item }
+          })))
+          next_st.set("overview", codec::Json::Object(next_ov))
+        }
+        next.set("station", codec::Json::Object(next_st))
+      }
+      if patch_detail is Some(pd) { pd(next) }
+      return sfbase::Topic::{ ..r, value: Some(codec::Json::Object(next)) }
+    }
+    if name == "station" && r.value is Some(codec::Json::Object(st)) {
+      let next_st = st.copy()
+      if patch_station is Some(ps) { ps(next_st) }
+      if st.get("overview") is Some(codec::Json::Object(ov)) && ov.get("profiles") is Some(codec::Json::Array(arr)) {
+        let next_ov = ov.copy()
+        next_ov.set("profiles", codec::Json::Array(collections::arr_map(arr, fn(item) {
+          if settings::text(Some(item), "id") == "cc" { w101_patch_profile_json(item, patch_profile) } else { item }
+        })))
+        next_st.set("overview", codec::Json::Object(next_ov))
+      }
+      return sfbase::Topic::{ ..r, value: Some(codec::Json::Object(next_st)) }
+    }
+    r
+  } }
+}
+
+///|
+test "W101 R2: multi-full withheld machine login removes only current workspace and keeps others withheld" {
+  let calls : Array[(String, codec::Json)] = []
+  let two_full = codec::Json::Array([
+    settings::obj([("workspace", settings::str("ws1")), ("home", codec::Json::True), ("here", codec::Json::True), ("name", settings::str("星火工作室")), ("stationName", settings::str("Willow")), ("mode", settings::str("full")), ("line", settings::str("主 workspace"))]),
+    settings::obj([("workspace", settings::str("ws2")), ("home", codec::Json::False), ("here", codec::Json::False), ("name", settings::str("个人")), ("stationName", settings::str("willow-lab")), ("mode", settings::str("full")), ("line", settings::str("加入的 workspace"))]),
+  ])
+  let patch_p = fn(o : collections::OrderedMap[String, codec::Json]) {
+    o.set("machine", codec::Json::True)
+    o.set("enabled", codec::Json::True)
+    o.set("serves", codec::Json::False)
+    o.set("withheld", codec::Json::Array([settings::str("ws1"), settings::str("ws2")]))
+  }
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    let base = w101_patch_source(s, patch_p, station_ws=two_full)
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  }, over_pages=fn(s) {
+    w101_patch_source(s, patch_p, station_ws=two_full)
+  })
+  t.click(.Button, label="在此 workspace 启用")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(calls.length() == 1 && calls[0].0 == "profile.put") {
+    panic("W101 R2: expected single profile.put call, got \{calls.length()}")
+  }
+  let input = settings::field(Some(calls[0].1), "input")
+  if settings::has(input, "enabled") {
+    panic("W101 R2: machine enable must not send enabled")
+  }
+  if !(settings::field(input, "withheld") == Some(codec::Json::Array([settings::str("ws2")]))) {
+    panic("W101 R2: expected withheld=[ws2] preserving other full workspace")
+  }
+  if !(t.audit() == []) { panic("W101 R2: multi-full audit failed") }
+}
+
+///|
+test "W101 R2: localOnly machine login without withheld entry shows no dead enable button or empty more menu" {
+  let calls : Array[(String, codec::Json)] = []
+  let patch_local = fn(o : collections::OrderedMap[String, codec::Json]) {
+    o.set("machine", codec::Json::True)
+    o.set("enabled", codec::Json::True)
+    o.set("serves", codec::Json::False)
+    o.set("withheld", codec::Json::Array([]))
+  }
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    let base = w101_patch_source(s, patch_local)
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  }, over_pages=fn(s) {
+    w101_patch_source(s, patch_local)
+  })
+  if !(t.find("当前 workspace 已停用此账号") is Option::None) { panic("W101 R2: localOnly showed enable-here card") }
+  if !(t.query(.Button, label="在此 workspace 启用") is Option::None) { panic("W101 R2: localOnly showed dead enable button") }
+  if !(t.query(.Button, label="更多") is Option::None) { panic("W101 R2: localOnly showed empty more menu") }
+  if !(calls.is_empty()) { panic("W101 R2: localOnly issued unexpected calls") }
+  if !(t.audit() == []) { panic("W101 R2: localOnly audit failed") }
+}
+
+///|
+test "W101 R2: truncated withheld list blocks whole-array writes on card, menu, and disable modal" {
+  let calls : Array[(String, codec::Json)] = []
+  let patch_cut = fn(d : collections::OrderedMap[String, codec::Json]) {
+    d.set("cut", codec::Json::Array([settings::str("withheld")]))
+  }
+  let patch_noop = fn(_ : collections::OrderedMap[String, codec::Json]) { }
+  let t_card = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    let base = w101_patch_source(s, patch_noop, patch_detail=patch_cut)
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  }, over_pages=fn(s) {
+    w101_patch_source(s, patch_noop, patch_detail=patch_cut)
+  })
+  if !(t_card.find("停用列表未完整加载，暂无法在此修改，以免误恢复其他 workspace。") is Some(_)) {
+    panic("W101 R2: missing withheldCutNote explanation on card")
+  }
+  if !(t_card.get(.Button, label="在此 workspace 启用").disabled) {
+    panic("W101 R2: cut enable-here card button must be disabled")
+  }
+  t_card.click(.Button, label="更多")
+  presented_in(t_card)
+  if !(t_card.get(.MenuItem, label="在此 workspace 启用").disabled) {
+    panic("W101 R2: cut enable-here menu item must be disabled")
+  }
+  if !(calls.is_empty()) { panic("W101 R2: cut card must not issue profile.put") }
+  if !(t_card.audit() == []) { panic("W101 R2: cut card audit failed") }
+
+  let calls_modal : Array[(String, codec::Json)] = []
+  let t_modal = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off", over=fn(s) {
+    let base = w101_patch_source(s, patch_noop, patch_detail=patch_cut)
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls_modal.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  }, over_pages=fn(s) {
+    w101_patch_source(s, patch_noop, patch_detail=patch_cut)
+  })
+  t_modal.click(.Button, label="更多")
+  presented_in(t_modal)
+  t_modal.click(.MenuItem, label="管理启停")
+  presented_in(t_modal)
+  if !(t_modal.find("停用列表未完整加载，暂无法在此修改，以免误恢复其他 workspace。") is Some(_)) {
+    panic("W101 R2: missing withheldCutNote explanation in disable modal")
+  }
+  if !(t_modal.get(.Switch, label="星火工作室").disabled) {
+    panic("W101 R2: disable modal switch must be disabled when withheld is cut")
+  }
+  if !(t_modal.get(.Button, label="全部启用").disabled) {
+    panic("W101 R3: enable-all button must be disabled when withheld is cut")
+  }
+  if !(t_modal.get(.Button, label="全部停用").disabled) {
+    panic("W101 R3: disable-all button must be disabled when withheld is cut")
+  }
+  if !(calls_modal.is_empty()) { panic("W101 R2: cut modal must not issue profile.put") }
+  if !(t_modal.audit() == []) { panic("W101 R2: cut modal audit failed") }
+}
+
+///|
+test "W101 R2: console_only station field, offline state, and ws_sync rollback stay consistent" {
+  // 1) Station-level console_only (without overview.profileMode) hides both card and more menu.
+  let patch_console = fn(st : collections::OrderedMap[String, codec::Json]) {
+    st.set("profileMode", settings::str("console_only"))
+  }
+  let patch_noop = fn(_ : collections::OrderedMap[String, codec::Json]) { }
+  let t_con = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    w101_patch_source(s, patch_noop, patch_station=patch_console)
+  }, over_pages=fn(s) {
+    w101_patch_source(s, patch_noop, patch_station=patch_console)
+  })
+  if !(t_con.query(.Button, label="在此 workspace 启用") is Option::None) {
+    panic("W101 R2: station.profileMode=console_only leaked enable card")
+  }
+  if !(t_con.query(.Button, label="更多") is Option::None) {
+    panic("W101 R2: station.profileMode=console_only leaked more menu")
+  }
+  if !(t_con.audit() == []) { panic("W101 R2: console_only audit failed") }
+
+  // 2) Offline disables both card button and menu item.
+  let patch_off = fn(st : collections::OrderedMap[String, codec::Json]) {
+    st.set("online", codec::Json::False)
+  }
+  let t_off = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    w101_patch_source(s, patch_noop, patch_station=patch_off)
+  }, over_pages=fn(s) {
+    w101_patch_source(s, patch_noop, patch_station=patch_off)
+  })
+  if !(t_off.get(.Button, label="在此 workspace 启用").disabled) {
+    panic("W101 R2: offline card button must be disabled")
+  }
+  t_off.click(.Button, label="更多")
+  presented_in(t_off)
+  if !(t_off.get(.MenuItem, label="在此 workspace 启用").disabled) {
+    panic("W101 R2: offline menu item must be disabled")
+  }
+  if !(t_off.audit() == []) { panic("W101 R2: offline audit failed") }
+
+  // 3) In-flight/awaiting optimistically hides card, menu item, and pill; failure rolls them all back.
+  let held_done : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let put_calls = signals::ref_new(0)
+  let t_sync = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-machine-off", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "profile.put" {
+        put_calls.v = put_calls.v + 1
+        held_done.v = Some(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t_sync.click(.Button, label="在此 workspace 启用")
+  t_sync.frame()
+  t_sync.run_for(ui::move_most_ms)
+  if put_calls.v != 1 { panic("W101 R2: expected 1 profile.put in flight") }
+  if !(t_sync.find("当前 workspace 已停用此账号") is Option::None) {
+    panic("W101 R2: enable card should optimistically hide while in flight")
+  }
+  if !(t_sync.find("对此 workspace 停用") is Option::None) {
+    panic("W101 R2: disabledHere pill should optimistically hide while in flight")
+  }
+  match held_done.v {
+    Some(finish) => finish(Err(settings::str("写入失败")))
+    Option::None => panic("W101 R2: missing in-flight callback")
+  }
+  t_sync.frame()
+  t_sync.run_for(ui::move_most_ms)
+  if !(t_sync.find("当前 workspace 已停用此账号") is Some(_)) {
+    panic("W101 R2: failed write must restore enable-here card")
+  }
+  if !(t_sync.find("对此 workspace 停用") is Some(_)) {
+    panic("W101 R2: failed write must restore disabledHere pill")
+  }
+  if !(t_sync.audit() == []) { panic("W101 R2: rollback audit failed") }
 }
