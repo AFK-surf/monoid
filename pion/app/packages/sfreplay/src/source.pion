@@ -565,7 +565,6 @@ pub fn source() -> sfbase::Source {
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
     topic_ahead: core::reading_ahead,
-    topic_shown: fn(name, params) { core::topic_shown(name, replay_topic_params(name, params)) },
     waits: fn(name, params) {
       if chat_rows_listed() && name == "chatRow" {
         core::follow_topic("chats", params=chat_row_list(params)).waiting

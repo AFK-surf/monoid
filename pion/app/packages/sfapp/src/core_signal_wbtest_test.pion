@@ -3,6 +3,7 @@ import "collections"
 import "core"
 import "halt"
 import "settings"
+import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -2031,4 +2032,22 @@ test "a chat let go of and asked again: nothing of it shown before the core answ
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number((again).to_double(), Option::None)), ("kept", codec::Json::True), ("delta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("n")])), ("set", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
   if !(collections::opt_unwrap(second[second.length() - 1]).stringify() == "{\"title\":\"A\",\"n\":2}") { panic("assert_eq failed at core_signal_wbtest.mbt:2041") }
   stop()
+}
+
+///|
+test "an agent's history opened on a chat a press read ahead shows it to the core, once" {
+  fresh_app()
+  let sent : Array[String] = []
+  let client = core::Client::new(fn(s) { sent.push(s) })
+  let src = sfbase::Source::{ ..signal_client_source(client), topic_ahead: fn(read) { client.reading_ahead(read) } }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "" }
+  let shown = fn() { collections::arr_filter(sent, fn(s) { s.contains("\"shown\":true") }).length() }
+  let press = src.lease_ahead("chat", sfbase::chat_params(r))
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"ahead\":true") }).length() == 1 && shown() == 0) { panic("the press reads it ahead: " + sent.join(" ")) }
+  let tree = view::Tree::new(fn(root) { history_node(root, src, r, "a", Option::None, fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, 0) })
+  tree.frame(390.0, 844.0) |> ignore
+  press.release()
+  ui::run_let_go()
+  if !(shown() == 1) { panic("told once: " + sent.join(" ")) }
+  tree.dispose()
 }

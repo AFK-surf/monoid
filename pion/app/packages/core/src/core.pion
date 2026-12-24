@@ -236,12 +236,6 @@ pub fn reading_ahead(read : () -> Unit) -> Unit {
 }
 
 ///|
-/// A topic read ahead is on a page now (see Client::topic_shown).
-pub fn topic_shown(topic : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
-  client.topic_shown(topic, params)
-}
-
-///|
 /// Refresh an existing topic without interrupting its readers.
 pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }

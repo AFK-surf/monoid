@@ -25,26 +25,21 @@ fn lease_source_alive(src : Source) -> Bool {
 }
 
 ///|
-/// A reader of the topic for a page: a chat read ahead till now (lease_ahead) is on a page from here.
 pub fn Source::lease_topic(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> TopicLease {
-  let lease = src.lease_read(name, params)
-  if name == "chat" && lease.active { (src.topic_shown)(name, params) }
-  lease
+  src.lease_read(name, params, .Lease)
 }
 
 ///|
 /// A reader of the topic made before its page is asked for (a row under a finger): it reads what the core keeps, and
-/// the core does nothing else a page shown does till one takes the topic (lease_topic).
+/// the core does nothing else a page shown does till anything else reads the topic (core's Client::reading_ahead).
 pub fn Source::lease_ahead(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> TopicLease {
-  let made : Array[TopicLease] = []
-  (src.topic_ahead)(fn() { made.push(src.lease_read(name, params)) })
-  made[0]
+  src.lease_read(name, params, .Ahead)
 }
 
 ///|
-fn Source::lease_read(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> TopicLease {
+fn Source::lease_read(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], mode : TopicReadMode) -> TopicLease {
   let key = params.copy()
-  let state = scoped_topic(src, name, key, independent=true)
+  let state = scoped_topic(src, name, key, mode=mode)
   let watch = held_watch()
   let mut active = lease_source_alive(src)
   if active {
@@ -123,7 +118,7 @@ pub fn TopicLease::transfer_to(self : TopicLease, source : Source, view : view::
   let revision = self.revision
   let usable = lease_source_alive(source)
   if !usable || !self.active || self.revision != revision || !view.alive() { return Option::None }
-  let next_state = scoped_topic(source, self.name, self.params, independent=true)
+  let next_state = scoped_topic(source, self.name, self.params, mode=.Lease)
   let next_watch = held_watch()
   next_watch.read(fn() { next_state.get() }) |> ignore
   let still_usable = lease_source_alive(source)

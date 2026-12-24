@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "signals"
 
 fn ta_must(ok : Bool, why : String) -> Unit {
   if !ok { panic("topic_ahead_test failed: " + why) }
@@ -11,25 +12,64 @@ fn ta_count(sent : Array[String], part : String) -> Int {
   n
 }
 
+fn ta_params(session : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String(session))])
+}
+
+/// A reader of `client`'s chat `session`, as a source reads: ahead of a page (`ahead`) or as any page.
+fn ta_reader(client : Client, session : String, ahead : Bool) -> signals::Watch {
+  let read = fn() { client.follow_topic("chat", params=ta_params(session)) |> ignore }
+  let w = signals::watch(fn() { })
+  w.read(fn() { if ahead { client.reading_ahead(read) } else { read() } }) |> ignore
+  w
+}
+
 ///|
-test "a topic asked ahead says so, and is told shown once" {
+test "a topic asked ahead says so, and is told shown once as anything else reads it" {
   let sent : Array[String] = []
   let client = Client::new(fn(s) { sent.push(s) })
-  let one = collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String("a"))])
-  let two = collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String("b"))])
-  client.topic_shown("chat", one)
-  ta_must(sent.length() == 0, "a topic never asked is not told shown")
-  client.reading_ahead(fn() { client.subscribe("chat", params=one) |> ignore })
-  client.subscribe("chat", params=two) |> ignore
+  let press = ta_reader(client, "a", true)
+  ta_reader(client, "b", false) |> ignore
   ta_must(sent.length() == 2 && sent[0].contains("\"ahead\":true") && !sent[1].contains("ahead"), "only what is read ahead says so")
   // (asked afresh before its page shows, it is ahead still)
-  client.refresh_topic("chat", params=one)
+  client.refresh_topic("chat", params=ta_params("a"))
   ta_must(ta_count(sent, "\"ahead\":true") == 2, "asked again ahead")
-  client.reading_ahead(fn() { client.subscribe("chat", params=two) |> ignore })
-  client.topic_shown("chat", one)
-  client.topic_shown("chat", one)
-  client.topic_shown("chat", two)
-  ta_must(ta_count(sent, "\"shown\":true") == 1, "shown is told once, of what was ahead alone")
-  client.refresh_topic("chat", params=one)
+  // (what reads ahead reading it again, as its value comes; another press; one of a page's already)
+  press.read(fn() { client.reading_ahead(fn() { client.follow_topic("chat", params=ta_params("a")) |> ignore }) }) |> ignore
+  let again = ta_reader(client, "a", true)
+  ta_reader(client, "b", true) |> ignore
+  ta_must(ta_count(sent, "\"shown\":true") == 0, "what reads ahead shows nothing")
+  let id = client.sub_id("chat", params=ta_params("a"))
+  let page = ta_reader(client, "a", false)
+  let side = ta_reader(client, "a", false)
+  client.subscribe("chat", params=ta_params("a")) |> ignore
+  press.stop()
+  again.stop()
+  client.release_topic("chat", params=ta_params("a"))
+  ta_must(ta_count(sent, "\"shown\":true") == 1 && ta_count(sent, "{\"id\":" + id.to_string() + ",\"shown\":true}") == 1, "shown is told once, however many read it")
+  client.refresh_topic("chat", params=ta_params("a"))
   ta_must(ta_count(sent, "\"ahead\":true") == 2, "shown, it is asked as any page's")
+  page.stop()
+  side.stop()
+}
+
+///|
+test "a topic read ahead and let go of is never shown, one still held then is" {
+  let sent : Array[String] = []
+  let client = Client::new(fn(s) { sent.push(s) })
+  let press = ta_reader(client, "a", true)
+  press.stop()
+  client.release_topic("chat", params=ta_params("a"))
+  ta_must(ta_count(sent, "\"unsubscribe\":true") == 1 && ta_count(sent, "\"shown\":true") == 0, "a press that opens nothing leaves nothing: " + sent.join(" "))
+
+  // (a reader that follows what the press asked for, never asking itself)
+  let held = ta_reader(client, "c", true)
+  let sub = match client.peek_topic("chat", params=ta_params("c")) { Some(s) => s, None => panic("read ahead") }
+  let other = signals::watch(fn() { })
+  other.read(fn() { sub.followed() |> ignore }) |> ignore
+  ta_must(ta_count(sent, "\"shown\":true") == 0, "nothing asked for it but the press")
+  held.stop()
+  client.release_topic("chat", params=ta_params("c"))
+  ta_must(ta_count(sent, "\"shown\":true") == 1, "the press let go of and it read still, it shows")
+  other.stop()
 }

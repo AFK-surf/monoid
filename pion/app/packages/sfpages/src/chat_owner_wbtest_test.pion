@@ -14,7 +14,7 @@ import "view"
 fn row_client_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
   let params_for = fn(name : String, p : collections::OrderedMap[String, codec::Json]) { sfbase::core_topic_params(name, p) }
-  sfbase::Source::{ ..base, topic_ahead: fn(read) { client.reading_ahead(read) }, topic_shown: fn(name, params) { client.topic_shown(name, params_for(name, params)) }, topic_key: fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }, topic_keyed: fn(_, _, _, _) { Option::None }, topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_ahead: fn(read) { client.reading_ahead(read) }, topic_key: fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }, topic_keyed: fn(_, _, _, _) { Option::None }, topic_read: fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=params_for(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
@@ -82,6 +82,59 @@ test "a retained chat row releases its cancelled prefetch" {
 }
 
 ///|
+/// The row pressed till it reads its chat ahead, then `reads` on the page's source, and the press cancelled.
+fn press_beside(reads : (sfbase::Source, collections::OrderedMap[String, codec::Json]) -> Unit) -> (core::Client, Array[String], collections::OrderedMap[String, codec::Json], signals::Signal[Bool]) {
+  let (t, client, sent, item, page_source, page_shows, _, _, _) = owned_row_test()
+  let raw = sfbase::chat_params(row_ref(item))
+  let params = sfbase::core_topic_params("chat", raw)
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  t.press_at(x, y)
+  t.run_for(ui::tap_indication_ms)
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("the row reads its chat ahead") }
+  reads(collections::opt_unwrap(page_source.v), raw)
+  t.touch(3, x, y)
+  t.draw()
+  (client, sent, params, page_shows)
+}
+
+///|
+test "a chat read ahead shows as any page reads it, whichever way, told once" {
+  // (a page reading it plainly, as a history page does; one holding it by a lease; both, and twice)
+  let plain = fn(src : sfbase::Source, raw : collections::OrderedMap[String, codec::Json]) { src.topic("chat", raw).get() |> ignore }
+  let leased = fn(src : sfbase::Source, raw : collections::OrderedMap[String, codec::Json]) { src.lease_topic("chat", raw) |> ignore }
+  for ways in [[plain], [leased], [plain, leased, plain, leased]] {
+    let (client, sent, params, page_shows) = press_beside(fn(src, raw) { for way in ways { way(src, raw) } })
+    let sub = match client.peek_topic("chat", params=params) { Some(s) => s, None => panic("the page reads it still") }
+    let shown = "{\"id\":" + sub.id.to_string() + ",\"shown\":true}"
+    if !(sent_with(sent, "\"shown\":true") == 1 && sent_with(sent, shown) == 1) { panic("the core is told once that it shows: " + sent.join(" ")) }
+    if !(sent_with(sent, "\"subscribe\":") == 1 && sent_with(sent, "\"unsubscribe\":true") == 0) { panic("read once, by the subscription the press made") }
+    page_shows.set(false)
+    ui::run_let_go()
+  }
+}
+
+///|
+test "what a chat read ahead is told as its press lasts shows nothing" {
+  let (client, sent, params, _) = press_beside(fn(_, _) { })
+  if !(sent_with(sent, "\"shown\":true") == 0 && client.peek_topic("chat", params=params) is Option::None) { panic("let go of, never shown") }
+  let (t, client, sent, item, _, _, _, _, _) = owned_row_test()
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  t.press_at(x, y)
+  t.run_for(ui::tap_indication_ms)
+  let sub = collections::opt_unwrap(client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(row_ref(item)))))
+  // (its value come, and a change of it: the row's reader reads it again each time)
+  for title in ["one", "two"] {
+    client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title))])))])))
+    t.draw()
+  }
+  if !(sub.version == 2) { panic("its value came") }
+  t.touch(3, x, y)
+  t.draw()
+  if !(sent_with(sent, "\"shown\":true") == 0 && sent_with(sent, "\"unsubscribe\":true") == 1) { panic("read again as it changed, it is ahead still: " + sent.join(" ")) }
+  ui::run_let_go()
+}
+
+///|
 fn opening_owned_row(release_row : Bool) -> Unit {
   let (t, client, sent, item, page_source, page_shows, page_disposed, row_source, page_entry) = owned_row_test()
   let raw = sfbase::chat_params(row_ref(item))
@@ -91,6 +144,7 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:82: the retained row waits for its press to show") }
   t.run_for(ui::tap_indication_ms)
   let sub = collections::opt_unwrap(client.peek_topic("chat", params=params))
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("read ahead till anything else reads it") }
   collections::opt_unwrap(page_source.v).topic("chat", raw).get() |> ignore
   if !(physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params)))) { panic("assertion failed at chat_owner_wbtest.mbt:86: expected true") }
   t.release(x, y)
@@ -98,7 +152,6 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 0) { panic("assert_eq failed at chat_owner_wbtest.mbt:89") }
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(collections::opt_unwrap(page_source.v), collections::opt_unwrap(page_entry.v), serial)
-  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("read ahead till its page takes it") }
   page_reads(sfbase::Page::Chat(row_ref(item)))
   page_reads(sfbase::Page::Chat(row_ref(item)))
   let shown = "{\"id\":" + sub.id.to_string() + ",\"shown\":true}"
