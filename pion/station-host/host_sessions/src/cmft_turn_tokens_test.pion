@@ -787,3 +787,105 @@ test "cmft_turn_tokens group 6: R3 source_message_ids_truncated latch and pre-PR
   })
   db.close()
 }
+
+test "cmft_turn_tokens group 7: adopted turn promotes post-handover frames, preserves SQLite _meta, isolates unstaged CMFT, keeps dup/overflow fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-tt-g7")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:comma-tt:cmft:router:proj-ad-post"
+  let url = "https://comma.example/api/cft/mcp"
+  let now = 1700002000000L
+  let srow = tt_seed_custom_session(db, dir, key, "cmft:router:proj-ad-post", "{\"role\":\"router\"}", 50L, now)
+  let conn = tt_mount_cft(owner, key, "http", url, "tok-pre", now)
+
+  // Pre-handover turn starts and delivers frame-pre (src-pre) before restart.
+  debug_assert(db.run(
+    "INSERT INTO turns(id,session_key,kind,started_at,outcome) VALUES('turn-ad-1',?1,'message',?2,NULL)",
+    [base_codec::json_str(key), sql_db::int64_to_json(now)],
+  ).is_ok(), "seed adopted turn")
+  let m_pre = tt_seed_frame_on(db, owner, key, 50L, "cmft:router:proj-ad-post", 1L, "f-pre", "src-pre", url, "tok-pre", now, false)
+  let r_pre = Running::{ ..r2_make_run("cp", "turn-ad-1", ["cp"]), steerable: true, pending: Some(tt_pending_of([m_pre])) }
+  debug_assert(acknowledge(db, owner, key, r_pre, now).is_ok(), "ack pre-handover frame")
+
+  // Handover adopts the running turn with explicit turn_id.
+  cmft_adopt_running_turn_at(db, owner, key, srow, now + 500L, now + 500L, turn_id="turn-ad-1")
+  let args_pre = base_codec::json_obj([("source_message_id", base_codec::json_str("src-pre"))])
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_pre, true, db=Some(db)).is_err(), "adopted rejects pre-handover frame before post-handover confirm")
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([]), true, db=Some(db)).is_err(), "adopted rejects unnamed before post-handover confirm")
+
+  // Post-handover frame arrives -> mount must hold conn headers until confirmation.
+  let m_post = tt_seed_frame_on(db, owner, key, 50L, "cmft:router:proj-ad-post", 2L, "f-post", "src-post", url, "tok-post", now + 1000L, true)
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url, headers: [("Authorization", "Bearer tok-post")] }], now + 1000L)
+  debug_assert(tt_auth_of(Some(conn.get_headers())) == "Bearer tok-pre", "mount holds headers during adopted turn before confirmation")
+
+  // Confirm post-handover frame via acknowledge -> succeeds for src-post & unnamed, keeps src-pre refused, AND _meta keeps BOTH [src-pre, src-post]!
+  let r_post = Running::{ ..r2_make_run("cp2", "turn-ad-1", ["cp2"]), steerable: true, pending: Some(tt_pending_of([m_post])) }
+  debug_assert(acknowledge(db, owner, key, r_post, now + 1000L).is_ok(), "ack post-handover frame")
+  debug_assert(!owner.cmft.staged.contains(key), "confirmed adopted frame popped from staged")
+  let args_post = base_codec::json_obj([("source_message_id", base_codec::json_str("src-post"))])
+  debug_assert(tt_ok_auth(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_post, true, db=Some(db))) == "Bearer tok-post", "adopted allows confirmed post-handover explicit frame")
+  debug_assert(tt_ok_auth(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([]), true, db=Some(db))) == "Bearer tok-post", "adopted allows unnamed after post-handover confirm")
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_pre, true, db=Some(db)).is_err(), "adopted still rejects pre-handover src-pre")
+  let meta_post = match cmft_call_meta(db, owner, key, true) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(tt_meta_ids(meta_post) == ["src-pre", "src-post"], "adopted _meta preserves pre- and post-handover ids via SQLite")
+
+  // Duplicate confirmation of the already-confirmed post-handover frame MUST NOT set unnamed_blocked or overflowed.
+  owner.cmft.confirm_deliveries(key, "turn-ad-1", [m_post], db=Some(db))
+  debug_assert(!owner.cmft.turns[key].unnamed_blocked && !owner.cmft.turns[key].overflowed, "duplicate confirm of post-handover frame is a no-op")
+
+  // Non-CMFT UI delivery does NOT latch unnamed_blocked or overflowed.
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(50,3,'message','ui-1','person','alice@example.com','ui',?1)", [sql_db::int64_to_json(now + 1200L)]).is_ok(), "seed non-cmft entry")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(50,3,?1)", [base_codec::json_str(key)]).is_ok(), "seed non-cmft delivery")
+  let m_ui = InputMark::{ letter: false, thread: sql_db::int64_to_json(50L), n: sql_db::int64_to_json(3L) }
+  let r_ui = Running::{ ..r2_make_run("cpui", "turn-ad-1", ["cpui"]), steerable: true, pending: Some(tt_pending_of([m_ui])) }
+  debug_assert(acknowledge(db, owner, key, r_ui, now + 1200L).is_ok(), "ack non-cmft")
+  debug_assert(!owner.cmft.turns[key].unnamed_blocked && !owner.cmft.turns[key].overflowed, "non-cmft delivery must not block task.create")
+
+  // Cross-handover duplicate source_message_id (reuses src-pre) MUST fail closed as ambiguous!
+  let m_dup = tt_seed_frame_on(db, owner, key, 50L, "cmft:router:proj-ad-post", 4L, "f-post-dup", "src-pre", url, "tok-post-dup", now + 1500L, true)
+  let r_dup = Running::{ ..r2_make_run("cp3", "turn-ad-1", ["cp3"]), steerable: true, pending: Some(tt_pending_of([m_dup])) }
+  debug_assert(acknowledge(db, owner, key, r_dup, now + 1500L).is_ok(), "ack dup frame")
+  match cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_pre, true, db=Some(db)) {
+    Err(e) => debug_assert(e.contains("ambiguous across handover"), "expected ambiguous reason, got: " + e)
+    Ok(_) => panic("cross-handover duplicate src-pre must fail closed")
+  }
+
+  // Unstaged pre-handover CMFT frame delivered after adoption blocks unnamed task.create ONLY; explicit src-post still succeeds!
+  let m_unstaged = tt_seed_frame_on(db, owner, key, 50L, "cmft:router:proj-ad-post", 5L, "f-unstaged", "src-unstaged", url, "tok-un", now + 1800L, false)
+  let r_un = Running::{ ..r2_make_run("cp4", "turn-ad-1", ["cp4"]), steerable: true, pending: Some(tt_pending_of([m_unstaged])) }
+  debug_assert(acknowledge(db, owner, key, r_un, now + 1800L).is_ok(), "ack unstaged cmft")
+  debug_assert(owner.cmft.turns[key].unnamed_blocked && !owner.cmft.turns[key].overflowed, "unstaged CMFT sets unnamed_blocked without overflowed")
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([]), true, db=Some(db)).is_err(), "unnamed_blocked refuses unnamed task.create")
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-unstaged"))]), true, db=Some(db)).is_err(), "unstaged frame itself remains refused")
+  debug_assert(tt_ok_auth(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_post, true, db=Some(db))) == "Bearer tok-post", "explicit post-handover frame still succeeds after unstaged steer")
+  let meta_un = match cmft_call_meta(db, owner, key, true) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(tt_meta_ids(meta_un) == ["src-pre", "src-post", "src-unstaged"], "adopted _meta includes pre, post, and unstaged ids")
+
+  // staged_overflow inherited on adoption refuses BOTH explicit and unnamed, and sets _meta truncated=true while keeping SQLite IDs.
+  let _ = owner.cmft.turns.remove(key)
+  owner.cmft.staged_overflow.set(key, true)
+  cmft_adopt_running_turn_at(db, owner, key, srow, now + 2000L, now + 2000L, turn_id="turn-ad-1")
+  let m_ov = tt_seed_frame_on(db, owner, key, 50L, "cmft:router:proj-ad-post", 6L, "f-post-ov", "src-post-ov", url, "tok-post-ov", now + 2000L, true)
+  let r_ov = Running::{ ..r2_make_run("cp5", "turn-ad-1", ["cp5"]), steerable: true, pending: Some(tt_pending_of([m_ov])) }
+  debug_assert(acknowledge(db, owner, key, r_ov, now + 2000L).is_ok(), "ack frame under staged_overflow")
+  debug_assert(owner.cmft.turns[key].overflowed, "adopted turn inherits staged_overflow")
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-post-ov"))]), true, db=Some(db)).is_err(), "overflowed adopted turn rejects explicit")
+  let meta_ov = match cmft_call_meta(db, owner, key, true) { Ok(Some(m)) => m; _ => panic("expected overflow meta") }
+  debug_assert(station_common::json_bool_field(meta_ov, "source_message_ids_truncated") == Some(true), "overflowed adopted _meta marks truncated=true")
+  debug_assert(tt_meta_ids(Some(meta_ov)).contains("src-pre"), "overflowed adopted _meta still preserves SQLite pre-handover id")
+
+  // Missing/mismatched turn_id widens window to (0,0) and marks ids_truncated=true; non-object metadata_json fails closed.
+  let _ = owner.cmft.turns.remove(key)
+  let _ = owner.cmft.staged_overflow.remove(key)
+  cmft_adopt_running_turn_at(db, owner, key, srow, now + 2500L, now + 2500L, turn_id="turn-missing")
+  debug_assert(owner.cmft.turns[key].after_at == 0L && owner.cmft.turns[key].ids_truncated, "missing turn_id widens window and sets ids_truncated")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(50,7,'message','f-bad-arr','person','alice@example.com','x',?1)", [sql_db::int64_to_json(now + 2400L)]).is_ok(), "seed non-obj entry")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(50,7,?1,?2)", [base_codec::json_str(key), sql_db::int64_to_json(now + 2400L)]).is_ok(), "seed non-obj delivery")
+  debug_assert(db.run("INSERT INTO cloud_channel_inbound(id,chat_key,thread_key,metadata_json,prompt_text,at) VALUES('f-bad-arr',?1,'cmft:router:proj-ad-post','[]','x',?2)", [base_codec::json_str(key), sql_db::int64_to_json(now + 2400L)]).is_ok(), "seed non-obj inbound")
+  let m_after_bad = tt_seed_frame_on(db, owner, key, 50L, "cmft:router:proj-ad-post", 8L, "f-after-bad", "src-after-bad", url, "tok-after-bad", now + 2500L, true)
+  let r_after_bad = Running::{ ..r2_make_run("cp6", "turn-missing", ["cp6"]), steerable: true, pending: Some(tt_pending_of([m_after_bad])) }
+  debug_assert(acknowledge(db, owner, key, r_after_bad, now + 2500L).is_ok(), "ack frame after bad json")
+  debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-after-bad"))]), true, db=Some(db)).is_err(), "non-object metadata_json fails closed on adopted uniqueness check")
+  db.close()
+}
