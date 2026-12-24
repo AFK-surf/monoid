@@ -4,7 +4,7 @@
 // - Strict read-only (403), non-manager (403), and cross-workspace isolation
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -19,6 +19,31 @@ const baseProfile = { id: "p", name: "p", runtime: "claude", home: "homes/p", ac
 const subProfile = { id: "subp", name: "Sub", runtime: "claude", home: "homes/subp", access: { kind: "subscription" }, models: ["claude-opus-5-5"] };
 const w1OnlyProfile = { id: "w1only", name: "W1Only", runtime: "claude", home: "homes/w1only", withheld: ["w2"], access: { kind: "anthropic-api", key: "sk-ant-w1-secret-never-leak" }, models: ["claude-opus-5-5"] };
 
+/// `binOf`'s commands, its `claude auth login` one that starts a process of its own deaf to a hang-up and a polite end,
+/// says both pids in `$FAKE_OUT/login-pids` and waits for a code.
+function signInWithChild(): string {
+  const path = binOf("a-reply");
+  renameSync(join(path, "claude"), join(path, "claude-real"));
+  writeFileSync(join(path, "claude"), `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"loggedIn":false}'; exit 1; fi
+if [ "$1" = "auth" ]; then
+  (trap "" HUP TERM; exec /bin/sleep 600) &
+  echo "$$ $!" > "$FAKE_OUT/login-pids"
+  echo "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=y"
+  printf "Paste code here if prompted > "
+  read code
+  exit 1
+fi
+exec "$(dirname "$0")/claude-real" "$@"
+`);
+  chmodSync(join(path, "claude"), 0o755);
+  return path;
+}
+
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
 test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes with strict permissions", { skip, timeout: 120_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", profiles: [baseProfile, subProfile, w1OnlyProfile], connects: [] });
@@ -30,7 +55,9 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     join(a.data, "mesh", "cloud.json"),
     JSON.stringify({ origin: p.origin, station: a.id, relay_url: "", relay_urls: [], revocations: [], workspace: "w1", workspace_name: "Team", name: "a", peers, grant_keys: grantKeys, joined }),
   );
-  const sa = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out-s2"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const out = fresh("out-s2");
+  let loginPids: number[] = [];
+  const sa = await launch(a.data, a.app, { PATH: signInWithChild(), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bind = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const [epOwner, epMember, epViewer, epW2] = [await bind(), await bind(), await bind(), await bind()];
@@ -127,6 +154,11 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     const loginGetActive = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginGetActive.status, 200, loginGetActive.body);
     assert.ok(loginGetActive.json.job && loginGetActive.json.job.runtime === "claude", `expected active login job: ${loginGetActive.body}`);
+    loginPids = await given("the sign-in and its child", () => {
+      const pids = readFileSync(join(out, "login-pids"), "utf8").trim().split(" ").map(Number);
+      return pids.length === 2 && pids.every((pid) => Number.isInteger(pid) && pid > 1) ? pids : null;
+    }, detail);
+    assert.deepEqual(loginPids.map(alive), [true, true], "the sign-in and its child run");
     // Read-only viewer and cross-workspace w2Owner must NOT see or mutate the active login job!
     assert.equal((await call(viewer, "GET", "/profiles/subp/login")).json.job, null, "read-only viewer must not see active login");
     assert.equal((await call(w2Owner, "GET", "/profiles/subp/login")).json.job, null, "cross-workspace viewer must not see w1 login");
@@ -138,6 +170,8 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     const loginAfterDel = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginAfterDel.status, 200, loginAfterDel.body);
     assert.equal(loginAfterDel.json.job, null, `expected cancelled login job to be null: ${loginAfterDel.body}`);
+    // Cancelled, the whole sign-in is gone: the command and what it started.
+    await given("no process of the cancelled sign-in left", () => !loginPids.some(alive), () => `${loginPids.map(alive)}\n${detail()}`);
 
     assert.equal((await call(member, "POST", `/profiles/${pid}/move`, { station: a.id })).status, 403, "non-manager move 403");
     assert.equal((await call(owner, "POST", `/profiles/${pid}/move`, { station: "not-hex" })).status, 400);
@@ -188,6 +222,7 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     assert.equal((await call(w2Owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).status, 400, "a joined workspace's owner passes the gate");
     assert.equal((await call(owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).status, 400);
   } finally {
+    for (const pid of loginPids.filter(alive)) process.kill(pid, "SIGKILL");
     await epOwner.close().catch(() => {});
     await epMember.close().catch(() => {});
     await epViewer.close().catch(() => {});

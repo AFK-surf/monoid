@@ -1,18 +1,33 @@
 // Black-box parity of station/test/vault-elsewhere.test.ts: the plain library's workspace isolation on one station,
-// then a use of the owner's vault (no security mode: her own lock's) run here with its value scrubbed, and one asked for
-// a station of no roster refused, never run here.
+// then a use of the owner's vault (no security mode: her own lock's) run here with its value scrubbed, one asked for
+// a station of no roster refused, never run here, and one through the vault's proxy, whose command never holds the value.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import https from "node:https";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { makeCa, makeLeaf, pem } from "../../../../station/src/secret-run/x509.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 import { grantFor, openSaved, person, personalVault, writePersonChains } from "./personal-vault-helper.mjs";
 
 setupRetireHarness();
+
+/// An HTTPS service at `host` under a CA of the test's, answering `says` and keeping each `Authorization` it is sent.
+async function httpsService(ca: ReturnType<typeof makeCa>, host: string, says: string) {
+  const leaf = makeLeaf(ca, "vault proxy test ca", host, Date.now());
+  const auth: (string | undefined)[] = [];
+  const server = https.createServer({ key: leaf.key.export({ format: "pem", type: "pkcs8" }), cert: pem(leaf.cert) }, (req, res) => {
+    auth.push(req.headers.authorization);
+    res.writeHead(200, { "content-type": "text/plain", connection: "close" }).end(says);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { auth, port: (server.address() as AddressInfo).port, close: () => { server.closeAllConnections(); server.close(); } };
+}
 
 test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 workspaces", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -125,6 +140,9 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     const ownerApp = person("u-o", "w1");
     writePersonChains(a2.data, [ownerApp]);
     const bin = binOf("vault-elsewhere");
+    const ca = makeCa(Date.now(), "vault proxy test ca");
+    const named = await httpsService(ca, "localhost", "named-ok");
+    const other = await httpsService(ca, "127.0.0.1", "other-ok");
     const stA = await launch(a2.data, a2.app, { PATH: bin, FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
     const epA = await addon.bind({ secretKey: ownerApp.seed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
     const a = a2;
@@ -209,10 +227,40 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     });
     assert.ok(runOut.includes("ran_len=31"), runOut);
     assert.ok(!runOut.includes("SUPER_SECRET_REMOTE_TOKEN_98765"), `secret_run must scrub secret value from output: ${runOut}`);
+
+    // 3. Through the proxy: the command's environment holds a placeholder, never the value; any other host than the
+    // grant's gets the placeholder as it was sent, and one that only claims to be the grant's (its certificate no root
+    // here signed) gets no request at all. (What the grant's own host gets is host_vault's `admin-cli` contract. The
+    // environment is read from a file: the value would be scrubbed from the output.)
+    const proxied = "sk_proxy_real_31415926535";
+    const api = vault.put({ name: "proxied-api", modes: ["proxy"], hosts: ["localhost"], fields: { value: proxied } });
+    const proxyUse = await callMcp("secret_use", { item: api.id, owner: "o@example.com", mode: "proxy", hosts: ["localhost"], reason: "call the API through the proxy" });
+    const proxyId = /\(request (r_[A-Z0-9]+)\)/.exec(proxyUse)?.[1];
+    assert.ok(proxyId, `expected request id from secret_use: ${proxyUse}`);
+    const proxyGrant = await askA("POST", "/vault/grants", grantFor(ownerApp, await waitingA(proxyId), api, { scope: "once" }));
+    assert.equal(proxyGrant.status, 200, proxyGrant.text);
+    const envFile = join(fresh("vault-proxy-env"), "env");
+    const get = (flags: string, url: string) => `curl -sS ${flags} -H "Authorization: Bearer $API_TOKEN" ${url}`;
+    const proxyOut = await callMcp("secret_run", {
+      grant: proxyId,
+      env: "API_TOKEN",
+      command: `export -p > '${envFile}'; ${get("", `https://localhost:${named.port}/`)}; ${get("-k", `https://127.0.0.1:${other.port}/`)}`,
+    });
+    assert.match(proxyOut, /^exit code 0/, proxyOut);
+    assert.ok(proxyOut.includes("CONNECT tunnel failed, response 502") && !proxyOut.includes("named-ok"), proxyOut);
+    assert.ok(proxyOut.includes("other-ok"), proxyOut);
+    const childEnv = readFileSync(envFile, "utf8");
+    const placeholder = `stillfail-secret:${proxyId}`;
+    assert.ok(!childEnv.includes(proxied), "the command's environment never holds the value");
+    for (const name of ["API_TOKEN", "STILLFAIL_SECRET"]) assert.match(childEnv, new RegExp(`\\b${name}=["']?${placeholder}\\b`), `${name} is the placeholder`);
+    assert.deepEqual(named.auth, [], "a host only claiming to be the grant's gets nothing");
+    assert.deepEqual(other.auth, [`Bearer ${placeholder}`], "any other host gets the placeholder alone");
     } finally {
       dbA?.close();
       await epA.close();
       await stA.stop();
+      named.close();
+      other.close();
     }
   }
 });
