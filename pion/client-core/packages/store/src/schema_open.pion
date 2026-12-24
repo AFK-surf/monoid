@@ -156,12 +156,6 @@ fn sql_marks(n : Int) -> String {
   marks.join(",")
 }
 
-fn sql_names(names : Array[String]) -> String {
-  let quoted : Array[String] = []
-  for name in names { quoted.push("'" + name + "'") }
-  quoted.join(",")
-}
-
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let station_triggers : Map[String, String] = Map::new()
   let groups = SCHEMA_TOLD_GROUPS

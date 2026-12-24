@@ -186,7 +186,7 @@ test "letters soon: direct writes cover settlement and the following statement s
   let gen = fn() -> Int64 { batch_ok(store::read_thread(db, OR_ST, 11)).gen }
   c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
   let since = gen()
-  store::history_raise_last(db, OR_ST, 11, 5)
+  let _ = store::history_raise_last(db, OR_ST, 11, 5)
   cws_must(gen() == since + 2L && store::thread_covered(db, OR_ST, since), "settle and raise")
   guard store::thread_since(db, OR_ST, since) is Some(delta) else { panic("lost watch") }
   cws_must(delta.rows.length() == 0 && delta.water.length() == 1 && delta.water.contains(11), "only last changed")
@@ -200,7 +200,7 @@ test "letters soon: direct writes cover settlement and the following statement s
   let staged = gen()
   batch_ok(store::thread_settle_soon(db))
   let settled = gen()
-  store::history_raise_last(db, OR_ST, 11, 6)
+  let _ = store::history_raise_last(db, OR_ST, 11, 6)
   cws_must(settled == staged + 1L && gen() == settled + 1L && store::thread_covered(db, OR_ST, staged), "one step each")
   watch.release()
   sh.dispose()
@@ -381,7 +381,7 @@ fn ls189_sqlite_full_case(use_put_other : Bool) -> Unit {
     let res = store::put_thread_json(db, OR_ST, 12, "{\"id\":12,\"small\":1}")
     cws_must(res is sql::SqlResult::Err(_), "put_thread_json must fail and roll back batch")
   } else {
-    store::history_raise_last(db, OR_ST, 11, 5)
+    let _ = store::history_raise_last(db, OR_ST, 11, 5)
   }
   cws_must(saw_code[0] == 13, "expected SQLITE_FULL (13), got " + saw_code[0].to_string())
   cws_must(db.full_error.is_some(), "full_error recorded")
@@ -444,7 +444,7 @@ fn ls189_autorollback_case(mode : Int) -> Unit {
     let res = store::thread_settle_soon(db)
     cws_must(res is sql::SqlResult::Err(_), "thread_settle_soon must return Err on auto-rollback")
   } else if mode == 1 {
-    store::history_raise_last(db, OR_ST, 11, 5)
+    let _ = store::history_raise_last(db, OR_ST, 11, 5)
   } else {
     let res = store::put_thread_json(db, OR_ST, 12, "{\"id\":12,\"small\":1}")
     cws_must(res is sql::SqlResult::Err(_), "put_thread_json must return Err on auto-rollback")

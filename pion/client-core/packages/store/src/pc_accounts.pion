@@ -598,14 +598,6 @@ pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow, raw : Str
   )
 }
 
-pub fn pc_drop_profile(b : sql::Burst, address : String, pid : String) -> sql::SqlResult[Int] {
-  match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  b.run_typed("DELETE FROM pc_profile WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
-}
-
 /// Drop `pids` of station `address` and their `pc_share_allow` rows in batches of 256.
 pub fn pc_drop_profiles_batch(b : sql::Burst, address : String, pids : Array[String]) -> sql::SqlResult[Unit] {
   if pids.length() == 0 {
@@ -870,14 +862,6 @@ pub fn pc_put_rank(b : sql::Burst, ws : String, key : String, address : String, 
     PC_ACCOUNT_RANK_PUT.0, PC_ACCOUNT_RANK_PUT.1, "(?, ?, ?, ?, ?, ?)",
     [sql::SqlParam::Text(address), sql::SqlParam::Text(pid), sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(rank), sql::SqlParam::Int(ord)],
   )
-}
-
-pub fn pc_drop_member(b : sql::Burst, address : String, pid : String) -> sql::SqlResult[Int] {
-  match b.run_typed("DELETE FROM pc_account_rank WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  b.run_typed("DELETE FROM pc_account_member WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
 }
 
 /// Drop `(address, pid)` members from `pc_account_rank` and `pc_account_member`, grouped by `address` in batches of 256.

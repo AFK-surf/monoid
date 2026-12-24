@@ -226,7 +226,7 @@ test "thread list measures work for writes on a different station" {
   let other = match store::watch_thread_list(db, "foreign") { Some(w) => w; None => panic("other watch") }
   let active = match store::watch_thread_list(db, DL_ST) { Some(w) => w; None => panic("active watch") }
   let gen = db.table_generation("thread")
-  for n in 1..=130 { store::history_raise_last(db, "foreign", n, 2) }
+  for n in 1..=130 { let _ = store::history_raise_last(db, "foreign", n, 2) }
   hrb_must(db.table_generation("thread") == gen + 130L, "all writes observed")
   store::thread_missing_read(db, DL_ST, 7, 9)
   let writes = match store::thread_since(db, DL_ST, gen) { Some(w) => w; None => panic("lost range") }
@@ -539,7 +539,7 @@ test "thread list advances through repeated deletions and writes on another stat
     link.lists_turn += 1
     let answers = tl_ask(core, rt, fs, path=if i == 1 { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" })
     nr_told(core, [("thread-removed", "{\"id\":7}"), ("read", "{\"thread\":7,\"n\":9}")])
-    for n in 1..=32 { store::history_raise_last(core.db, "other", 7, (i - 1) * 32 + n) }
+    for n in 1..=32 { let _ = store::history_raise_last(core.db, "other", 7, (i - 1) * 32 + n) }
     let rows = "[{\"id\":7},{\"id\":8,\"last\":" + i.to_string() + "}]"
     let answer = if i == 1 { rows } else { "{\"order\":[7,8],\"rows\":" + rows + "}" }
     fs.reply(200, [], answer.to_bytes())
@@ -565,11 +565,11 @@ test "thread list protects members, merges cursors and unlists skipped keys" {
   fs.reply(200, [], "[{\"id\":7,\"last\":10,\"read\":1,\"unread\":2},{\"id\":8},{\"id\":9}]".to_bytes())
   let _ = rt.run_ready()
   hrb_must(first == [true], "seed list")
-  store::history_raise_last(core.db, DL_ST, 9, 10)
+  let _ = store::history_raise_last(core.db, DL_ST, 9, 10)
   link.lists_turn += 1
   let delta = tl_ask(core, rt, fs, path="POST /changed/threads?archived=0")
   nr_told(core, [("read", "{\"thread\":7,\"n\":9}")])
-  store::history_raise_last(core.db, DL_ST, 7, 12)
+  let _ = store::history_raise_last(core.db, DL_ST, 7, 12)
   hrb_must(core.events.put_thread_one(nr_json("{\"id\":10,\"sessions\":[{\"session\":\"new\"}],\"last\":10}")), "member ahead")
   nr_told(core, [("read", "{\"thread\":10,\"n\":5}")])
   fs.reply(200, [], "{\"order\":[7,8,10],\"rows\":[{\"id\":7,\"last\":11,\"read\":1,\"unread\":4},{\"id\":10,\"sessions\":[{\"session\":\"old\"}]}]}".to_bytes())
@@ -861,7 +861,7 @@ test "thread list keeps both stations' writes across index maintenance" {
     }
     let gen = db.table_generation("thread")
     nr_told(core, [("read", "{\"thread\":7,\"n\":9}"), ("thread-removed", "{\"id\":8}"), ("read", "{\"thread\":10,\"n\":6}")])
-    store::history_raise_last(db, stations[1], 7, 12)
+    let _ = store::history_raise_last(db, stations[1], 7, 12)
     let _ = pcb_ok(db.flush_soon())
     for f in fs {
       hrb_must(f.seen.length() >= 2 && f.seen[0] == "GET /threads?archived=0&page=" && f.seen[1] == "POST /changed/threads?archived=0" && f.next == 1, "pending list pair")
@@ -1028,12 +1028,12 @@ test "thread list retries only the digests still available after two rounds of w
   tl_seed_retry(core, fs)
   let link = core.history_link(DL_ST)
   let old = match link.thread_held { Some(h) => h; None => panic("no offer") }
-  store::history_raise_last(db, DL_ST, 7, 3)
+  let _ = store::history_raise_last(db, DL_ST, 7, 3)
   let answers = tl_read_at(core, DL_ST, fs, "af.2", "POST /changed/threads?archived=0")
   let rows = [nr_json("{\"id\":7,\"last\":3}"), nr_json("{\"id\":8}"), nr_json("{\"id\":9}")]
   let _ = tl_response(bodies[1], rows, 1)
   let gen = db.table_generation("thread")
-  store::history_raise_last(db, "other", 7, 1)
+  let _ = store::history_raise_last(db, "other", 7, 1)
   hrb_must(gen < db.table_generation("thread"), "other station advanced")
   tl_lost(fs, effect::Exit::Failed(effect::EffectError::Custom("offline")))
   let _ = rt.run_ready()
@@ -1044,7 +1044,7 @@ test "thread list retries only the digests still available after two rounds of w
   rt.advance(1999)
   let _ = rt.run_ready()
   hrb_must(fs.waiting() == 0, "no early send")
-  store::history_raise_last(db, DL_ST, 8, 4)
+  let _ = store::history_raise_last(db, DL_ST, 8, 4)
   rt.advance(1)
   let _ = rt.run_ready()
   hrb_must(fs.waiting() == 1 && fs.seen[2] == "POST /changed/threads?archived=0", "retry")
@@ -1073,7 +1073,7 @@ test "thread list drops lost offers on writes, gaps, rollback or stale access" {
       let _ = core.auth.bump_workspace(OPS_WS)
     }
     if race == "empty" {
-      for id in [7, 8, 9] { store::history_raise_last(db, DL_ST, id, 2) }
+      for id in [7, 8, 9] { let _ = store::history_raise_last(db, DL_ST, id, 2) }
     }
     let answers = tl_read_at(core, DL_ST, fs, "af.2", if race == "empty" { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" })
     let _ = pcb_ok(db.flush_soon())
@@ -1083,7 +1083,7 @@ test "thread list drops lost offers on writes, gaps, rollback or stale access" {
     }
     match race {
       "row" => hrb_must(core.events.put_thread_one(nr_json("{\"id\":7,\"title\":\"new\"}"), listed=Some(1)), "row changed")
-      "water" => store::history_raise_last(db, DL_ST, 7, 1)
+      "water" => { let _ = store::history_raise_last(db, DL_ST, 7, 1) }
       "absent" => store::thread_missing_read(db, DL_ST, 10, 2)
       "delete" => remove()
       "rollback" => {
@@ -1340,7 +1340,7 @@ test "thread list digest slices reject stale work between turns" {
     let mut replacement : Option[store::ThreadWatch] = None
     match race {
       "row" => hrb_must(core.events.put_thread_one(nr_json("{\"id\":7,\"title\":\"new\"}"), listed=Some(1)), "replace row")
-      "water" => store::history_raise_last(db, DL_ST, 7, 12)
+      "water" => { let _ = store::history_raise_last(db, DL_ST, 7, 12) }
       "revoked" => {
         let cred = core.membership.bump_cred_epoch(OPS_WS)
         let _ = core.membership.install_pending_auth_confirm(OPS_WS, core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L, cred)
@@ -1354,7 +1354,7 @@ test "thread list digest slices reject stale work between turns" {
         hrb_must(fresh.finish(), "finish the replacement at the same generation")
         replacement = Some(fresh)
       }
-      _ => store::history_raise_last(db, "other", 7, 12)
+      _ => { let _ = store::history_raise_last(db, "other", 7, 12) }
     }
     let _ = rt.run_ready()
     cw_say("digest race " + race + " published=" + link.thread_held.is_some().to_string())

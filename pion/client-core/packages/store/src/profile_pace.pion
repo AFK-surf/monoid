@@ -128,13 +128,6 @@ pub fn profile_pace_document(db : sql::Sql, st : String, row : ProfilePaceRow) -
   sql::SqlResult::Ok(Some(sb.to_string()))
 }
 
-/// Every station's kept pace of workspace `ws` in one read (`address` between `ws/` and `ws0`, the table's key), by
-/// address: the place of a workspace's accounts asks all of them at once, never a statement a station.
-pub fn get_workspace_profile_paces(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
-  if ws.length() == 0 { return sql::SqlResult::Ok(Map::new()) }
-  query_profile_paces(db, "SELECT address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address >= ? AND address < ?", [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")])
-}
-
 /// Drive the join from the keys even after ANALYZE. A station outside this set may have a megabyte body.
 pub let PROFILE_PACES_FOR : String = "SELECT p.address, p.etag, p.rev, p.from_hour, p.max_hour, p.max_quarter, p.body, p.updated_at FROM json_each(?) AS k CROSS JOIN profile_pace AS p ON p.address = k.value"
 
@@ -398,13 +391,6 @@ pub fn update_profile_pace_meta_in_burst(b : sql::Burst, st : String, etag : Str
     return sql::SqlResult::Ok(0)
   }
   b.run_typed("UPDATE profile_pace SET etag = ?, rev = ?, updated_at = ? WHERE address = ?", params=[sql::SqlParam::Text(etag), sql::SqlParam::Text(rev), sql::SqlParam::Int64(updated_at), sql::SqlParam::Text(st)])
-}
-
-pub fn delete_profile_pace(db : sql::Sql, st : String) -> sql::SqlResult[Unit] {
-  if db.is_read_only() || !has_profile_pace_table(db) {
-    return sql::SqlResult::Ok(())
-  }
-  delete_pace_rows(db, "DELETE FROM profile_pace WHERE address = ?", "DELETE FROM profile_pace_part WHERE address = ?", [sql::SqlParam::Text(st)])
 }
 
 pub fn delete_workspace_profile_pace(db : sql::Sql, ws : Option[String]) -> sql::SqlResult[Unit] {

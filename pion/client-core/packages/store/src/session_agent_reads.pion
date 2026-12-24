@@ -59,10 +59,11 @@ pub fn session_agent_rows_many(db : sql::Sql, st : String, keys : Array[String])
   let ks : Array[base_codec::Json] = []
   for k in asked { ks.push(base_codec::json_str(k)) }
   let q = if split { jobs_sql(db, DETAIL_MANY_JOBS) } else { "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value" }
+  let vol = session_volatile_map(db)
   let _ = db.query_each(q, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks))), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
     let key = r.col_text(0)
     if !out.contains(key) {
-      out.set(key, SessionAgentRow::{ detail: detail_with_jobs(r, 1, 3, split), summary: parsed_opt(session_volatile_overlay(db, st, key, r.col_opt_text(2))) })
+      out.set(key, SessionAgentRow::{ detail: detail_with_jobs(r, 1, 3, split), summary: parsed_opt(session_volatile_in(vol, st, key, r.col_opt_text(2))) })
     }
     true
   })
@@ -512,6 +513,7 @@ fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool, c
   }
   if missed.length() == 0 { return out }
   let kept : Map[String, AgentProjection] = Map::new()
+  let vol = session_volatile_map(db)
   let mut start = 0
   while start < missed.length() {
     let end = if start + 200 < missed.length() { start + 200 } else { missed.length() }
@@ -541,7 +543,7 @@ fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool, c
       match db.query_each(stmt, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
         let key = if one { batch[0] } else { r.col_text(0) }
         let ov_override = if use_cached_overlay { Some(overlays.get(key).unwrap_or(None)) } else { None }
-        match agent_reuse(r, if one { 0 } else { 1 }, known.get(key), overlay_override=ov_override, sm_override=session_volatile_get(db, st, key)) {
+        match agent_reuse(r, if one { 0 } else { 1 }, known.get(key), overlay_override=ov_override, sm_override=session_volatile_lookup(vol, st, key)) {
           Some(v) => {
             kept.set(key, v)
             out.set(key, if cards { v.card } else { v.base })
@@ -564,7 +566,7 @@ fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool, c
     } else if split { jobs_sql(db, if single { JOBS_CARD_ONE } else { JOBS_CARD_MANY }, compact_jobs=compact) } else { if single { CARD_ONE } else { CARD_MANY } }
     match db.query_each(stmt, elsewhere_params(st, full), fn(r : sql::SqlRow) -> Bool {
       let key = if single { full[0] } else { r.col_text(0) }
-      let v = agent_full(r, if single { 0 } else { 1 }, trusted, kept_meta, sm_override=session_volatile_get(db, st, key))
+      let v = agent_full(r, if single { 0 } else { 1 }, trusted, kept_meta, sm_override=session_volatile_lookup(vol, st, key))
       kept.set(key, v)
       out.set(key, if cards { v.card } else { v.base })
       true

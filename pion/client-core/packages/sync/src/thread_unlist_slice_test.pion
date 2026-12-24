@@ -347,7 +347,7 @@ test "thread unlist slices: a named thread written or raised between slices is c
   let finalized = [false]
   let s = tus_first_slice(rt, core, gone, [1, 2, 3], results, finalized)
   hrb_must(core.events.put_thread_one(tus_row(1, 8), listed=Some(1)), "row written between slices")
-  store::history_raise_last(core.db, DL_ST, 2, 50)
+  let _ = store::history_raise_last(core.db, DL_ST, 2, 50)
   let _ = rt.run_ready()
   hrb_must(finalized[0] && results.length() == 0, "settled")
   hrb_must(!s.delta.kept.contains(1) && !s.delta.kept.contains(2) && s.delta.kept.contains(3), "written threads no longer kept")

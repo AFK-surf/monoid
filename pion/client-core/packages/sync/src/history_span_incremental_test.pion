@@ -89,7 +89,7 @@ fn hsi_write_all(core : ClientCore, st : String) -> Unit {
   }))
   let _ = pcb_ok(store::put_thread_json(core.db, st, 7, "{\"y\":2}"))
   core.history_raise_last(st, 8, 800)
-  store::history_raise_last(core.db, st, 9, 900)
+  let _ = store::history_raise_last(core.db, st, 9, 900)
   // An entry put (history page, SSE, revision) and a thread's entries deleted whole, as each says it.
   let before = core.db.table_generation("entry")
   let _ = pcb_ok(core.db.run(sql_entry_put(), params=[s, base_codec::json_int(10), base_codec::json_int(4), base_codec::json_str("{}")]))

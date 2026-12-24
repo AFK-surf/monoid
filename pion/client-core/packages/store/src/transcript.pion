@@ -303,8 +303,9 @@ pub fn session_listed_summary(db : sql::Sql, st : String, key : String) -> Optio
 /// The sessions its station lists, in its order (the `sessions` list).
 pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  let vol = session_volatile_map(db)
   let _ = db.query_each("SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-    match parsed_opt(session_volatile_overlay(db, st, r.col_text(0), r.col_opt_text(1))) {
+    match parsed_opt(session_volatile_in(vol, st, r.col_text(0), r.col_opt_text(1))) {
       Some(v) => out.push(v)
       None => ()
     }
@@ -484,6 +485,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
   // (each kept detail's fields but its threads, its summary put as `session`, and the threads it names)
   let made : Map[String, (Array[(String, base_codec::Json)], Array[Int])] = Map::new()
   let order : Array[String] = []
+  let vol = session_volatile_map(db)
   let _ = db.query_each(q, [keys_param, sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
     let key = r.col_text(0)
     if made.contains(key) { return true }
@@ -491,7 +493,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
       Some(base_codec::Json::Obj(fs)) => fs
       _ => return true
     }
-    let summary = parsed_opt(session_volatile_overlay(db, st, key, r.col_opt_text(2)))
+    let summary = parsed_opt(session_volatile_in(vol, st, key, r.col_opt_text(2)))
     let fields : Array[(String, base_codec::Json)] = []
     let mut ids : Array[base_codec::Json] = []
     let mut put_session = false
@@ -780,12 +782,13 @@ pub fn session_listed_summaries_many(db : sql::Sql, st : String, keys : Array[St
     }
     return out
   }
+  let vol = session_volatile_map(db)
   let _ = db.query_each(
     "SELECT s.key, s.summary FROM json_each(?1) AS k CROSS JOIN session AS s WHERE s.station = ?2 AND s.key = k.value AND s.listed = 1",
     [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked))), sql::SqlParam::Text(st)],
     fn(r : sql::SqlRow) -> Bool {
       let key = r.col_text(0)
-      match parsed_opt(session_volatile_overlay(db, st, key, r.col_opt_text(1))) {
+      match parsed_opt(session_volatile_in(vol, st, key, r.col_opt_text(1))) {
         Some(v) => out.set(key, v)
         None => ()
       }

@@ -136,7 +136,7 @@ test "elsewhere caches survive water and history_raise_last writes" {
   let (th1_w, _, member_1w) = ecp_detail_threads(s, db, st, "s1", [])
   ecp_must(ecp_thread_ids_sig(th1_w) == "10" && member_1w == 0, "water keeps s1 detail threads member cache")
   // history_raise_last
-  store::history_raise_last(db, st, 10, 7)
+  let _ = store::history_raise_last(db, st, 10, 7)
   for key in ["s1", "s2", "s_empty"] {
     let (p, total, m, t) = ecp_probe(s, db, st, key)
     ecp_must(p.has_detail && !p.heard && total == 0 && m == 0 && t == 0, "history_raise_last preserves probe cache for " + key)
@@ -405,7 +405,7 @@ test "elsewhere session_detail_threads_many coordinates with CACHE_ELSEWHERE_MEM
   let bw = sql::Burst::new(db)
   let _ = ecp_ok(store::thread_run(bw, st, 1, "water", "UPDATE thread SET read = 3 WHERE station = 'ws/a' AND id = 1"))
   ecp_ok(bw.commit())
-  store::history_raise_last(db, st, 1, 4)
+  let _ = store::history_raise_last(db, st, 1, 4)
   let (t1, _, mt1) = ecp_detail_threads(s, db, st, "ka", [])
   ecp_must(ecp_thread_ids_sig(t1) == "1" && mt1 == 0, "detail_threads still skips thread_member after water writes")
   // row write on ws/a keeps CACHE_ELSEWHERE_MEMBERS hot while detail_threads reads new thread surface.
