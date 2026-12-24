@@ -163,6 +163,22 @@ export class CodexUnanswered extends Error {
   }
 }
 
+/// Its app-server answered a request with an error. What it is goes by `code` and `said` (its own message), never by
+/// `message`, which is worded for people and may change.
+class CodexRefused extends Error {
+  readonly code: unknown;
+  readonly said: unknown;
+  constructor(error: Json) {
+    // (in Codex's own words where it gives some: a chat is shown them)
+    super(typeof error.message === "string" && error.message.trim() !== "" ? `codex: ${error.message}` : `codex ${JSON.stringify(error)}`);
+    this.code = error.code;
+    this.said = error.message;
+  }
+}
+
+/// It was asked `initialize` before. (Its code alone does not say so: an invalid request, as "Not initialized" is.)
+const alreadyInitialized = (error: unknown) => error instanceof CodexRefused && error.code === -32600 && error.said === "Already initialized";
+
 const DIAGNOSTIC_ERROR_MAX = 300;
 const LONG_TURN_LOG_MS = 60_000;
 
@@ -560,8 +576,7 @@ class Host {
       }
       this.pending.delete(msg.id);
       reply.limit.stop();
-      // (in Codex's own words where it gives some: a chat is shown them)
-      if (msg.error !== undefined && msg.error !== null) reply.reject(new Error(typeof msg.error.message === "string" && msg.error.message.trim() !== "" ? `codex: ${msg.error.message}` : `codex ${JSON.stringify(msg.error)}`));
+      if (msg.error !== undefined && msg.error !== null) reply.reject(new CodexRefused(msg.error));
       else reply.resolve(msg.result === undefined ? null : msg.result);
     } else if (msg?.id !== undefined && msg?.id !== null && method !== undefined) {
       // Server->client requests (approvals) should not arrive with approvalPolicy "never"; refuse rather than hang.
@@ -605,8 +620,8 @@ class Host {
     }
     this.readying = (async () => {
       // (one taken up may be: the station before asked it, and what it answered was that station's)
-      const answer = await this.request("initialize", { clientInfo: { name: "stillfail", version: "0" }, capabilities: { experimentalApi: true } }).catch((error: Error) => {
-        if (!error.message.includes('"Already initialized"')) throw error;
+      const answer = await this.request("initialize", { clientInfo: { name: "stillfail", version: "0" }, capabilities: { experimentalApi: true } }).catch((error: unknown) => {
+        if (!alreadyInitialized(error)) throw error;
         return null;
       });
       this.version = userAgentVersion(answer?.userAgent) ?? this.version;
