@@ -254,13 +254,14 @@ test "F-32: codex_actor_loop_on detects failed stillfail MCP on thread/resume an
   // id 2: thread/resume -> ok
   // id 3: mcpServerStatus/list -> stillfail runtimeStatus=failed -> triggers unsubscribe
   // id 4: thread/unsubscribe -> ok -> triggers retry thread/resume
-  // id 5: thread/resume (retried) -> ok -> proceeds directly to turn/start (id 6)
+  // id 5: thread/resume (retried) -> ok -> its tools looked at again (id 6) -> turn/start (id 7)
   // turn/completed -> finishes turn
   let chunks = [
     ("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-heal\",\"path\":\"/tmp/r.jsonl\"}}}\n" +
       "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"failed\"}]}}\n" +
       "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}\n" +
       "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"thread\":{\"id\":\"thr-heal\",\"path\":\"/tmp/r.jsonl\"}}}\n" +
+      "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\n" +
       frame_done("thr-heal")).to_bytes(),
   ]
   let writes : Array[String] = []
@@ -271,14 +272,15 @@ test "F-32: codex_actor_loop_on detects failed stillfail MCP on thread/resume an
     Err(e) => panic("codex_actor_loop_on failed: " + e)
     Ok(_) => ()
   }
-  debug_assert(writes.length() == 5, "expected 5 RPCs (resume, status, unsubscribe, resume, turn/start), got " + writes.length().to_string())
+  debug_assert(writes.length() == 7, "expected 7 RPCs (resume, status, unsubscribe, resume, status, turn/start, unsubscribe at the end), got " + writes.length().to_string())
   debug_assert(writes[0].contains("\"method\":\"thread/resume\"") && writes[0].contains("\"excludeTurns\":true"), "write 0 is thread/resume")
   debug_assert(writes[1].contains("\"method\":\"mcpServerStatus/list\"") && writes[1].contains("\"serverName\":\"stillfail\""), "write 1 is mcpServerStatus/list")
   debug_assert(writes[2].contains("\"method\":\"thread/unsubscribe\"") && writes[2].contains("\"threadId\":\"thr-heal\""), "write 2 is thread/unsubscribe")
   debug_assert(writes[3].contains("\"method\":\"thread/resume\"") && writes[3].contains("\"threadId\":\"thr-heal\""), "write 3 is retry thread/resume")
-  debug_assert(writes[4].contains("\"method\":\"turn/start\"") && writes[4].contains("\"threadId\":\"thr-heal\""), "write 4 is turn/start")
+  debug_assert(writes[4].contains("\"method\":\"mcpServerStatus/list\""), "write 4 looks at its tools again")
+  debug_assert(writes[5].contains("\"method\":\"turn/start\"") && writes[5].contains("\"threadId\":\"thr-heal\""), "write 5 is turn/start")
   debug_assert(logs.length() >= 1 && logs[0].contains("station tools had failed"), "logged self-heal warning")
-  debug_assert(state.loaded.get("s-f32") == Some(("thr-heal", "{}")), "thread loaded after self-heal")
+  debug_assert(writes[6].contains("\"method\":\"thread/unsubscribe\"") && writes[6].contains("\"threadId\":\"thr-heal\""), "thread loaded after self-heal, let go of at the end")
 
   // Also verify RPC error on mcpServerStatus/list fails open (does not block turn/start).
   let sessions2 = warm_input("").sessions
@@ -308,7 +310,7 @@ test "F-32: codex_actor_loop_on detects failed stillfail MCP on thread/resume an
     Err(e) => panic("codex_actor_loop_on error-open failed: " + e)
     Ok(_) => ()
   }
-  debug_assert(writes2.length() == 3 && writes2[1].contains("mcpServerStatus/list") && writes2[2].contains("turn/start"), "RPC error on mcpServerStatus/list fails open to turn/start")
+  debug_assert(writes2.length() == 4 && writes2[1].contains("mcpServerStatus/list") && writes2[2].contains("turn/start"), "RPC error on mcpServerStatus/list fails open to turn/start")
 
   // P1 #7: unsubscribe RPC error during ReleaseForTools must abort open and NOT send retry thread/resume or turn/start.
   let sessions3 = warm_input("").sessions

@@ -1,0 +1,63 @@
+// A Codex installed by its repair (updates_runtimes.pion `run_codex_repair`) is put in place only with the program its
+// code mode runs its tools in, and only where that program runs.
+
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
+extern "C" fn unsetenv(name : Ptr) -> Int
+
+// What a repair whose installer lays down a Codex with this code mode host ("" for none) came to, and the command left.
+fn cr_repaired(w : World, host : String) -> (String, String) {
+  let root = station_sys::realpath(oc_dir("repair")).unwrap_or("")
+  let on_path = root + "/home/bin/codex"
+  cs_program(on_path, "old")
+  let prefix = root + "/runtimes/codex/new"
+  let target = station_sys::os_name() + "-" + station_sys::arch_name()
+  let triple = match target {
+    "linux-x64" => "x86_64-unknown-linux-musl"
+    "linux-arm64" => "aarch64-unknown-linux-musl"
+    "darwin-x64" => "x86_64-apple-darwin"
+    _ => "aarch64-apple-darwin"
+  }
+  let magic = if station_sys::os_name() == "darwin" { "\\317\\372\\355\\376" } else { "\\177ELF" }
+  let installer = root + "/installer"
+  cs_program(installer, "#!/bin/sh\nset -e\nmods='" + prefix + "/lib/node_modules/@openai'\npkg=\"$mods/codex-" + target + "\"\nbin=\"$pkg/vendor/" + triple + "/bin\"\n" +
+    "mkdir -p \"$mods/codex/bin\" \"$bin\" '" + prefix + "/bin'\nprintf '" + magic + "' > \"$bin/codex\"\nprintf '{}' > \"$pkg/package.json\"\n" +
+    "printf '#!/bin/sh\\necho codex-cli 0.99.0\\n' > \"$mods/codex/bin/codex.js\"\nchmod 755 \"$bin/codex\" \"$mods/codex/bin/codex.js\"\n" +
+    (if host == "" { "" } else { "printf '#!/bin/sh\\n" + host + "\\n' > \"$bin/codex-code-mode-host\"\nchmod 755 \"$bin/codex-code-mode-host\"\n" }) +
+    "ln -s ../lib/node_modules/@openai/codex/bin/codex.js '" + prefix + "/bin/codex'\n")
+  let u = oc_updates(root, "0.90.0")
+  let words = host_upkeep::config_lang(w, root)
+  let was = station_sys::env_get("HOME")
+  let _ = setenv("HOME".as_cstr(), (root + "/home").as_cstr(), 1)
+  scope(w, fn(s : Scope) -> Unit {
+    let (gen, stop, prev, done) = u.begin_runtime_task("codex")
+    let found = Found::{ on_path, real: station_sys::realpath(on_path).unwrap_or("") }
+    u.run_codex_repair(w, s, gen, stop, prev, done, found, How::{ program: installer, args: ["--global"].to_imm(), node: None, no_update: None }, prefix)
+  })
+  match was { Some(h) => { let _ = setenv("HOME".as_cstr(), h.as_cstr(), 1) }; None => { let _ = unsetenv("HOME".as_cstr()) } }
+  let mut why = "none"
+  for work in u.works.take() {
+    match work { RuntimeEnded("codex", _, failed, _, _, _) => why = match failed { Some(f) => f.say(words); None => "" }; _ => () }
+  }
+  let left = cs_said(on_path)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  (why, left)
+}
+
+test "codex repaired: one installed without a code mode host that runs is never put in place" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ ..host_upkeep::config_lang(w, "/nowhere"), lang: station_ops::Lang::En }
+  let incomplete = words.tr("station.updates.codexRepairIncomplete", [])
+  for host in ["", "exit 1"] {
+    let (why, left) = cr_repaired(w, host)
+    debug_assert(why == incomplete && left == "old", "said why, the old command kept: " + why)
+  }
+  // (one whole is switched to; here no PATH finds it, so it is undone and that said)
+  let (why, left) = cr_repaired(w, "exit 0")
+  debug_assert(why == words.tr("station.updates.codexRepairNotOnPath", []) && left == "old", "looked for as a chat would: " + why)
+}
