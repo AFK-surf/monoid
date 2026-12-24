@@ -9,7 +9,7 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import type { profileFetch } from "../src/ops/agent-env.ts";
 import { BorrowedCopilotLeases, CopilotLeases, readCopilotLease } from "../src/share/copilot.ts";
-import { RenewRefused, ShareNotLent } from "../src/accounts/console.ts";
+import { ProfileLoginOver, RenewRefused, ShareNotLent } from "../src/accounts/console.ts";
 import { Sharing, shareRefusal, whyNotShared } from "../src/share/index.ts";
 import { agyAccountFile, agyToken } from "../src/agents/agy.ts";
 import { NoLink, Refused } from "../src/mesh/bus.ts";
@@ -64,7 +64,7 @@ type Station = { data: string; config: ConfigFile; sharing: Sharing; lent: strin
 const made: Sharing[] = [];
 after(() => Promise.all(made.map((s) => s.close())));
 
-function station(cloud: FakeCloud, id: string, others: () => Map<string, Station>, profiles: any[] = [], codexRenewRunning: (id: string) => Promise<boolean> = async () => false, extra: { copilotExchange?: typeof profileFetch; profileAdded?: (id: string) => void; profileChanged?: (id: string, reset: boolean) => Promise<void>; quotaReset?: (id: string) => Promise<void>; machineEmail?: (runtime: string) => string | null; profileGone?: (id: string) => Promise<void>; itself?: (station: string) => boolean; agyRenew?: (home: string) => Promise<void>; clock?: any; recheck?: (host?: string) => void; accountKey?: (id: string) => string; accountCap?: (id: string) => number | undefined; accountProtection?: (id: string) => boolean; localActiveForAccount?: (key: string) => number; onSlotFreed?: () => void } = {}): Station {
+function station(cloud: FakeCloud, id: string, others: () => Map<string, Station>, profiles: any[] = [], codexRenewRunning: (id: string) => Promise<boolean> = async () => false, extra: { claudeToken?: (p: any) => Promise<{ token: string; expiresAt: number }>; copilotExchange?: typeof profileFetch; profileAdded?: (id: string) => void; profileChanged?: (id: string, reset: boolean) => Promise<void>; quotaReset?: (id: string) => Promise<void>; machineEmail?: (runtime: string) => string | null; profileGone?: (id: string) => Promise<void>; itself?: (station: string) => boolean; agyRenew?: (home: string) => Promise<void>; clock?: any; recheck?: (host?: string) => void; accountKey?: (id: string) => string; accountCap?: (id: string) => number | undefined; accountProtection?: (id: string) => boolean; localActiveForAccount?: (key: string) => number; onSlotFreed?: () => void } = {}): Station {
   const data = mkdtempSync(join(tmpdir(), "share-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles }));
   const config = new ConfigFile(data);
@@ -539,6 +539,95 @@ test("a login wanted before the cloud has said the workspace's stations waits fo
   for (const f of cloud.listeners) f();
   assert.equal((await waited).token, "token-of-max");
   assert.deepEqual(a.lent, ["max"]);
+});
+
+test("a borrowed Claude access token survives station restarts while the host is away, skips setup tokens, and is cleared on revoke or login expiry", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  let nextToken = { token: "token-v1", expiresAt: Date.now() + 2 * 3600_000 };
+  let hostLendError: Error | null = null;
+  const a = station(cloud, A, () => all, [SUB], undefined, {
+    claudeToken: async (p) => {
+      if (hostLendError) throw hostLendError;
+      a.lent.push(p.id);
+      return nextToken;
+    },
+  });
+  const b = station(cloud, B, () => all);
+  all.set(A, a).set(B, b);
+  await a.sharing.shareProfile("max", true, null);
+  await settle(a, b);
+  const copy = b.config.raw().profiles[0];
+  const home = join(b.data, copy.home);
+  const lentFile = join(home, "lent-claude.json");
+
+  const first = await b.sharing.lendClaude(copy);
+  assert.equal(first.token, "token-v1");
+  assert.equal(existsSync(join(home, ".credentials.json")), false, "never write .credentials.json on a borrower");
+  assert.equal(existsSync(lentFile), true, "short-lived lent token is persisted");
+  if (process.platform !== "win32") assert.equal(lstatSync(lentFile).mode & 0o777, 0o600, "private 0600 file");
+  const saved = JSON.parse(readFileSync(lentFile, "utf8"));
+  assert.equal(saved.profileId, copy.id);
+  assert.equal(saved.accessToken, "token-v1");
+  assert.equal(saved.refreshToken, undefined);
+
+  // Simulate a fresh station process after handover (empty in-memory lentClaude map) while host A is unreachable.
+  const b2Config = new ConfigFile(b.data);
+  b2Config.check = checkConfig;
+  const b2Sharing = new Sharing({
+    data: b.data,
+    config: b2Config,
+    cloud: cloud.cloudFor(B),
+    ask: async (to, workspace, request) => {
+      const other = all.get(to);
+      if (!other) throw new Error("peer unavailable");
+      const ws = workspace ?? "w";
+      return other.sharing.handle(B, request, ws);
+    },
+    agentHome: () => join(b.data, "agent"),
+    env: {},
+    claudeToken: async () => { throw new Error("not a host"); },
+    codexRenewRunning: async () => false,
+    status: async () => ({ check: { state: "ok", detail: "", models: null, checkedAt: 1 }, quota: null }),
+    changed: () => {},
+  });
+  made.push(b2Sharing);
+  all.delete(A);
+  assert.equal((await b2Sharing.lendClaude(copy)).token, "token-v1", "fresh process reuses persisted lent token while host is away");
+  await assert.rejects(b2Sharing.lendClaude(copy, "token-v1"), /未能借出/, "a rejected persisted token is never reused");
+  assert.equal((await b2Sharing.lendClaude(copy, "older-token")).token, "token-v1", "a different rejected token does not block the newer kept token");
+
+  // Long-lived setup-tokens (expiresAt === 0) must never be persisted and clear any stale cached file.
+  all.set(A, a);
+  nextToken = { token: "setup-tok", expiresAt: 0 };
+  assert.equal((await b2Sharing.lendClaude(copy)).token, "setup-tok");
+  assert.equal(existsSync(lentFile), false, "setup-token is not persisted on disk");
+
+  // Re-persist an expiring token, then verify host-disabled clears lent-claude.json.
+  nextToken = { token: "token-v2", expiresAt: Date.now() + 2 * 3600_000 };
+  assert.equal((await b2Sharing.lendClaude(copy)).token, "token-v2");
+  assert.equal(existsSync(lentFile), true);
+  a.config.update((raw: any) => { raw.profiles[0].enabled = false; });
+  await assert.rejects(b2Sharing.lendClaude(copy), /未能借出/);
+  assert.equal(existsSync(lentFile), false, "host-disabled clears lent-claude.json");
+
+  // Re-enable and persist, then verify host login expiry clears lent-claude.json.
+  a.config.update((raw: any) => { raw.profiles[0].enabled = true; });
+  nextToken = { token: "token-v3", expiresAt: Date.now() + 2 * 3600_000 };
+  assert.equal((await b2Sharing.lendClaude(copy)).token, "token-v3");
+  assert.equal(existsSync(lentFile), true);
+  hostLendError = new RenewRefused(400);
+  await assert.rejects(b2Sharing.lendClaude(copy), (err: unknown) => err instanceof ProfileLoginOver);
+  assert.equal(existsSync(lentFile), false, "login expiry clears lent-claude.json");
+
+  // Re-persist, then unshare on host -> drop clears lent-claude.json.
+  hostLendError = null;
+  nextToken = { token: "token-v4", expiresAt: Date.now() + 2 * 3600_000 };
+  assert.equal((await b.sharing.lendClaude(copy)).token, "token-v4");
+  assert.equal(existsSync(lentFile), true);
+  await a.sharing.shareProfile("max", false, null);
+  await settle(a, b);
+  assert.equal(existsSync(lentFile), false, "unsharing clears lent-claude.json");
 });
 
 test("a borrowed Codex subscription's login is written in its home, the profile as the runtime has it (its home resolved)", async () => {

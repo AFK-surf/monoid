@@ -231,3 +231,102 @@ test "share(borrow-roster): !rosters.known timeout drains to not_lent_for and sh
   debug_assert(nr_unavailable(events).length() == 0, "shutdown drain does not emit BorrowUnavailable")
   mesh.cleanup()
 }
+
+test "share(borrowed-claude): lent access token persists privately across host outage and cold start, skips setup-tokens, and clears on revoke or login expiry" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  mesh.rosters.set("w", [a_id, b_id])
+  let profs = "[{\"id\":\"cc\",\"name\":\"Claude Main\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc\",\"env\":{}}]"
+  let a = mesh.add_station(a_id, "w", profs, false, "sbrw-claude-kept")
+  let b = mesh.add_station(b_id, "w", "[]", false, "sbrw-claude-kept")
+  let events = ShareEventQueue::new()
+  b.sharing.lending.events = Some(events)
+  debug_assert(station_sys::mkdir_p(a.data + "/homes/cc"), "mkdir host claude home")
+  let now = sh_now(None)
+  debug_assert(
+    station_sys::write_file_atomic(a.data + "/homes/cc/.credentials.json", lrb_claude_creds("claude-v1", now + 8L * 3600000L).to_bytes()),
+    "write host claude creds",
+  )
+  debug_assert(a.sharing.share_profile(None, "cc", "{\"on\":true,\"allow\":null}", "lin@example.com").status == 200, "share cc")
+  mesh.settle([a_id, b_id])
+  let sid = jstr(jget(sa_prof(a.data, "cc"), "share"), "id")
+  let b_copy = sd_copy(b, sid).unwrap_or(base_codec::json_null())
+  let copy_id = jstr(b_copy, "id")
+  let b_home = home_of(b.data, b_copy)
+  let lent_file = lent_claude_file(b_home)
+
+  // 1) Initial lend persists lent-claude.json (never .credentials.json) with no refresh token.
+  let got1 = sbrw_ok(nr_lend(mesh, b, copy_id), "initial claude lend")
+  debug_assert(jstr(got1, "token") == "claude-v1", "got claude-v1")
+  debug_assert(station_sys::lstat_raw(b_home + "/.credentials.json").is_none(), "never write .credentials.json on borrower")
+  debug_assert(station_sys::lstat_raw(lent_file).is_some(), "lent-claude.json persisted")
+  let saved = match sh_read_json(None, lent_file) { Ok(j) => j; Err(e) => { panic(e); base_codec::json_null() } }
+  debug_assert(jstr(saved, "profileId") == copy_id && jstr(saved, "accessToken") == "claude-v1", "saved fields match")
+  debug_assert(jget(saved, "refreshToken") is Null, "never store refreshToken")
+
+  // 2) Host goes away -> borrower reuses lent-claude.json while >= KEEP_LENT_MS remains.
+  let _ = nr_unavailable(events)
+  mesh.nodes[a_id].away = true
+  let got2 = sbrw_ok(nr_lend(mesh, b, copy_id), "offline fallback uses kept Claude token")
+  debug_assert(jstr(got2, "token") == "claude-v1", "offline fallback returned claude-v1")
+
+  // 3) Matching rejected token is refused while host is away; a different rejected token allows the newer kept token.
+  let ch_rej_same = host_mesh::ReplyQueue::new(4)
+  b.sharing.borrow_lend(None, copy_id, "w", "claude-v1", host_mesh::Reply::{ queue: ch_rej_same, token: 10L, wake: 0L })
+  mesh.pump()
+  debug_assert(says_not_lent(nr_err(ch_rej_same, "rejected matching token")), "matching rejected token not reused")
+  let ch_rej_other = host_mesh::ReplyQueue::new(4)
+  b.sharing.borrow_lend(None, copy_id, "w", "claude-v0", host_mesh::Reply::{ queue: ch_rej_other, token: 11L, wake: 0L })
+  mesh.pump()
+  debug_assert(jstr(sbrw_ok(ch_rej_other, "different rejected token"), "token") == "claude-v1", "newer kept token still used")
+
+  // 4) Cold start (!rosters.known) with valid lent-claude.json uses UseKept immediately without borrow_waiting.
+  b.sharing.rosters = no_rosters()
+  let ch_cold = host_mesh::ReplyQueue::new(4)
+  b.sharing.borrow_lend(None, copy_id, "w", "", host_mesh::Reply::{ queue: ch_cold, token: 12L, wake: 0L })
+  debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "cold start Claude with valid cache does not wait")
+  debug_assert(jstr(sbrw_ok(ch_cold, "cold start kept Claude"), "token") == "claude-v1", "cold start returned claude-v1")
+  b.sharing.rosters = parse_rosters(mesh.rosters_json_for(b_id))
+
+  // 5) Setup-token (expiresAt == 0) is never persisted and removes any stale lent-claude.json.
+  mesh.nodes[a_id].away = false
+  debug_assert(
+    station_sys::write_file_atomic(a.data + "/homes/cc/.credentials.json", lrb_claude_creds("setup-tok", 0L).to_bytes()),
+    "write setup-token creds",
+  )
+  debug_assert(jstr(sbrw_ok(nr_lend(mesh, b, copy_id), "setup-token lend"), "token") == "setup-tok", "setup-token returned")
+  debug_assert(station_sys::lstat_raw(lent_file).is_none(), "setup-token not persisted")
+  mesh.nodes[a_id].away = true
+  debug_assert(says_not_lent(nr_err(nr_lend(mesh, b, copy_id), "setup-token offline")), "no fallback for setup-token")
+
+  // 6) Re-persist, then HOST_DISABLED (Withdrawn) clears lent-claude.json.
+  mesh.nodes[a_id].away = false
+  debug_assert(
+    station_sys::write_file_atomic(a.data + "/homes/cc/.credentials.json", lrb_claude_creds("claude-v2", now + 8L * 3600000L).to_bytes()),
+    "write claude-v2 creds",
+  )
+  debug_assert(jstr(sbrw_ok(nr_lend(mesh, b, copy_id), "re-lend v2"), "token") == "claude-v2", "re-lent v2")
+  debug_assert(station_sys::lstat_raw(lent_file).is_some(), "v2 persisted")
+  let ch_wd = host_mesh::ReplyQueue::new(4)
+  b.sharing.lent_here(None, copy_id, a_id, sid, b.sharing.lending.gens.get(sid).unwrap_or(0), "", host_mesh::Reply::{ queue: ch_wd, token: 13L, wake: 0L }, Err(HOST_DISABLED), false)
+  debug_assert(nr_err(ch_wd, "withdrawn") == HOST_DISABLED, "withdrawn error propagated")
+  debug_assert(station_sys::lstat_raw(lent_file).is_none(), "HOST_DISABLED deletes lent-claude.json")
+
+  // 7) Re-persist, then HOST_LOGIN_EXPIRED_PREFIX clears lent-claude.json.
+  let _ = b.sharing.lending.gens.set(sid, b.sharing.lending.gens.get(sid).unwrap_or(0))
+  debug_assert(jstr(sbrw_ok(nr_lend(mesh, b, copy_id), "re-lend v2b"), "token") == "claude-v2", "re-lent v2b")
+  debug_assert(station_sys::lstat_raw(lent_file).is_some(), "v2b persisted")
+  let ch_exp = host_mesh::ReplyQueue::new(4)
+  b.sharing.lent_here(None, copy_id, a_id, sid, b.sharing.lending.gens.get(sid).unwrap_or(0), "", host_mesh::Reply::{ queue: ch_exp, token: 14L, wake: 0L }, Err(HOST_LOGIN_EXPIRED_PREFIX + "invalid_grant"), false)
+  debug_assert(nr_err(ch_exp, "login expired").contains(HOST_LOGIN_EXPIRED_PREFIX), "login expired propagated")
+  debug_assert(station_sys::lstat_raw(lent_file).is_none(), "login expiry deletes lent-claude.json")
+
+  // 8) Re-persist, then forget_copy deletes lent-claude.json.
+  debug_assert(jstr(sbrw_ok(nr_lend(mesh, b, copy_id), "re-lend v2c"), "token") == "claude-v2", "re-lent v2c")
+  debug_assert(station_sys::lstat_raw(lent_file).is_some(), "v2c persisted")
+  debug_assert(b.sharing.forget_copy(None, sid).is_ok(), "forget_copy succeeds")
+  debug_assert(station_sys::lstat_raw(lent_file).is_none(), "forget_copy deletes lent-claude.json")
+  mesh.cleanup()
+}
