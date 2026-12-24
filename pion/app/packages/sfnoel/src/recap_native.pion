@@ -1,3 +1,4 @@
+import "collections"
 import "motion"
 import "sf"
 import "sfbase"
@@ -28,6 +29,12 @@ let nr_entry_hold : Double = 5.55
 
 ///| Frames in a row a native scene may fail to draw or put up after its first before the recap leaves it.
 let nr_fails_max : Int = 3
+
+///| How long a scene may get ready unseen before the summary card comes in its place (a driver that never says it is done).
+let nr_wait_most_ms : Double = 20000.0
+
+///| The most one frame counts of that wait: a page put in the background draws none, and its wait stands still.
+let nr_wait_frame_ms : Double = 1000.0
 
 ///| How much of the picture's drift from the sound heard is taken back each frame, and the drift past which the two
 ///| are not one run (a seek on its way): the picture follows the sound gently, never jumps to it, and never takes back
@@ -151,6 +158,9 @@ struct RecapNative {
   mut leaving_year : Bool
   mut year_from_card : Bool
   mut last_ms : Double
+  ///| How long it has got ready unseen (`waits_unseen`), and when that was last counted: `waited_out`.
+  mut waited_ms : Double
+  mut wait_at : Double
   mut nav_until : Double
   mut disposed : Bool
   ///| Frames in a row that failed to draw or upload since the last that did.
@@ -455,6 +465,20 @@ fn RecapNative::pump_audio(self : RecapNative) -> Unit {
   self.audio.pump(track, at, self.muted.untracked())
 }
 
+///| Whether an input method composes in a chat's draft just now.
+fn recap_composing() -> Bool {
+  signals::untracked(fn() { collections::ordered_map_values_iter(sfbase::writings).any(fn(w) { w.field.focused() && w.field.composing() }) })
+}
+
+///| Counts a frame of its wait at `at`: whether it has got ready unseen for as long as it may.
+fn RecapNative::waited_out(self : RecapNative, at : Double) -> Bool {
+  if self.wait_at >= 0.0 {
+    self.waited_ms = self.waited_ms + (at - self.wait_at).max(0.0).min(nr_wait_frame_ms)
+  }
+  self.wait_at = at
+  self.waited_ms >= nr_wait_most_ms
+}
+
 ///| Makes the player's scene on the first frame of its mount: false where the player cannot start.
 fn RecapNative::start(self : RecapNative, p : Recap3dPlayer) -> Bool {
   if self.disposed {
@@ -531,6 +555,8 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     leaving_year: false,
     year_from_card: true,
     last_ms: -1.0,
+    waited_ms: 0.0,
+    wait_at: -1.0,
     nav_until: 0.0,
     disposed: false,
     fails: 0,
@@ -705,6 +731,18 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     }
     if !nat.pump_active.untracked() {
       nat.pump_active.set(true)
+    }
+    if sess.waits_unseen && !is_ready {
+      if recap_composing() {
+        // (it covers the app only between two words: what an input method composes is lost as a layer comes over it)
+        nat.wait_at = at
+        return
+      }
+      if nat.waited_out(at) {
+        nat.dispose(p)
+        sess.fallback_reason.set("webgl")
+        return
+      }
     }
     if !nat.start(p) {
       // (a player that cannot start leaves the recap its summary card, as with none registered)
