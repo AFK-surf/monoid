@@ -115,18 +115,15 @@ else
   fi
   want="$base_linux_want"
   if plan_has station; then
-    want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+    want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_STATION_PION"
   elif plan_any mac_build_macos release_smoke; then
-    want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+    want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_STATION_PION"
   fi
   if plan_has station_windows_test; then
     want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
   fi
   if plan_has station_win_arm64_tests; then
     want=$(add_parts "$want" runner:win32-arm64 pion-reader:win32-arm64 cli:win32-arm64)
-  fi
-  if plan_has station_host_macos; then
-    want="$want $BRANCH_MAC_SHELL_STATION"
   fi
   if plan_has check_base_g3; then
     case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
@@ -149,11 +146,10 @@ if [ "$GITHUB_REF" = refs/heads/main ]; then
     esac
   done
   all_mac=$(apple)
-  missing_mac="" missing_mac_reader="" missing_mac_shell_station="" missing_mac_station_pion=""
+  missing_mac="" missing_mac_reader="" missing_mac_station_pion=""
   for tok in $all_mac; do
     case "$tok" in
       pion-reader:darwin-arm64|cli:darwin-arm64|updater:darwin-arm64) missing_mac_reader+="${missing_mac_reader:+$'\n'}$tok" ;;
-      shell-apple-station:darwin-arm64) missing_mac_shell_station+="${missing_mac_shell_station:+$'\n'}$tok" ;;
       station-pion:darwin-arm64) missing_mac_station_pion+="${missing_mac_station_pion:+$'\n'}$tok" ;;
       *) missing_mac+="${missing_mac:+$'\n'}$tok" ;;
     esac
@@ -164,22 +160,18 @@ elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
   missing_win=""
   missing_mac=""
   missing_mac_reader=""
-  missing_mac_shell_station=""
   missing_mac_station_pion=""
   missing_mac_main=""
 else
   missing_want="$base_linux_want"
   missing_win=""
-  missing_mac_shell_station=""
   missing_mac_station_pion=""
   if plan_has station; then
     missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
     missing_win=$(pick $BRANCH_WIN_READER)
-    missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
     missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
   elif plan_any mac_build_macos release_smoke; then
     missing_want="$missing_want screen-linux:linux-x64 station-pion:linux-x64"
-    missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
     missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
   fi
   if plan_has station_windows_test; then
@@ -188,9 +180,6 @@ else
   fi
   if plan_has station_win_arm64_tests; then
     missing_want=$(add_parts "$missing_want" runner:win32-arm64 pion-reader:win32-arm64 cli:win32-arm64)
-  fi
-  if [ -z "$missing_mac_shell_station" ] && plan_has station_host_macos; then
-    missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
   fi
   if plan_has check_base_g3; then
     case " $missing_want " in *" station-pion:linux-x64 "*) ;; *) missing_want="$missing_want station-pion:linux-x64" ;; esac
@@ -205,8 +194,8 @@ else
   fi
   # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight
   # natives-mac parts built on GitHub macos-26 instead of Mini1) remain missing from Mini1's cache.
-  if [ -n "$missing_mac$missing_mac_reader$missing_mac_shell_station$missing_mac_station_pion" ]; then
-    covered="$missing_mac_reader $missing_mac_shell_station $missing_mac_station_pion"
+  if [ -n "$missing_mac$missing_mac_reader$missing_mac_station_pion" ]; then
+    covered="$missing_mac_reader $missing_mac_station_pion"
     if [ "${MINI1:-}" != off ] && needs_mini; then
       covered="$missing_mac $covered"
     fi
@@ -397,11 +386,10 @@ echo "missing (linux wasm jobs): $wasm_matrix"
 echo "missing (linux host readers): $host_readers_matrix"
 echo "missing (cross jobs): $matrix"
 echo "missing (cross readers): $readers_matrix"
-for kind in mac mac_reader mac_shell_station mac_station_pion mac_main win_reader; do
+for kind in mac mac_reader mac_station_pion mac_main win_reader; do
   case "$kind" in
     mac) list=$missing_mac; list_output=missing_mac_list ;;
     mac_reader) list=$missing_mac_reader; list_output=missing_mac_reader_list ;;
-    mac_shell_station) list=$missing_mac_shell_station; list_output=missing_mac_shell_station_list ;;
     mac_station_pion) list=$missing_mac_station_pion; list_output=missing_mac_station_pion_list ;;
     mac_main) list=$missing_mac_main; list_output=missing_mac_main_list ;;
     win_reader) list=$missing_win; list_output=missing_win_list ;;
@@ -429,7 +417,6 @@ if [ "$GITHUB_REF" != refs/heads/main ]; then
   [ -n "${missing_win:-}" ] && branch_manifests+=(natives-win-reader)
   for m in $natives_mac_manifests; do branch_manifests+=("$m"); done
   [ -n "${missing_mac_reader:-}" ] && branch_manifests+=(natives-mac-reader)
-  [ -n "${missing_mac_shell_station:-}" ] && branch_manifests+=(natives-mac-shell-station)
   [ -n "${missing_mac_station_pion:-}" ] && branch_manifests+=(natives-mac-station-pion)
 fi
 echo "branch_manifests=${branch_manifests[*]:-}" >> "$GITHUB_OUTPUT"

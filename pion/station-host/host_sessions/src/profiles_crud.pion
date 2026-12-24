@@ -747,7 +747,7 @@ fn ProfileDoor::crud_route(
       }
       // (Cursor's and GitHub Copilot's are the terminal's own command line, run in the home workspace alone)
       if host_upkeep::machine_acp_command(field(ask.json(), "runtime")).is_some() && !ask.viewer.home && ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE {
-        return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.share.acpLocalOnly")))
+        return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.profile.machineHomeOnly")))
       }
       // (one the machine's own chats alone run on: given to this workspace too, never a second on the same login)
       match give_local_login(w, self.data, field(body, "runtime"), ask.viewer.workspace, labels=base_codec::json_get(body, "labels")) {

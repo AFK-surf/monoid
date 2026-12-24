@@ -146,7 +146,7 @@ fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, asse
 
 fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String], on_capture_error : Option[() -> Unit] = None) -> Result[Unit,String] {
   helper.ensure(w,stop)?
-  let fields = [input_word("op","frames.encode"),input_word("token",helper_token(helper.data)?),input_word("codec","h264"),
+  let fields = [input_word("op","frames.encode"),input_word("token",helper.token()?),input_word("codec","h264"),
     input_int("bitrate",start_rate),input_int("fps",browser_encoder_fps(options))]
   with_mac_helper_frames(w,stop,helper,options,"h264",fields,Helper,fn(encoder : DesktopFrames) -> Result[Unit,String] {
     let info = encoder.record(clock_monotonic_us()+3000000L)?

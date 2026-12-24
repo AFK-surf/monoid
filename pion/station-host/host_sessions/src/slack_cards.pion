@@ -1059,7 +1059,6 @@ fn SlackCardsShown::look_with_limit(
   tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
   plane~ : Option[host_mesh::PlaneInbox] = None,
-  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   self.dv_throttled = false
   if !self.looked {
@@ -1220,7 +1219,7 @@ fn SlackCardsShown::look_with_limit(
       for id in self.open.keys() {
         let (thread, n) = self.open[id]
         if !waiting.contains(thread.to_string() + ":" + n.to_string()) {
-          if slack_card_ended_opt(w, db, data, pool, answered, thread, n, plane=plane, stop=stop) {
+          if slack_card_ended_opt(w, db, data, pool, answered, thread, n, plane=plane) {
             gone.push(id)
           } else {
             let _ = pool.arm_wake_on_free()
@@ -1327,7 +1326,6 @@ pub struct FeishuCardEndedJob {
   pub end_by_ts : String
   pub words : host_upkeep::Words
   pub plane : Option[host_mesh::PlaneInbox]
-  pub stop : Option[host_runtime::CancelToken]
 }
 
 fn build_feishu_remote_card_ended_request(
@@ -1364,7 +1362,7 @@ fn build_feishu_remote_card_ended_request(
   ])
 }
 
-fn FeishuCardEndedJob::run(self : FeishuCardEndedJob, w : World) -> Unit {
+fn FeishuCardEndedJob::run(self : FeishuCardEndedJob, w : World, forwards : PeerForwards) -> Unit {
   let card = match base_codec::json_parse(self.card_raw) {
     Ok(c) => c
     Err(_) => return
@@ -1384,7 +1382,6 @@ fn FeishuCardEndedJob::run(self : FeishuCardEndedJob, w : World) -> Unit {
         io_eprintln(w, "feishu remote cardEnded workspace mismatch for " + self.connect_id + "/" + self.ts)
         return
       }
-      let stop_tok = self.stop.unwrap_or(host_runtime::CancelToken::new())
       let thread_obj = base_codec::json_obj([("channel", sj(self.channel)), ("threadTs", sj(self.thread_ts))])
       let end_fields : Array[(String, base_codec::Json)] = [("why", sj(self.end_why))]
       if self.end_why == "message" {
@@ -1392,26 +1389,16 @@ fn FeishuCardEndedJob::run(self : FeishuCardEndedJob, w : World) -> Unit {
         end_fields.push(("byTs", sj(self.end_by_ts)))
       }
       let end_obj = base_codec::json_obj(end_fields)
-      let res = if station == station_mesh::HUB_PEER {
+      if station == station_mesh::HUB_PEER {
         let req = base_codec::json_obj([
           ("connectId", sj(remote_hub_wire_id(self.data, self.connect_id))),
           ("method", sj("cardEnded")),
           ("params", base_codec::json_arr([thread_obj, sj(self.ts), sj(self.said), card, end_obj])),
         ])
-        match p.connector_ask(stop_tok, route_ws, "connect.call", req) {
-          Ok(_) => Ok(())
-          Err(e) => Err(e)
-        }
+        forwards.ask_hub(w, p, route_ws, req, KeptCard(self))
       } else {
         let req = build_feishu_remote_card_ended_request(self.data, self.connect_id, route_ws, self.channel, self.thread_ts, self.ts, self.said, card, self.end_why, self.end_by, self.end_by_ts)
-        match p.ask_cancel(stop_tok, Some(route_ws), station, req, None) {
-          Ok(_) => Ok(())
-          Err(e) => Err(e)
-        }
-      }
-      match res {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w, "feishu remote cardEnded failed (" + self.connect_id + "/" + self.ts + "): " + e)
+        forwards.ask(w, p, station, route_ws, req, KeptCard(self))
       }
     }
     None => {
@@ -1436,6 +1423,14 @@ fn FeishuCardEndedJob::run(self : FeishuCardEndedJob, w : World) -> Unit {
   }
 }
 
+// What the station of the card's connect, or the Hub, answered.
+fn FeishuCardEndedJob::told(self : FeishuCardEndedJob, w : World, got : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  match got {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "feishu remote cardEnded failed (" + self.connect_id + "/" + self.ts + "): " + e)
+  }
+}
+
 fn build_feishu_card_ended_job(
   db : sql_db::Db,
   data : String,
@@ -1445,7 +1440,6 @@ fn build_feishu_card_ended_job(
   thread : Int64,
   n : Int64,
   plane~ : Option[host_mesh::PlaneInbox] = None,
-  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Option[FeishuCardEndedJob] {
   let t = sql_db::int64_to_json(thread)
   let k = sql_db::int64_to_json(n)
@@ -1475,7 +1469,6 @@ fn build_feishu_card_ended_job(
     end_by_ts: by_ts,
     words,
     plane,
-    stop,
   })
 }
 
@@ -1508,7 +1501,6 @@ fn slack_card_ended_opt(
   thread : Int64,
   n : Int64,
   plane~ : Option[host_mesh::PlaneInbox] = None,
-  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Bool {
   let (home_ws, words) = match w {
     Some(ww) => (home_workspace(ww, data).unwrap_or(""), host_upkeep::config_lang(ww, data))
@@ -1524,7 +1516,7 @@ fn slack_card_ended_opt(
         false
       }
     }
-    None => match build_feishu_card_ended_job(db, data, home_ws, words, answered, thread, n, plane=plane, stop=stop) {
+    None => match build_feishu_card_ended_job(db, data, home_ws, words, answered, thread, n, plane=plane) {
       Some(fjob) => {
         if pool.submit(FeishuCardEnded(fjob)) {
           answered.add(fjob.ts)

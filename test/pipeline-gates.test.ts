@@ -349,7 +349,6 @@ test("Mac station reuse: only a confirmed main publication replaces the planned 
   assert.equal(evalJob(mq, {}, { outputs }), true);
   assert.equal(evalJob(mq, {}, {}), false);
   assert.equal(evalJob(mq, { plan: "failure" }, { outputs }), false);
-  assert.equal(evalJob(mac, { "natives-mac-shell-station": "cancelled" }, { outputs }), false);
   assert.equal(evalJob(mac, {}, { cancelled: true, outputs }), false);
   for (const result of ["success", "skipped", "failure", "cancelled"]) {
     for (const published of ["true", "false", ""]) {
@@ -1364,7 +1363,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
-    "natives-mac-shell-station", "publish-mac-shell-station", "publish-mac-station-pion-mq",
+    "publish-mac-station-pion-mq",
     "station-host-sessions", "station-host-macos", "station-host-macos-build",
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
@@ -1432,34 +1431,19 @@ test("beta-station: wait-natives and station-other wait out a cold publisher: 12
 
 test("station-host-macos-sessions drops natives-mac-reader and ensures cli:darwin-arm64 in place", () => {
   const block = jobBlock(pipeline, "station-host-macos-sessions");
-  assert.deepEqual(needsOf(block), ["plan", "natives-mac-shell-station"]);
+  assert.deepEqual(needsOf(block), ["plan"]);
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   const job = jobs["station-host-macos-sessions"]!;
   assert.doesNotMatch(String(job.if ?? ""), /needs\.natives-mac-reader/);
   for (const opts of [pr, queue, { event: "workflow_dispatch", ref: "refs/heads/main" }]) {
     const withSessions = { ...opts, outputs: { station_host_macos_sessions: "true" } };
-    for (const shell of ["success", "skipped"] as const) {
-      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "failure" }, withSessions), true);
-      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "cancelled" }, withSessions), true);
-    }
-    for (const shell of ["failure", "cancelled"] as const) {
-      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell }, withSessions), false);
+    for (const reader of ["failure", "cancelled"] as const) {
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-reader": reader }, withSessions), true);
     }
   }
 
-  const nativesStep = job.steps!.find((step) => step.uses === "./.github/actions/natives")!;
-  assert.equal(nativesStep.with?.targets, "darwin-arm64");
-  assert.equal(nativesStep.with?.["exclude-parts"], "pion-reader");
-  assert.equal(nativesStep.with?.pattern, "natives-mac-shell-station-${{ github.sha }}");
-  assert.doesNotMatch(String(nativesStep.with?.manifests ?? ""), /natives-mac-reader/);
-  for (const [shell, want] of [["success", "natives-mac-shell-station"], ["skipped", ""]] as const) {
-    const val: unknown = evaluate(String(nativesStep.with?.manifests), {
-      lookup: (p: string) => p === "needs.natives-mac-shell-station.result" ? shell : "",
-      cancelled: false,
-      needs: [],
-    }).value;
-    assert.equal(val, want, `station-host-macos-sessions manifests when natives-mac-shell-station=${shell}`);
-  }
+  // The static shell is prebuilt and the runner and CLI are fetched or built in place: no branch receipts to restore.
+  assert.ok(!job.steps!.some((step) => step.uses === "./.github/actions/natives"));
 
   const installStep = job.steps!.find((step) => step.name === "Install native Apple station shell and host tools")!;
   const resolveStep = job.steps!.find((step) => step.name === "Resolve host compiler and reach key")!;
@@ -1605,7 +1589,6 @@ test("station-host-sessions, station-host-macos, and station-host-macos-sessions
       assert.match(stop, /kill -TERM -- "-\$pid"/);
     } else {
       assert.match(prefetch, /if: runner\.environment != 'self-hosted'/);
-      assert.match(prefetch, /PREFETCH_SHELL: \$\{\{ needs\.natives-mac-shell-station\.result != 'success' && '1' \|\| '0' \}\}/);
       assert.match(stop, /if: always\(\) && runner\.environment != 'self-hosted'/);
       assert.match(stop, /source scripts\/station-host-macos-cleanup\.sh/);
       assert.match(stop, /stop_tree "\$pid"/);
@@ -1739,7 +1722,6 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
 
   const prefetch = build.slice(prefetchIdx, casIdx);
   assert.match(prefetch, /if: runner\.environment != 'self-hosted'/);
-  assert.match(prefetch, /PREFETCH_SHELL: \$\{\{ needs\.natives-mac-shell-station\.result != 'success' && '1' \|\| '0' \}\}/);
   assert.match(prefetch, /perl -MPOSIX -e 'setsid\(\); exec @ARGV'/);
   assert.match(prefetch, /env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY/);
 
@@ -2429,11 +2411,11 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
 // again yet counts against the repository's 10 GiB until evicted.
-test("merge groups only restore native build, reader, mac shell-station and check-rust caches", () => {
+test("merge groups only restore native build, reader and check-rust caches", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   const expected: Record<string, number> = {
     "natives-build-linux": 7, "natives-build": 7, "natives-build-wasm": 7, "natives-build-android": 7, "natives-readers-linux": 2, "natives-linux-readers": 2,
-    "natives-win-reader": 2, "natives-win-reader-main": 2, "natives-mac-shell-station": 1, "check-rust": 1,
+    "natives-win-reader": 2, "natives-win-reader-main": 2, "check-rust": 1,
   };
   for (const [name, want] of Object.entries(expected)) {
     const steps = jobs[name]!.steps!;
@@ -3057,7 +3039,7 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     for (const step of ensureSteps(block)) assert.doesNotMatch(step, /missing_mac_list/, `${file}: builds the entry's parts alone`);
     assert.match(block, /contains\(matrix\.parts, 'runner:'\) \|\| contains\(matrix\.parts, 'launcher:'\)/, file);
     assert.match(block, /if: runner\.environment != 'self-hosted' && matrix\.cache_part != ''/, file);
-    // crates by the entry's family and lockfile, client's key shared with natives-mac-shell-station
+    // crates by the entry's family and lockfile, client's key shared with natives-mac-reader
     assert.match(block, /key: native-cargo-reg-v3-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
     // target caches for shell, mesh and rescue (falling back to the version before and native-mac-cargo-v1)
     for (const [fam, lock] of [
@@ -3085,18 +3067,6 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
       assert.ok(step.includes(PION_TOKEN_ENV), `${file}: ensure has PION_TOKEN`);
       assert.match(step, /id: build/, file);
     }
-  }
-
-  // natives-mac-shell-station and publish-mac-shell-station keep an isolated v4 target cache and never cross-fallback to shell-apple-darwin-arm64
-  for (const [file, block] of [["pipeline.yml", jobBlock(pipeline, "natives-mac-shell-station")], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac-shell-station")]] as const) {
-    assert.match(block, /key: native-shell-cargo-v4-darwin-arm64-station-\$\{\{ env\.RUST_TOOLCHAIN \}\}-\$\{\{ hashFiles\('client\/Cargo\.lock', 'vendor\/\*\*', 'libs\/mesh-transport\/\*\*'\) \}\}/, file);
-    assert.doesNotMatch(block, /shell-apple-darwin-arm64/, file);
-    assert.match(block, /STILLFAIL_CARGO_REPORT: "1"/, file);
-    assert.match(block, /with-timeout\.sh @\$\(\(JOB_END - 45\)\)/, file);
-    const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
-    assert.equal(saves.length, 2, `${file}: shell-station trim and failure saves`);
-    assert.match(saves[0]![1]!, /steps\.trim-apple-shell-station\.outputs\.save == 'true'/);
-    assert.match(saves[1]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
   }
 
   // natives-mac-reader stays parallel (needs: plan) and restores client registry + darwin-arm64 shell target read-only

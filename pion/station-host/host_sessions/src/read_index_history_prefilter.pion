@@ -1,14 +1,19 @@
-// Lowest-priority background scheduler for history 3-gram Bloom prefilters on `ReadIndexBuilder`.
+// Lowest-priority background scheduler for history Bloom filters on `ReadIndexBuilder`: the 3-gram ones of transcripts
+// under 1 MiB of text (`history_prefilter.pion`), and the block filters of the others (`history_block_store.pion`).
 //
 // Invariants:
 // - Scheduled strictly after `KEY_SEARCH_SIDECAR` and performs ZERO DDL, reads, or writes on
-//   `stillfail.db` (persists independently to `<data>/search-index/history-bloom-v1.db`).
+//   `stillfail.db` (persists independently to `<data>/search-index/history-bloom-v1.db` and
+//   `<data>/search-index/history-filter-v2/`).
 // - Startup step runs `hydrate_history_prefilter_from_disk` once (0-IO no-op when the file does
 //   not exist; fail-closed drop on corruption/version mismatch).
-// - Subsequent steps pop and warm AT MOST 1 queued transcript path per step via
-//   `hist_prefilter_warm_file_prod_outcome`, then return `Ok(false)` to yield to higher-priority work.
+// - The steps after it read the block filters' headers, a few a step, before any path is popped: a search until then
+//   finds no filter for a transcript whose header is not read, and scans it.
+// - Subsequent steps pop and warm AT MOST 1 queued transcript path per step via `make_history_filter`,
+//   then return `Ok(false)` to yield to higher-priority work.
+// - With the queue empty, a step writes when block filters were last used (a search writes nothing itself).
 // - Yields immediately on `fg_writes > 0`, `stop`, or `parent_stop`; pauses with exponential
-//   backoff when disk free space is below 256 MiB.
+//   backoff when disk free space is below 256 MiB, or a filter cannot be written: one wait a step, however many kinds failed.
 // - Emits strictly zero-PII numeric logs (`loaded`, `warmed`, `skipped`, `failed`, `bytes`, `ms`).
 
 import "base_codec"
@@ -28,14 +33,20 @@ let HISTORY_PREFILTER_RETRY_BASE_MS : Int64 = 30000L
 struct HistoryPrefilterWorkerState {
   mut hydrated : Bool
   mut hydrated_dir : String
+  /// The block filters' headers still being read.
+  mut loading : Option[builders_search::BlockFilterLoad]
+  mut load_start_us : Int64
   staged : Array[builders_search::HistPrefilterSnapshot]
   mut backoff_until_ms : Int64
   mut logged_backoff_until : Int64
+  /// Failures in a row, each kind's its own: one going well says nothing of the other.
   mut consecutive_backoffs : Int
+  mut low_disks : Int
+  mut block_write_failures : Int
   mut warmed_count : Int
   mut skipped_count : Int
   mut failed_count : Int
-  mut batch_bytes : Int
+  mut batch_bytes : Int64
   mut batch_start_us : Int64
 }
 
@@ -43,14 +54,18 @@ fn HistoryPrefilterWorkerState::new() -> HistoryPrefilterWorkerState {
   HistoryPrefilterWorkerState::{
     hydrated: false,
     hydrated_dir: "",
+    loading: None,
+    load_start_us: 0L,
     staged: [],
     backoff_until_ms: 0L,
     logged_backoff_until: 0L,
     consecutive_backoffs: 0,
+    low_disks: 0,
+    block_write_failures: 0,
     warmed_count: 0,
     skipped_count: 0,
     failed_count: 0,
-    batch_bytes: 0,
+    batch_bytes: 0L,
     batch_start_us: 0L,
   }
 }
@@ -63,21 +78,31 @@ fn hist_pf_elapsed_ms(start_us : Int64, now_us : () -> Int64) -> Int64 {
   if dt > 0L { dt } else { 0L }
 }
 
+/// How long to wait after a failure that `before` others came right before.
+fn hist_pf_backoff_ms(before : Int) -> Int64 {
+  HISTORY_PREFILTER_RETRY_BASE_MS << (if before < 4 { before } else { 4 })
+}
+
 fn HistoryPrefilterWorkerState::schedule_backoff(self : HistoryPrefilterWorkerState, now : Int64) -> Unit {
-  let mut delay = HISTORY_PREFILTER_RETRY_BASE_MS
-  let cap = if self.consecutive_backoffs < 4 { self.consecutive_backoffs } else { 4 }
-  for _ in 0..<cap {
-    delay = delay * 2L
-  }
+  self.backoff_until_ms = now + hist_pf_backoff_ms(self.consecutive_backoffs)
   self.consecutive_backoffs = self.consecutive_backoffs + 1
-  self.backoff_until_ms = now + delay
+}
+
+/// A block filter could not be written. What the 3-gram ones wait for already, where they failed in the same step, is not
+/// waited for again: the longer of the two waits is both's.
+fn HistoryPrefilterWorkerState::schedule_block_backoff(self : HistoryPrefilterWorkerState, now : Int64) -> Unit {
+  let until = now + hist_pf_backoff_ms(self.block_write_failures)
+  self.block_write_failures = self.block_write_failures + 1
+  if until > self.backoff_until_ms {
+    self.backoff_until_ms = until
+  }
 }
 
 fn HistoryPrefilterWorkerState::reset_batch_counters(self : HistoryPrefilterWorkerState) -> Unit {
   self.warmed_count = 0
   self.skipped_count = 0
   self.failed_count = 0
-  self.batch_bytes = 0
+  self.batch_bytes = 0L
   self.batch_start_us = 0L
 }
 
@@ -112,6 +137,30 @@ fn emit_history_prefilter_hydrate_log(
   }
 }
 
+fn emit_history_block_filter_load_log(
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  load : builders_search::BlockFilterLoad,
+  ms : Int64,
+) -> Unit {
+  match w_opt {
+    Some(w) => host_upkeep::station_log_info(w, "sessions", "history block filters load", [
+      ("loaded", base_codec::json_int(load.loaded)),
+      ("dropped", base_codec::json_int(load.dropped)),
+      ("bytes", base_codec::json_int64(load.bytes)),
+      ("ms", base_codec::json_int64(ms)),
+    ])
+    None => ()
+  }
+  match log_fn {
+    Some(f) => f(
+      "history block filters load loaded=" + load.loaded.to_string() + " dropped=" + load.dropped.to_string() +
+      " bytes=" + load.bytes.to_string() + " ms=" + ms.to_string(),
+    )
+    None => ()
+  }
+}
+
 fn emit_history_prefilter_warm_log(
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
@@ -120,7 +169,7 @@ fn emit_history_prefilter_warm_log(
   warmed : Int,
   skipped : Int,
   failed : Int,
-  bytes : Int,
+  bytes : Int64,
   ms : Int64,
 ) -> Unit {
   match w_opt {
@@ -131,7 +180,7 @@ fn emit_history_prefilter_warm_log(
         ("warmed", base_codec::json_int(warmed)),
         ("skipped", base_codec::json_int(skipped)),
         ("failed", base_codec::json_int(failed)),
-        ("bytes", base_codec::json_int(bytes)),
+        ("bytes", base_codec::json_int64(bytes)),
         ("ms", base_codec::json_int64(ms)),
       ])
     }
@@ -260,7 +309,7 @@ fn HistoryPrefilterWorkerState::flush_on_stop(
     Some(free) if free < HISTORY_PREFILTER_MIN_FREE_BYTES => {
       self.staged.clear()
       self.reset_batch_counters()
-      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0, 0L)
+      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0L, 0L)
       return
     }
     _ => ()
@@ -300,62 +349,92 @@ fn ReadIndexBuilder::step_history_prefilter(
     return Ok(false)
   }
   let dir = builders_search::history_bloom_dir_for_db(db_path)
+  let read_wall = fn() -> Int64 {
+    match wall_override {
+      Some(f) => f()
+      None => host_shim::wall_ms()
+    }
+  }
   // Startup hydration runs once per builder lifecycle and never creates `<data>/search-index`.
   if !state.hydrated || state.hydrated_dir != dir {
     let hs = builders_search::hydrate_history_prefilter_from_disk(dir)
     state.hydrated = true
     state.hydrated_dir = dir
     emit_history_prefilter_hydrate_log(w_opt, log_fn, hs)
-    if builders_search::hist_prefilter_pending_count() == 0 && state.staged.length() == 0 {
-      return Ok(true)
+    state.load_start_us = read_now_us()
+    state.loading = builders_search::BlockFilterLoad::begin(dir)
+    return Ok(state.loading.is_none() && builders_search::hist_prefilter_pending_count() == 0 && state.staged.length() == 0)
+  }
+  match state.loading {
+    Some(load) => {
+      if !load.step(read_wall()) {
+        return Ok(false)
+      }
+      state.loading = None
+      emit_history_block_filter_load_log(w_opt, log_fn, load, hist_pf_elapsed_ms(state.load_start_us, read_now_us))
+      let _ = builders_search::block_filters_make_room(0L, disk_free_fn(db_path), read_wall())
+      return Ok(builders_search::hist_prefilter_pending_count() == 0 && state.staged.length() == 0)
     }
-    return Ok(false)
+    None => ()
   }
   let now = now_ms()
   if state.backoff_until_ms > now {
     if state.logged_backoff_until != state.backoff_until_ms {
       state.logged_backoff_until = state.backoff_until_ms
-      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "backoff", 0, 0, 0, 0, 0L)
+      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "backoff", 0, 0, 0, 0L, 0L)
     }
     return Ok(true)
   }
   if state.backoff_until_ms > 0L {
     state.logged_backoff_until = 0L
   }
-  match disk_free_fn(db_path) {
+  let free_now = disk_free_fn(db_path)
+  match free_now {
     Some(free) if free < HISTORY_PREFILTER_MIN_FREE_BYTES => {
+      // (their share of the disk shrinks with what is free there)
+      let _ = builders_search::block_filters_make_room(0L, free_now, read_wall())
       state.staged.clear()
       state.reset_batch_counters()
-      state.schedule_backoff(now)
+      state.backoff_until_ms = now + hist_pf_backoff_ms(state.low_disks)
+      state.low_disks = state.low_disks + 1
       state.logged_backoff_until = state.backoff_until_ms
-      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0, 0L)
+      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0L, 0L)
       return Ok(true)
     }
-    _ => ()
+    _ => state.low_disks = 0
   }
   match builders_search::hist_prefilter_pop_warm() {
     None => {
       let _ = state.flush_staged(dir, now, read_now_us, w_opt, log_fn, "summary")
-      Ok(true)
+      Ok(!builders_search::write_block_filter_uses(read_wall()))
     }
     Some(path) => {
       if state.batch_start_us <= 0L {
         state.batch_start_us = read_now_us()
       }
-      match builders_search::hist_prefilter_warm_file_prod_outcome(path, wall_override=wall_override) {
-        builders_search::HistPrefilterWarmOutcome::Warmed(snap) => {
-          state.batch_bytes = state.batch_bytes + snap.bits.length()
+      match builders_search::make_history_filter(path, dir, free_now, wall_override=wall_override) {
+        builders_search::HistoryFilterOutcome::Small(builders_search::HistPrefilterWarmOutcome::Warmed(snap)) => {
+          state.batch_bytes = state.batch_bytes + snap.bits.length().to_int64()
           state.staged.push(snap)
           state.warmed_count = state.warmed_count + 1
         }
-        builders_search::HistPrefilterWarmOutcome::AlreadyCached
-        | builders_search::HistPrefilterWarmOutcome::SkippedRacy
-        | builders_search::HistPrefilterWarmOutcome::SkippedEmptyOrMissing => {
-          state.skipped_count = state.skipped_count + 1
+        builders_search::HistoryFilterOutcome::Built(bytes) => {
+          state.batch_bytes = state.batch_bytes + bytes.to_int64()
+          state.warmed_count = state.warmed_count + 1
+          state.block_write_failures = 0
         }
-        builders_search::HistPrefilterWarmOutcome::Failed => {
+        builders_search::HistoryFilterOutcome::Small(builders_search::HistPrefilterWarmOutcome::Failed)
+        | builders_search::HistoryFilterOutcome::Failed => {
           state.failed_count = state.failed_count + 1
         }
+        builders_search::HistoryFilterOutcome::WriteFailed => {
+          let _ = state.flush_staged(dir, now, read_now_us, w_opt, log_fn, "flushed")
+          state.schedule_block_backoff(now)
+          state.logged_backoff_until = state.backoff_until_ms
+          emit_history_prefilter_warm_log(w_opt, log_fn, "error", "block_filter_write_failed", 0, 0, 1, 0L, 0L)
+          return Ok(true)
+        }
+        _ => state.skipped_count = state.skipped_count + 1
       }
       if state.staged.length() >= HISTORY_PREFILTER_FLUSH_BATCH {
         if !state.flush_staged(dir, now, read_now_us, w_opt, log_fn, "flushed") {

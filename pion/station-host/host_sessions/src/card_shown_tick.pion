@@ -45,14 +45,13 @@ fn look_cards_shown(
   now : Int64,
   limit~ : Int = 500,
   plane~ : Option[host_mesh::PlaneInbox] = None,
-  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   let _ = drain_pending_slack_press(pool, w=w)
   let tick = CardShownTick::new()
-  slack.look_with_limit(w, db, data, pool, answered, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick), plane=plane, stop=stop)
+  slack.look_with_limit(w, db, data, pool, answered, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick), plane=plane)
   telegram.look_with_limit(db, data, pool, waits, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick))
   // If only Telegram was due, let Slack consume its result too. Never retry an error here.
   if slack.dv_throttled && tick.dv is Some(_) {
-    slack.look_with_limit(w, db, data, pool, answered, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick), plane=plane, stop=stop)
+    slack.look_with_limit(w, db, data, pool, answered, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick), plane=plane)
   }
 }

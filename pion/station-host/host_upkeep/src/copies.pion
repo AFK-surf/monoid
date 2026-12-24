@@ -589,7 +589,7 @@ fn retire_overview_for(w : World, data : String, ws : String, home_ws : String) 
   (retiring, base_codec::json_arr(taking))
 }
 
-pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String, ws : String, manage : Bool) -> base_codec::Json {
+pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String, ws : String, manage : Bool, home~ : Bool = false) -> base_codec::Json {
   let empty_keepers : ImmArray[CopiesKeeperSnap] = []
   let (to, chats, keepers_snap, empty, export_error, export_tries, restorable_raw, home_ws, heard_formerly) = self.overview_state.state.with_lock(fn(st) {
     let (t, c, ks) = match st.workspaces.get(ws) {
@@ -662,7 +662,7 @@ pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String
   }
   let formerly : Array[base_codec::Json] = []
   for s in formerly_list { formerly.push(base_codec::json_str(s)) }
-  let backup = compact_status(self.s3_settings(w, data, ws, names=Some(names)), manage)
+  let backup = backup_status(self.s3_settings(w, data, ws, names=Some(names)), manage, home)
   let (retiring, taking) = retire_overview_for(w, data, ws, home_ws)
   base_codec::json_obj([
     ("to", base_codec::json_int64(to)),

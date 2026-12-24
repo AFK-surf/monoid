@@ -266,6 +266,12 @@ test "overview paced: the copies are made once for a workspace's managers and on
     for role in ["admin", "owner"] { debug_assert(copies_for(batch, role, "w1") == manager, role + " made again") }
     for role in ["viewer", "member"] { debug_assert(copies_for(batch, role, "w1") == member, role + " made again") }
     debug_assert(!copies_for(batch, "owner", "w2").contains(first), "another workspace has its own")
+    // (the station's own view is made first, under its home workspace's id and with no viewer: what it says of who
+    // changes the S3 targets is not the home workspace's managers')
+    b2_write_json(data + "/cloud.json", "{\"workspace\":{\"id\":\"w1\",\"name\":\"W1\"}}")
+    let told = overview_batch(w, db, data, base_codec::json_obj([]), None, Map::new())
+    match build_overview_json(w, db, data, None, None, owner, viewer=None, batch=Some(told)) { Ready(_) => (); _ => panic("not ready") }
+    debug_assert(copies_for(told, "owner", "w1").contains("\"canEditS3\":true"), "the home workspace's owner changes the S3 targets after the station's own view")
     debug_assert(!copies_for(overview_batch(w, db, data, base_codec::json_obj([]), None, Map::new()), "owner", "w1").contains(first), "the next publication reads them anew")
     copies.stop()
     exports.close()

@@ -60,25 +60,34 @@ file=$target
 [ ! -d "$target" ] || file="$target/Contents/MacOS/stillfail-helper"
 echo "$*" >> "$CODESIGN_LOG"
 case $1 in
-  -dvvv)
+  -d)
+    LC_ALL=C grep -a '^SIG Entitlements=' "$file" | sed 's/^SIG Entitlements=//' ;;
+  -dvv|-dvvv)
     LC_ALL=C grep -a '^SIG ' "$file" | sed 's/^SIG //' >&2 && LC_ALL=C grep -aq '^SIG ' "$file" ;;
   --verify)
     [ "\${REFUSED:-}" != "\${target##*/}" ] || { echo "$target: invalid signature" >&2; exit 1; } ;;
   --force)
-    identifier= flags='0x0(none)' timestamp=none
+    identifier= flags='0x0(none)' timestamp=none entitlements=
     while [ $# -gt 1 ]; do
       case $1 in
         --identifier) identifier=$2; shift ;;
         --options) [ "$2" != runtime ] || flags='0x10000(runtime)'; shift ;;
         --sign) authority=$2; shift ;;
         --timestamp) timestamp='Dec 22, 2026 at 13:00:00' ;;
+        --entitlements) entitlements=$(tr -d '\\n' < "$2"); shift ;;
       esac
       shift
     done
+    # (one that signs with something else than it was told)
+    [ -z "\${WRONG_IDENTIFIER:-}" ] || identifier=$WRONG_IDENTIFIER
+    [ -z "\${WRONG_TEAM:-}" ] || authority="Developer ID Application: Example, Inc. ($WRONG_TEAM)"
+    [ -z "\${NO_ENTITLEMENTS:-}" ] || entitlements=
+    team=\${authority##*(}
     rest=$(mktemp "$CODESIGN_LOG.XXXXXX")
     LC_ALL=C grep -av '^SIG ' "$file" > "$rest" || true
     printf 'SIG %s\\n' "Identifier=$identifier" "CodeDirectory v=20500 size=300 flags=$flags hashes=4+3 location=embedded" \\
-      "Authority=$authority" "Timestamp=$timestamp" >> "$rest"
+      "Authority=$authority" "Timestamp=$timestamp" "TeamIdentifier=\${team%)}" >> "$rest"
+    [ -z "$entitlements" ] || printf 'SIG Entitlements=%s\\n' "$entitlements" >> "$rest"
     cat "$rest" > "$file"
     rm -f "$rest" ;;
   *) exit 64 ;;
@@ -326,6 +335,36 @@ test("the station's release signs each program for notarization and checks it", 
   ]));
   assert.notEqual(run(["sh", script, one, "fail.still.one"], { ...env, REFUSED: "one" }).status, 0);
   assert.ok(existsSync(one));
+});
+
+test("each product's Helper is held to one identity and the microphone as it is signed, by either signer", { skip }, (t) => {
+  const { dir, file, run } = sandbox(t);
+  const helpers = ["still.fail Helper.app", "monoid Helper.app"].map((name) => {
+    file(`${name}/Contents/MacOS/stillfail-helper`, machO(MACOS), 0o755);
+    return join(dir, name);
+  });
+  const app = /\nhelper_signature\(\) \{\n[\s\S]*?\n\}\n/.exec(readFileSync(join(root, "pion/app/scripts/mac-app.sh"), "utf8"))![0];
+  const beside = file("beside.sh", `set -euo pipefail${app}helper_signature "$1" || exit 1\n`);
+  const station = (env: NodeJS.ProcessEnv = {}) => run(["sh", join(root, ".github/sign-station.sh"), ...helpers.flatMap((h) => [h, "fail.still.helper"])], { STILLFAIL_SIGN_P12: "", STILLFAIL_SIGN_RECORD: "", ...env });
+  const good = station();
+  assert.equal(good.status, 0, good.stderr);
+  for (const helper of helpers) {
+    const said = run(["bash", beside, helper]);
+    assert.equal(said.status, 0, said.stderr);
+  }
+  for (const [env, why] of [
+    [{ WRONG_IDENTIFIER: "stillfail-helper" }, /does not say Identifier=fail\.still\.helper after signing/],
+    [{ WRONG_TEAM: "ZZZZZ99999" }, /does not say TeamIdentifier=ABCDE12345 after signing/],
+    [{ NO_ENTITLEMENTS: "1" }, /does not say its microphone entitlement after signing/],
+  ] as const) {
+    const bad = station(env);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, why);
+    // (what the station's signer refused, the Mac app's does)
+    const said = run(["bash", beside, helpers[0]!]);
+    assert.notEqual(said.status, 0);
+    assert.match(said.stderr, why);
+  }
 });
 
 test("a program the release holds twice is signed once: both are the same file, timestamp and all", { skip }, (t) => {
