@@ -371,16 +371,16 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // (the profiles' place: the profile picked in its list, made once as its page is, none to pick yet the first to add;
     // made in every case, as it has no old view)
     sfbase::Page::Place("profiles") =>
-    made_clear("place/profiles", fn(p, core, here, stint, told, acts, clear_acts) {
+    made("place/profiles", fn(p, core, here, stint, told, acts) {
       context_node(p)
-      profiles_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips, bar_actions=acts, clear_bar_actions=clear_acts)
+      profiles_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips, bar_actions=acts)
     })
     // (the stations' place: the station picked in its list made once as its page is, none the first to add)
     // (the stations' place: the station picked in its list made once as its page is, none the first to add)
     sfbase::Page::Place("stations") =>
-    made_clear("place/stations", fn(p, core, here, stint, told, acts, clear_acts) {
+    made("place/stations", fn(p, core, here, stint, told, acts) {
       context_node(p)
-      stations_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips, bar_actions=acts, clear_bar_actions=clear_acts)
+      stations_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips, bar_actions=acts)
     })
     // (远程: its canvas beside its sidebar of tabs, the launchpad (remote_hub_node, named by the tape's bar) while none
     // is shown, its tabs' bars their panel's top row, as main's workbench's were: tape_remote_radii)

@@ -253,7 +253,7 @@ enum StationsShown {
 /// The stations' place in node `v` (pane_made's, tape_made's): the station picked in its list made once as its page is
 /// (sfpages' station_node, every frame's: another station, another page), or the stations overview page, at the stack's
 /// root; while the list is read a station's page in its bones; none in the workspace, the first to add (stations_first_node).
-fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
+fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let shown = fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) =>
@@ -274,41 +274,76 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       _ => ""
     }
   }
-  let kept_actions : collections::OrderedMap[String, ((view::View) -> Unit, (sf::Look) -> Double)] = collections::ordered_map_new()
-  let sync_actions = fn(at : StationsShown) {
-    let k = action_key(at)
-    match (bar_actions, if k == "" { Option::None } else { collections::ordered_map_get_mapkey(kept_actions, k) }) {
-      (Some(f), Some((make, side))) => f(make, side)
-      _ =>
-      match clear_bar_actions {
-        Some(c) => c()
-        Option::None => ()
+  let branch_makes : collections::OrderedMap[String, ((view::View) -> Unit, (sf::Look) -> Double)] = collections::ordered_map_new()
+  let branch_vers : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
+  let ver_of = fn(k : String) -> signals::Signal[Int] {
+    match collections::ordered_map_get_mapkey(branch_vers, k) {
+      Some(sig) => sig
+      Option::None => {
+        let sig = signals::signal(0)
+        branch_vers.set(k, sig)
+        sig
       }
     }
   }
+  let bump_ver = fn(k : String) {
+    let sig = ver_of(k)
+    sig.set(sig.untracked() + 1)
+  }
   let branch_actions = fn(branch_key : String) -> Option[((view::View) -> Unit, (sf::Look) -> Double) -> Unit] {
     match bar_actions {
-      Some(f) =>
+      Some(_) =>
       Some(fn(make, side) {
-        kept_actions.set(branch_key, (make, side))
-        if action_key(signals::untracked(shown)) == branch_key {
-          f(make, side)
-        }
+        branch_makes.set(branch_key, (make, side))
+        bump_ver(branch_key)
       })
       Option::None => Option::None
     }
   }
   let branch_clear = fn(branch_key : String) -> Option[() -> Unit] {
-    match clear_bar_actions {
-      Some(c) =>
+    match bar_actions {
+      Some(_) =>
       Some(fn() {
-        kept_actions.remove(branch_key)
-        if action_key(signals::untracked(shown)) == branch_key {
-          c()
+        if collections::ordered_map_contains_mapkey(branch_makes, branch_key) {
+          branch_makes.remove(branch_key)
+          bump_ver(branch_key)
         }
       })
       Option::None => Option::None
     }
+  }
+  match bar_actions {
+    Some(f) =>
+    f(fn(a) {
+      a.pick_kept(shown, fn(slot, at) {
+        let bk = action_key(at)
+        if bk == "" {
+          return
+        }
+        let sig = ver_of(bk)
+        slot.pick(at_once=true, fn() { (sig.get(), collections::ordered_map_contains_mapkey(branch_makes, bk)) }, fn(k, state) {
+          if !state.1 {
+            return
+          }
+          match collections::ordered_map_get_mapkey(branch_makes, bk) {
+            Some((make, _)) => make(k)
+            Option::None => ()
+          }
+        }, loc="src/sfdesk/places.pion@stillfail")
+      }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is StationsShown::Scheduling || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, loc="src/sfdesk/places.pion@stillfail")
+    }, fn(look) {
+      let bk = action_key(shown())
+      if bk == "" {
+        sf::bar_key_side()
+      } else {
+        ver_of(bk).get() |> ignore
+        match collections::ordered_map_get_mapkey(branch_makes, bk) {
+          Some((_, side)) => side(look)
+          Option::None => sf::bar_key_side()
+        }
+      }
+    })
+    Option::None => ()
   }
   v.pick_kept(shown, fn(p, at) {
     p.grow(.Is(1.0), loc="src/sfdesk/places.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places.pion@stillfail") |> ignore
@@ -345,7 +380,6 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       _ => ()
     } }
   }, loc="src/sfdesk/places.pion@stillfail")
-  v.reacts(shown, at_start=false, sync_actions)
 }
 
 ///|
@@ -363,7 +397,7 @@ enum ProfilesShown {
 ///|
 /// The profiles' place in node `v` (pane_made's, tape_made's): the page picked in its sidebar (place_route's), made
 /// once as its page is, at the stack's root; none to pick yet, the first to add.
-fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
+fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   // Epoch bumped on role demotion so re-granting admin never wakes a pre-demotion parked Manage pane.
   let manage_gen : signals::Signal[Int] = signals::signal(0)
   // Role demotion in wide mode: only confirmed live `manages: false` (!ts.kept()) counts as demotion;
@@ -456,19 +490,33 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
     }
   }
   let overview_actions : signals::Ref[Option[((view::View) -> Unit, (sf::Look) -> Double)]] = signals::ref_new(Option::None)
-  let sync_overview_actions = fn(at : ProfilesShown) {
-    match at {
-      ProfilesShown::Overview =>
-      match (bar_actions, overview_actions.v) {
-        (Some(f), Some((make, side))) => f(make, side)
-        _ => ()
+  let overview_actions_ver : signals::Signal[Int] = signals::signal(0)
+  match bar_actions {
+    Some(f) =>
+    f(fn(a) {
+      a.pick_kept(fn() { picked() == ProfilesShown::Overview }, fn(slot, is_ov) {
+        if !is_ov {
+          return
+        }
+        slot.show(at_once=true, fn() { overview_actions_ver.get() > 0 }, fn(k) {
+          match overview_actions.v {
+            Some((make, _)) => make(k)
+            Option::None => ()
+          }
+        }, loc="src/sfdesk/places.pion@stillfail")
+      }, at_once=true, keeps_max=2, keep_if=fn(_) { true }, pin=fn(is_ov) { is_ov }, loc="src/sfdesk/places.pion@stillfail")
+    }, fn(look) {
+      if picked() == ProfilesShown::Overview {
+        overview_actions_ver.get() |> ignore
+        match overview_actions.v {
+          Some((_, side)) => side(look)
+          Option::None => sf::bar_key_side()
+        }
+      } else {
+        sf::bar_key_side()
       }
-      _ =>
-      match clear_bar_actions {
-        Some(c) => c()
-        Option::None => ()
-      }
-    }
+    })
+    Option::None => ()
   }
   v.pick_kept(picked, fn(p, at) {
     p.grow(.Is(1.0), loc="src/sfdesk/places.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places.pion@stillfail") |> ignore
@@ -484,12 +532,10 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
             sfbase::show_chosen()
           })
         }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, bar_actions?=match bar_actions {
-          Some(f) =>
+          Some(_) =>
           Some(fn(make, side) {
             overview_actions.v = Some((make, side))
-            if signals::untracked(picked) == ProfilesShown::Overview {
-              f(make, side)
-            }
+            overview_actions_ver.set(overview_actions_ver.untracked() + 1)
           })
           Option::None => Option::None
         })
@@ -519,7 +565,6 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       .Manage(_) | ProfilesShown::First => ()
     }
   }, loc="src/sfdesk/places.pion@stillfail")
-  v.reacts(picked, at_start=false, sync_overview_actions)
 }
 
 ///|
