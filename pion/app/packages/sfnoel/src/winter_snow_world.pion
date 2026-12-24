@@ -222,7 +222,7 @@ fn ws_world_glsl() -> String {
   "      float cap_d = mh * (0.05 + 0.32 * rh) * (0.45 + 1.1 * gully);\n" +
   "      float snowy = 1.0 - smoothstep(cap_d - 1.2, cap_d + 1.2, depth);\n" +
   "      vec3 c = mix(rock, cap, snowy);\n" +
-  "      c = mix(c, vec3(0.16, 0.15, 0.26), (1.0 - smoothstep(0.0, 0.30, hgt)) * 0.55 * (1.0 - sp));\n" +
+  "      c = mix(c, sc_snow(0.74), (1.0 - smoothstep(0.0, 0.48, hgt)) * 0.94);\n" +
   "      o = sc_over(o, c, mt * clamp(p.y - ridge + 0.5, 0.0, 1.0));\n" +
   "    }\n" +
   "  }\n" +
@@ -264,9 +264,9 @@ fn ws_world_glsl() -> String {
   "    snow += warm * exp(-pow(dx / (wh.x * 0.35), 2.0)) * exp(surf / 40.0) * 0.12;\n" +
   "    float gl = ws_glint(gp * 2.0, 3.0, 0.35, 0.40, 0.0) + ws_glint(gp * 2.0 + vec2(5.0, 2.0), 7.0, 0.5, 0.6, 1.0);\n" +
   "    snow = mix(snow, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * 0.75);\n" +
-  "    vec3 ground = snow;\n" +
-  "    float far = smoothstep(1.10, 1.50, st);\n" +
   "    snow *= mix(1.0, 0.82, smoothstep(0.9, 1.4, st));\n" +
+  "    float far = smoothstep(1.10, 1.50, st);\n" +
+  "    vec3 ground = snow;\n" +
   "    if (far > 0.0) {\n" +
   "      vec2 rel = p - ec;\n" +
   "      float ang = atan(rel.x, -rel.y) + travel / R;\n" +
@@ -277,9 +277,6 @@ fn ws_world_glsl() -> String {
   "      vec3 sea = mix(vec3(0.03, 0.14, 0.36), vec3(0.02, 0.08, 0.24), noel_vnoise(tc * 6.0));\n" +
   "      vec3 earth_land = mix(vec3(0.12, 0.26, 0.11), vec3(0.38, 0.33, 0.20), noel_vnoise(tc * 5.0 + vec2(2.0, 8.0)));\n" +
   "      vec3 e = mix(sea, earth_land, land);\n" +
-  "      float pole = abs(ang - travel / R) + dep * 0.6;\n" +
-  "      float ice = 1.0 - smoothstep(0.075, 0.085, pole + (noel_fbm3(tc * 6.0 + vec2(4.0, 2.0)) - 0.5) * 0.06);\n" +
-  "      e = mix(e, mix(vec3(0.80, 0.86, 0.94), vec3(0.92, 0.95, 0.99), noel_vnoise(tc * 14.0)), ice);\n" +
   "      vec2 cq = vec2(tc.x * 2.6 + travel / R * 2.0, tc.y * 5.0);\n" +
   "      float cloud = smoothstep(0.56, 0.70, noel_fbm3(cq + 0.6 * vec2(noel_vnoise(cq * 1.7), 0.0) + vec2(0.0, 5.0)));\n" +
   "      e = mix(e, vec3(0.93, 0.95, 0.98), cloud * 0.70);\n" +
