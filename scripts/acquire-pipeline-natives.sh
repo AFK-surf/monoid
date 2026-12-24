@@ -285,8 +285,7 @@ if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   fi
   exit 0
 fi
-# Skip msvc prebuilt parts (shell, shell-tests-win): only prebuild.yml builds them, never pipeline.yml
-# (pipeline.yml's `shell` artifact slot holds shell-station, not client/shell).
+# Skip the prebuilt parts (scripts/native.ts `msvc`, `apart`): only prebuild.yml builds them, never pipeline.yml.
 prebuilt_specs=()
 pipe_specs=()
 pipe_assets=()
@@ -295,7 +294,7 @@ for i in "${!missing_specs[@]}"; do
   a="${assets[$i]}"
   [ -f "$out/$a" ] && continue
   case "${spec%%:*}" in
-    shell|shell-tests-win) prebuilt_specs+=("$spec") ;;
+    shell|shell-tests-win|shell-station|shell-apple|shell-apple-station) prebuilt_specs+=("$spec") ;;
     *) pipe_specs+=("$spec"); pipe_assets+=("$a") ;;
   esac
 done

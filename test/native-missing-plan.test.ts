@@ -362,13 +362,12 @@ const BRANCH = Object.fromEntries([...readFileSync(join(root, ".github/workflows
   .matchAll(/^ {2}(BRANCH_[A-Z_]+): (.+)$/gm)].map((m) => [m[1]!, m[2]!.trim().split(/\s+/)]));
 
 test("plan splits one missing by what its lists name, as each list asked alone did", () => {
-  // Apple's are the darwin-* and ios-* targets, which plan's step tells apart by name; shell-station:linux-x64,
-  // which it asks after on main, is one of --linux's.
+  // Apple's are the darwin-* and ios-* targets, which plan's step tells apart by name. The static shells
+  // are the prebuild workflow's alone: no list names them.
   const mac = defaults(false, true, false), linux = defaults(false, false, true);
   assert.ok(mac.length > 0 && mac.every(([, t]) => /^(darwin|ios)-/.test(t)), JSON.stringify(mac));
   assert.ok(linux.length > 0 && linux.every(([, t]) => !/^(darwin|ios)-/.test(t)), JSON.stringify(linux));
-  assert.ok(linux.some(([p, t]) => p === "shell-station" && t === "linux-x64"));
-  assert.ok(mac.some(([p, t]) => p === "shell-apple-station" && t === "darwin-arm64"));
+  assert.ok(![...mac, ...linux].some(([p]) => /^shell-(station|apple)/.test(p)), JSON.stringify([...mac, ...linux]));
   assert.ok(mac.some(([p, t]) => p === "station-pion" && t === "darwin-arm64"));
   for (const t of ["linux-x64", "linux-arm64", "win32-x64"]) {
     assert.ok(linux.some(([p, target]) => p === "station-pion" && target === t), `missing station-pion:${t} in --linux defaults`);
@@ -480,34 +479,30 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
   assert.equal(allHit.asked.filter((r) => r.startsWith("api.github.com ")).length, 0, allHit.asked.join("\n"));
 
   // When parts are absent from R2, one GraphQL query checks only the lacking names (0 REST calls).
-  assert.deepEqual(gqlHit.out, ["station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+  assert.deepEqual(gqlHit.out, ["station-pion:darwin-arm64"]);
   assert.deepEqual(gqlHit.asked.filter((r) => r.startsWith("api.github.com ")), ["api.github.com /graphql"]);
 
   // main's: --linux and --mac at once, Apple's first
   assert.deepEqual(both, [
     "mesh:darwin-arm64",
     "station-pion:darwin-arm64",
-    "shell-apple-station:darwin-arm64",
     "pion-reader:linux-x64",
     "station-pion:linux-x64",
     "station-pion:win32-x64",
-    "shell-station:linux-x64",
   ]);
-  assert.deepEqual(mac, ["mesh:darwin-arm64", "station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
-  assert.deepEqual(linux, ["pion-reader:linux-x64", "station-pion:linux-x64", "station-pion:win32-x64", "shell-station:linux-x64"]);
+  assert.deepEqual(mac, ["mesh:darwin-arm64", "station-pion:darwin-arm64"]);
+  assert.deepEqual(linux, ["pion-reader:linux-x64", "station-pion:linux-x64", "station-pion:win32-x64"]);
   // GraphQL failure cleanly falls back to REST release listing once.
-  assert.deepEqual(restFallback.out, ["mesh:darwin-arm64", "station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+  assert.deepEqual(restFallback.out, ["mesh:darwin-arm64", "station-pion:darwin-arm64"]);
   assert.deepEqual(restFallback.asked.filter((r) => r.startsWith("api.github.com ")), [
     "api.github.com /graphql",
     "api.github.com /repos/AFK-surf/monoid/releases/tags/native-artifacts",
   ]);
-  // a branch's: every list and the runners' shell-station/station-pion, each once
+  // a branch's: every list and the runners' station-pion, each once; the static shells it names too are never planned
   assert.deepEqual(branch, [
-    "shell-station:linux-x64",
     "pion-reader:linux-x64",
     "station-pion:win32-x64",
     "mesh:darwin-arm64",
-    "shell-apple-station:darwin-arm64",
     "station-pion:darwin-arm64",
     "station-pion:linux-x64",
   ]);
@@ -1802,7 +1797,7 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
   const patterns = pathsBlock[1]!.trim().split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^\s*-\s*"?([^"]+)"?\s*$/, "$1"));
   const matches = actionsPaths(patterns);
   const watchedParts = [...new Set(missingWanted(["--linux", "--mac"]).map(([part]) => part))];
-  for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli", "updater"]) {
+  for (const part of ["shell", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli", "updater"]) {
     assert.ok(watchedParts.includes(part), `${part} is published by main-natives-linux.yml`);
   }
   // The key test above compares this listing with git for every part and target.
@@ -2326,14 +2321,15 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   const full = await runPlan(expected.join("\n") + "\n", "workflow_dispatch");
   const s1 = JSON.parse(full.matrix!).include as Array<{ parts: string; label: string; slot: string; family: string }>;
   const s2 = JSON.parse(full.readers_matrix!).include as Array<{ parts: string; label: string; target: string; cas_slot: string }>;
-  const now = JSON.parse(full.readers_now_matrix!).include as Array<{ parts: string }>;
+  const now = JSON.parse(full.readers_now_matrix!).include as Array<{ parts: string; label: string }>;
   const labels1 = new Set(s1.map((e) => e.label));
-  for (const req of ["linux-x64 · shell", "linux-arm64 · shell", "linux-x64 · mesh", "linux-x64 · rescue", "linux-x64 · other"]) {
+  for (const req of ["android-arm64 · shell", "linux-x64 · mesh", "linux-x64 · rescue", "linux-x64 · other"]) {
     assert.ok(labels1.has(req), `stage-1 missing wait-shell label ${req}`);
   }
-  const labels2 = new Set(s2.map((e) => e.label));
+  // The static shells come from the prebuild workflow, so no reader waits on a stage-1 build.
+  const labels2 = new Set(now.map((e) => e.label));
   for (const req of ["linux-x64 · readers", "linux-arm64 · readers", "win32-x64 · readers", "win32-arm64 · readers"]) {
-    assert.ok(labels2.has(req), `stage-2 missing reader label ${req}`);
+    assert.ok(labels2.has(req), `readers missing label ${req}`);
   }
   const planned = [
     ...s1.flatMap((e) => e.parts.split(/\s+/)),
@@ -2344,7 +2340,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     ...(full.missing_mac_shell_station_list ? full.missing_mac_shell_station_list.split(/\s+/) : []),
     ...(full.missing_mac_station_pion_list ? full.missing_mac_station_pion_list.split(/\s+/) : []),
   ].filter(Boolean);
-  assert.deepEqual(now, []);
+  assert.deepEqual(s2, []);
   assert.equal(planned.length, expected.length, "no duplicate specs across planned buckets");
   assert.deepEqual([...planned].sort(), [...expected].sort());
   assert.equal(full.mac_runner, '["self-hosted","quick"]');
@@ -2648,9 +2644,9 @@ exec "${process.execPath}" "$@"
   const cross1 = JSON.parse(mainOut.linux_matrix!).include as Array<{ target: string; parts: string }>;
   const cross2 = JSON.parse(mainOut.linux_readers_matrix!).include as Array<{ target: string; parts: string }>;
   assert.ok(host1.length > 0 && host1.every((e) => e.target === "linux-x64"), JSON.stringify(host1));
-  assert.ok(host2.length > 0 && host2.every((e) => e.target === "linux-x64"), JSON.stringify(host2));
+  // The static shells come from the prebuild workflow, so on main no reader waits on a build of them.
+  assert.deepEqual([host2, cross2], [[], []]);
   assert.ok(cross1.length > 0 && cross1.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross1));
-  assert.ok(cross2.length > 0 && cross2.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross2));
   const wasm = JSON.parse(mainOut.linux_wasm_matrix!).include as typeof host1;
   const android = JSON.parse(mainOut.linux_android_matrix!).include as typeof host1;
   assert.deepEqual(wasm, [{ target: "wasm32", slot: "default", label: "wasm32", parts: "iroh-wasm:wasm32", checkout: "full" }]);
@@ -3936,14 +3932,14 @@ exec ${shSq(process.execPath)} "$@"
   // main with MINI1=off and every part missing: each heavy Apple part on its own VM, every part once
   const offMain = await run("off", "refs/heads/main", {});
   assert.equal(offMain.natives_mac_runner, '"macos-26"');
-  assert.deepEqual(slots(offMain), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64", "shell-ios-arm64", "shell-ios-sim-arm64"]);
+  assert.deepEqual(slots(offMain), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64"]);
   assert.deepEqual((JSON.parse(offMain.mac_matrix!).include as Entry[]).flatMap((e) => e.parts.split(" ")).sort(), offMain.missing_mac_list!.split(" ").sort());
   assert.equal(offMain.branch_manifests, "");
 
-  // the failing main: only the iOS shells missing (client/shell changed)
-  const ios = await run("off", "refs/heads/main", {}, "push", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64"]);
-  assert.deepEqual(slots(ios), ["shell-ios-arm64", "shell-ios-sim-arm64"]);
-  assert.equal(ios.natives_mac_manifests, "natives-mac-shell-ios-arm64 natives-mac-shell-ios-sim-arm64");
+  // only the heavy parts missing: no `default` entry beside them
+  const heavy = await run("off", "refs/heads/main", {}, "push", ["mesh:darwin-arm64", "rescue:darwin-arm64"]);
+  assert.deepEqual(slots(heavy), ["mesh-darwin-arm64", "rescue-darwin-arm64"]);
+  assert.equal(heavy.natives_mac_manifests, "natives-mac-mesh-darwin-arm64 natives-mac-rescue-darwin-arm64");
 
   // main on Mini1: one entry, as before
   const onMain = await run("on", "refs/heads/main", {});
@@ -3953,7 +3949,7 @@ exec ${shSq(process.execPath)} "$@"
 
   // a queue run with MINI1=off: each entry's manifest in branch_manifests
   const queue = await run("off", "refs/heads/gh-readonly-queue/main/pr-42", { check_mac: "true" }, "merge_group");
-  assert.deepEqual(slots(queue), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64"]);
+  assert.deepEqual(slots(queue), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64"]);
   const manifests = queue.branch_manifests!.split(" ");
   for (const m of queue.natives_mac_manifests!.split(" ")) assert.ok(manifests.includes(m), m);
   assert.ok(!manifests.includes("natives-mac") || queue.natives_mac_manifests!.split(" ").includes("natives-mac"));
