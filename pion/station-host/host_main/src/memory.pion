@@ -101,6 +101,23 @@ fn has_launcher_handoff(data : String) -> Bool {
   }
 }
 
+// The one line of a sample that did something, none of any other. The verdict says "asked" of a request that failed too,
+// so whoever ran it says so. `known_total` is 0 where the machine's memory could not be read: `total` stands in for it.
+fn self_memory_action(verdict : host_upkeep::SelfMemVerdict, front_failed : Bool, handover_failed : Bool, known_total : Int64, total : Int64, host : (Int64, Int64), children : Int64, level : String) -> Option[Array[(String, base_codec::Json)]] {
+  let did : Array[String] = []
+  if verdict.trimmed.is_some() { did.push("trim") }
+  if verdict.evicted_warm.is_some() { did.push("evict_warm") }
+  if verdict.front == Some("asked") { did.push(if front_failed { "restart_front_failed" } else { "restart_front" }) }
+  if verdict.handover == Some("asked") { did.push(if handover_failed { "handover_failed" } else { "handover" }) }
+  if did.length() == 0 { return None }
+  let bytes = base_codec::json_int64
+  Some([
+    ("action", base_codec::json_str(did.join(","))), ("totalBytes", bytes(total)), ("totalAssumed", base_codec::json_bool(known_total <= 0L)),
+    ("rssBytes", bytes(host.0)), ("footprintBytes", bytes(host.1)), ("childrenBytes", bytes(children)),
+    ("softBytes", bytes(host_upkeep::soft_limit_of(total))), ("hardBytes", bytes(host_upkeep::hard_rss_of(total))), ("pressure", base_codec::json_str(level)),
+  ])
+}
+
 fn sample_self_memory_once(
   w : World,
   data : String,
@@ -129,10 +146,12 @@ fn sample_self_memory_once(
   let level = pressure.pressure()
   let cur_total = pressure.total_bytes()
   let total = if cur_total > 0L { cur_total } else { 16L * host_upkeep::SELF_MEM_GIB }
+  let mut front_failed = false
+  let mut handover_failed = false
   let restart_front : Option[() -> Result[Unit, String]] = if control_fd >= 0 {
     Some(fn() -> Result[Unit, String] {
       let msg = "{\"restartFront\":true}\n"
-      if tcp_write(w, control_fd, msg) == msg.length() { Ok(()) } else { Err("launcher channel write failed") }
+      if tcp_write(w, control_fd, msg) == msg.length() { Ok(()) } else { front_failed = true; Err("launcher channel write failed") }
     })
   } else {
     None
@@ -153,10 +172,14 @@ fn sample_self_memory_once(
       } else if request_launcher_handover(data) {
         Some(Ok(()))
       } else {
+        handover_failed = true
         Some(Err("launcher handover signal failed"))
       }
     },
   )
+  if let Some(fields) = self_memory_action(verdict, front_failed, handover_failed, cur_total, total, (host_rss, host_footprint), children.bytes, level) {
+    host_upkeep::station_log_info(w, "memory", "self-memory action", fields)
+  }
   // An observation window is given up as soon as the build it watches is past what it may take.
   let host_mem_bytes = host_upkeep::effective_host_bytes(host_rss, host_footprint)
   if soak_breaker_tripped(verdict, host_mem_bytes, total) { unfreeze_soak_on_memory(w, data, updates) }
