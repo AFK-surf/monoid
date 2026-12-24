@@ -1,8 +1,9 @@
-# Puts a release's Windows updaters in main's Actions cache under the key stable.yml's desktop-updater-win reads, so a
-# stable run cut there can be finished by "Re-run failed jobs" (plan refuses a new run once a feed of the release is
-# out, #11494), the rerun keeping the job as that run had it. A release whose updater inputs are not main's finds no
-# cache of main's, and the job that once built both arches in one passed its three minutes cold (0.1.13991,
-# 2026-12-11; stable.yml now builds them one arch a job). Run by hand, on main, with the release's revision.
+# Puts a release's Windows and Mac updaters in main's Actions cache under the keys stable.yml's desktop-updater-win
+# and desktop-build read, so a stable run cut there can be finished by "Re-run failed jobs" (plan refuses a new run
+# once a feed of the release is out, #11494), the rerun keeping the job as that run had it. A release whose updater
+# inputs are not main's finds no cache of main's, and the job that once built both arches in one passed its three
+# minutes cold (0.1.13991, 2026-12-11; stable.yml now builds them one arch a job). Run by hand, on main, with the
+# release's revision.
 name: stable-updater-cache
 
 on:
@@ -98,3 +99,65 @@ jobs:
             out/win-updater
             ~/.cache/pion-station-toolchain
           key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
+
+  # The Mac updater, on its own: neither waits for the Windows ones nor holds them. Built and saved on one Mac, as the
+  # cache carries that machine's Pion toolchain too.
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.revision }}
+          sparse-checkout: |
+            pion/updater
+            pion/base
+            pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
+      # (the paths and key as stable.yml's desktop-build restores them; an exact hit leaves nothing to do)
+      - id: updater
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
+          lookup-only: true
+      - if: steps.updater.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      - if: steps.updater.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          restore-keys: |
+            pion-updater-git-v1-
+            pion-station-git-v2-
+      - name: Build stillfail-updater (darwin-arm64)
+        if: steps.updater.outputs.cache-hit != 'true'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PION_REQUIRE_PINNED: "1"
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          mkdir -p pion/app/out/mac
+          out=pion/app/out/mac/stillfail-updater-darwin-arm64
+          MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$out.tmp"
+          mv "$out.tmp" "$out"
+          minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+          [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+          "$out" --version
+      - if: steps.updater.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
