@@ -41,11 +41,42 @@ fn chat_stuck_notice(m : sfbase::Message, v : sfbase::ChatView) -> Bool {
 let stuck_detail_whole : Int = 160
 
 ///|
+/// How long before a quota's refill its countdown's clock counts from: whole minutes to it, longer than any wait.
+let refill_clock_from : Double = 31536000000.0
+
+///|
+/// How long until a quota is given again, `left` ms from now, in words (its last minute as one); none as it is there.
+fn refill_words(left : Double) -> String {
+  if left <= 0.0 { return "" }
+  let minutes = (left / 60000.0).ceil().to_int()
+  let n = fn(x : Int) { x.to_string() }
+  if minutes >= 1440 {
+    sf::t("web-main.chat.switchStation.refillDays", args=[("d", n(minutes / 1440)), ("h", n(minutes % 1440 / 60))])
+  } else if minutes >= 60 {
+    sf::t("web-main.chat.switchStation.refillHours", args=[("h", n(minutes / 60)), ("m", n(minutes % 60))])
+  } else {
+    sf::t("web-main.chat.switchStation.refillMinutes", args=[("m", n(minutes))])
+  }
+}
+
+///|
+/// What is known of the quota at station `t` a stuck chat may go on at, its account's reading being asked again
+/// (`asking`): how much is left, or why it may not do.
+fn switch_target_words(t : sfbase::ChatSwitchTarget, asking : Bool) -> String {
+  if t.profile != "" && t.fit != "ready" { return sf::t("web-main.chat.switchStation.noModel") }
+  match t.left {
+    Some(left) => sf::t("web-main.quota.leftAlone", args=[("left", left.to_int().to_string())])
+    Option::None => if asking { sf::t("web-main.chat.switchStation.asking") } else { sf::t("web-main.chat.switchStation.unread") }
+  }
+}
+
+///|
 let stuck_card_room : ui::Style = ui::css("w=Full max_w=Fixed(440)")
 
 ///|
-/// A stuck chat's card in `v`: why it is stuck (its notice `m`'s words, else `sw_of`'s reason) as its title, what failed
-/// said under it, and its ways on in its tray: the notice's own (notice_after: 继续, 停止, 重试…) and, where `sw_of`
+/// A stuck chat's card in `v`: why it is stuck (its notice `m`'s words, else `sw_of`'s reason) as its title, under it how
+/// long until its quota is there again and the station that has some now (what failed said as it was under 详情), or what
+/// failed where neither is known, and its ways on in its tray: the notice's own (notice_after: 继续, 停止, 重试…) and, where `sw_of`
 /// offers it, 在其他 station 继续, which asks where in a dialog (open_chat_stuck_switch), the card as it was. Its `×` only
 /// where nothing else on it puts the offer away (停止 does).
 fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> Option[sfbase::Message], sw_of : () -> Option[sfbase::ChatSwitchStation], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
@@ -71,7 +102,36 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
       Option::None => ""
     }
   }
-  let long = fn() { utf16::len(detail()) > stuck_detail_whole || detail().contains("\n") }
+  let refills = fn() -> Option[Double] {
+    if after() is Some(_) || sw_of() is Some(_) { (here.view)().refills_at } else { Option::None }
+  }
+  let minute = agent_card_seconds(v, src, fn() {
+    match refills() {
+      Some(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
+      Option::None => Option::None
+    }
+  })
+  let outlook = signals::computed(fn(_) {
+    let said : Array[String] = []
+    match refills() {
+      Some(at) => {
+        minute() |> ignore
+        let w = refill_words(at - (src.now)())
+        if w != "" { said.push(w) }
+      }
+      Option::None => ()
+    }
+    match sw_of() {
+      Some(sw) if sw.targets[0].fit == "ready" =>
+      match sw.targets[0].left {
+        Some(left) => said.push(sf::t("web-main.chat.switchStation.found", args=[("station", sw.targets[0].name), ("left", left.to_int().to_string())]))
+        Option::None => ()
+      }
+      _ => ()
+    }
+    said.join("\n")
+  }, same=fn(a, b) { a == b }, loc=loc)
+  let long = fn() { outlook.get() != "" || utf16::len(detail()) > stuck_detail_whole || detail().contains("\n") }
   let ts = fn() {
     match m() {
       Some(n) => n.ts
@@ -179,7 +239,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           settings::decision_foot_node(f, act, own)
         }, loc=loc)
       }
-      let note = fn() { if long() { "" } else { detail() } }
+      let note = fn() { if long() { outlook.get() } else { detail() } }
       if dismisses {
         settings::decision_card_node(room, title, note, acts_shown, foot, more=more, dismiss=(fn() { sf::t("web-main.chat.switchStation.dismiss") }, fn() { false }, fn() { false }, fn() {
           if !here_moving_refused(here) {
@@ -195,20 +255,70 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 }
 
 ///|
-/// Which of `sw`'s stations a stuck chat goes on at, asked in a dialog: the stations as cards, the first picked, and
-/// whether the chat may change station by itself from now on. 切换并继续 is busy while it runs and shuts the dialog as it
+/// Which of `sw`'s stations a stuck chat goes on at, asked in a dialog: the stations as cards, each with the quota left
+/// there (read again as the dialog opens), the best one picked till the person picks, and whether the chat may change
+/// station by itself from now on. 切换并继续 is busy while it runs and shuts the dialog as it
 /// is done; refused, why is said in the dialog, or in a toast where it is shut.
 fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfbase::ChatSwitchStation) -> Unit {
   let loc = "src/sfpages/chat_switch_station_node.pion@stillfail"
   guard sw.targets.length() > 0 else { return }
   let ws = settings::workspace_of(here.station)
-  let picked : signals::Signal[String] = signals::signal(sw.targets[0].id, same=fn(a, b) { a == b })
+  // (what the person picked; none: the best there is now)
+  let picked : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let asking : signals::Signal[Array[String]] = signals::signal([])
   let auto_on : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
   let running : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   let refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let refusal_words = st_problem_bad.then(ui::text_style(dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25)))))
   let shown = signals::ref_new(true)
-  let options = collections::arr_map(sw.targets, fn(t) { (t.id, if t.name != "" { t.name } else { t.id }, "") })
+  // (as offered now, the best first: a quota read again or a station gone moves them)
+  let targets = fn() -> Array[sfbase::ChatSwitchTarget] {
+    match (here.view)().switch_station {
+      Some(now) if now.session == sw.session && now.at == sw.at => now.targets
+      _ => []
+    }
+  }
+  let chosen = fn() -> String {
+    let now = targets()
+    let mine = picked.get()
+    if collections::arr_iter(now).find_first(fn(t) { t.id == mine }) is Some(_) {
+      mine
+    } else if now.length() > 0 {
+      now[0].id
+    } else {
+      ""
+    }
+  }
+  // (in the places they opened in, one come since at the end: none moves from under a finger)
+  let options = fn() -> Array[(String, String, String)] {
+    let now = targets()
+    let out : Array[(String, String, String)] = []
+    let put = fn(t : sfbase::ChatSwitchTarget) {
+      out.push((t.id, if t.name != "" { t.name } else { t.id }, switch_target_words(t, asking.get().contains(t.id))))
+    }
+    for was in sw.targets {
+      match collections::arr_iter(now).find_first(fn(t) { t.id == was.id }) {
+        Some(t) => put(t)
+        Option::None => ()
+      }
+    }
+    for t in now {
+      if !(collections::arr_iter(sw.targets).find_first(fn(was) { was.id == t.id }) is Some(_)) { put(t) }
+    }
+    out
+  }
+  let probe = fn() {
+    let asked = collections::arr_filter(sw.targets, fn(t) { t.profile != "" })
+    asking.set(collections::arr_map(asked, fn(t) { t.id }))
+    for t in asked {
+      (src.call)("profile.quota", settings::obj([
+        ("station", settings::str(ws + "/" + t.id)),
+        ("id", settings::str(t.profile)),
+      ]), fn(_) {
+        asking.set(collections::arr_filter(asking.untracked(), fn(id) { id != t.id }))
+      })
+    }
+  }
   let go = fn(shut : () -> Unit) {
     guard !signals::untracked(fn() { running.get() }) else { return }
     // (gone on, stopped or moving since it opened: nothing left to switch)
@@ -223,8 +333,8 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
       shut()
       return
     }
-    let to = signals::untracked(fn() { picked.get() })
-    let to_name = match collections::arr_iter(options).find_first(fn(o) { o.0 == to }) {
+    let to = signals::untracked(chosen)
+    let to_name = match collections::arr_iter(signals::untracked(options)).find_first(fn(o) { o.0 == to }) {
       Some(o) => o.1
       None => to
     }
@@ -265,11 +375,14 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
     })
   }
   open_dialog_nodes(sf::t("web-main.chat.switchStation.elsewhere"), fn(v, _) {
-    sf::choices_node(v, fn() { picked.get() }, fn() { options }, fn(id) { picked.set(id) }, label=fn() { sf::t("web-main.chat.switchStation.elsewhere") }, icon=fn(m, id) {
+    sf::choices_node(v, chosen, options, fn(id) { picked.set(id) }, label=fn() { sf::t("web-main.chat.switchStation.elsewhere") }, icon=fn(m, id) {
       m.pick(fn() { sfbase::station_mark_in(sfbase::station_marks(src, ws), ws + "/" + id) }, fn(at, mark) {
         sf::choice_mark_node(at, sfbase::station_choice_mark(mark.0, mark.1, address=ws + "/" + id), sf::theme().items.mark, loc=loc)
       }, loc=loc)
     }, disabled=fn(_) { running.get() }, loc=loc)
+    v.show(fn() { options().length() == 0 }, fn(n) {
+      sf::words_node(n, fn() { sf::t("web-main.chat.switchStation.nowhere") }, fn() { sf::ask_note }, loc=loc) |> ignore
+    }, loc=loc)
     // (its box under the stations' marks, on its words' first line)
     sf::check_row_node(v, fn() { sf::t("web-main.chat.switchStation.auto") }, fn() { auto_on.get() }, fn(on) { auto_on.set(on) }, disabled=fn() { running.get() }, card_words=true, loc=loc)
     v.show(fn() { refused.get() != "" }, fn(n) {
@@ -281,8 +394,9 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
       shut()
     }, tone=.Ghost, loc=loc)
     |> ignore
-    sf::button_node(v, fn() { sf::t("web-main.chat.switchStation.go") }, fn() { go(shut) }, tone=.Primary, busy=fn() { running.get() }, disabled=fn() { running.get() }, loc=loc) |> ignore
+    sf::button_node(v, fn() { sf::t("web-main.chat.switchStation.go") }, fn() { go(shut) }, tone=.Primary, busy=fn() { running.get() }, disabled=fn() { running.get() || chosen() == "" }, loc=loc) |> ignore
   }, on_gone=fn() { shown.v = false })
+  probe()
 }
 
 ///|

@@ -1010,7 +1010,7 @@ pub fn ClientCore::try_patch_chat_send(
     if stamp.archivable_on_answer {
       if !sp_flag(out, "archivable") {
         let mut arch_anchor = "asks"
-        for k in ["cacheCold", "switchStation", "moveFailed", "moving", "stateAsk", "askClear", "stateRest", "stateLead", "stateText", "asks"] {
+        for k in ["cacheCold", "refillsAt", "switchStation", "moveFailed", "moving", "stateAsk", "askClear", "stateRest", "stateLead", "stateText", "asks"] {
           if base_codec::json_get(out, k).is_some() {
             arch_anchor = k
             break

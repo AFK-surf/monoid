@@ -41,10 +41,16 @@ test "a chat stuck on its quota is one card: 继续, 停止, and 在其他 stati
   for later in ["切换并继续", "以后账号用不了时，自动切换到其他 station"] {
     if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
   }
+  // when its quota is there again, and where there is some now: the provider's own words fold
+  for now in ["额度将在 2 小时 14 分钟后恢复", "「Maple」还有 84% 额度，可以切过去继续", "详情"] {
+    if !(t.find(now) is Some(_)) { panic("not said: " + now) }
+  }
   stuck_faults(t, "ways on")
   // which station, asked over the card, and let go of
   stuck_press(t, "在其他 station 继续")
-  for now in ["切换并继续", "取消", "Cedar", "以后账号用不了时，自动切换到其他 station"] {
+  let read = collections::arr_map(stuck_called(calls, "profile.quota"), fn(c) { settings::text(Some(c.params), "station") + " " + settings::text(Some(c.params), "id") })
+  if !(read == ["ws1/st2 p-maple", "ws1/st3 p-cedar"]) { panic("the quotas not read again as it opens: " + read.join(", ")) }
+  for now in ["切换并继续", "取消", "Cedar", "剩余 84%", "剩余 31%", "以后账号用不了时，自动切换到其他 station"] {
     if !(t.find(now) is Some(_)) { panic("not asked: " + now) }
   }
   if collections::arr_filter(t.words(), fn(w) { w.0.contains("额度已用完") }).length() != 1 { panic("the card changed under the dialog") }

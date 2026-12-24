@@ -424,6 +424,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["moving", opt("ChatMoving"), { doc: "It is going to another station of the workspace now (its station's overview `move.chats`): the composer\nshut, saying so in its place, till it is there (the page follows it) or stayed. Absent otherwise, and from a station\nbefore it." }],
     ["moveFailed", opt("ChatMoveFailed"), { doc: "Its latest move to another station failed or was refused (its station's overview `move.failed`): shown as a\ndismissible card at the bottom of the chat until dismissed locally or retried. Absent while moving or otherwise." }],
     ["switchStation", opt("ChatSwitchStation"), { doc: "A single-station native chat stuck on local account unavailability with at least one other online station in the workspace: offers one-click switch + unlock auto-handoff. Absent when unlocked, omitted by older stations, moving, offline, archived, or dismissed." }],
+    ["refillsAt", opt("i64"), { client: opt("I54"), doc: "When the quota its one agent is stuck on is given again (ms since epoch), as its station last read it: its own account's, or, left to the station, the first of those it may go on on. Absent when not stuck on a quota, or when no time is known." }],
     ["cacheCold", opt("ChatCacheCold"), { doc: "Its agent at rest has a large context whose prompt cache is over: the line over the composer that says what\ngoing on would cost and offers a fresh context instead. Absent otherwise, and from a core before it." }],
     ["archivable", opt("bool"), { doc: "Nothing is left in it (as its row's `settled`), and it is not archived: offer to archive it with one tap\n(`chat.archive`). Absent otherwise." }],
     ["xshare", opt("ChatShare"), { doc: "Its sharing with the viewer's other workspaces; absent while it has no chat or agent, or\nthe viewer is in no other workspace." }],
@@ -482,12 +483,14 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["id", "String", { doc: "Target station id." }],
     ["name", "String", { said: true, doc: "Target station display name." }],
     ["fit", "String", { doc: "Suitability ranking: ready | compatible | unknown | other." }],
+    ["profile", opt("String"), { doc: "Its account that takes the chat best, whose quota is read again as the station is offered (`profile.quota`). Absent when its accounts are not known." }],
+    ["left", opt("i64"), { client: opt("I54"), doc: "How much of that account's quota is left for the chat's model, in whole percent. Absent when not known." }],
   ], { doc: "Candidate peer station for switching a stuck native chat." }),
   ChatSwitchStation: struct([
     ["session", "String", { doc: "Session key to hand off or unlock." }],
     ["reason", "String", { doc: "Short stuck reason code: rate_limit | limit | auth | profile_disabled | profile_unknown | no_usable_profile." }],
     ["at", "i64", { client: "I54", doc: "Timestamp of the failing turn (ms since epoch), used for local dismissal." }],
-    ["targets", vec("ChatSwitchStationTarget"), { doc: "Online peer stations ordered with best-fit first." }],
+    ["targets", vec("ChatSwitchStationTarget"), { doc: "Online peer stations that can take it: best-fit first, then the most quota left." }],
   ], { doc: "Prompt offering one-click station switch and auto-handoff unlock for a stuck single-station native chat." }),
   ChatCacheCold: struct([
     ["session", "String", { doc: "The agent's session: `session.settings` with `afresh` switches whether it goes on afresh." }],
