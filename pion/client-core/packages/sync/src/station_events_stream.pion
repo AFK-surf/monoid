@@ -388,10 +388,13 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     let shared_not_saved = !(held_unwritten_now[0] is SharedUnwritten::Unheld) || self.heard_held()
     if !missed_flag[0] && !shared_not_saved {
       match self.cursor.to_keep() {
-        Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => deferred_heard[0] = Some(id)
+        Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => {
+          // Consume the id even when skipping, so a later marks reply cannot write it over another mirror's position.
+          if !self.heard_can_skip() { deferred_heard[0] = Some(id) }
+        }
         Some(id) => match self.heard_keep_in_burst(b, staged, id) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(_) => staged.wrote_position = true
         }
         None => ()
       }
@@ -433,6 +436,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      if staged.wrote_position { self.heard_saved_now() }
       for change in letter_changes { change.publish(self) }
       self.note_sse_burst_written(burst_wrote[0])
       let after_entry = self.db.table_generation("entry")
