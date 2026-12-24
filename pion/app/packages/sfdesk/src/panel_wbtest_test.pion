@@ -219,7 +219,7 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
     guard name == "screenCard" else { return Option::None }
     match params.get("screen") {
       Some(codec::Json::String(s)) if s.starts_with("browser:") => card("browser")
-      Some(codec::Json::String(s)) if s.starts_with("sim") => card("simulator")
+      Some(codec::Json::String(s)) if s.starts_with("sim") || s.starts_with("android:") => card("simulator")
       _ => card("")
     }
   })
@@ -228,7 +228,7 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
   if !(station_tab_name(src, browser) == Some(sf::t("core-views.screen.kind.browser"))) { panic("a browser's screen: \{station_tab_name(src, browser).unwrap_or("")}") }
   if !(side_tab_names(src, r, Option::None, browser).0 == sf::t("core-views.screen.kind.browser")) { panic("a browser's screen in the bar") }
   let android = "screen:[\"ws1/st1\",\"android:emulator-5554\"]"
-  if !(station_tab_name(src, android) == Some(sf::t("core-views.screen.kind.simulator"))) { panic("an Android screen") }
+  if !(station_tab_name(src, android) == Some(sf::t("core-views.screen.kind.android"))) { panic("an Android screen") }
   let sim = "screen:[\"ws1/st1\",\"sim1\"]"
   if !(station_tab_name(src, sim) == Some(sf::t("core-views.screen.kind.simulator"))) { panic("a simulator") }
   // (its mark as its name: an Android screen's a phone, a browser's the web)
@@ -241,7 +241,7 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
     SideMark::Icon("web") => ()
     _ => panic("a browser's screen marked otherwise than the web")
   }
-  if !(station_tab_name(blank, android) == Some(sf::t("core-views.screen.kind.simulator"))) { panic("an Android screen of no kind said") }
+  if !(station_tab_name(blank, android) == Some(sf::t("core-views.screen.kind.android"))) { panic("an Android screen of no kind said") }
   if !(station_tab_name(blank, browser) == Some(sf::t("core-views.screen.kind.browser"))) { panic("a browser's screen of no kind said") }
   let desk = "screen:[\"ws1/st1\",\"main\"]"
   if !(station_tab_name(src, desk) == Some(sf::t("web-pages.screen.section"))) { panic("a desktop's screen") }
