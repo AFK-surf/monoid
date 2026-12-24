@@ -148,6 +148,7 @@ fn feishu_build_inbound_event(
   parsed : station_connects::FeishuInbound,
   thread_ts : String,
   is_topic_session : Bool = false,
+  missed~ : String = "",
 ) -> ConnectInboundEvent {
   let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
   ConnectInboundEvent::{
@@ -159,7 +160,7 @@ fn feishu_build_inbound_event(
     thread_ts: thread_ts,
     message_ts: parsed.message_id,
     author: if parsed.user != "" { parsed.user } else { "feishu-user" },
-    text: parsed.text,
+    text: if missed == "" { parsed.text } else if parsed.text == "" { missed } else { parsed.text + "\n\n" + missed },
     attachments: None,
     is_mention: parsed.addressed,
     bind_runtime: cfg.bind_runtime,
@@ -235,7 +236,10 @@ fn feishu_heard(
   } else { false }
   let thread_ts = feishu_inbound_thread_ts(link.data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh, require_mention=cfg.require_mention || parsed.from_bot)
   let is_topic_session = is_topic_group || (if parsed.p2p { cfg.feishu_direct_threads } else { cfg.feishu_threads })
-  let ev_item = feishu_build_inbound_event(cfg, tenant, msg, parsed, thread_ts, is_topic_session=is_topic_session)
+  let missed = if parsed.files_missed == 0 { "" } else {
+    host_upkeep::config_lang(w, link.data_dir).tr("station.feishu.filesMissed", [("n", parsed.files_missed.to_string())])
+  }
+  let ev_item = feishu_build_inbound_event(cfg, tenant, msg, parsed, thread_ts, is_topic_session=is_topic_session, missed=missed)
   match parsed.parent_id {
     Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
     _ => ()

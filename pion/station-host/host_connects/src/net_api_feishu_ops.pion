@@ -125,6 +125,15 @@ fn feishu_extract_post_images(raw_body : String, mid : String) -> Array[base_cod
         }
       }
       if !found_loc { feishu_extract_post_locale_images(bj, mid, out) }
+      let (sent, _) = station_connects::feishu_post_files(bj, mid)
+      for f in sent {
+        out.push(base_codec::json_obj([
+          ("id", base_codec::json_str(f.id)),
+          ("name", base_codec::json_str(f.name)),
+          ("size", base_codec::json_int(0)),
+          ("url", base_codec::json_str(f.url.unwrap_or(""))),
+        ]))
+      }
     }
     Err(_) => ()
   }

@@ -79,6 +79,14 @@ test("messages: mentions as names and whether the bot was among them, rich text 
   assert.deepEqual(post.files.map((f) => [f.id, resourceOf(f.url!)]), [["img_k", { type: "image", message: "om_1", key: "img_k" }]]);
   const file = messageOf(ev({ message_type: "file", content: JSON.stringify({ file_key: "fk", file_name: "a.pdf" }) }), "ou_bot")!;
   assert.deepEqual(file.files.map((f) => [f.name, f.url]), [["a.pdf", "feishu:file:om_1:fk"]]);
+  // Files sent with a text: in `files` beside `content`, or as elements of it; a folder and one with no key are said.
+  const sent = messageOf(
+    ev({ message_type: "post", content: JSON.stringify({ title: "", content: [[{ tag: "text", text: "看附件" }, { tag: "file", file_key: "f0" }]], files: [{ file_key: "f1", file_name: "a.pdf", is_folder: false }, { file_key: "f0", file_name: "again.txt" }, { file_key: "d1", file_name: "dir", is_folder: true }, { file_name: "no key" }] }) }),
+    "ou_bot",
+  )!;
+  assert.deepEqual(sent.files.map((f) => [f.name, f.url]), [["f0", "feishu:file:om_1:f0"], ["a.pdf", "feishu:file:om_1:f1"]]);
+  assert.equal(sent.text, `看附件\n\n${tr(stationLang(), "station.feishu.filesMissed", { n: 2 })}`);
+  assert.deepEqual(messageOf(ev({ message_type: "post", content: JSON.stringify({ files: [{ file_key: "f1", file_name: "a.pdf" }] }) }), "ou_bot")!.files.map((f) => f.name), ["a.pdf"]);
   const dm = messageOf(ev({ message_type: "text", chat_type: "p2p", content: JSON.stringify({ text: "新会话" }) }), "ou_bot")!;
   assert.deepEqual([dm.addressed, dm.fresh, dm.p2p], [true, true, true]);
   assert.equal(messageOf(ev({ message_type: "sticker", content: "{}" }), "ou_bot")!.text, "[sticker]");
