@@ -77,8 +77,6 @@ struct FailoverState {
   mut on_mark_borrow_unavailable : Option[(String, Bool) -> Unit]
   // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
-  // Turns whose Codex is being updated for their model (codex_update.pion)
-  codex_updates : CodexUpdates
   // profile_id -> logical login_generation recorded when submitting CheckAny
   last_recheck_gen : Map[String, Int64]
   // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
@@ -204,7 +202,6 @@ fn FailoverState::new() -> FailoverState {
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,
     auth_recheck_waiters: Map::new(),
-    codex_updates: CodexUpdates::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
     in_flight_claims: Map::new(),

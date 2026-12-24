@@ -79,11 +79,7 @@ fn trim_warm(w : World, owner : TurnOwner) -> Int64 {
   let now = owner.mono_ms()
   let soonest = trim_left_runners(owner, now)
   let warm = trim_warm_runners(w,owner,now)
-  let (codex, ended) = trim_codex_accounts(owner,now)
-  if ended > 0 { io_eprintln(w,"ending idle codex app-servers") }
-  let mut next = -1L
-  for due in [soonest,warm,codex] { if due >= 0L && (next < 0L || due < next) { next = due } }
-  next
+  if soonest >= 0L && (warm < 0L || soonest < warm) { soonest } else { warm }
 }
 
 // The idle warm processes beyond the warm limit ended at once, oldest first, and any other once it idled past the
@@ -131,7 +127,6 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
       evicted = evicted + 1
     }
   }
-  evicted = evicted + trim_codex_accounts(owner, owner.mono_ms(), all=true).1
   evict_idle_and_model_servers(w, owner, evicted)
 }
 

@@ -54,8 +54,6 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     runtime_cancels: Map::new(),
     runtime_cancel_gen: Map::new(),
     runtime_done: Map::new(),
-    repaired: None,
-    old_codex: OldCodexWaits::new(),
   }
   // The station itself is there from the start: what it runs and whether it is updated from here are its own.
   match u.items.get("station") {
@@ -100,7 +98,6 @@ fn run_updates(w : World, s : Scope, data : String, app : String, door : host_up
       Err(_) => ()
     }
     for work in u.works.take() { u.worked(w, s, work) }
-    u.old_codex_step(w, s)
     u.timers(w, s)
     // (the config changed elsewhere: the channel, updating by itself)
     let setting = u.setting(w)
@@ -397,8 +394,6 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         _ => ()
       }
     }
-    Repaired(gen, backup) => self.repaired = Some((gen, backup))
-    OldCodexRead(gen, seen) => self.old_codex_read(w, s, gen, seen)
     RuntimeEnded(kind, gen, failed, read, removal, cancelled) => self.runtime_ended(w, s, kind, gen, failed, read, removal, cancelled)
   }
 }

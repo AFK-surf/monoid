@@ -135,10 +135,6 @@ enum Work {
   // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
   // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
   RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
-  // Codex was put in place of an incomplete one by the repair of this generation, the one before kept there.
-  Repaired(Int, String)
-  // Codex read again for turns refused as too old (`old_codex_read`), under this generation.
-  OldCodexRead(Int, Seen)
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
@@ -229,9 +225,6 @@ struct Updates {
   runtime_cancel_gen : Map[String, Int]
   // Per-runtime exit barrier signalled only after the worker's child tree has exited and cleanup finished.
   runtime_done : Map[String, host_runtime::CancelToken]
-  // A repair of Codex that came through, until its end is taken: its generation, and where the command before is kept.
-  mut repaired : Option[(Int, String)]
-  old_codex : OldCodexWaits
 }
 
 fn kind_name(kind : String) -> String {

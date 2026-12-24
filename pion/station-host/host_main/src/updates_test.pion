@@ -71,11 +71,11 @@ test "Windows PATH discovery splits on semicolon and probes .exe/.cmd/.bat exten
 
 test "codex repair checks features list, HOME directory restriction, and pre-swap file identity" (w : World) {
   station_sys::set_world(w)
-  debug_assert(host_upkeep::codex_features_wants_host("code_mode_host\texperimental\ttrue\n"), "enabled code_mode_host")
-  debug_assert(host_upkeep::codex_features_wants_host("other true\ncode_mode_host  beta  true\n"), "spaced enabled code_mode_host")
-  debug_assert(!host_upkeep::codex_features_wants_host("code_mode_host removed true\n"), "removed ignored")
-  debug_assert(!host_upkeep::codex_features_wants_host("code_mode_host experimental false\n"), "disabled ignored")
-  debug_assert(!host_upkeep::codex_features_wants_host("other_feature experimental true\n"), "unrelated feature ignored")
+  debug_assert(codex_features_wants_host("code_mode_host\texperimental\ttrue\n"), "enabled code_mode_host")
+  debug_assert(codex_features_wants_host("other true\ncode_mode_host  beta  true\n"), "spaced enabled code_mode_host")
+  debug_assert(!codex_features_wants_host("code_mode_host removed true\n"), "removed ignored")
+  debug_assert(!codex_features_wants_host("code_mode_host experimental false\n"), "disabled ignored")
+  debug_assert(!codex_features_wants_host("other_feature experimental true\n"), "unrelated feature ignored")
 
   let root = station_sys::tmpdir() + "/stillfail-codex-repair-" + station_sys::random_hex(4).unwrap_or("0000")
   let home = root + "/home"
@@ -149,7 +149,7 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
   elf[6] = 0x03.to_byte()
   elf[7] = 0x04.to_byte()
 
-  // 1. Direct native binary vs shell wrapper diagnosed through production codex_missing_host_with.
+  // 1. Direct native binary vs shell wrapper diagnosed through production codex_needs_repair_with.
   let active = fn() -> Result[String, String] { Ok("other stable true\ncode_mode_host stable true\n") }
   let disabled = fn() -> Result[String, String] { Ok("code_mode_host stable false\n") }
   let removed = fn() -> Result[String, String] { Ok("code_mode_host removed true\n") }
@@ -163,27 +163,27 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
   debug_assert(station_sys::write_file_atomic(wrapper, "#!/bin/sh\n".to_bytes()), "write wrapper")
   let f_native = Found::{ on_path: native_bin, real: station_sys::realpath(native_bin).unwrap_or(native_bin) }
   let f_wrap = Found::{ on_path: wrapper, real: station_sys::realpath(wrapper).unwrap_or(wrapper) }
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, active) is Some(_), "native binary missing companion needs repair")
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, disabled) is None, "disabled feature does not need repair")
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, removed) is None, "removed feature does not need repair")
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, failed) is None, "failed features list does not need repair")
-  debug_assert(host_upkeep::codex_missing_host_with(f_wrap.real, os, active) is None, "shell wrapper does not need repair")
+  debug_assert(codex_needs_repair_with(f_native, os, active), "native binary missing companion needs repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, disabled), "disabled feature does not need repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, removed), "removed feature does not need repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, failed), "failed features list does not need repair")
+  debug_assert(!codex_needs_repair_with(f_wrap, os, active), "shell wrapper does not need repair")
   let native_helper = dirname_of(f_native.real) + "/codex-code-mode-host"
   // Directory named codex-code-mode-host is not a usable companion.
   debug_assert(station_sys::mkdir_p(native_helper), "mkdir bogus companion dir")
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, active) is Some(_), "directory at companion path still needs repair")
+  debug_assert(codex_needs_repair_with(f_native, os, active), "directory at companion path still needs repair")
   debug_assert(station_sys::rmdir(native_helper), "rmdir bogus companion dir")
   // Non-executable (0600) regular file is not a usable companion.
   debug_assert(station_sys::write_file_atomic(native_helper, elf), "install non-exec native companion")
   debug_assert(station_sys::chmod(native_helper, 384), "chmod 0600 companion")
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, active) is Some(_), "non-executable companion still needs repair")
+  debug_assert(codex_needs_repair_with(f_native, os, active), "non-executable companion still needs repair")
   // Other-only executable (0601) regular file is not executable by owner (non-root access(X_OK) fails).
   if station_sys::geteuid() != 0 {
     debug_assert(station_sys::chmod(native_helper, 385), "chmod 0601 companion")
-    debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, active) is Some(_), "other-only-exec (0601) companion still needs repair")
+    debug_assert(codex_needs_repair_with(f_native, os, active), "other-only-exec (0601) companion still needs repair")
   }
   debug_assert(station_sys::chmod(native_helper, 493), "chmod 0755 native companion")
-  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, active) is None, "native binary with executable companion does not need repair")
+  debug_assert(!codex_needs_repair_with(f_native, os, active), "native binary with executable companion does not need repair")
 
   // 2. npm launcher resolves platform vendor executable and diagnoses missing vs present companion.
   let target = os + "-" + station_sys::arch_name()
@@ -205,14 +205,14 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
     debug_assert(station_sys::write_file_atomic(pkg + "/package.json", "{}".to_bytes()), "write pkg.json")
     debug_assert(station_sys::write_file_atomic(vendor_bin, elf), "write vendor codex")
     let f_npm = Found::{ on_path: entry, real: station_sys::realpath(entry).unwrap_or(entry) }
-    let resolved = host_upkeep::codex_binary_path(f_npm.real)
+    let resolved = codex_binary_path(f_npm)
     let want_bin = station_sys::realpath(vendor_bin)
     debug_assert(resolved == want_bin, "npm launcher resolves platform vendor binary")
-    debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) is Some(_), "npm launcher missing companion diagnosed by codex_missing_host_with")
+    debug_assert(codex_needs_repair_with(f_npm, os, active), "npm launcher missing companion diagnosed by codex_needs_repair_with")
     let helper = dirname_of(want_bin.unwrap_or(vendor_bin)) + "/codex-code-mode-host"
     debug_assert(station_sys::write_file_atomic(helper, elf), "write companion")
     debug_assert(station_sys::chmod(helper, 493), "chmod 0755 companion")
-    debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) is None, "npm launcher with companion present no longer needs repair")
+    debug_assert(!codex_needs_repair_with(f_npm, os, active), "npm launcher with companion present no longer needs repair")
   }
 
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
@@ -286,8 +286,6 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
     runtime_cancels: Map::new(),
     runtime_cancel_gen: Map::new(),
     runtime_done: Map::new(),
-    repaired: None,
-    old_codex: OldCodexWaits::new(),
   }
   let st = empty_item()
   st.version = Some("0.1.11120")

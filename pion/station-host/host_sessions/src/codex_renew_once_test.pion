@@ -33,7 +33,6 @@ fn cx_renew_twice(mode : String) -> (Int, Array[String]) {
   "  case \"$line\" in\n" +
   "    *'\"method\":\"initialize\"'*) printf '%s\\n' '{\"id\":1,\"result\":{}}' ;;\n" +
   "    *'\"method\":\"thread/start\"'*) printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-r\\\"}}}\" ;;\n" +
-  "    *'\"method\":\"mcpServerStatus/list\"'*) printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[]}}\" ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"turn\\\":{\\\"id\\\":\\\"tr-1\\\"}}}\"\n" +
   "      printf '%s\\n' '{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-r\",\"turn\":{\"id\":\"tr-1\"}}}'\n" +

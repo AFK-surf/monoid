@@ -60,7 +60,6 @@ fn request_name(req : Request) -> String {
     Request::Usage(_, _, _, _) => "Usage"
     Request::Answer(_, _, _) => "Answer"
     Request::Notice(_, _, _) => "Notice"
-    Request::CodedNotice(_, _, _) => "CodedNotice"
     Request::OverloadNotice(_, _) => "OverloadNotice"
     Request::Compacted(_, _) => "Compacted"
     Request::ToolsLost(_, _, _) => "ToolsLost"
