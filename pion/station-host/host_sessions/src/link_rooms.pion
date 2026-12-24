@@ -413,7 +413,7 @@ fn link_tool(owner : TurnOwner, session : String, id : base_codec::Json, name : 
   let text = field(args, "text")
   if name == "link_send" {
     if text.trim() == "" { return bad(host_link::answer_words(room.lang, host_link::Answer::Empty)) }
-    if text.length() > host_link::SEND_MOST { return bad(host_link::answer_words(room.lang, host_link::Answer::Long)) }
+    if host_link::too_long(text) { return bad(host_link::answer_words(room.lang, host_link::Answer::Long)) }
   }
   let line = match room.line { Some(l) => l; None => return bad(host_link::answer_words(room.lang, host_link::Answer::Stopping)) }
   let serial = owner.link.next()

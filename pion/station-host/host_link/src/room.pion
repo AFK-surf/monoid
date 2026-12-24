@@ -9,8 +9,9 @@ import "link_core"
 
 /// A room made and never entered is let go of after this.
 pub let PREPARED_MOST_MS : Int64 = 3600000L
-/// The longest message the agent sends.
-pub let SEND_MOST : Int = 65536
+/// The longest message the agent sends, in bytes of UTF-8 (a string's own length).
+let SEND_MOST : Int = 65536
+pub fn too_long(text : String) -> Bool { text.length() > SEND_MOST }
 /// A ping keeps the socket from being let go of between here and there; a socket silent for `SILENT_MS` is dead.
 let PING_MS : Int = 25000
 let SILENT_MS : Int64 = 80000L
@@ -114,13 +115,19 @@ fn Live::enter(self : Live, id : Int64, token : String) -> Unit {
       answer(None)
       self.say_stands(Standing::Entering)
     }
-    Err(Again(why)) => { io_eprintln(self.w, "link: an invite was not taken in: " + why); answer(Some(EnterFailed::Network)) }
+    Err(Again(why)) => {
+      io_eprintln(self.w, "link: an invite was not taken in: " + why)
+      answer(Some(EnterFailed::Network))
+      self.say_stands(Standing::Prepared)
+    }
     Err(e) => {
       io_eprintln(self.w, "link: an invite was refused: " + link_agent::agent_error_message(e))
       self.saved.token = ""
       self.invite = None
       let _ = self.keep()
       answer(Some(EnterFailed::Invite))
+      // (one before it was used and never let in: the room waits for an invite again, and can be cancelled)
+      self.say_stands(Standing::Prepared)
     }
   }
 }
@@ -658,15 +665,25 @@ pub fn serve_room(w : World, data : String, line : RoomLine, server : String, sa
   let _ = say(RoomWord::Ended)
 }
 
-fn Live::run(self : Live) -> Unit {
-  self.say_stands(if self.saved.entered { Standing::Entering } else { Standing::Prepared })
+/// Waits until an invite was used. False once the room is over, or none came in time.
+fn Live::wait_for_invite(self : Live) -> Bool {
   while !self.saved.entered {
     let left = PREPARED_MOST_MS - (clock_now_ms(self.w) - self.saved.made_at)
-    if left <= 0L { let _ = (self.say)(RoomWord::NeverEntered); return }
-    if !self.wait(if left > PREPARED_MOST_MS { PREPARED_MOST_MS } else { left }) || is_out(self) { return }
+    if left <= 0L { let _ = (self.say)(RoomWord::NeverEntered); return false }
+    if !self.wait(if left > PREPARED_MOST_MS { PREPARED_MOST_MS } else { left }) || is_out(self) { return false }
   }
+  true
+}
+
+fn Live::run(self : Live) -> Unit {
+  self.say_stands(if self.saved.entered { Standing::Entering } else { Standing::Prepared })
   let mut backoff = BACKOFF_FIRST_MS
   while !is_out(self) && !host_runtime::cancelled(self.wire.stop) {
+    // (also after a change of invite that failed: with none that was used there is no room to listen to)
+    if !self.saved.entered {
+      if !self.wait_for_invite() { return }
+      backoff = BACKOFF_FIRST_MS
+    }
     if self.listen() { backoff = BACKOFF_FIRST_MS }
     if is_out(self) || host_runtime::cancelled(self.wire.stop) { break }
     // (what the agent asks meanwhile is answered at once; the wait goes on after it)

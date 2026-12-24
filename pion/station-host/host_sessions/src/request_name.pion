@@ -95,6 +95,7 @@ fn request_name(req : Request) -> String {
     Request::SteerReceipt(_, _, _, _) => "SteerReceipt"
     Request::Written(_, _) => "Written"
     Request::WarmBackground(_, _, _) => "WarmBackground"
+    Request::LinkSaid(_, _) => "LinkSaid"
     Request::Read(_, _) => "Read"
     Request::SteerRejected(_, _) => "SteerRejected"
     Request::Ended(_, _, _, _) => "Ended"

@@ -619,6 +619,43 @@ test "what the agent sends is in the room once, and once it is out nothing is re
   debug_assert(kept.out != "" && kept.sign_seed.length() == 0 && kept.token == "" && kept.keys.length() == 0, "no key is left")
 }
 
+test "an invite refused after one that was used and not let in leaves the room prepared, and the next one enters" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let first = room.token(MAYA_LINK)
+  served.shows(room, MAYA_LINK)
+  served.answers.update(fn(old : String) -> String { old.replace("\"active\"", "\"pending_redeem\"") })
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, first)), "asked")
+      let _ = st.hears("stands entering")
+      // The server has no such invite.
+      debug_assert(st.line.ask(RoomAsk::Enter(2L, room.token(LIN_LINK))), "asked")
+      let _ = st.hears("not entered 2")
+      let _ = st.hears("stands prepared")
+      match saved_of(data, SESSION) { Some(s) => debug_assert(!s.entered && s.token == "", "waits for an invite"); None => panic("kept") }
+      room.admit(room.maya, MAYA_LINK)
+      served.shows(room, MAYA_LINK)
+      debug_assert(st.line.ask(RoomAsk::Enter(3L, first)), "asked")
+      let _ = st.hears("entered 3")
+      let _ = st.hears("stands waiting")
+    })
+  })
+}
+
+test "the longest message is counted in bytes, whatever it is written in" {
+  // 64 of these are 192 bytes: 341 times that and 64 more bytes are the most.
+  let mut piece = "\u{4e2d}"
+  for _ in 0..<6 { piece = piece + piece }
+  let mut most = "a"
+  for _ in 0..<21 { most = most + "\u{4e2d}" }
+  for _ in 0..<341 { most = most + piece }
+  debug_assert(most.to_bytes().length() == 65536, "64 KB")
+  debug_assert(!too_long(most) && too_long(most + "a"), "one byte more is too long")
+}
+
 test "the signed log alone ends a room: one side left is the end, and no failure of the server is" (w : World) {
   let data = a_dir(w)
   let room = new_room()
