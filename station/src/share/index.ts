@@ -540,6 +540,23 @@ function jwtExpiry(token: unknown): number | null {
   }
 }
 
+const LENT_CLAUDE_FILE = "lent-claude.json";
+
+/// The short-lived Claude access token lent before, kept privately in a borrowed profile's home (never `.credentials.json`,
+/// never a refresh token, never an `expiresAt === 0` setup-token).
+async function keptClaudeToken(home: string, profileId: string): Promise<MachineToken | undefined> {
+  try {
+    const raw = JSON.parse(await readFile(join(home, LENT_CLAUDE_FILE), "utf8"));
+    if (!isObject(raw) || raw.profileId !== profileId) return undefined;
+    if (typeof raw.accessToken !== "string" || raw.accessToken === "") return undefined;
+    const expiresAt = Number(raw.expiresAt ?? 0);
+    if (!Number.isFinite(expiresAt) || expiresAt <= 0) return undefined;
+    return { token: raw.accessToken, expiresAt };
+  } catch {
+    return undefined;
+  }
+}
+
 /// When the Codex login lent before, kept in a borrowed profile's home, runs out (0 when there is none).
 async function keptCodexExpiry(file: string): Promise<number> {
   try {
@@ -1920,6 +1937,14 @@ export class Sharing {
     this.borrowedCopilot.forget(id);
     if (had.kind === "profile" && had.pool === true) await this.purgeLent(id);
     if (had.kind === "profile") {
+      if (had.pool !== true) {
+        for (const p of this.profiles()) {
+          if (isObject(p?.share) && p.share.id === id && p.share.borrowed === true) {
+            this.lentClaude.delete(String(p.id));
+            await rm(join(this.home(p), LENT_CLAUDE_FILE), { force: true }).catch(() => {});
+          }
+        }
+      }
       this.borrowedOtherActive.delete(id);
       this.borrowedHostCap.delete(id);
       for (const [session, held] of [...this.borrowedHeldSlots.entries()]) {
@@ -1983,6 +2008,7 @@ export class Sharing {
     if (!p) return;
     this.lentClaude.delete(String(p.id));
     const home = this.home(p);
+    await rm(join(home, LENT_CLAUDE_FILE), { force: true }).catch(() => {});
     await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
     await rm(join(home, "auth.json"), { force: true }).catch(() => {});
     await rm(agyToken(home), { force: true }).catch(() => {});
@@ -3259,20 +3285,41 @@ export class Sharing {
   /// A borrowed Claude subscription's token, from its host; `rejected`, the one a process here was refused with.
   async lendClaude(profile: Json, rejected?: string): Promise<MachineToken> {
     const host = this.hostOf(profile);
-    const before = this.lentClaude.get(profile.id);
+    const home = this.home(profile);
+    const profileId = String(profile.id);
+    const before = this.lentClaude.get(profile.id) ?? (await keptClaudeToken(home, profileId));
     if (!before || before.token === rejected || before.expiresAt - this.time.now() < KEEP_LENT_MS) await this.rosterSaid();
     const gen = this.poolGenOf(profile);
     try {
       const got = await this.askHost(host, null, { method: "share.lend", id: profile.share.id, ...(rejected !== undefined ? { rejected } : {}) });
       this.reachable(host);
-      if (typeof got?.token !== "string") throw new Error("the host lent no token");
+      if (typeof got?.token !== "string" || got.token === "") throw new Error("the host lent no token");
       // (a pool's lease taken back while it was asked: what came is let go of, never kept)
       if (!this.poolStands(profile, gen)) throw new Error(NOT_FOR_IT);
       const token = { token: got.token, expiresAt: Number(got.expiresAt ?? 0) };
       this.lentClaude.set(profile.id, token);
+      if (token.expiresAt > this.time.now()) {
+        const file = join(home, LENT_CLAUDE_FILE);
+        try {
+          await mkdir(home, { recursive: true });
+          await writePrivateSoon(file, `${JSON.stringify({ profileId, accessToken: token.token, expiresAt: token.expiresAt })}\n`);
+        } catch (err) {
+          log.warn("share", "could not keep lent Claude token", { profile: profile.id, error: (err as Error).message });
+        }
+        if (!this.poolStands(profile, gen)) {
+          this.lentClaude.delete(profile.id);
+          await rm(file, { force: true }).catch(() => {});
+          throw new Error(NOT_FOR_IT);
+        }
+      } else {
+        await rm(join(home, LENT_CLAUDE_FILE), { force: true }).catch(() => {});
+      }
       return token;
     } catch (e) {
-      if (loginOver(e)) throw this.overThere(profile, e, () => this.lentClaude.delete(profile.id));
+      if (loginOver(e)) {
+        await rm(join(home, LENT_CLAUDE_FILE), { force: true }).catch(() => {});
+        throw this.overThere(profile, e, () => this.lentClaude.delete(profile.id));
+      }
       // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): nothing lent before is used, and
       // the copy is asked of again. Its login not renewed there for now (notRenewedThere): the host answered. Any other
       // refusal is the host not answering, as before.
@@ -3281,11 +3328,13 @@ export class Sharing {
         this.answeredOrNot(host, e);
       } else {
         this.lentClaude.delete(profile.id);
+        await rm(join(home, LENT_CLAUDE_FILE), { force: true }).catch(() => {});
         this.askAgain(profile.share.id);
       }
       this.deps.changed();
-      const kept = ours ? this.lentClaude.get(profile.id) : undefined;
+      const kept = ours ? (this.lentClaude.get(profile.id) ?? (await keptClaudeToken(home, profileId))) : undefined;
       if (kept && kept.token !== rejected && kept.expiresAt - this.time.now() >= KEEP_LENT_MS) {
+        this.lentClaude.set(profile.id, kept);
         log.warn("share", "the host did not lend a new token; the one lent before is used", { profile: profile.id, error: (e as Error).message });
         return kept;
       }
