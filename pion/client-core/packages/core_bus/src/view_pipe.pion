@@ -2,8 +2,10 @@
 // crosses the bus (`CoreFrameKind::Typed`), else its JSON text, written and read straight from and to it. Each value
 // goes whole, and only where it is another than the last, so a topic is one of these only where a page alone asks for
 // it and it seldom changes: the chats, a chat and the accounts stay as they are (`pion/client-core/AGENTS.md`). A view
-// joins by an arm in each function here. Its numbers are finite, the core makes them so: `NaN` is never the same as
-// itself and JSON has no word for it. Nothing in one is a login's or a secret: it is kept as it is (`KeptValues`).
+// joins by an arm in each function here. Nothing here checks that its numbers are finite: `json::to_string` writes `NaN`
+// and the infinities as `null`, which a number is not read of, so a browser's page is shown none of a view holding one
+// (`view_read_or` says where), and `NaN` is never the same as itself, so a native one is sent again each time. What
+// makes a view keeps them out. Nothing in one is a login's or a secret: it is kept as it is (`KeptValues`).
 
 import "json"
 
@@ -34,18 +36,46 @@ pub fn view_text(view : TypedView) -> (String, String) {
 /// Topic `name`'s value read of its JSON `text`, whoever wrote it (the core now, a recording, made-up values): none where
 /// it is not one.
 pub fn view_read(name : String, text : String) -> Option[TypedView] {
+  view_read_or(name, text, fn(_) { () })
+}
+
+/// `view_read`, with `unread` told the field that kept it from being read (`unread_field`).
+pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> Option[TypedView] {
   match name {
-    "usageWorkload" => read_as(text, fn(v : TypedWorkloadView) -> TypedView { TypedView::UsageWorkload(v) })
-    "usage" => read_as(text, fn(v : TypedUsageView) -> TypedView { TypedView::Usage(v) })
-    "usageRecap" => read_as(text, fn(v : TypedUsageRecapView) -> TypedView { TypedView::UsageRecap(v) })
+    "usageWorkload" => read_as(text, fn(v : TypedWorkloadView) -> TypedView { TypedView::UsageWorkload(v) }, unread)
+    "usage" => read_as(text, fn(v : TypedUsageView) -> TypedView { TypedView::Usage(v) }, unread)
+    "usageRecap" => read_as(text, fn(v : TypedUsageRecapView) -> TypedView { TypedView::UsageRecap(v) }, unread)
     _ => None
   }
 }
 
-fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView) -> Option[TypedView] {
+fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
   let got : Result[T, json::DecodeError] = json::from_str(text)
   match got {
     Ok(v) => Some(view(v))
-    Err(_) => None
+    Err(e) => {
+      unread(unread_field(e))
+      None
+    }
   }
+}
+
+/// The field `e` is about by its names alone (`tiles.value`): no place in a list, and nothing the value said.
+fn unread_field(e : json::DecodeError) -> String {
+  let sb = StringBuilder::new()
+  let path = e.path()
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    let named = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c == 46 && sb.length() > 0)
+    if named { sb.write_string(path.slice(i, i + 1)) }
+  }
+  // (one left out: the path ends at what it was to be in, the reason names it, "missing key `value`")
+  if e.kind is json::DecodeErrorKind::Missing {
+    let from = e.reason.index_of("`") + 1
+    if from > 0 && e.reason.ends_with("`") {
+      if sb.length() > 0 { sb.write_char('.') }
+      sb.write_string(e.reason.slice(from, e.reason.length() - 1))
+    }
+  }
+  sb.to_string()
 }

@@ -1,0 +1,31 @@
+// What a browser's page is sent of a year (`core_bus::view_text`) is the shape the contract declares of it
+// (`shared/shapes/usage.ts`, `present::as_shaped`): no field it asks for left out, none it does not name.
+
+import "base_codec"
+import "core_bus"
+import "present"
+
+fn urs_view(full : Bool) -> core_bus::TypedView {
+  let model = core_bus::TypedRecapModel::{ title: "m", share: 0.5, cost_text: "c", tokens_text: "t" }
+  let chat = core_bus::TypedRecapChat::{ title: "c", value_text: "v", tokens_text: "t", cost_text: "c" }
+  let at = fn(s : String) -> Option[String] { if full { Some(s) } else { None } }
+  core_bus::TypedView::UsageRecap(core_bus::TypedUsageRecapView::{
+    year: 2026, start_day: "2026-01-01", end_day: "2026-12-22", start_weekday: 4, year_days: 365, ends_today: full,
+    cost_text: "c", calls_text: "n", tokens_text: "t", active_days: 268, streak_days: 42, busiest_label: "b", busiest_value: "v",
+    earliest_prompt: at("05:12"), latest_prompt: at("03:45"), daily_bars: core_bus::Rows::of([0.0, 0.5]), monthly_bars: core_bus::Rows::of([1.0]),
+    models: core_bus::Rows::of(if full { [model] } else { [] }), top_chats: core_bus::Rows::of(if full { [chat] } else { [] }),
+    reading: !full, partial: full, empty: !full,
+  })
+}
+
+test "a year as a browser is sent it is the shape the contract declares, field for field" {
+  for full in [true, false] {
+    let sent = match base_codec::json_parse(core_bus::view_text(urs_view(full)).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("not JSON")
+    }
+    let shaped = present::as_shaped("UsageRecapView", sent)
+    if shaped is base_codec::Json::Null { panic("not the shape declared: " + base_codec::json_stringify(sent)) }
+    if full && !base_codec::json_eq(shaped, sent) { panic("a field the contract does not name: " + base_codec::json_stringify(shaped)) }
+  }
+}

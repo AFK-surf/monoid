@@ -412,7 +412,7 @@ fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {
   ba_same_keys(ba_keys(first),ba_keys(asked),"first")?
   for f in fields(first) {
     let name = f.0
-    // (made as a struct, never put to a shape: `core_bus`' own tests hold what it says)
+    // (made as a struct, never put to a shape: its shape is held by `sync`'s and `present`'s own tests)
     if core_bus::is_view_topic(j_s(ba_get(asked,name),"topic")) { continue }
     let ty = j_get(j_get(c,"types"),name)
     let once = ba_output(name,ty,ba_restore(j_get(c,"shapes"),ty,values[ba_int(f.1)]))?

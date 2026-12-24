@@ -13,6 +13,14 @@ fn view_mark() -> codec::Json {
 }
 
 ///|
+/// Topic `topic`'s value could not be read, for its field `field`: its page shows none of it. Told once a topic.
+fn view_unread(topic : String, field : String) -> Unit {
+  guard !views_unread.v.contains(topic) && on_view_unread.v is Some(tell) else { return }
+  views_unread.v.push(topic)
+  tell(topic, field)
+}
+
+///|
 /// Message `text` where it says such a value: its JSON with a mark in the value's place. None for any other, where the
 /// values are read as JSON (`typed_views`: the terminal's), and while the messages are recorded as the core says them.
 fn view_wire(text : String) -> Option[codec::Json] {
@@ -26,7 +34,8 @@ fn view_wire(text : String) -> Option[codec::Json] {
   let from = text.index_of("\"value\":") + 8
   let rest = text.slice(at, n)
   let name = text.slice(at + lead.length(), n)
-  guard core_bus::view_read(name.slice(0, name.index_of("\"")), text.slice(from, at)) is Some(view) else { return Option::None }
+  let topic = name.slice(0, name.index_of("\""))
+  guard core_bus::view_read_or(topic, text.slice(from, at), fn(field) { view_unread(topic, field) }) is Some(view) else { return Option::None }
   let mark = view_mark()
   match codec::parse_json(text.slice(0, from) + "0" + rest) {
     Ok(codec::Json::Object(m)) => {

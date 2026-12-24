@@ -24,3 +24,27 @@ test "a year said as JSON is read whole, and none is read of a part of one" {
   if r.models.items[0].title != "Opus 5.5" || r.earliest_prompt != Some("05:12") || r.latest_prompt is Some(_) || r.daily_bars.items.length() != 3 { panic("read otherwise") }
   if usage_recap_of(Some(tt_codec("{\"year\":2026}"))) is Some(_) { panic("a part read") }
 }
+
+test "usage kept as it was last said is read once nothing else finds it, and let go of with it" {
+  let head = codec::Json::String("view 7")
+  let view = core_bus::TypedView::Usage(core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, []))
+  let was = chats_typed_lookup.v
+  let last = last_said.v
+  last_said.v = []
+  core_bus::enable() |> ignore
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(view) } else { Option::None } }
+  let src = made_source()
+  last_put(src, "usage", collections::ordered_map_new(), "usage", head)
+  // (its subscription gone, and the struct found by it with it)
+  chats_typed_lookup.v = fn(_) { Option::None }
+  let kept = usage_view_of(Some(head)) is Some(_)
+  last_said_set([])
+  let released = core_bus::released()
+  let left = usage_view_of(Some(head)) is Some(_)
+  core_bus::drain_trash()
+  core_bus::disable()
+  chats_typed_lookup.v = was
+  last_said.v = last
+  if !kept { panic("not kept") }
+  if released != 1 || left { panic("not let go of") }
+}

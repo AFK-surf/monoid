@@ -3,7 +3,7 @@
 //   single-station `peaks`/`cap` & non-warning transient spikes, 10m idle vs 4h offline `1/2` partial note,
 //   and `{unsupported: true}` single-station `empty: false` chip preservation.
 // - `<30s` vs `>=35s` brand-new live bucket rollover hold while online peer awaits quarter beat.
-// - Worst-case 30d 120-bucket 12x80-char value within the 40 KiB this topic alone may take whole (`pion/client-core/AGENTS.md`) across
+// - Worst-case 30d 120-bucket 12x80-char value within the 32 KB a whole value may take (`pion/client-core/AGENTS.md`) across
 //   all 5 languages (`zh`, `zh-TW`, `en`, `ja`, `ko`).
 // - `workload_window` 03:07 UTC+8 step end (84 / 120 buckets, zero future gap) + >=90% sustained `cpuWarn`/`memWarn`.
 

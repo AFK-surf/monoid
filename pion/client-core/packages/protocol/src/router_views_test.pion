@@ -129,3 +129,74 @@ test "router views: asked again with what was kept: the same, else whole" {
   r.invalidate_kept_where(fn(_) { true })
   rv_must(r.kept_count() == 0, "nothing kept once all is let go of")
 }
+
+/// `rv_router`, counting its reads in `reads[0]`.
+fn rv_counted(value : Array[core_bus::TypedView], reads : Array[Int]) -> Slice1Router {
+  let r = rv_router([0], value, [(1L, 0L)])
+  r.set_topic_evaluator(fn(id : Int64, _topic : Topic) -> Option[CoreEvent] {
+    reads[0] += 1
+    Some(CoreEvent::View(id, value[0]))
+  })
+  r
+}
+
+test "router views: a second reader is told what the first was, with no read of its own, until something is written" {
+  let value = [rv_view(6, 1)]
+  let reads = [0]
+  let r = rv_counted(value, reads)
+  rv_must(rv_told(rv_ask(r, 1L, None), value[0]) == "whole" && reads[0] == 1, "first")
+  rv_must(rv_told(rv_ask(r, 2L, None), value[0]) == "whole" && reads[0] == 1, "second: read again")
+  // (a read put off as something changed answers nobody new)
+  r.invalidate_first_reads(fn(_) { true })
+  value[0] = rv_view(6, 2)
+  rv_must(rv_told(rv_ask(r, 3L, None), value[0]) == "whole" && reads[0] == 2, "third: told the old one")
+}
+
+test "router views: its read stands as completed until it changes, is refused or waits" {
+  let state = [0]
+  let value = [rv_view(6, 1)]
+  let r = rv_router(state, value, [(1L, 0L)])
+  let names = ["usageWorkload"]
+  let current = fn() { r.projections_current(names, fn(_) { true }) && r.settled_subscriptions(names) is Some(_) }
+  rv_must(rv_told(rv_ask(r, 1L, None), value[0]) == "whole" && current(), "read")
+  r.invalidate_first_reads(fn(_) { true })
+  rv_must(!current(), "changed since")
+  rv_must(rv_told(r.refresh_sub(1L), value[0]) == "none" && current(), "read again alike")
+  state[0] = 2
+  rv_must(rv_told(r.refresh_sub(1L), value[0]) == "error" && !current(), "refused")
+}
+
+test "router views: changed while out of view it is told once shown again, whole" {
+  let value = [rv_view(6, 1)]
+  let r = rv_router([0], value, [(1L, 0L)])
+  rv_must(rv_told(rv_ask(r, 1L, None), value[0]) == "whole", "first")
+  let _ = r.set_in_view(false)
+  value[0] = rv_view(6, 2)
+  rv_must(rv_told(r.refresh_sub(1L), value[0]) == "none", "told while out of view")
+  let shown = r.set_in_view(true)
+  rv_must(shown.length() == 1 && rv_told(Some(shown[0].1), value[0]) == "whole", "shown again")
+  rv_must(rv_told(r.refresh_sub(1L), value[0]) == "none", "told twice")
+}
+
+test "router views: another database's is told whole, though alike" {
+  let value = [rv_view(6, 1)]
+  let r = rv_router([0], value, [(1L, 0L)])
+  rv_must(rv_told(rv_ask(r, 1L, None), value[0]) == "whole" && rv_told(r.refresh_sub(1L), value[0]) == "none", "first")
+  r.switch_db(unwrap_sql_p(sql::Sql::open(ProtoFakeDb::new().shell, "next")))
+  rv_must(rv_told(r.refresh_sub(1L), value[0]) == "whole", "the last database's stands")
+}
+
+test "router views: a quiet refresh of all tells nothing where it is alike, and a change once" {
+  let value = [rv_view(6, 1)]
+  let r = rv_router([0], value, [(1L, 0L)])
+  rv_must(rv_told(rv_ask(r, 1L, None), value[0]) == "whole", "first")
+  let told : Array[String] = []
+  let go = fn() { r.refresh_or_force_matching(Some(["usageWorkload"]), fn(_) { true }, fn(_) { true }, false, fn(_, ev) { told.push(rv_told(Some(ev), value[0])) }) }
+  value[0] = rv_view(6, 1)
+  go()
+  rv_must(told.is_empty(), "alike: told " + told.join(","))
+  value[0] = rv_view(6, 2)
+  go()
+  go()
+  rv_must(told == ["whole"], "changed: told " + told.join(","))
+}
