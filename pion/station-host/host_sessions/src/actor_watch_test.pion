@@ -81,17 +81,37 @@ test "a look that slept or was frozen counts a stall from the wake, once until t
   debug_assert(woke(1000000L, 5000L, 1000L, 1061000L, 66000L), "frozen: the wait overshot by 60 s")
   debug_assert(!woke(1000000L, 5000L, 1000L, 900000L, 6000L), "a wall clock stepped back never counts")
   // A stall the sleep made is counted from the wake: not ended.
-  let (since, renewed) = after_look(0L, false, true, 60000L)
+  let (since, renewed) = after_look(0L, false, true, 60000L, 59000L)
   debug_assert(since == 60000L && renewed, "counted from the wake")
   debug_assert(!stall_ends(STEP_ROUND, 61000L - since, true, false), "not ended by the sleep")
   // Still not gone round 90 s after the wake: ended.
-  let (since2, renewed2) = after_look(since, renewed, false, 150000L)
+  let (since2, renewed2) = after_look(since, renewed, false, 150000L, 0L)
   debug_assert(since2 == 60000L && renewed2, "a look awake changes nothing")
   debug_assert(stall_ends(STEP_ROUND, 150000L - since2, true, false), "a real stall still ends 90 s after the wake")
-  // A second wake with the actor never having gone round renews nothing.
-  let (since3, renewed3) = after_look(since2, renewed2, true, 200000L)
+  // A second wake with the actor never having gone round renews nothing, on a clock that stood still meanwhile.
+  let (since3, renewed3) = after_look(since2, renewed2, true, 200000L, overshot(199000L, 1000L, 200000L))
   debug_assert(since3 == 60000L && renewed3, "renewed once only until the actor goes round")
   debug_assert(stall_ends(STEP_ROUND, 200000L - since3, true, false), "and ends")
+}
+
+test "a lid closed again and again on one step never ends the station, on a clock that runs on in sleep" {
+  let mut since = 0L
+  let mut renewed = false
+  let mut now = 0L
+  // Eight hours asleep, 10 s awake, five times: 50 s awake in all.
+  for _ in 0..<5 {
+    let before = now
+    now = now + 28801000L
+    let look = after_look(since, renewed, woke(before, before, 1000L, now, now), now, overshot(before, 1000L, now))
+    since = look.0
+    renewed = look.1
+    for _ in 0..<10 {
+      now = now + 1000L
+      debug_assert(!stall_ends(STEP_ROUND, now - since, true, false), "asleep is not stalled")
+    }
+  }
+  now = now + 60000L
+  debug_assert(stall_ends(STEP_ROUND, now - since, true, false), "90 s awake on one step is")
 }
 
 test "a stall on a request says which request it was, until the next step begins" {
@@ -137,7 +157,10 @@ test "a stall gone on from says how long it stood, under the name it was said wi
   for name in ["step", "reqKind", "subStep"] {
     debug_assert(station_common::json_str_field(ended, name) == station_common::json_str_field(then, name), "named as the stall was: " + name)
   }
-  debug_assert(station_common::json_int64_field(base_codec::json_obj(said.since(40000L).ended(48999L, " (cpu_wait=9ms)", OverviewMade::new(AtomicInt::new(0)), StepCost::new())), "elapsedSec") == Some(8L), "not the time the machine slept")
+  debug_assert(station_common::json_int64_field(base_codec::json_obj(said.moved(35000L).ended(48999L, " (cpu_wait=9ms)", OverviewMade::new(AtomicInt::new(0)), StepCost::new())), "elapsedSec") == Some(8L), "not the time the machine slept")
+  // Given more time for a starved disk, then asleep 60 s: the watch counts from 95 s on, the stall from its start.
+  let (from, _) = after_look(95000L, true, true, 160000L, 60000L)
+  debug_assert(said.moved(from - 95000L).from == 65000L, "a sleep after more time leaves out itself alone")
 }
 
 test "a long step says the processor time it took, and no other step does" {
@@ -312,7 +335,7 @@ test "io_grace grants at most one renewal and shares renewed with sleep wakes" {
   debug_assert(s1 == 90000L && r1 && g1, "first IO starvation grants once")
   let (s2, r2, g2) = io_grace(s1, r1, starved, 180000L)
   debug_assert(s2 == 90000L && r2 && !g2, "second IO starvation refused")
-  let (sw, rw) = after_look(0L, false, true, 60000L)
+  let (sw, rw) = after_look(0L, false, true, 60000L, 59000L)
   let (s3, r3, g3) = io_grace(sw, rw, starved, 150000L)
   debug_assert(s3 == 60000L && r3 && !g3, "sleep wake already consumed single renewal")
 }

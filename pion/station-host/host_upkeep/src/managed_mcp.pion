@@ -814,9 +814,10 @@ pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool
     (Some(asks), _, _) => {
       let reply : Channel[McpCallReply] = Channel::new(1)
       if !asks.send(StdioAsk::Call(tool, base_codec::json_stringify(args), reply)) { return error_reply_json("MCP server " + server + " closed") }
-      match reply.recv_timeout(MCP_CALL_MS + 5000L) {
-        Ok(Some(r)) if r.ok => match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => error_reply_json(e) }
-        Ok(Some(r)) => error_reply_json(r.body)
+      match host_runtime::wait_until(reply, match caller { Some(c) => host_runtime::CancelToken::any(self.stop, c); None => self.stop }, MCP_CALL_MS + 5000L) {
+        Got(r) if r.ok => match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => error_reply_json(e) }
+        Got(r) => error_reply_json(r.body)
+        Stopped => error_reply_json("the wait for MCP server " + server + " was cut short; the call may have been done")
         _ => error_reply_json("MCP server " + server + " closed")
       }
     }

@@ -428,8 +428,12 @@ fn run_orphan_rooms_step(
   save : (String, base_codec::Json) -> Result[Unit, String],
   on_error : (String) -> Unit,
   prune : () -> Result[Unit, String],
+  stop : () -> Bool = fn() -> Bool { false },
 ) -> Result[Unit, String] {
   if !due_ts(last_orphan_rooms, now, station_jobs::ORPHAN_ROOM_EVERY_MS) { return Ok(()) }
+  let pruned = prune()
+  // (one a stop cut short is no round done: the next process begins it again)
+  if stop() { return pruned }
   timestamps.set_orphan_rooms(now)
   let _ = lock.lock()
   let saved = save("lastOrphanRoomsAt", base_codec::json_int64(now))
@@ -438,7 +442,7 @@ fn run_orphan_rooms_step(
     Ok(_) => ()
     Err(e) => on_error("upkeep: orphan session rooms state not saved: " + e)
   }
-  prune()
+  pruned
 }
 
 fn run_dedicated_caches_if_due(
@@ -543,7 +547,7 @@ fn run_dedicated_caches_locked(
   }
   let max_b = if hooks.max_buckets > 0 { hooks.max_buckets } else { 4 }
   let max_u = if hooks.max_units > 0 { hooks.max_units } else { 64 }
-  match station_jobs::begin_dedicated_mbc_cursor(fs, data, true, tier, now, no_gain, ports) {
+  match station_jobs::begin_dedicated_mbc_cursor(fs, data, true, tier, now, no_gain, ports, stop=fn() -> Bool { host_runtime::cancelled(t) }) {
     Some(cur) => {
       while true {
         if host_runtime::cancelled(t) || !is_dedicated() {
@@ -606,9 +610,10 @@ pub fn patrol_tick(
   st : PatrolState,
   world : PatrolWorld,
   dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+  steps : PatrolSteps = PatrolSteps::unnamed(),
 ) -> Unit {
   if host_runtime::cancelled(t) || (world.mono_now)() < st.next { return }
-  upkeep_round(w, t, db, data, p, lock, st, world, dedicated_hooks=dedicated_hooks)
+  upkeep_round(w, t, db, data, p, lock, st, world, dedicated_hooks=dedicated_hooks, steps=steps)
   st.next = (world.mono_now)() + station_jobs::UPKEEP_EVERY_MS
 }
 
@@ -626,6 +631,7 @@ pub fn relieve_if_low(
   dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
   cloud_kick : (Int64) -> Unit = cloud_archive_kick,
   relief_wait_ms : Int = 120000,
+  steps : PatrolSteps = PatrolSteps::unnamed(),
 ) -> Int64 {
   let (free, total) = match (world.disk)() {
     Some(d) => d
@@ -647,11 +653,11 @@ pub fn relieve_if_low(
     None => DedicatedCacheState::new()
   }
   kick_on_pressure(ded_state, p.sessions is Some(_), tier, now, cloud_kick)
-  renewables(w, t, data, p, lock, ded_state, tier_str, now, dedicated_hooks=dedicated_hooks)
+  renewables(w, t, data, p, lock, ded_state, tier_str, now, dedicated_hooks=dedicated_hooks, steps=steps)
   if host_runtime::cancelled(t) { return delay }
   let done = ReliefDone::new()
   (p.remote)(RemoteMaintenance::Relieve(now, total, free < low, done))
-  match wait_for_upkeep(w, t, done.signal, relief_wait_ms) {
+  match steps.during("remote", fn() -> Result[Unit, String] { wait_for_upkeep(w, t, done.signal, relief_wait_ms) }) {
     Err(e) => {
       if host_runtime::cancelled(t) { return delay }
       (p.error)("upkeep: remote relief: " + e)
@@ -668,39 +674,11 @@ pub fn relieve_if_low(
     Some((bytes, size)) if size > 0L && bytes >= 0L && bytes < low => bytes
     _ => return delay
   }
-  match relieve_low_disk_full(w, t, db, data, (world.now)(), fn() -> Option[Int64] { Some(fresh) }, low, sessions.maintenance, lock, on_error=p.error, now_end=Some(world.now), clones_active=clones_active) {
+  match relieve_low_disk_full(w, t, db, data, (world.now)(), fn() -> Option[Int64] { Some(fresh) }, low, sessions.maintenance, lock, on_error=p.error, now_end=Some(world.now), clones_active=clones_active, steps=steps) {
     Err(e) => (p.error)("upkeep: the disk not relieved: " + e)
     Ok(_) => ()
   }
   delay
-}
-
-// storage.ts `renewables`: what is made again when asked for, let go of sooner.
-fn renewables(
-  w : World,
-  t : host_runtime::CancelToken,
-  data : String,
-  p : Patrol,
-  lock : Mutex[Int],
-  dedicated : DedicatedCacheState,
-  tier : String,
-  now : Int64,
-  dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
-) -> Unit {
-  cap_thumbs(data, station_jobs::THUMBS_CAP / 4L)
-  remove_stale_entries(w, t, data, data + "/node", ".part-", station_jobs::HOUR_MS, now)
-  remove_stale_entries(w, t, data, data + "/node", ".old-", station_jobs::HOUR_MS, now)
-  keep_newest_files(w, data, "config.json.bak-", station_jobs::CONFIG_BACKUPS_KEPT)
-  clean_orphan_marks(w, data + "/transcript-marks")
-  match run_dedicated_caches_if_due(w, t, data, p, lock, dedicated, tier, now, station_jobs::EXTERNAL_CACHES_PRESSURE_MS, hooks=dedicated_hooks) {
-    Err(e) => (p.error)("upkeep: dedicated host caches not held to its bound: " + e)
-    Ok(_) => ()
-  }
-}
-
-fn cap_thumbs(data : String, cap : Int64) -> Unit {
-  let dir = data + "/thumbs"
-  if stat(dir).kind == 1 { let _ = station_jobs::cap_by_age(station_jobs::sys_fs(), dir, cap) }
 }
 
 fn rotate_log(path : String, cap : Int64) -> Result[Unit, String] {
@@ -732,11 +710,12 @@ fn upkeep_round(
   st : PatrolState,
   world : PatrolWorld,
   dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+  steps : PatrolSteps = PatrolSteps::unnamed(),
 ) -> Unit {
   let now = (world.now)()
-  let (last_repo_branches, last_orphan_rooms) = load_patrol_timestamps(data, lock, st, p.error)
-  let daily = due_ts(last_repo_branches, now, station_jobs::REPO_BRANCHES_EVERY_MS)
-  let steps : Array[(String, () -> Result[Unit, String])] = [
+  let (_, last_orphan_rooms) = load_patrol_timestamps(data, lock, st, p.error)
+  let packs_daily = repo_packs_daily_due(w, data, now, lock, st.repo_packs)
+  let round : Array[(String, () -> Result[Unit, String])] = [
     ("station log", fn() -> Result[Unit, String] { rotate_log(data + "/stillfail.log", station_jobs::STATION_LOG_CAP) }),
     ("update log", fn() -> Result[Unit, String] { if stat(data + "/run").kind != 1 { return Ok(()) }; rotate_log(data + "/run/update.log", station_jobs::UPDATE_LOG_CAP) }),
     ("runners", fn() -> Result[Unit, String] {
@@ -757,7 +736,7 @@ fn upkeep_round(
       (p.remote)(RemoteMaintenance::Round(now, total))
       Ok(())
     }),
-    ("thumbs", fn() -> Result[Unit, String] { cap_thumbs(data, station_jobs::THUMBS_CAP); Ok(()) }),
+    ("thumbs", fn() -> Result[Unit, String] { cap_thumbs(t, data, station_jobs::THUMBS_CAP); Ok(()) }),
     ("copilot model homes", fn() -> Result[Unit, String] {
       remove_stale_entries(w, t, data, data + "/run", "copilot-models-", station_jobs::NODE_PART_MS, now)
       Ok(())
@@ -783,19 +762,20 @@ fn upkeep_round(
           let _ = prune_orphan_rooms_now(w, t, db, data, now, sessions.orphan_lease)?
           Ok(())
         },
+        stop=fn() -> Bool { host_runtime::cancelled(t) },
       )
     }),
     ("repo packs", fn() -> Result[Unit, String] {
-      let _ = run_repo_packs_upkeep(w, t, st.repo_packs, data, now, daily, lock, p.error, clones_active=fn() -> Bool { st.pass.clones.load() > 0 })
+      let _ = run_repo_packs_upkeep(w, t, st.repo_packs, data, now, packs_daily, lock, p.error, clones_active=fn() -> Bool { st.pass.clones.load() > 0 })
       Ok(())
     }),
     ("dedicated host caches", fn() -> Result[Unit, String] {
       run_dedicated_caches_if_due(w, t, data, p, lock, st.dedicated, "ok", now, station_jobs::EXTERNAL_CACHES_EVERY_MS, hooks=dedicated_hooks)
     }),
   ]
-  for step in steps {
+  for step in round {
     if host_runtime::cancelled(t) { return }
-    match (step.1)() {
+    match steps.during(step.0.split(" ").join("_"), step.1) {
       Err(e) => (p.error)("upkeep: " + step.0 + " not held to its bound: " + e)
       Ok(_) => ()
     }

@@ -95,7 +95,7 @@ test "the workspaces' list: a workspace dragged by the mouse lands in the slot i
   if wr_switched(calls) { panic("assertion failed at workspaces_reorder_wbtest: a drop switched the workspace") }
   if !(sf::presenting()) { panic("assertion failed at workspaces_reorder_wbtest: the list closed") }
   // (a row pressed still switches to it)
-  let (px, py) = wr_mid(t, "ShoeDex")
+  let (px, py) = wr_mid(t, "RunClub")
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
   if !(wr_switched(calls)) { panic("assertion failed at workspaces_reorder_wbtest: a press no longer switches") }

@@ -4,6 +4,7 @@
 # cloud/src/install.ts's install.ps1):
 #   stillfail start [--port N]                    runs the station in this window (the installed one runs at logon)
 #   stillfail status                              where the station is: its workspace and cloud, whether it is online
+#   stillfail engine                              which engine the station runs on, why, and when that ends
 #   stillfail update [--beta|--stable]            updates this station to its cloud's latest release, on its channel
 #   stillfail station enroll <cloud-origin> <token> [--provider comma]
 #   stillfail station id

@@ -302,7 +302,6 @@ jobs:
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
       gate_natives_matrix: ${{ steps.shell-check.outputs.gate_natives_matrix }}
-      gate_natives_mesh: ${{ steps.shell-check.outputs.gate_natives_mesh }}
       gate_natives_other: ${{ steps.shell-check.outputs.gate_natives_other }}
       run_pion_station_unit: ${{ steps.plan.outputs.run_pion_station_unit }}
       run_pion_base_unit: ${{ steps.plan.outputs.run_pion_base_unit }}
@@ -465,14 +464,12 @@ jobs:
             echo "missing=false" >> "$GITHUB_OUTPUT"
             echo "run_build_linux=false" >> "$GITHUB_OUTPUT"
             echo 'gate_natives_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
-            echo "gate_natives_mesh=false" >> "$GITHUB_OUTPUT"
             echo "gate_natives_other=false" >> "$GITHUB_OUTPUT"
             echo 'run_build_linux=false shell_missing=false gate_natives_matrix={"include":[]}'
             exit 0
           fi
           run_build="$PLAN_BUILD_LINUX"
           shell_missing="false"
-          mesh_missing=""
           other_parts=()
           want=()
           if [ "$run_build" = "true" ]; then
@@ -481,7 +478,7 @@ jobs:
             want+=("pion-reader:linux-x64")
           fi
           if [ "$PLAN_NEED_NATIVES" = "true" ]; then
-            want+=("mesh:linux-x64" "runner:linux-x64" "archive-rs:linux-x64" "cli:linux-x64")
+            want+=("runner:linux-x64" "cli:linux-x64")
           fi
           reader_missing="false"
           if [ "${#want[@]}" -gt 0 ]; then
@@ -490,8 +487,7 @@ jobs:
                 case "$item" in
                   shell-station:linux-x64) shell_missing="true" ;;
                   pion-reader:linux-x64) reader_missing="true" ;;
-                  mesh:linux-x64) mesh_missing="mesh:linux-x64" ;;
-                  runner:linux-x64|archive-rs:linux-x64|cli:linux-x64) other_parts+=("$item") ;;
+                  runner:linux-x64|cli:linux-x64) other_parts+=("$item") ;;
                 esac
               done <<< "$missing"
             else
@@ -501,8 +497,7 @@ jobs:
                 shell_missing="true"
               fi
               if [ "$PLAN_NEED_NATIVES" = "true" ]; then
-                mesh_missing="mesh:linux-x64"
-                other_parts=("runner:linux-x64" "archive-rs:linux-x64" "cli:linux-x64")
+                other_parts=("runner:linux-x64" "cli:linux-x64")
               fi
             fi
           fi
@@ -521,22 +516,13 @@ jobs:
           if [ "${#other_parts[@]}" -gt 0 ]; then
             other_missing="${other_parts[*]}"
           fi
-          entries=()
-          if [ -n "$mesh_missing" ]; then
-            entries+=("$(jq -cn --arg slot mesh --arg parts "$mesh_missing" '{slot: $slot, parts: $parts}')")
-          fi
+          gate_matrix='{"include":[]}'
           if [ -n "$other_missing" ]; then
-            entries+=("$(jq -cn --arg slot other --arg parts "$other_missing" '{slot: $slot, parts: $parts}')")
-          fi
-          if [ "${#entries[@]}" -gt 0 ]; then
-            gate_matrix="$(printf '%s\n' "${entries[@]}" | jq -cs '{include: .}')"
-          else
-            gate_matrix='{"include":[]}'
+            gate_matrix="$(jq -cn --arg slot other --arg parts "$other_missing" '{include: [{slot: $slot, parts: $parts}]}')"
           fi
           echo "missing=$shell_missing" >> "$GITHUB_OUTPUT"
           echo "run_build_linux=$run_build" >> "$GITHUB_OUTPUT"
           echo "gate_natives_matrix=$gate_matrix" >> "$GITHUB_OUTPUT"
-          echo "gate_natives_mesh=$([ -n "$mesh_missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "gate_natives_other=$([ -n "$other_missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "run_build_linux=$run_build shell_missing=$shell_missing gate_natives_matrix=$gate_matrix"
 
@@ -704,29 +690,6 @@ jobs:
         with:
           parts: ${{ matrix.parts }}
 
-      - name: Restore Cargo registry cache (mesh)
-        if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-mesh-
-
-      - name: Restore Cargo registry cache (other)
-        if: matrix.slot == 'other'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v3-other-
-
       - name: Restore the pinned Pion toolchain (CLI, runner and launcher)
         if: contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
         uses: actions/cache/restore@v6
@@ -741,25 +704,8 @@ jobs:
           path: ~/.cache/zig
           key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v1-linux-x64-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-linux-x64-reader-
-            native-zig-cache-v1-linux-x64-shell-
             native-zig-cache-v1-linux-x64-
-
-      - name: Restore mesh Cargo target cache
-        id: native-mesh-cargo
-        if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/mesh-linux-x64
-          key: native-mesh-cargo-v4-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: |
-            native-mesh-cargo-v4-linux-x64-${{ env.RUST_TOOLCHAIN }}-
-            native-mesh-cargo-v3-linux-x64-${{ env.RUST_TOOLCHAIN }}-
-
-      - name: Unpack mesh Cargo target cache
-        if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-matched-key != ''
-        run: python3 .github/cargo_cache.py unpack mesh-linux-x64
 
       - name: Build missing Linux gate natives
         env:
@@ -773,12 +719,7 @@ jobs:
           mkdir -p "$out" "$inbox"
           export STILLFAIL_NATIVE_INBOX="$inbox"
           read -ra parts <<< "$PARTS"
-          if [ "$PARTS" = mesh:linux-x64 ]; then
-            deadline=$((JOB_END - 15))
-            bash scripts/with-timeout.sh "@$deadline" bash scripts/acquire-pipeline-natives.sh --gate-mesh "$out" "$deadline"
-          else
-            bash scripts/with-timeout.sh @$((JOB_END - 15)) node scripts/native.ts ensure --outbox "$out" "${parts[@]}"
-          fi
+          bash scripts/with-timeout.sh @$((JOB_END - 15)) node scripts/native.ts ensure --outbox "$out" "${parts[@]}"
           (cd "$out" && ls -1 *.tar.gz 2>/dev/null || true) > "$out/built.txt"
           ls -lh "$out"
 
@@ -1902,20 +1843,12 @@ jobs:
       - name: Restore Linux gate natives
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
           NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
         run: |
           set -euo pipefail
           inbox="$RUNNER_TEMP/natives"
           mkdir -p "$inbox"
           echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-          if [ "$NEED_MESH" = "true" ]; then
-            # Reserve the last 105 seconds for binaries and session tests, including setup time in the first 75.
-            deadline=$((JOB_START_EPOCH + 75))
-            export STILLFAIL_NATIVE_INBOX="$inbox"
-            bash scripts/with-timeout.sh "@$deadline" bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
-            bash scripts/with-timeout.sh "@$deadline" bash scripts/acquire-pipeline-natives.sh --restore-mesh "$RUNNER_TEMP/gate-natives-mesh" "$deadline"
-          fi
           if [ "$NEED_OTHER" = "true" ]; then
             bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
             find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
@@ -2104,20 +2037,12 @@ jobs:
       - name: Restore Linux gate natives
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
           NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
         run: |
           set -euo pipefail
           inbox="$RUNNER_TEMP/natives"
           mkdir -p "$inbox"
           echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-          if [ "$NEED_MESH" = "true" ]; then
-            # Reserve the last 105 seconds for binaries and session tests, including setup time in the first 75.
-            deadline=$((JOB_START_EPOCH + 75))
-            export STILLFAIL_NATIVE_INBOX="$inbox"
-            bash scripts/with-timeout.sh "@$deadline" bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
-            bash scripts/with-timeout.sh "@$deadline" bash scripts/acquire-pipeline-natives.sh --restore-mesh "$RUNNER_TEMP/gate-natives-mesh" "$deadline"
-          fi
           if [ "$NEED_OTHER" = "true" ]; then
             bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
             find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;

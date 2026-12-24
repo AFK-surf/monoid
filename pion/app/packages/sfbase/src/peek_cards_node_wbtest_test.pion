@@ -135,9 +135,9 @@ test "a page's tile with its picture: the picture in the card's top corners, the
 test "a pull request's card: its state's pill, where it is, its title and its facts; its state as it changes" {
   let state = signals::signal("open")
   let t = peek_rig(fn(card) {
-    peek_change_node(card, true, fn() { state.get() }, fn() { "state." + state.get() }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点的几处问题" }, fn() { [.Person("zuozijian", ""), PeekFact::Size(12, 3), PeekFact::Chip("4 个文件"), .Checks("passed", "检查通过")] }, fn(_) { }, loc="src/sfbase/peek_cards_node_wbtest.mbt:134:5-144:6@stillfail")
+    peek_change_node(card, true, fn() { state.get() }, fn() { "state." + state.get() }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点的几处问题" }, fn() { [.Person("zhou-yuan", ""), PeekFact::Size(12, 3), PeekFact::Chip("4 个文件"), .Checks("passed", "检查通过")] }, fn(_) { }, loc="src/sfbase/peek_cards_node_wbtest.mbt:134:5-144:6@stillfail")
   })
-  for w in ["state.open", "AFK-surf/monoid #7279", "5 分钟前", "修好站点的几处问题", "zuozijian", "+12", "\u{2212}3", "4 个文件", "检查通过"] {
+  for w in ["state.open", "AFK-surf/monoid #7279", "5 分钟前", "修好站点的几处问题", "zhou-yuan", "+12", "\u{2212}3", "4 个文件", "检查通过"] {
     if !(t.find(w) is Some(_)) { panic("assertion failed at peek_cards_node_wbtest.mbt:147: " + w) }
   }
   if !(peek_faults(t) == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:149") }

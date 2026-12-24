@@ -34,6 +34,7 @@ pub enum MaintJob {
   SlackBot
   SharedReword
   ChatOpened
+  OpenedLayout
   SessionDetailMeta
   SessionJobCols
   MdCopy
@@ -294,6 +295,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if db.tasks_later.contains("chat.opened") {
     self.maint_add(maint_task("chat.opened", MaintJob::ChatOpened))
+  }
+  if db.tasks_later.contains("opened.layout") {
+    self.maint_add(maint_task("opened.layout", MaintJob::OpenedLayout))
   }
   if store::maint_session_detail_meta_pending(db) {
     self.maint_add(maint_task("session.detailMeta", MaintJob::SessionDetailMeta))
@@ -703,8 +707,9 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
           continue
         }
         // room.trim ends with wal_checkpoint(TRUNCATE), pausing the WAL worker and syncing on the core thread.
-        // jobs.prune can scan the entire job table (NOT INDEXED). Both wait for foreground quiet.
-        (job, Some(q)) if (job is MaintJob::Trim || job is MaintJob::Prune) && !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
+        // jobs.prune can scan the entire job table (NOT INDEXED). opened.layout changes two tables' names in one step,
+        // each reading the whole schema. All wait for foreground quiet.
+        (job, Some(q)) if (job is MaintJob::Trim || job is MaintJob::Prune || job is MaintJob::OpenedLayout) && !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
           let when = q.since + store::MAINT_IDLE_MS
           skip.set(t.name, true)
           at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
@@ -957,6 +962,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       s
     }
     MaintJob::ChatOpened => opened_split_step(self.db, b, n)
+    MaintJob::OpenedLayout => store::maint_opened_layout(db, b, n)
     MaintJob::SessionDetailMeta => store::maint_session_detail_meta(db, b, n)
     MaintJob::SessionJobCols => store::maint_session_job_cols(db, b, n)
     MaintJob::SharedReword => self.shared_reword_step(b, n)

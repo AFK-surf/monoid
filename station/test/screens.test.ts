@@ -775,7 +775,7 @@ test("the helper's view of a part of the display: the part asked with the bounds
   });
 });
 
-/// What a view's link lost, as its station counts it (2026-11-17, pengxiao: 「明明丢包很严重，结果显示数据都正常」):
+/// What a view's link lost, as its station counts it (2026-11-17: 「明明丢包很严重，结果显示数据都正常」):
 /// the client counts only what it sent itself, the acknowledgements, and the pictures all go the other way.
 /// A view on a connection whose selected path is `way` and whose counters the test moves on.
 async function lossView(time: ReturnType<typeof testClock>, way: LinkPath) {
@@ -1413,11 +1413,11 @@ test("a view let go of from elsewhere: ended, said why and by whom; made to only
   const source = new FakeSource();
   hub.add(source);
   const ask = { maxWidth: 1920, maxHeight: 1080, codecs: ["h264"], control: true };
-  const first = await open(hub, member, { ...ask, client: "youdid.wtf 桌面版 · pengx17", app: "desktop" });
+  const first = await open(hub, member, { ...ask, client: "youdid.wtf 桌面版 · lin-mac", app: "desktop" });
   const second = await open(hub, { ...member, device: "other-device" }, { ...ask, client: "still.fail iOS", app: "ios" });
   await settle();
   const [a, b] = hub.people("fake").views;
-  assert.deepEqual([a!.client, a!.app, b!.client, b!.device], ["youdid.wtf 桌面版 · pengx17", "desktop", "still.fail iOS", "other-device"]);
+  assert.deepEqual([a!.client, a!.app, b!.client, b!.device], ["youdid.wtf 桌面版 · lin-mac", "desktop", "still.fail iOS", "other-device"]);
 
   // (the second, on another device, only looks: the first drives it)
   assert.deepEqual(hub.people("fake").views.map((v) => v.control), [true, false]);
@@ -2020,10 +2020,10 @@ test("the agents' screen tool says each view's device, and lets go of a view onl
   const hub = new ScreenHub();
   hub.add(new FakeSource());
   const ended: string[] = [];
-  const leave = hub.join("fake", { name: "Pat", control: true, device: "cb93bcd36171ffff", client: "youdid.wtf 桌面版 · pengx17", app: "desktop", tell: () => {}, end: (by) => ended.push(by), watchOnly: () => {} });
+  const leave = hub.join("fake", { name: "Pat", control: true, device: "cb93bcd36171ffff", client: "youdid.wtf 桌面版 · lin-mac", app: "desktop", tell: () => {}, end: (by) => ended.push(by), watchOnly: () => {} });
   const [view] = hub.people("fake").views;
   const said = described(hub, null);
-  assert.match(said, /youdid\.wtf 桌面版 · pengx17, device cb93bcd36171, opened just now/);
+  assert.match(said, /youdid\.wtf 桌面版 · lin-mac, device cb93bcd36171, opened just now/);
   assert.match(said, new RegExp(`"view": "${view!.id}"`));
   assert.match(letGo(hub, "agent: 部署", "fake", "take_control", undefined), /1 people's views of fake now only look/);
   assert.deepEqual(hub.people("fake").controlledBy, []);

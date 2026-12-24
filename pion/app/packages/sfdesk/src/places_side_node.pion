@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -50,7 +51,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     q.on_menu(fn(m) {
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.remote.folders.newTitle") + "…", icon="folder-plus", fn() { sfpages::station_folder_sheet(src, w.id) }))], from=sf::at_point(m.wx, m.wy))
     }) |> ignore
-    let lines_for = fn(folded_of : (String, String) -> Bool) -> Array[PlaceLine] {
+    let lines_for = fn(folded_of : (String, String) -> Bool) -> Array[PlaceLine[codec::Json]] {
       let out = []
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
       // `stations_listed`'s core order used by `place_route_first` and `place_reads`.
@@ -301,17 +302,17 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
 /// of its run is under it is place_list_node's to work out from the lines' order, never each list's to say.
 
 #derive(Eq)
-struct PlaceLine {
+struct PlaceLine[T] {
   key : String
-  data : Option[codec::Json]
+  data : Option[T]
 }
 
 ///|
 /// A line as place_list_node holds it: the line and whether the room of another row is kept under it (`more`).
 
 #derive(Eq)
-struct PlaceRow {
-  line : PlaceLine
+struct PlaceRow[T] {
+  line : PlaceLine[T]
   more : Bool
 }
 
@@ -319,8 +320,8 @@ struct PlaceRow {
 /// Each of `lines` with whether the room of another row is kept under it: where another line follows that does not
 /// keep its own room above (`heads`: a heading, a rule), never under the last. A line that keeps no room under itself
 /// (a heading) is given it too and takes none.
-fn place_rows(lines : Array[PlaceLine], heads : (String) -> Bool) -> Array[PlaceRow] {
-  let out : Array[PlaceRow] = []
+fn place_rows[T](lines : Array[PlaceLine[T]], heads : (String) -> Bool) -> Array[PlaceRow[T]] {
+  let out : Array[PlaceRow[T]] = []
   for i, l in lines {
     out.push(PlaceRow::{ line: l, more: i + 1 < lines.length() && !heads(lines[i + 1].key) })
   }
@@ -336,43 +337,48 @@ fn profiles_spent_key(ws : String) -> String {
 ///|
 /// Whether a profile's entry `e` waits on its person to sign it in again (its check's tone: core-ts format.ts
 /// checkText says only a check wanting a sign-in in amber), where its station has it.
-fn profile_signs_in(e : Option[codec::Json]) -> Bool {
-  settings::flag(e, "usable") && settings::text(settings::field(e, "profile"), "checkTone") == "amber"
+fn profile_signs_in(r : sfpages::ProfileRow) -> Bool {
+  r.usable && r.check_tone == "amber"
 }
 
 ///|
 /// Whether an account's allowance is spent whole: it can be used, says its windows, and every pool of them (its own
 /// windows, then each model's pool of more than one window) has one with nothing left, so none of it can be used till
 /// one refills. A model's single window (Fable) holds back only that model and is no pool.
-fn profile_spent(e : Option[codec::Json]) -> Bool {
-  if !settings::flag(e, "usable") || profile_signs_in(e) {
+fn profile_spent(r : sfpages::ProfileRow) -> Bool {
+  if !r.usable || profile_signs_in(r) || !sfbase::has_quota(r.quota) {
     return false
   }
-  let q = settings::field(settings::field(e, "profile"), "quota")
-  let windows = settings::items(q, "windows")
-  if settings::text(q, "state") != "ok" || windows.length() == 0 {
-    return false
-  }
-  let scopes : Array[String] = []
-  for w in windows {
-    let sc = settings::text(Some(w), "scope")
-    if !collections::arr_iter(scopes).any(fn(x) { x == sc }) {
-      scopes.push(sc)
-    }
-  }
+  let windows = sfbase::quota_windows(r.quota)
+  let scope_of = fn(w : core_bus::TypedPickQuotaWindow) { w.window_scope.unwrap_or("") }
   let mut pools = 0
   let mut spent = 0
-  for sc in scopes {
-    let ws = collections::arr_filter(windows, fn(w) { settings::text(Some(w), "scope") == sc })
+  let seen : Array[String] = []
+  for w in windows {
+    let sc = scope_of(w)
+    if seen.contains(sc) { continue }
+    seen.push(sc)
+    let ws = collections::arr_filter(windows, fn(x) { scope_of(x) == sc })
     if sc != "" && ws.length() < 2 {
       continue
     }
     pools += 1
-    if collections::arr_iter(ws).any(fn(w) { sf::chip_left(Some(w)) == 0 }) {
+    if collections::arr_iter(ws).any(fn(x) { sfbase::quota_left(Some(x)) == 0 }) {
       spent += 1
     }
   }
   pools > 0 && pools == spent
+}
+
+///|
+/// What a line of the profiles' sidebar shows: a heading's words, whether accounts stand over 添加, an account, or a
+/// station's (by its address) own login.
+#derive(Eq)
+enum ProfileLine {
+  LineWords(String)
+  LineAbove(Bool)
+  LineAccount(sfpages::ProfileRow)
+  LineLogin(String, core_bus::TypedMachineLogin)
 }
 
 ///|
@@ -385,8 +391,9 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let topic = fn() { topic_state().value }
     let sorting_keys : signals::Signal[Bool] = signals::signal(false)
     let key_order : signals::Signal[Option[Array[String]]] = signals::signal(Option::None)
-    let raw_list = fn() { settings::items(topic(), "items") }
-    let list = fn() { apply_key_order(raw_list(), fn(e) { settings::text(Some(e), "key") }, key_order.get()) }
+    let rows_read : signals::Ref[Array[sfpages::ProfileRow]] = signals::ref_new([])
+    let rows = signals::computed(fn(_) { sfpages::profile_rows_of(topic(), rows_read) }, same=sfpages::rows_same, loc="src/sfdesk/places_side_node.pion@stillfail")
+    let list = fn() { sfpages::profiles_in_order(rows.get(), key_order.get()) }
     // (those turned off by hand, apart: folded at the list's foot; the rest as they were, those its host or its
     // provider turned off kept in their groups)
     let split = signals::computed(fn(_) { sfpages::profiles_manual_split(list()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
@@ -398,15 +405,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         manual_open.set(false)
       }
     })
-    let key_keys = fn() -> Array[String] {
-      let out : Array[String] = []
-      for e in active() {
-        if settings::text(Some(e), "group") == "key" {
-          out.push(settings::text(Some(e), "key"))
-        }
-      }
-      out
-    }
+    let key_keys = fn() { sfpages::profile_sort_keys(active()) }
     // `profiles` strips `manages` from its `last_said` SWR cache (PR-B2s); while waiting on the live
     // response after waking a parked sidebar, fall back to the confirmed live workspace role so
     // 「批量管理」 never drops out for a frame and shifts the account list, without ever reading a
@@ -427,11 +426,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       // (the keys turned off by hand keep their order after those sorted)
       let next = reordered_strings(ks, from, to)
-      for e in signals::untracked(manual) {
-        if settings::text(Some(e), "group") == "key" {
-          next.push(settings::text(Some(e), "key"))
-        }
-      }
+      next.extend(sfpages::profile_sort_keys(signals::untracked(manual)))
       key_order.set(Some(next))
       (src.call)(
         "profiles.reorder",
@@ -449,16 +444,16 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     }
     // each station's own logins, not profiles yet (under the profiles: each station up that offers one)
     let offered = fn() {
-      collections::arr_map(settings::profiles_offers(topic()), fn(o) {
-        (o.0, collections::arr_filter(o.1, fn(l) { settings::flag(Some(l), "offered") && settings::text(settings::field(Some(l), "quota"), "state") != "blocked" }))
+      collections::arr_map(sfpages::profile_offers(settings::items(topic(), "machineLogins")), fn(o) {
+        (o.0, o.1, collections::arr_filter(o.2, fn(l) { l.offered && !(l.quota is Some(q) && q.state == "blocked") }))
       })
     }
     // Per-provider-group aligned quota column layout (`QuotaCompactGroup`, matching small-screen `profiles_list.mbt`):
     // computed once at sidebar level with digits normalized to `'8'` and shared text-measurement caching so
     // same-digit-width refreshes (e.g. `48% -> 47%`) produce an equal map and trigger zero row fanout or reflow.
     let quota_groups = signals::computed(fn(_) {
-      let by_quotas : collections::OrderedMap[String, Array[Option[codec::Json]]] = collections::ordered_map_new()
-      let put = fn(k : String, quota : Option[codec::Json]) {
+      let by_quotas : collections::OrderedMap[String, Array[Option[core_bus::TypedProfileQuota]]] = collections::ordered_map_new()
+      let put = fn(k : String, quota : Option[core_bus::TypedProfileQuota]) {
         if !sfbase::has_quota(quota) {
           return
         }
@@ -468,11 +463,11 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
       }
       for e in list() {
-        put(profile_kind(Some(e)), settings::field(settings::field(Some(e), "profile"), "quota"))
+        put(profile_kind(e), e.quota)
       }
       for o in offered() {
-        for l in o.1 {
-          put(offer_kind(Some(l)), settings::field(Some(l), "quota"))
+        for l in o.2 {
+          put(offer_kind(l), l.quota)
         }
       }
       let out : collections::OrderedMap[String, sfbase::QuotaCompactGroup] = collections::ordered_map_new()
@@ -532,9 +527,8 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let spent_counts = signals::computed(fn(_) {
       let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
       for e in active() {
-        let g = settings::text(Some(e), "group")
-        if g != "key" && profile_spent(Some(e)) {
-          let k = "h/" + g
+        if e.group != "key" && profile_spent(e) {
+          let k = "h/" + e.group
           counts.set(k, counts.get(k).unwrap_or(0) + 1)
         }
       }
@@ -549,7 +543,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     })
     // Pinned over the list: 1. Collection (ov, sh), 2. Add action (add). They stay as the accounts scroll.
-    let pinned_lines = fn() -> Array[PlaceLine] {
+    let pinned_lines = fn() -> Array[PlaceLine[ProfileLine]] {
       let out = []
       let all = list()
       if all.length() > 0 {
@@ -559,13 +553,13 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
       }
       if action() is Some(_) {
-        out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { codec::Json::True } else { codec::Json::False })) })
+        out.push(PlaceLine::{ key: "add", data: Some(LineAbove(all.length() > 0)) })
       }
       out
     }
     // Scrolling under them: the switch folding away the accounts spent whole, then the accounts grouped by kind and the
     // machine logins offered.
-    let lines = fn() -> Array[PlaceLine] {
+    let lines = fn() -> Array[PlaceLine[ProfileLine]] {
       let out = []
       let all = active()
       let counts = spent_counts.get()
@@ -576,28 +570,26 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let mut folded = false
       let mut group = ""
       for e in all {
-        let g = settings::text(Some(e), "group")
+        let g = e.group
         if g != group {
           group = g
           let heading = "h/" + g
           folded = fold && !opened.contains(heading)
-          out.push(PlaceLine::{ key: heading, data: Some(codec::Json::String(settings::text(Some(e), "groupTitle"))) })
+          out.push(PlaceLine::{ key: heading, data: Some(LineWords(e.group_title)) })
         }
-        if folded && g != "key" && profile_spent(Some(e)) {
+        if folded && g != "key" && profile_spent(e) {
           continue
         }
         let prefix = if g == "key" { "pk/" } else { "p/" }
-        out.push(PlaceLine::{ key: prefix + settings::text(Some(e), "key"), data: Some(e) })
+        out.push(PlaceLine::{ key: prefix + e.key, data: Some(LineAccount(e)) })
       }
       for o in offered() {
-        let station = settings::text(Some(o.0), "station")
-        if o.1.length() == 0 {
+        if o.2.is_empty() {
           continue
         }
-        out.push(PlaceLine::{ key: "mh/" + station, data: Some(codec::Json::String(settings::text(Some(o.0), "name"))) })
-        for l in o.1 {
-          let row : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("login", l)]; collections::ordered_map_from_array(pairs) }))
-          out.push(PlaceLine::{ key: "m/" + station + "/" + settings::text(Some(l), "runtime"), data: Some(row) })
+        out.push(PlaceLine::{ key: "mh/" + o.0, data: Some(LineWords(o.1)) })
+        for l in o.2 {
+          out.push(PlaceLine::{ key: "m/" + o.0 + "/" + l.runtime, data: Some(LineLogin(o.0, l)) })
         }
       }
       // (at the foot, those turned off by hand: a heading folding them away, none of their rows made till opened)
@@ -606,7 +598,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         out.push(PlaceLine::{ key: "hm", data: Option::None })
         if manual_open.get() {
           for e in off {
-            out.push(PlaceLine::{ key: "p/" + settings::text(Some(e), "key"), data: Some(e) })
+            out.push(PlaceLine::{ key: "p/" + e.key, data: Some(LineAccount(e)) })
           }
         }
       }
@@ -624,13 +616,13 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let lit = q.selected(fn() { chosen.get() })
-    let make_line = fn(line : view::View, key : () -> String, now : () -> Option[PlaceLine], more : () -> Bool) {
+    let make_line = fn(line : view::View, key : () -> String, now : () -> Option[PlaceLine[ProfileLine]], more : () -> Bool) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (its make, which never changes for a block: profiles_line_shape's)
       let made_as = profiles_line_shape(signals::untracked(key))
       if made_as == 0 {
         // (what it says of all of them, told on only as that comes out otherwise: a quota changed tells it nothing)
-        let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(list(), (src.now)()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(settings::items(topic(), "items"), (src.now)()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
         let summary = fn() { summed.get() }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, profiles_overview_label, fn(_) {
           sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), settings::Route::ProfilesOverview)
@@ -653,7 +645,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 6 {
-        let has_above = fn() { data() == Some(codec::Json::True) }
+        let has_above = fn() { data() == Some(LineAbove(true)) }
         line.show(has_above, at_once=true, fn(sep_wrap) {
           sep_wrap.padding(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
           sep_wrap.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
@@ -864,52 +856,6 @@ fn profiles_line_shape(key : String) -> Int {
 }
 
 ///|
-/// Reorders `key` group rows according to an optimistic `order` list of keys, keeping all other groups intact.
-fn apply_key_order(rows : Array[codec::Json], key_of : (codec::Json) -> String, order : Option[Array[String]]) -> Array[codec::Json] {
-  match order {
-    Option::None => rows
-    Some(wanted) => {
-      let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      for r in rows {
-        if settings::text(Some(r), "group") == "key" {
-          by.set(key_of(r), r)
-        }
-      }
-      if by.length() == 0 {
-        return rows
-      }
-      let ordered_keys : Array[codec::Json] = []
-      let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-      for k in wanted {
-        match collections::ordered_map_get_mapkey(by, k) {
-          Some(r) => {
-            ordered_keys.push(r)
-            seen.set(k, true)
-          }
-          Option::None => ()
-        }
-      }
-      for r in rows {
-        if settings::text(Some(r), "group") == "key" && !collections::ordered_map_contains_mapkey(seen, key_of(r)) {
-          ordered_keys.push(r)
-        }
-      }
-      let out : Array[codec::Json] = []
-      let mut ki = 0
-      for r in rows {
-        if settings::text(Some(r), "group") == "key" {
-          out.push(ordered_keys[ki])
-          ki += 1
-        } else {
-          out.push(r)
-        }
-      }
-      out
-    }
-  }
-}
-
-///|
 /// Moves item at `from` to `to` in a copy of `xs`.
 fn reordered_strings(xs : Array[String], from : Int, to : Int) -> Array[String] {
   let out = xs.copy()
@@ -928,30 +874,20 @@ fn profiles_overview_label() -> String {
 ///|
 /// Which kind of account a profile's entry `e` is, for provider-group quota alignment (`nav_quota_compact_node`):
 /// its group, a key's its provider (else its kind).
-fn profile_kind(e : Option[codec::Json]) -> String {
-  let g = settings::text(e, "group")
-  if g != "key" {
-    g
+fn profile_kind(r : sfpages::ProfileRow) -> String {
+  if r.group != "key" {
+    r.group
+  } else if r.provider != "" {
+    r.provider
   } else {
-    let a = settings::field(settings::field(e, "profile"), "access")
-    let pv = settings::text(a, "provider")
-    if pv != "" {
-      pv
-    } else {
-      settings::text(a, "kind")
-    }
+    r.mark.1
   }
 }
 
 ///|
 /// Which kind of account a station's own login `l` is (profile_kind's): Codex's ChatGPT's, else its runtime's.
-fn offer_kind(l : Option[codec::Json]) -> String {
-  let rt = settings::text(l, "runtime")
-  if rt == "codex" {
-    "chatgpt"
-  } else {
-    rt
-  }
+fn offer_kind(l : core_bus::TypedMachineLogin) -> String {
+  if l.runtime == "codex" { "chatgpt" } else { l.runtime }
 }
 
 ///|
@@ -972,7 +908,7 @@ fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : sf::ListAt) -> ()
 /// allowance's group-aligned micro-capsules across its foot where it has windows. Pressed, its page in the pane once
 /// what it shows is answered, the pane as it was meanwhile, what it asked handed to that page (sfbase's
 /// account_open.mbt).
-fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, e : () -> Option[codec::Json], more : () -> Bool, lit : (String) -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, room_w : () -> Double, is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
+fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, line_now : () -> Option[ProfileLine], more : () -> Bool, lit : (String) -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, room_w : () -> Double, is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
   let is_key_shape = match is_key_shape { Some(v) => v, None => false }
 
   // (each part of it it shows worked out once as the row's account changes, told on only as it comes out otherwise:
@@ -981,59 +917,45 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     let c = signals::computed(fn(_) { f() }, loc="src/sfdesk/places_side_node.pion@stillfail")
     fn() { c.get() }
   }
-  let p = fn() { settings::field(e(), "profile") }
-  let route_c = signals::computed(fn(_) { profile_route(e()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let row_c = signals::computed(fn(_) { if line_now() is Some(LineAccount(r)) { r } else { sfpages::no_profile_row } }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let now = fn() { row_c.get() }
+  let route_c = signals::computed(fn(_) { settings::Route::Profile(now().station, now().id) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let route = fn() { route_c.get() }
-  let usable_c = signals::computed(fn(_) { settings::flag(e(), "usable") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let usable_c = signals::computed(fn(_) { now().usable }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let usable = fn() { usable_c.get() }
   // how it is where that is not simply fine, as the core says it, in its tone: what needs a look in colour
-  let trouble = held(fn() { settings::text(settings::field(e(), "state"), "text") })
-  let tone = held(fn() { settings::text(settings::field(e(), "state"), "tone") })
+  let trouble = held(fn() { now().state.text })
+  let tone = held(fn() { now().state.tone })
   // its name, its plan and its allowance: where it can be used and which connects use it are its page's (the user,
   // 2026-11-14: 「额度的第二行感觉现在就一个有效信息」); the line under the name only for what is wrong, and a balance
   // where it has no windows
-  let quota_c = signals::computed(fn(_) { settings::field(p(), "quota") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let quota_c = signals::computed(fn(_) { now().quota }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
-  let ok = fn() { settings::text(quota(), "state") == "ok" }
-  let windows_c = signals::computed(fn(_) { ok() && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let windows_c = signals::computed(fn(_) { sfbase::has_quota(quota()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let windows = fn() { windows_c.get() }
-  let credits = fn() { ok() && !windows() && settings::text(quota(), "creditsText") != "" }
   let sub_line = held(fn() {
-    if credits() {
-      settings::text(quota(), "creditsText")
-    } else if usable() && trouble() == "" && !windows() && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
-      if (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) {
-        sf::t("web-main.quota.unchecked")
-      } else if settings::text(quota(), "detail") != "" {
-        settings::text(quota(), "detail")
-      } else if settings::text(quota(), "state") == "unsupported" {
-        sf::t("android-settings.quota.none")
-      } else if settings::text(quota(), "state") != "ok" {
-        sf::t("web-main.quota.unknown")
-      } else {
-        ""
-      }
-    } else {
-      ""
+    if windows() { return "" }
+    let credits = collections::opt_bind(quota(), fn(q) { q.credits_text }).unwrap_or("")
+    if quota() is Some(q) && q.state == "ok" && credits != "" { return credits }
+    if !usable() || trouble() != "" || ["key", "local"].contains(now().group) { return "" }
+    guard quota() is Some(q) else { return sf::t("web-main.quota.unchecked") }
+    match q.state {
+      _ if q.detail.unwrap_or("") != "" => q.detail.unwrap_or("")
+      "unsupported" => sf::t("android-settings.quota.none")
+      "ok" => ""
+      _ => sf::t("web-main.quota.unknown")
     }
   })
   // (its plan right after its name, leaving the line before the name is cut short for it: the user, 2026-11-17)
-  let plan = held(fn() { settings::text(p(), "planText") })
+  let plan = held(fn() { now().plan })
   // (a subscription by its account, a key by its name: the core's)
-  let name = held(fn() { if settings::text(p(), "name") != "" { settings::text(p(), "name") } else { settings::text(e(), "title") } })
-  let picked_as = held(fn() {
-    match route() {
-      settings::Route::Profile(a, id) => a + "/" + id
-      _ => ""
-    }
-  })
-  let kind = held(fn() { profile_kind(e()) })
+  let name = held(fn() { now().name })
+  let picked_as = held(fn() { now().station + "/" + now().id })
+  let kind = held(fn() { profile_kind(now()) })
   // (its provider group's compact quota column layout, told on only as that changes: another group's or same-digit-width
   // refresh runs nothing of this row's)
   let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let logo_c = signals::computed(fn(_) {
-    (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark"))
-  }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let logo_c = signals::computed(fn(_) { now().mark }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let press_open = fn() {
     let route = signals::untracked(route)
     // (the one shown already: nothing to ask, nothing made anew to take it)
@@ -1042,15 +964,9 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       return
     }
     // (what the row draws of it carried to its page, drawn there at once)
-    match route {
-      settings::Route::Profile(station, id) => sfbase::profile_carry(station, id, signals::untracked(p))
-      _ => ()
-    }
-    let at = match route {
-      settings::Route::Profile(station, id) => sfbase::profile_shown_at(station, id)
-      settings::Route::ProfilesOverview | settings::Route::Profiles("") => sfbase::profile_shown_at("", "")
-      _ => ""
-    }
+    let r = signals::untracked(now)
+    sfbase::profile_carry(r.station, r.id, settings::field(r.said, "profile"))
+    let at = sfbase::profile_shown_at(r.station, r.id)
     sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(w.id, route)), at, fn() {
       sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), route)
       sfbase::show_chosen()
@@ -1079,10 +995,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   }
   // (its allowance's chips, none where it was turned off, by hand or where it is lent from: its windows are no use
   // there; one only away for now, a station offline, keeps them)
-  let turned_off_c = signals::computed(fn(_) {
-    let kind = settings::text(settings::field(e(), "state"), "kind")
-    kind == "host" || kind == "manual"
-  }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
@@ -1093,7 +1006,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=show_foot, foot_capsule=sf::fill_chip_small_h, card_tone=card_tone, loc="src/sfdesk/places_side_node.pion@stillfail")
     return
   }
-  let entry_key = held(fn() { settings::text(e(), "key") })
+  let entry_key = held(fn() { now().key })
   let rank_c = signals::computed(fn(_) {
     let ks = key_keys()
     let k = entry_key()
@@ -1175,20 +1088,21 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
 /// as a profile's row has it (the same chips), so an account not added yet shows what is left of its week as well.
 /// Pressed, a new profile of it once what that shows is answered, the screen as it was meanwhile, as the page's own
 /// choice of a station opens it (sfpages' open_new_profile).
-fn machine_side_row_node(line : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, tips : sf::TipLayer, list_at : sf::ListAt, row : () -> Option[codec::Json], more : () -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, room_w : () -> Double) -> Unit {
-  let l = fn() { settings::field(row(), "login") }
-  let station = fn() { settings::text(row(), "station") }
+fn machine_side_row_node(line : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, tips : sf::TipLayer, list_at : sf::ListAt, line_now : () -> Option[ProfileLine], more : () -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, room_w : () -> Double) -> Unit {
+  let l = fn() { if line_now() is Some(LineLogin(_, l)) { Some(l) } else { None } }
+  let station = fn() { if line_now() is Some(LineLogin(at, _)) { at } else { "" } }
   // (what it shows worked out once as its login changes, told on only as each comes out otherwise)
-  let quota_c = signals::computed(fn(_) { settings::field(l(), "quota") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let quota_c = signals::computed(fn(_) { collections::opt_bind(l(), fn(l) { l.quota }) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
-  let windows_c = signals::computed(fn(_) { settings::text(quota(), "state") == "ok" && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let windows_c = signals::computed(fn(_) { sfbase::has_quota(quota()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let windows = fn() { windows_c.get() }
-  let kind_c = signals::computed(fn(_) { offer_kind(l()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let runtime = fn() { collections::opt_map(l(), fn(l) { l.runtime }).unwrap_or("") }
+  let kind_c = signals::computed(fn(_) { collections::opt_map(l(), offer_kind).unwrap_or("") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let kind = fn() { kind_c.get() }
   // (its provider group's compact quota column layout, told on only as that changes)
   let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let label = fn() { settings::runtime_label(settings::text(l(), "runtime")) }
-  let plan_c = signals::computed(fn(_) { settings::text(l(), "planText") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let label = fn() { settings::runtime_label(runtime()) }
+  let plan_c = signals::computed(fn(_) { collections::opt_map(l(), fn(l) { l.plan_text }).unwrap_or("") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let plan = fn() { plan_c.get() }
   sf::nav_item_node(line, list_at, fn() { false }, label, fn(_) {
     let station = signals::untracked(station)
@@ -1198,7 +1112,7 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
       sfbase::show_chosen()
     })
   }, fn(m) {
-    m.pick(fn() { settings::text(l(), "runtime") }, fn(k, rt) { sf::maker_mark_node(k, "", rt, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    m.pick(runtime, fn(k, rt) { sf::maker_mark_node(k, "", rt, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, // (its plan after its runtime as an account's is after its name: the core's planText)
   fn(t) {
     sf::nav_title_node(t, label, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() { plan() != "" }, loc="src/sfdesk/places_side_node.pion@stillfail")
@@ -1206,7 +1120,7 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
     sf::list_row_line_node(ls, fn(r) {
       r.box(fn(g) {
         g.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-        sf::nav_meta_node(g, fn() { settings::text(l(), "email") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        sf::nav_meta_node(g, fn() { collections::opt_bind(l(), fn(l) { l.email }).unwrap_or("") }, loc="src/sfdesk/places_side_node.pion@stillfail")
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
       sf::words_node(r, fn() { sf::t("android-settings.machine.use") }, fn() {
@@ -1313,7 +1227,7 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// last. It scrolls by `scroll` where one is given (a list's own where none is), for what reads where it is. Every
 /// place's list (收件箱's too) stands so, in from the sidebar's edge by the theme's side_list: the room between its rows
 /// is each row's own (`more`: sf::list_more, nav_item_node's), never this list's, so it is given once.
-fn place_list_node(l : view::View, place? : view::ListPlace[String], reorders? : (String) -> Bool, list_at : sf::ListAt, moves? : (String) -> Bool, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+fn place_list_node[T : Eq](l : view::View, place? : view::ListPlace[String], reorders? : (String) -> Bool, list_at : sf::ListAt, moves? : (String) -> Bool, lines : () -> Array[PlaceLine[T]], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine[T]], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
   let foot_extra = match foot_extra { Some(f) => f, None => fn() { 0.0 } }
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
@@ -1325,7 +1239,7 @@ fn place_list_node(l : view::View, place? : view::ListPlace[String], reorders? :
       sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
       // (each told on only as it comes out otherwise: a row put in under it tells what reads its line nothing)
       let last_key = signals::ref_new("")
-      let last_row : signals::Ref[Option[PlaceRow]] = signals::ref_new(Option::None)
+      let last_row : signals::Ref[Option[PlaceRow[T]]] = signals::ref_new(Option::None)
       b.on_reused(fn() { last_key.v = ""; last_row.v = Option::None })
       let current = fn() {
         let key_now = k()
@@ -1351,7 +1265,7 @@ fn place_list_node(l : view::View, place? : view::ListPlace[String], reorders? :
 /// The lines of a place's sidebar held over its list (profiles_side_node's collection and 添加): as place_list_node
 /// makes them, each by its key and with the room of another row under it where one follows, but in a block that does not
 /// scroll.
-fn place_pinned_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], heads : (String) -> Bool, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+fn place_pinned_node[T : Eq](l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine[T]], heads : (String) -> Bool, make : (view::View, () -> String, () -> Option[PlaceLine[T]], () -> Bool) -> Unit) -> Unit {
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
   let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.pion@stillfail")
   l.each(fn() { keys.get() }, fn(k) { k }, fn(row, said) {
@@ -1370,9 +1284,9 @@ fn place_pinned_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[P
 
 ///|
 /// A heading line's words, as its line holds them (place_list_node's `data`: its words alone).
-fn heading_words(d : Option[codec::Json]) -> String {
+fn heading_words(d : Option[ProfileLine]) -> String {
   match d {
-    Some(codec::Json::String(s)) => s
+    Some(LineWords(s)) => s
     _ => ""
   }
 }

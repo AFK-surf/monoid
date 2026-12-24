@@ -421,7 +421,7 @@ fn serve_rig(
                   jobs: fn() -> Unit { host_sessions::ask_job_upkeep(job_notices) },
                   remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(job_notices, task) },
                   error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
-                })
+                }, threads=Some(host_mesh::owner_threads()))
               }) })
             }
             match host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol) {

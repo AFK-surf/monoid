@@ -7049,9 +7049,10 @@ fn pb_more_btn() -> ui::Style {
 let pb_gap : Double = 8.0
 
 // origin: profiles_list.mbt:1425:1:37:52
-// origin-probes: mbt_show_probe=1427:38,1433:39
-let profiles_sample : Array[codec::Json] = collections::arr_mapi([(8, 14), (6, 18), (9, 12)], fn(i, n) {
-  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string())), ("usable", codec::Json::True), ("group", codec::Json::String("")), ("groupTitle", codec::Json::String(sf::sample_words(4))), ("where", codec::Json::String(sf::sample_words(n.1))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n.0))), ("group", codec::Json::String("")), ("kindText", codec::Json::String(sf::sample_words(n.1)))])))]; collections::ordered_map_from_array(pairs) }))
+pub let no_profile_row : ProfileRow = profile_row_of(codec::Json::Null)
+
+let profiles_sample : Array[ProfileRow] = collections::arr_mapi([(8, 14), (6, 18), (9, 12)], fn(i, n) {
+  ProfileRow::{ ..no_profile_row, key: "sample" + i.to_string(), group_title: sf::sample_words(4), name: sf::sample_words(n.0), uses: sf::sample_words(n.1), usable: true }
 })
 
 // origin: profiles_list.mbt:1598:1:44:59
@@ -19206,6 +19207,10 @@ pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = sign
 /// Read-only lookup of the active `chat` subscription id for a chat opening, set by stillfail's reports; none in tests.
 // monoid-process-global: process-wide telemetry callback registered once at app startup
 pub let chat_open_sub_id : signals::Ref[Option[(sfbase::ChatRef) -> Int]] = signals::ref_new(Option::None)
+
+/// The last press of a row that opens its chat, till that chat's page takes it (chat_press_taken).
+// monoid-process-global: one press opens one page; its chat is named and it lasts a second, whichever window took it
+let chat_pressed : signals::Ref[Option[ChatPress]] = signals::ref_new(Option::None)
 
 /// How many chats' openings were told in this process (chat_open_timing).
 let chat_opens_told : signals::Ref[Int] = signals::ref_new(0)

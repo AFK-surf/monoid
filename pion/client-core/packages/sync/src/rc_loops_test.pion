@@ -260,7 +260,7 @@ test "rc loops: a pairing served lets go of its asking as it ends (its on_end an
     at: 0L,
     until: 1L,
     places: [],
-    hidden: false, proved: false, pending_id: None, on_settled: fn(_ : base_codec::Json) -> Unit { () },
+    hidden: false, proved: false, pending_id: None, kept_signers: Map::new(), on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_away: fn() -> Unit { () },
     on_end: fn() -> Unit { () },
     personal: None,

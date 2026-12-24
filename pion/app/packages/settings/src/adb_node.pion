@@ -15,9 +15,9 @@ import "view"
 /// Here, on a phone: its switch (2026-10-30: off at first, on until turned off, `adb.on`), lent to no chat while off;
 /// while a chat's grant is live and the phone lacks something for it, that step, as the chat's card says it; the grants
 /// from before signatures, one tap from lending again; then the chats it is granted to now, each taken back with 收回.
-/// Off a phone, only those chats. (2026-11-11, 左子健: each thing asked "when does a person need this?".) The one page of
+/// Off a phone, only those chats. (2026-11-11: each thing asked "when does a person need this?".) The one page of
 /// 共享调试: a station's (its link in a chat, the desk's tab) is this one, `focus` the lent station whose step is said
-/// first. (2026-11-06, 左子健: 如果这个共享调试之后必须用个人锁，那就整个页面只显示个人锁，开了才有后面的; 用专门的 UI) Off the
+/// first. (2026-11-06: 如果这个共享调试之后必须用个人锁，那就整个页面只显示个人锁，开了才有后面的; 用专门的 UI) Off the
 /// person's own lock nothing else here does anything: the page is the step alone while this device is to be approved,
 /// or the lock was set up again elsewhere; with no lock yet there is no step (allowing a request begins it).
 pub fn adb_node(v : view::View, core : Core, focus : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, sub? : () -> String) -> Unit {
@@ -120,7 +120,7 @@ fn adb_block(b : view::View, core : Core, view : () -> Option[codec::Json], phon
     "lock" => personal_lock_node(b, core, fn() { personal_lock_step(view(), sub()) })
     "switch" =>
     sf::group_node(b, fn(g) {
-      // (the library's switch row, as every setting's; 2026-11-06 左子健: 共享调试的标题为啥没有加粗)
+      // (the library's switch row, as every setting's; 2026-11-06: 共享调试的标题为啥没有加粗)
       sf::switch_row_node(g, fn() { tr("android-misc.adb.title") }, fn() { flag(view(), "on") }, fn(on) { adb_turn(core, on) }, note=fn() {
         tr("android-misc.adb.on.note")
       }, loc="src/sfapp/settings/adb_node.pion@stillfail")
@@ -260,7 +260,7 @@ fn adb_live_node(b : view::View, core : Core, view : () -> Option[codec::Json], 
         }
       }
       let busy = fn() { is_doing(core, ["adb.revoke"], [("request", request)]) }
-      // (收回 by its title alone, the line under it as wide as the row: 2026-11-06 左子健: 不要 title 和 description
+      // (收回 by its title alone, the line under it as wide as the row: 2026-11-06: 不要 title 和 description
       // 都被右边操作给挤压)
       sf::link_row_node(row, fn() {
         match text(gv(), "chatTitle") {

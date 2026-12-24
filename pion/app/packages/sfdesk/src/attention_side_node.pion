@@ -342,8 +342,8 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       }
       rows
     }, fn(x) { x.0 }, same=fn(a, b) { a == b })
-    let lines = fn() -> Array[PlaceLine] {
-      let out : Array[PlaceLine] = []
+    let lines = fn() -> Array[PlaceLine[codec::Json]] {
+      let out : Array[PlaceLine[codec::Json]] = []
       let tab = wide.attention_tab.get()
       if tab == "history" {
         for key in history.keys() {
