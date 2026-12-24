@@ -25,10 +25,9 @@ Rules only: a file's Node source is its head comment's to say.
 - Other long-lived work (updates, share, copies, managed MCP, memory, process watch, mesh directory, xshare, Comma
   indexes, mover, Garden chat sync) is an actor or thread owning its state: what others tell it is kept under a lock
   and wakes it once. Nothing waits on another actor's thread. `host_upkeep`'s `GardenChatSync` worker reads
-  `stillfail.db` read-only, except lazy 250-row batched `turn_sync_seq` backfill transactions when Garden bindings are
-  active; `turn_sync_seq` advances only on newly recorded or genuinely changed declared turns (no delete trigger so
-  cloud-archive eviction/restore is a no-op; permanent session/handover deletes clean `turn_sync_seq`; initial replay
-  orders by `(ended_at, turn_id)` under a frozen `seq` ceiling before incremental `seq` paging).
+  `stillfail.db` read-only, except 250-row batched `turn_sync_seq` backfill transactions when Garden bindings are
+  active; `turn_sync_seq` advances only on newly recorded or changed declared turns (no delete trigger: cloud-archive
+  eviction/restore is a no-op; deletes clean it).
 - Every `cloud.json` writer changing `workspace` sets `home_move` (`promote` vs `enroll`); `reconcile_home_workspace`
   fails closed to pinning old NULL sessions to the previous home unless explicit `enroll` carries them, and handover
   `show_chat_in_db` resolves `NULL` only against the DB's persisted `station_home_ws` inside the same transaction.
@@ -37,12 +36,8 @@ Rules only: a file's Node source is its head comment's to say.
   sample.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
-- No thread waits for the log to be written: a line goes to host_runtime's `log_out`, whose one thread writes stderr (a
-  file on a disk that may not answer), dropped and counted when it cannot. Each package saying lines has its own
-  `io_eprintln` that hands them over (`log_line.pion`), in place of the runtime's; CLI commands write where they are.
-  Neither the actor's watch nor the thread pinging the launcher waits for the disk once the station is ready: what
-  needs it runs on a thread beside them (`run_samples`, `RequestWorker`, `HealthWrites`). Left on the
-  pinging thread: what a takeover carries is written to the vault and the passwords there, once.
+- The log is said by the package's `io_eprintln` (`log_line.pion`), never to stderr. The actor's watch and
+  the launcher's pings never wait for the disk (a takeover aside).
 - A stalled actor is logged; one told to stop but not stopped in time, or the ready station's sessions actor on one step
   for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over,
   counted by the launcher; agents' runners stay for it.
