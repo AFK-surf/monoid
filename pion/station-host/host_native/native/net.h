@@ -82,6 +82,7 @@ typedef struct {
   int64_t most;             // the most bytes of body taken (more fails the request)
   int (*sink)(void *ctx, const uint8_t *p, size_t n);  // NULL: the body kept in the response; 0 stops it
   void *sink_ctx;
+  int only_2xx_body;        // non-zero: close non-2xx responses that are not followed as redirects after headers so rs.status is kept
 } hn_request;
 
 typedef struct {
@@ -93,7 +94,7 @@ typedef struct {
   char *error;
 } hn_response;
 
-// 1 when a response came whole (whatever its status), else 0 with `error` set where it is known.
+// 1 when a response came whole (or after headers for non-2xx non-redirect when `only_2xx_body` is set), else 0 with `error` set where it is known.
 int hn_http(const hn_request *rq, hn_response *rs);
 void hn_response_free(hn_response *rs);
 // A request whose proxy its caller says (an agent environment's, host_connects' HttpProxyMode): `proxy_mode` 0 the
