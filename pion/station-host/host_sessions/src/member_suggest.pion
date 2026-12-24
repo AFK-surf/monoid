@@ -1,0 +1,93 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_cloud"
+
+// What a member may want to say next in a chat (`POST /threads/:id/suggest`), asked of the workspace's Monoid Garden,
+// which holds every chat and the model's key, on a pool of its own (`Remoting.suggests`). This host alone serves it;
+// another station has no such route, which reads as none.
+
+// How many of the chat's last messages go with an ask; Garden cuts each to what its prompt takes.
+let SUGGEST_MESSAGES : Int = 8
+
+struct SuggestJob {
+  thread : Int64
+  garden : station_cloud::CloudGarden
+  data : String
+  ask : host_mesh::MemberAsk
+}
+
+fn suggest_reply(items : Array[String]) -> String {
+  let out : Array[base_codec::Json] = []
+  for s in items { out.push(base_codec::json_str(s)) }
+  base_codec::json_stringify(base_codec::json_obj([("items", base_codec::json_arr(out))]))
+}
+
+// None is answered on the pool. A workspace with no Garden has nothing to suggest, and neither has a station with its
+// pool full: no error, as no one asked for it by hand.
+fn member_suggest(data : String, pool : Option[WaitPool], ask : host_mesh::MemberAsk, id : String) -> Option[host_http::Reply] {
+  let none = Some(reply(200, suggest_reply([])))
+  let thread = match thread_number(id) { Some(n) => n; None => return Some(coded(404, "unknown thread " + id, "station.refused.chat.gone")) }
+  let garden = match suggest_garden(data, ask.viewer.workspace) { Some(g) => g; None => return none }
+  match pool {
+    Some(p) if p.submit(Suggest(SuggestJob::{ thread, garden, data, ask })) => None
+    _ => none
+  }
+}
+
+fn suggest_garden(data : String, workspace : String) -> Option[station_cloud::CloudGarden] {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match station_cloud::parse_cloud_state(b.raw) {
+      Ok(st) => st.garden_for(Some(workspace))
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+// The chat as Garden takes it: its title and its last messages of people and agents, whole.
+fn suggest_chat_payload(title : String, said : Array[base_codec::Json]) -> String {
+  let messages : Array[base_codec::Json] = []
+  for m in said {
+    let kind = field(m, "authorKind")
+    if (kind != "person" && kind != "agent") || field(m, "text").trim() == "" { continue }
+    messages.push(base_codec::json_obj([("role", base_codec::json_str(kind)), ("text", base_codec::json_str(field(m, "text")))]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("title", base_codec::json_str(title)), ("messages", base_codec::json_arr(messages)),
+  ]))
+}
+
+fn SuggestJob::chat(self : SuggestJob, w : World, reads : Option[IndexStop]) -> Result[String, String] {
+  let id = sql_db::int64_to_json(self.thread)
+  let db = stopped_store_open(self.data, 5000, reads)?
+  let title = match db.first("SELECT COALESCE(title, auto_title, '') AS title FROM threads WHERE id=?1", [id]) {
+    Ok(Some(r)) => text_column(r, "title")
+    _ => ""
+  }
+  let r = answer_read(w, pool_read_conn(db), self.data, Map::new(), "en", "latestMessages", [("thread", id), ("limit", base_codec::json_int(SUGGEST_MESSAGES))])
+  db.close()
+  if index_stop_said(reads) { return Err(READ_STOPPED) }
+  if r.status != 200 { return Err("cannot read the chat") }
+  match base_codec::json_parse(r.body) {
+    Ok(Arr(xs)) => Ok(suggest_chat_payload(title, xs))
+    _ => Err("cannot read the chat")
+  }
+}
+
+fn SuggestJob::run(self : SuggestJob, w : World, stop : host_runtime::CancelToken, reads : Option[IndexStop]) -> Unit {
+  let body = match self.chat(w, reads) {
+    Ok(b) => b
+    Err(_) if index_stop_said(reads) => { self.ask.answer(503, "application/json", READ_STOPPED_BODY); return }
+    Err(e) => { self.ask.answer(500, "application/json", said_body(e)); return }
+  }
+  match host_upkeep::garden_suggest(w, self.garden.origin, self.garden.token, body, stop) {
+    Ok(items) => self.ask.answer(200, "application/json", suggest_reply(items))
+    // (a suggestion is only ever offered: why there is none is Garden's to log, never a person's to read)
+    Err(_) => self.ask.answer(503, "application/json", said_body("suggestions are not available now"))
+  }
+}
