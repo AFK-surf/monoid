@@ -155,7 +155,7 @@ fn sorted_names(m : Map[String, Slot]) -> Array[String] {
 }
 
 // Its threads started; cached local and peer catalogs are loaded from `<data>/mcp-catalog.json` before serving.
-pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[host_mesh::PlaneInbox]) -> ManagedMcp {
+pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[host_mesh::PlaneInbox], spawner~ : Option[(host_runtime::LazySpawner, Int)] = None) -> ManagedMcp {
   let base = ManagedMcp::{
     // The actor inbox carries lifecycle events. Peer refreshes go straight to the bounded pool.
     data: data, input: Channel::new(0), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
@@ -167,9 +167,10 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
   }
   base.load_catalog()
   // Workers get the shared catalogs and stop token, never a reference back to their pool.
-  let refresh = match plane {
-    None => None
-    Some(_) => Some(host_runtime::WorkerPool::start(s, 8, 2 * host_mesh::PEER_QUEUED_MOST,
+  let refresh = match (plane, spawner) {
+    (None, _) => None
+    (Some(_), Some((sp, slot))) => Some(host_runtime::WorkerPool::start_lazy(sp, slot, 8, 2 * host_mesh::PEER_QUEUED_MOST))
+    (Some(_), None) => Some(host_runtime::WorkerPool::start(s, 8, 2 * host_mesh::PEER_QUEUED_MOST,
       fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[PeerWork]) -> Unit {
         spawn(scope_, fn() -> Unit {
           worker.run_worker(fn(job : PeerWork, _stop : host_runtime::CancelToken) -> Unit { base.do_peer_work(w, job) })
@@ -194,6 +195,19 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     None => ()
   }
   m
+}
+
+/// Runs one lazily spawned peer-refresh worker without retaining a reference back to `self.refresh`.
+pub fn ManagedMcp::run_lazy_refresh_worker(self : ManagedMcp, w : World, worker_idx : Int) -> Unit {
+  match self.refresh {
+    Some(worker) => {
+      let base = ManagedMcp::{ ..self, refresh: None }
+      worker.run_lazy_worker(worker_idx, fn(job : PeerWork, _stop : host_runtime::CancelToken) -> Unit {
+        base.do_peer_work(w, job)
+      })
+    }
+    None => ()
+  }
 }
 
 pub fn ManagedMcp::stop(self : ManagedMcp) -> Unit {

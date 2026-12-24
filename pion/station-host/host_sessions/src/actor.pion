@@ -410,6 +410,23 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let mut serving = false
     let identity_checked_viewers : Map[String, Bool] = Map::new()
     scope(w,fn(s : Scope) -> Unit {
+      // Shared pure-Send spawner capacity for host_sessions `s` scope:
+      // waits(4) + put_fwd(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
+      // cmft_mcp_pool(2) + cmft_mcp_call_pool(8) + hooks_pool(2) + trees(2) +
+      // comma_builds(1) + comma_notices(1) + comma_readers(2) = 44 <= 48.
+      let sessions_spawner = host_runtime::LazySpawner::new(48)
+      let slot_cmft_mcp = 0
+      let slot_cmft_mcp_call = 1
+      let slot_waits = 2
+      let slot_put_fwd = 3
+      let slot_trees = 4
+      let slot_grants = 5
+      let slot_connect = 6
+      let slot_comma_rpc = 7
+      let slot_hooks = 8
+      let slot_comma_readers = 9
+      let slot_comma_builds = 10
+      let slot_comma_notices = 11
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
         spawn(s, fn() -> Unit {
@@ -425,8 +442,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
       // (a restart no update made: what it cut off taken up by itself where the station is set to, once: hub.ts `recover`)
       let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
-      cmft_mcp_pool.start(w,s,None)
-      cmft_mcp_call_pool.start(w,s,None)
+      cmft_mcp_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp)))
+      cmft_mcp_call_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp_call)))
       // Merge durable pending `stop_turn` intents into `stop_requested` BEFORE `adopt_left_turns`
       // so handed-over/surviving runners are stopped through the canonical adopt path.
       // If schema/pending lookup fails, disable auto-resume and crash-resume (fail closed).
@@ -449,7 +466,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
-      waits.start(w,s,runs,devices=devices,with_put_fwd=true)
+      waits.start(w,s,runs,devices=devices,with_put_fwd=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
       match owner.mcp { Some(m) => m.start_writer(s, box); None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
@@ -459,19 +476,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Ok(f) => f
         Err(e) => { io_eprintln(w, "Cannot receive backup deletions: " + e); fn() -> Unit {} }
       }
-      remoting.trees.pool.start(w, s, None)
+      remoting.trees.pool.start(w, s, None, spawner=Some((sessions_spawner, slot_trees)))
       match start_member_read_lane(w,s,data,station_sys::available_parallelism()) { Ok(_) => (); Err(e) => io_eprintln(w,"the members' read lane did not start: " + e) }
       remoting.place_waits = Some(waits)
       remote_meta_bind_runtime(data,waits,plane)
-      grants.start(w,s,runs)
-      connect_pool.start(w,s,runs)
+      grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
+      connect_pool.start(w,s,runs,spawner=Some((sessions_spawner,slot_connect)))
       handoff_load_prepared_on_start(data, owner)
       handoff_load_outgoing_on_start(data, owner)
       let cloud_here_start = field(remoting.cloud_state(), "station")
       if cloud_here_start != "" {
         maybe_submit_handoff_recover(data, cloud_here_start, owner, owner.mono_ms())
       }
-      comma_rpc_pool.start(w,s,None)
+      comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
         Some(ml) => { ml.on_read(machine_read); spawn(s,fn() -> Unit { while machine_read.wait() { if box.try_send(MachineLoginsRead) { wake() } } }) }
@@ -483,7 +500,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           for _ in 0..<host_plugins::STT_MOST { spawn(s,fn() -> Unit { serve_stt(w,t,vault,stop) }) }
           let stt_ev = t.stt.events
           spawn(s,fn() -> Unit { while stt_ev.wake.wait() { wake() } })
-          hooks_pool.start(w,s,None)
+          hooks_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_hooks)))
           let feed = engine.hooks
           feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{queue:feed.queue,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
         }
@@ -496,7 +513,46 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let lr = lengths.reader; spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) }); spawn(s,fn() -> Unit { lr.serve(w,data,stop,box) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
       let _ = comma_bridge.index_kept.fetch_add(1)
-      spawn(s,fn() -> Unit { run_comma_indexes(w,s,data,comma_bridge,plane) })
+      let comma_lazy_pools = CommaLazyPools::new(s, plane, sessions_spawner, slot_comma_readers, slot_comma_builds, slot_comma_notices)
+      sessions_spawner.retain()
+      spawn(s,fn() -> Unit { run_comma_indexes(w,s,data,comma_bridge,plane,lazy_pools=Some(comma_lazy_pools)) })
+      let disp_plugins = plugins.is_some()
+      let trees_pool = remoting.trees.pool
+      spawn(s, fn() -> Unit {
+        while true {
+          match sessions_spawner.next_req() {
+            None => break
+            Some((slot, idx)) => {
+              if slot == slot_cmft_mcp {
+                spawn(s, fn() -> Unit { cmft_mcp_pool.run_worker(w, s, None, None, true, cmft_mcp_pool.idle_ms()) })
+              } else if slot == slot_cmft_mcp_call {
+                spawn(s, fn() -> Unit { cmft_mcp_call_pool.run_worker(w, s, None, None, true, cmft_mcp_call_pool.idle_ms()) })
+              } else if slot == slot_waits {
+                let dev_c = match devices { Some(d) => Some(d.clone()); None => None }
+                spawn(s, fn() -> Unit { waits.run_worker(w, s, runs, dev_c, true, waits.idle_ms()) })
+              } else if slot == slot_put_fwd {
+                spawn(s, fn() -> Unit { waits.put_fwd.run_worker(true, waits.put_fwd.idle_ms()) })
+              } else if slot == slot_trees {
+                spawn(s, fn() -> Unit { trees_pool.run_worker(w, s, None, None, true, trees_pool.idle_ms()) })
+              } else if slot == slot_grants {
+                spawn(s, fn() -> Unit { grants.run_worker(w, s, runs, None, true, grants.idle_ms()) })
+              } else if slot == slot_connect {
+                spawn(s, fn() -> Unit { connect_pool.run_worker(w, s, runs, None, true, connect_pool.idle_ms()) })
+              } else if slot == slot_comma_rpc {
+                spawn(s, fn() -> Unit { comma_rpc_pool.run_worker(w, s, None, None, true, comma_rpc_pool.idle_ms()) })
+              } else if slot == slot_hooks && disp_plugins {
+                spawn(s, fn() -> Unit { hooks_pool.run_worker(w, s, None, None, true, hooks_pool.idle_ms()) })
+              } else if slot == slot_comma_readers {
+                comma_lazy_pools.spawn_reader(s, idx)
+              } else if slot == slot_comma_builds {
+                comma_lazy_pools.spawn_build(w, s, data, comma_bridge, plane, 5000, idx)
+              } else if slot == slot_comma_notices {
+                comma_lazy_pools.spawn_notice(w, s, plane, idx)
+              }
+            }
+          }
+        }
+      })
       spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
       match sched_any_hourly_cap_configured(db) {
         Ok(true) => owner.failover.hourly_calls.request_refresh(enable=true)
@@ -2121,6 +2177,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if handed_leases { owner.failover.account_leases.clear_for_handover() } else { owner.failover.account_leases.release_all(owner.borrow.share) }
       unwire_failover_profile_hooks(owner, profiles)
       owner.clear_hooks()
+      sessions_spawner.release()
       watch.at_sub(SUB_STOP_SCOPE_JOIN)
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }

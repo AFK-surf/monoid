@@ -567,8 +567,13 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   }
   // (the parts below watched as they stop, past the sessions actor's own watch: shutdown_watch.pion)
   let tracker = ShutdownTracker::new()
+  // Shared pure-Send spawner capacity for host_main `owners` scope: admin_pool(4) + managed_mcp.refresh(8) = 12 <= 16.
+  let main_spawner_cap = 16
+  let main_slot_admin = 0
+  let main_slot_mcp = 1
   watched_scope(w, shutdown_started, tracker, fn(owners : Scope) -> Unit {
-    admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
+    let main_spawner = host_runtime::LazySpawner::new(main_spawner_cap)
+    admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token, spawner=Some((main_spawner, main_slot_admin)))
     let member_authority = host_mesh::RosterLatch::new()
     if plane.watch_member_authority(member_authority) {
       let browser = connects.browser_vault()
@@ -718,7 +723,48 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       tracker.leave(w, "resources_pressure")
     })
     let garden_chat = host_upkeep::GardenChatSync::start(w,owners,data,token,memory=Some(upkeep.memory))
-    let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
+    let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane),spawner=Some((main_spawner,main_slot_mcp)))
+    let disp_ui_ctx = UiAskCtx::{
+      data: ui_ctx.data,
+      station_id: ui_ctx.station_id,
+      vault: ui_ctx.vault,
+      connects: ui_ctx.connects.clone(),
+      devices: ui_ctx.devices.clone(),
+      carried: ui_ctx.carried,
+      stop: ui_ctx.stop,
+      io_held: ui_ctx.io_held,
+      next_proxy_id: ui_ctx.next_proxy_id,
+    }
+    spawn(owners, fn() -> Unit {
+      tracker.enter("lazy_spawner")
+      while true {
+        match main_spawner.next_req() {
+          None => break
+          Some((slot, idx)) => {
+            if slot == main_slot_admin {
+              let w_ctx = UiAskCtx::{
+                data: disp_ui_ctx.data,
+                station_id: disp_ui_ctx.station_id,
+                vault: disp_ui_ctx.vault,
+                connects: disp_ui_ctx.connects.clone(),
+                devices: disp_ui_ctx.devices.clone(),
+                carried: disp_ui_ctx.carried,
+                stop: disp_ui_ctx.stop,
+                io_held: disp_ui_ctx.io_held,
+                next_proxy_id: disp_ui_ctx.next_proxy_id,
+              }
+              spawn(owners, fn() -> Unit {
+                let local_ctx = move w_ctx
+                admin_pool.run_worker(w, owners, data, sessions, upkeep, drive_state, local_ctx, token, true, admin_pool.idle_ms())
+              })
+            } else if slot == main_slot_mcp {
+              spawn(owners, fn() -> Unit { managed_mcp.run_lazy_refresh_worker(w, idx) })
+            }
+          }
+        }
+      }
+      tracker.leave(w, "lazy_spawner")
+    })
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
     // (the workspaces' installed plugins kept level with their other full stations: host_plugins, `plugin.*`)
@@ -1063,6 +1109,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     xshare.stop()
     move_items.stop()
     admin_pool.stop()
+    // All lazy pools on `owners` (`managed_mcp`, `admin_pool`) are stopped above; now close their shared spawner.
+    main_spawner.close()
     if let Some(bg) = read_indexes_bg { bg.stop() }
     host_sessions::stop_usage_maintenance()
     host_runtime::cancel(session_stop)

@@ -46,16 +46,50 @@ enum AdminTask {
   ShareStatus(Option[host_upkeep::ShareHandle], String, String, String, host_http::Pending)
 }
 
+struct AdminLazyState {
+  mut spawned : Int
+  mut queued : Int
+  mut in_flight : Int
+  mut stopped : Bool
+  mut idle_exit_ms : Int64
+  mut spawner : Option[host_runtime::LazySpawner]
+  mut spawn_slot : Int
+}
+
 struct AdminPool {
   queue : Channel[AdminTask]
   held : AtomicInt
   search_cache : Mutex[Map[String, (Int64, String)]]
   threads : Int
   most : Int
+  lazy : Mutex[AdminLazyState]
 }
 
 fn AdminPool::new(threads : Int, most : Int) -> AdminPool {
-  AdminPool::{ queue: Channel::new(most), held: AtomicInt::new(0), search_cache: Mutex::new(Map::new()), threads: threads, most: most }
+  AdminPool::{
+    queue: Channel::new(most),
+    held: AtomicInt::new(0),
+    search_cache: Mutex::new(Map::new()),
+    threads: threads,
+    most: most,
+    lazy: Mutex::new(AdminLazyState::{
+      spawned: 0,
+      queued: 0,
+      in_flight: 0,
+      stopped: false,
+      idle_exit_ms: host_runtime::IDLE_TRIM_WAIT_MS,
+      spawner: None,
+      spawn_slot: -1,
+    }),
+  }
+}
+
+fn AdminPool::spawned_count(self : AdminPool) -> Int {
+  self.lazy.with_lock(fn(st) { st.spawned })
+}
+
+fn AdminPool::idle_ms(self : AdminPool) -> Int64 {
+  self.lazy.with_lock(fn(st) { st.idle_exit_ms })
 }
 
 fn AdminPool::submit(self : AdminPool, task : AdminTask) -> Bool {
@@ -63,13 +97,136 @@ fn AdminPool::submit(self : AdminPool, task : AdminTask) -> Bool {
     let _ = self.held.fetch_add(-1)
     return false
   }
-  if self.queue.send(task) { return true }
-  let _ = self.held.fetch_add(-1)
-  false
+  let mut sent = false
+  self.lazy.with_lock(fn(st) {
+    if st.stopped {
+      ()
+    } else if st.spawner.is_some() && st.spawned == 0 {
+      let spawned_ok = match st.spawner {
+        Some(sp) => sp.try_spawn(st.spawn_slot, 0)
+        None => false
+      }
+      if spawned_ok {
+        if self.queue.send(move task) {
+          sent = true
+          st.queued = st.queued + 1
+          st.in_flight = st.in_flight + 1
+        }
+        st.spawned = 1
+      }
+    } else if self.queue.send(move task) {
+      sent = true
+      st.queued = st.queued + 1
+      st.in_flight = st.in_flight + 1
+      if st.spawner.is_some() && st.spawned < self.threads && st.in_flight > st.spawned {
+        match st.spawner {
+          Some(sp) => {
+            if sp.try_spawn(st.spawn_slot, 0) {
+              st.spawned = st.spawned + 1
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  })
+  if !sent {
+    let _ = self.held.fetch_add(-1)
+    return false
+  }
+  true
 }
 
 fn AdminPool::stop(self : AdminPool) -> Unit {
-  self.queue.close()
+  self.lazy.with_lock(fn(st) {
+    st.stopped = true
+    self.queue.close()
+  })
+}
+
+fn AdminPool::run_worker(
+  self : AdminPool,
+  w : World,
+  s : Scope,
+  data : String,
+  sessions : host_runtime::Mailbox[host_sessions::Request],
+  upkeep : host_upkeep::UpkeepHandle,
+  drive_state : host_connects::DriveHttpState,
+  ui_ctx : UiAskCtx,
+  stop : host_runtime::CancelToken,
+  lazy_exit : Bool,
+  idle_exit_ms : Int64,
+) -> Unit {
+  let queue = self.queue
+  let held = self.held
+  let search_cache = self.search_cache
+  let lazy = self.lazy
+  let local_ctx = UiAskCtx::{
+    data: ui_ctx.data,
+    station_id: ui_ctx.station_id,
+    vault: ui_ctx.vault,
+    connects: ui_ctx.connects.clone(),
+    devices: ui_ctx.devices.clone(),
+    carried: ui_ctx.carried,
+    stop: ui_ctx.stop,
+    io_held: ui_ctx.io_held,
+    next_proxy_id: ui_ctx.next_proxy_id,
+  }
+  let make_owner = fn() -> host_upkeep::SessionMaintenance {
+    host_sessions::session_maintenance_for_box(w, data, sessions)
+  }
+  let read_conn = host_upkeep::SearchReadConn::new()
+  let mut trimmed_idle = true
+  while true {
+    let next = if lazy_exit {
+      match queue.recv_timeout(idle_exit_ms) {
+        Ok(v) => v
+        Err(_) => {
+          read_conn.close()
+          host_runtime::trim_thread_if_due()
+          let should_exit = lazy.with_lock(fn(st) {
+            if st.queued == 0 {
+              st.spawned = st.spawned - 1
+              true
+            } else {
+              false
+            }
+          })
+          if should_exit { return }
+          continue
+        }
+      }
+    } else {
+      let got = host_runtime::recv_trim_idle(
+        trimmed_idle,
+        fn() -> Option[AdminTask] { queue.recv() },
+        fn(ms : Int64) -> Result[Option[AdminTask], Unit] { queue.recv_timeout(ms) },
+        on_idle=fn() -> Unit { read_conn.close() },
+      )
+      trimmed_idle = got.1
+      got.0
+    }
+    match next {
+      None => {
+        if lazy_exit {
+          lazy.with_lock(fn(st) { st.spawned = st.spawned - 1 })
+        }
+        break
+      }
+      Some(task) => {
+        lazy.with_lock(fn(st) { st.queued = st.queued - 1 })
+        if host_runtime::cancelled(stop) {
+          reply_admin_task_cancelled(task)
+        } else {
+          run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, search_cache, read_conn, task)
+        }
+        lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
+        let _ = held.fetch_add(-1)
+        host_runtime::trim_thread_if_due()
+      }
+    }
+  }
+  read_conn.close()
 }
 
 fn AdminPool::start(
@@ -82,52 +239,37 @@ fn AdminPool::start(
   drive_state : host_connects::DriveHttpState,
   ui_ctx : UiAskCtx,
   stop : host_runtime::CancelToken,
+  spawner~ : Option[(host_runtime::LazySpawner, Int)] = None,
+  idle_exit_ms~ : Int64 = host_runtime::IDLE_TRIM_WAIT_MS,
 ) -> Unit {
-  for _ in 0..<self.threads {
-    let queue = self.queue
-    let held = self.held
-    let search_cache = self.search_cache
-    let w_ctx = UiAskCtx::{
-      data: ui_ctx.data,
-      station_id: ui_ctx.station_id,
-      vault: ui_ctx.vault,
-      connects: ui_ctx.connects.clone(),
-      devices: ui_ctx.devices.clone(),
-      carried: ui_ctx.carried,
-      stop: ui_ctx.stop,
-      io_held: ui_ctx.io_held,
-      next_proxy_id: ui_ctx.next_proxy_id,
+  match spawner {
+    Some((sp, slot)) => {
+      self.lazy.with_lock(fn(st) {
+        st.spawner = Some(sp)
+        st.spawn_slot = slot
+        st.idle_exit_ms = idle_exit_ms
+      })
     }
-    spawn(s, fn() -> Unit {
-      let local_ctx = move w_ctx
-      let make_owner = fn() -> host_upkeep::SessionMaintenance {
-        host_sessions::session_maintenance_for_box(w, data, sessions)
-      }
-      let read_conn = host_upkeep::SearchReadConn::new()
-      let mut trimmed_idle = true
-      while true {
-        let got = host_runtime::recv_trim_idle(
-          trimmed_idle,
-          fn() -> Option[AdminTask] { queue.recv() },
-          fn(ms : Int64) -> Result[Option[AdminTask], Unit] { queue.recv_timeout(ms) },
-          on_idle=fn() -> Unit { read_conn.close() },
-        )
-        trimmed_idle = got.1
-        match got.0 {
-          None => break
-          Some(task) => {
-            if host_runtime::cancelled(stop) {
-              reply_admin_task_cancelled(task)
-            } else {
-              run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, search_cache, read_conn, task)
-            }
-            let _ = held.fetch_add(-1)
-            host_runtime::trim_thread_if_due()
-          }
+    None => {
+      for _ in 0..<self.threads {
+        let pool = self
+        let w_ctx = UiAskCtx::{
+          data: ui_ctx.data,
+          station_id: ui_ctx.station_id,
+          vault: ui_ctx.vault,
+          connects: ui_ctx.connects.clone(),
+          devices: ui_ctx.devices.clone(),
+          carried: ui_ctx.carried,
+          stop: ui_ctx.stop,
+          io_held: ui_ctx.io_held,
+          next_proxy_id: ui_ctx.next_proxy_id,
         }
+        spawn(s, fn() -> Unit {
+          let local_ctx = move w_ctx
+          pool.run_worker(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, false, idle_exit_ms)
+        })
       }
-      read_conn.close()
-    })
+    }
   }
 }
 

@@ -1,0 +1,137 @@
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+
+test "lazy WaitPool: 0 workers until submit, cap <= max, idle exit, respawn, exit/submit race" (w : World) {
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = host_runtime::LazySpawner::new(4)
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None, spawner=Some((spawner, 0)), idle_exit_ms=40L)
+    spawn(s, fn() -> Unit {
+      while true {
+        match spawner.next_req() {
+          None => break
+          Some((slot, _idx)) => {
+            if slot == 0 {
+              spawn(s, fn() -> Unit { pool.run_worker(w, s, None, None, true, pool.idle_ms()) })
+            }
+          }
+        }
+      }
+    })
+
+    debug_assert(pool.spawned_count() == 0, "0 workers before first submit")
+
+    let ch1 : Channel[host_http::Reply] = Channel::new(1)
+    let ch2 : Channel[host_http::Reply] = Channel::new(1)
+    let ch3 : Channel[host_http::Reply] = Channel::new(1)
+    let ch4 : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::JobLogRead("/nonexistent-lazy-test-1", 10, "", host_http::Pending::waiting(ch1))), "submit 1")
+    debug_assert(pool.submit(Job::JobLogRead("/nonexistent-lazy-test-2", 10, "", host_http::Pending::waiting(ch2))), "submit 2")
+    debug_assert(pool.submit(Job::JobLogRead("/nonexistent-lazy-test-3", 10, "", host_http::Pending::waiting(ch3))), "submit 3")
+    debug_assert(pool.submit(Job::JobLogRead("/nonexistent-lazy-test-4", 10, "", host_http::Pending::waiting(ch4))), "submit 4")
+    debug_assert(pool.spawned_count() <= 2, "spawned capped at threads=2")
+
+    debug_assert(ch1.recv().is_some(), "reply 1")
+    debug_assert(ch2.recv().is_some(), "reply 2")
+    debug_assert(ch3.recv().is_some(), "reply 3")
+    debug_assert(ch4.recv().is_some(), "reply 4")
+
+    // Idle exit after 40ms.
+    let mut waited = 0
+    while pool.spawned_count() > 0 && waited < 100 {
+      sleep_ms(w, 10)
+      waited = waited + 1
+    }
+    debug_assert(pool.spawned_count() == 0, "WaitPool workers exited after idle window")
+    debug_assert(pool.held.load() == 0, "held drained to 0")
+
+    // Respawn + rapid idle-exit vs submit race.
+    let race_n = 40
+    for i in 0..<race_n {
+      let rch : Channel[host_http::Reply] = Channel::new(1)
+      debug_assert(pool.submit(Job::JobLogRead("/nonexistent-race-" + i.to_string(), 5, "", host_http::Pending::waiting(rch))), "race submit")
+      debug_assert(rch.recv().is_some(), "race reply " + i.to_string())
+      if i % 3 == 0 { sleep_ms(w, 40) }
+      else if i % 5 == 0 { sleep_ms(w, 39) }
+      else if i % 7 == 0 { sleep_ms(w, 41) }
+    }
+    debug_assert(pool.held.load() == 0, "held back at 0 after race")
+
+    pool.stop()
+    spawner.close()
+  })
+}
+
+test "lazy WaitPool: spawner closed fails closed with zero leaked held and stop drains cleanly" (w : World) {
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = host_runtime::LazySpawner::new(4)
+    let pool = WaitPool::new(2, 8)
+    pool.start(w, s, None, with_put_fwd=true, spawner=Some((spawner, 0)), put_fwd_spawner=Some((spawner, 1)), idle_exit_ms=50L)
+    debug_assert(pool.spawned_count() == 0, "WaitPool 0 workers")
+    debug_assert(pool.put_fwd.spawned_count() == 0, "PeerPutForwardPool 0 workers")
+
+    // Close spawner prematurely to verify fail-closed refusal with zero leaked held/spawned.
+    spawner.close()
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(!pool.submit(Job::JobLogRead("/nonexistent-closed", 5, "", host_http::Pending::waiting(ch))), "submit returns false on closed spawner")
+    debug_assert(pool.spawned_count() == 0, "WaitPool spawned stayed 0")
+    debug_assert(pool.held.load() == 0, "WaitPool held rolled back to 0")
+
+    // PeerPutForwardPool also rolls back cleanly and answers error on closed spawner.
+    let plane = host_mesh::PlaneInbox::new()
+    let req = host_mesh::PeerRequest::local("ws1", "peer1", "{}", plane)
+    pool.put_fwd.submit("/tmp/no-data", "dest", "ws1", "from", "to", "id1", req, "{}", plane)
+    debug_assert(pool.put_fwd.spawned_count() == 0, "put_fwd spawned rolled back to 0")
+    debug_assert(pool.put_fwd.queued.load() == 0, "put_fwd queued rolled back to 0")
+    let mut got_err = false
+    match plane.input.recv_timeout(1000L) {
+      Ok(Some(_)) => { got_err = true }
+      _ => ()
+    }
+    debug_assert(got_err, "put_fwd answered failure when spawner closed")
+
+    pool.stop()
+  })
+}
+
+test "lazy PeerPutForwardPool: spawns on submit, exits idle, respawns, stops cleanly" (w : World) {
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = host_runtime::LazySpawner::new(4)
+    let p = PeerPutForwardPool::new(workers=2, capacity=8)
+    p.start(s, spawner=Some((spawner, 0)), idle_exit_ms=40L)
+    spawn(s, fn() -> Unit {
+      while true {
+        match spawner.next_req() {
+          None => break
+          Some((slot, _idx)) => {
+            if slot == 0 {
+              spawn(s, fn() -> Unit { p.run_worker(true, p.idle_ms()) })
+            }
+          }
+        }
+      }
+    })
+    debug_assert(p.spawned_count() == 0, "0 workers before submit")
+
+    let plane = host_mesh::PlaneInbox::new()
+    let req1 = host_mesh::PeerRequest::local("ws1", "peer1", "{}", plane)
+    p.submit("/tmp/no-data", "dest", "ws1", "from", "to", "id1", req1, "not-json", plane)
+    debug_assert(plane.input.recv_timeout(2000L) is Ok(Some(_)), "first forward reply")
+
+    let mut waited = 0
+    while p.spawned_count() > 0 && waited < 100 {
+      sleep_ms(w, 10)
+      waited = waited + 1
+    }
+    debug_assert(p.spawned_count() == 0, "put_fwd worker exited after idle")
+
+    let req2 = host_mesh::PeerRequest::local("ws1", "peer1", "{}", plane)
+    p.submit("/tmp/no-data", "dest", "ws1", "from", "to", "id2", req2, "not-json", plane)
+    debug_assert(plane.input.recv_timeout(2000L) is Ok(Some(_)), "respawned forward reply")
+    debug_assert(p.queued.load() == 0, "queued drained to 0")
+
+    p.close()
+    spawner.close()
+  })
+}
