@@ -2,8 +2,9 @@ import "collections"
 import "dmath"
 import "halt"
 import "ui"
+import "view"
 
-// A dialog's body parts (a note, its cards, a part of its own) stand as far apart in a dialog that goes in steps as in one that does not:
+// A dialog's body parts (a note, its cards, a list of choices) stand as far apart in a dialog that goes in steps as in one that does not:
 // a step's column puts nothing between its parts itself, so a card and a note keep the body's room over them there
 // (panel_part_over). Measured as where each part's words stand under the dialog's description, at 中屏.
 
@@ -16,7 +17,7 @@ fn parts_down(steps : Bool) -> Array[Double] {
       page_note_node(v, fn() { "说明这组选择" }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
       group_node(v, fn(g) { words_node(g, fn() { "第一组" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
       group_node(v, fn(g) { words_node(g, fn() { "第二组" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
-      panel_part_node(v, fn(b) { words_node(b, fn() { "自制的一块" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore })
+      panel_choices_node(v, fn(b) { choice_row_node(b, fn() { "自制的一块" }, fn() { true }, radio=true, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") })
     })
   }
   presenters_reset()
@@ -38,7 +39,7 @@ fn parts_down(steps : Bool) -> Array[Double] {
 }
 
 ///|
-test "a dialog's note, cards and own parts stand as far apart in steps as not, the cards a body's room apart" {
+test "a dialog's note, cards and choices stand as far apart in steps as not, the cards a body's room apart" {
   let plain = parts_down(false)
   let stepped = parts_down(true)
   let apart = fn(ys : Array[Double]) { [dmath::round_half_up(ys[1] - ys[0]), dmath::round_half_up(ys[2] - ys[1]), dmath::round_half_up(ys[3] - ys[2]), dmath::round_half_up(ys[4] - ys[3])] }
@@ -94,4 +95,39 @@ test "a phone sheet's notes stand on its description's line, as far apart as fro
   let between = dmath::round_half_up(notes[1].1 - (notes[0].1 + notes[0].2))
   let to_card = dmath::round_half_up(card - (notes[1].1 + notes[1].2))
   if card < 0.0 || between != to_card { panic("notes \{between} apart, the card \{to_card} under them") }
+}
+
+///|
+/// The look what a dialog's foot holds is made in (look_node of its row), in a dialog opened by 打开 at width `w` on
+/// `platform`, going in steps where `steps`.
+fn foot_look(w : Double, platform : Int, steps : Bool) -> Look {
+  let seen : Array[Look] = []
+  let open = fn(_ : Anchor) {
+    let foot = fn(row : view::View, _ : () -> Unit) {
+      seen.push(look_node(row))
+      button_node(row, fn() { "完成" }, fn() { }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore
+    }
+    panel_nodes("开启分享", from=.Unanchored, description="将应用于 2 个账号", steps=steps, foot=foot, fn(v, _) {
+      page_note_node(v, fn() { "说明这组选择" }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
+    })
+  }
+  presenters_reset()
+  let t = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=presented_tree(presenting_view(open)), w=w, h=844.0, platform=platform, loc="src/controls/dialog_parts_apart_wbtest.pion:140@ui")
+  t.check_looks(false)
+  t.draw()
+  t.tap_text("打开")
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  if seen.length() == 0 {
+    halt::saying("no foot made", loc="src/controls/dialog_parts_apart_wbtest.pion:150@ui")
+  }
+  seen[seen.length() - 1]
+}
+
+///|
+test "a wide dialog's foot is made in the wide look its body is, a phone sheet's in the narrow" {
+  for steps in [false, true] {
+    if !(foot_look(1200.0, 0, steps) is Look::Wide) { panic("a wide dialog's foot (steps \{steps}) made narrow") }
+    if !(foot_look(390.0, 2, steps) is Look::Narrow) { panic("a phone sheet's foot (steps \{steps}) made wide") }
+  }
 }

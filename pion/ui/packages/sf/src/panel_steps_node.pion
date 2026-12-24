@@ -624,6 +624,8 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
       fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
       fv.box(fn(row) {
         style_node(row, fn() { dialog_foot().then(dialog_corner_foot(dialog_pad)) }, loc="src/controls/panel_steps_node.pion@ui")
+        // (its look a wide panel's, as its body's: what its foot holds asks it, look_node, as a body's part does)
+        look_lent(row, Look::Wide)
         f(row, close)
       }, loc="src/controls/panel_steps_node.pion@ui")
       |> ignore

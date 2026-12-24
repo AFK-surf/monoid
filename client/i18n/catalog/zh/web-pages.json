@@ -2093,7 +2093,12 @@
   "web-pages.profiles.batch.partial": "已更新 {ok} 个，{failed} 个失败：{why}",
   "web-pages.profiles.batch.selected": "已选 {n} 项",
   "web-pages.profiles.batch.share": "开启分享",
-  "web-pages.profiles.batch.sharesToo": "将为未分享的账号开启分享，并统一设置可用 station",
+  "web-pages.profiles.batch.sharesAll": {
+    "one": "将为 1 个账号开启分享，并设置可用的 station",
+    "other": "将为 {n} 个账号开启分享，并统一设置可用的 station"
+  },
+  "web-pages.profiles.batch.sharesSkip": "{said}，已跳过 {skip} 个不能分享的账号",
+  "web-pages.profiles.batch.sharesSome": "将为其中 {u} 个未分享的账号开启分享，并为这 {n} 个账号统一设置可用的 station",
   "web-pages.profiles.batch.stop": "停止分享",
   "web-pages.profiles.batch.stopBody": "其他 station 将不能再使用这些账号，它们那里的副本会被移除",
   "web-pages.profiles.batch.stopTitle": "停止分享账号",
@@ -2462,6 +2467,7 @@
   "web-pages.profiles.share.moveTo": "移到哪台 station？",
   "web-pages.profiles.share.moved": "已移到 {station}",
   "web-pages.profiles.share.onlyHere": "目前仅在 {station} 上使用",
+  "web-pages.profiles.share.pickedNote": "只给选中的几台用",
   "web-pages.profiles.share.pickedStations": "指定 station",
   "web-pages.profiles.share.poolArtifactsOffNote": "Monoid 下发的账号不支持 Claude Code Artifacts",
   "web-pages.profiles.share.poolContextCapNote": "Monoid 上限为 {cap}。此设置仅对本机生效",

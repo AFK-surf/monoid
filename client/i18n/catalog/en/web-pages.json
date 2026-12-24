@@ -2129,7 +2129,12 @@
   "web-pages.profiles.batch.partial": "Updated {ok}, {failed} failed: {why}",
   "web-pages.profiles.batch.selected": "{n} selected",
   "web-pages.profiles.batch.share": "Share",
-  "web-pages.profiles.batch.sharesToo": "Accounts not shared yet are shared, all set to these stations",
+  "web-pages.profiles.batch.sharesAll": {
+    "one": "Shares 1 account and sets the stations it can use",
+    "other": "Shares {n} accounts and sets the stations they can use"
+  },
+  "web-pages.profiles.batch.sharesSkip": "{said}, skipping {skip} that can't be shared",
+  "web-pages.profiles.batch.sharesSome": "Shares the {u} not shared yet and sets the stations all {n} accounts can use",
   "web-pages.profiles.batch.stop": "Stop sharing",
   "web-pages.profiles.batch.stopBody": "Other stations can no longer use them, and their copies there are removed",
   "web-pages.profiles.batch.stopTitle": "Stop sharing",
@@ -2501,6 +2506,7 @@
   "web-pages.profiles.share.moveTo": "Move to which station?",
   "web-pages.profiles.share.moved": "Moved to {station}",
   "web-pages.profiles.share.onlyHere": "Currently used only on {station}",
+  "web-pages.profiles.share.pickedNote": "Only the stations you pick",
   "web-pages.profiles.share.pickedStations": "Selected stations",
   "web-pages.profiles.share.poolArtifactsOffNote": "Accounts provided by Monoid do not support Claude Code Artifacts",
   "web-pages.profiles.share.poolContextCapNote": "Monoid caps context at {cap}. Changes apply only on this station.",

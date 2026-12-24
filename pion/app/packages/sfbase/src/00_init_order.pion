@@ -6713,7 +6713,9 @@ let words_keys : String =
 "web-pages.profiles.batch.partial\u{1e}" +
 "web-pages.profiles.batch.selected\u{1e}" +
 "web-pages.profiles.batch.share\u{1e}" +
-"web-pages.profiles.batch.sharesToo\u{1e}" +
+"web-pages.profiles.batch.sharesAll\u{1e}" +
+"web-pages.profiles.batch.sharesSkip\u{1e}" +
+"web-pages.profiles.batch.sharesSome\u{1e}" +
 "web-pages.profiles.batch.stop\u{1e}" +
 "web-pages.profiles.batch.stopBody\u{1e}" +
 "web-pages.profiles.batch.stopTitle\u{1e}" +
@@ -7009,6 +7011,7 @@ let words_keys : String =
 "web-pages.profiles.share.hostUnprotectedNote\u{1e}" +
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
+"web-pages.profiles.share.pickedNote\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
 "web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
 "web-pages.profiles.share.poolContextCapNote\u{1e}" +
@@ -12271,7 +12274,9 @@ let en_packed : String =
 "Updated {ok}, {failed} failed: {why}\u{1e}" +
 "{n} selected\u{1e}" +
 "Share\u{1e}" +
-"Accounts not shared yet are shared, all set to these stations\u{1e}" +
+"Shares {n} accounts and sets the stations they can use\u{1f}Shares 1 account and sets the stations it can use\u{1e}" +
+"{said}, skipping {skip} that can't be shared\u{1e}" +
+"Shares the {u} not shared yet and sets the stations all {n} accounts can use\u{1e}" +
 "Stop sharing\u{1e}" +
 "Other stations can no longer use them, and their copies there are removed\u{1e}" +
 "Stop sharing\u{1e}" +
@@ -12567,6 +12572,7 @@ let en_packed : String =
 "Not in Safe Mode · cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
+"Only the stations you pick\u{1e}" +
 "Selected stations\u{1e}" +
 "Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
 "Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
@@ -17817,7 +17823,9 @@ let ja_packed : String =
 "{ok} 件を更新、{failed} 件が失敗：{why}\u{1e}" +
 "{n} 件選択中\u{1e}" +
 "共有をオンにする\u{1e}" +
-"未共有のアカウントも共有をオンにし、利用可能な station を一括設定します\u{1e}" +
+"{n} 件のアカウントの共有をオンにし、利用可能な station を一括設定します\u{1f}1 件のアカウントの共有をオンにし、利用可能な station を設定します\u{1e}" +
+"{said}（共有できない {skip} 件はスキップ）\u{1e}" +
+"未共有の {u} 件の共有をオンにし、{n} 件すべての利用可能な station を一括設定します\u{1e}" +
 "共有を停止\u{1e}" +
 "他の station ではこれらのアカウントを使用できなくなり、コピーも削除されます\u{1e}" +
 "アカウントの共有を停止\u{1e}" +
@@ -18113,6 +18121,7 @@ let ja_packed : String =
 "セーフモード未参加・保護済み station への共有不可\u{1e}" +
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
+"選んだ station だけが使えます\u{1e}" +
 "指定した station\u{1e}" +
 "Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
 "Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
@@ -23363,7 +23372,9 @@ let ko_packed : String =
 "{ok}개 업데이트됨, {failed}개 실패: {why}\u{1e}" +
 "{n}개 선택됨\u{1e}" +
 "공유 켜기\u{1e}" +
-"아직 공유되지 않은 계정도 공유를 켜고 이 station들로 일괄 설정합니다\u{1e}" +
+"계정 {n}개의 공유를 켜고 사용 가능한 station을 일괄 설정합니다\u{1f}계정 1개의 공유를 켜고 사용 가능한 station을 설정합니다\u{1e}" +
+"{said}. 공유할 수 없는 {skip}개는 건너뜁니다\u{1e}" +
+"아직 공유되지 않은 {u}개의 공유를 켜고 계정 {n}개 모두의 사용 가능한 station을 일괄 설정합니다\u{1e}" +
 "공유 중지\u{1e}" +
 "다른 station에서 더 이상 이 계정들을 사용할 수 없으며, 해당 station의 사본이 삭제됩니다\u{1e}" +
 "계정 공유 중지\u{1e}" +
@@ -23659,6 +23670,7 @@ let ko_packed : String =
 "안전 모드 미참여 · 보호된 station에 공유할 수 없음\u{1e}" +
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
+"선택한 station만 사용합니다\u{1e}" +
 "지정한 station\u{1e}" +
 "Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
 "Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
@@ -28909,7 +28921,9 @@ let zh_packed : String =
 "已更新 {ok} 个，{failed} 个失败：{why}\u{1e}" +
 "已选 {n} 项\u{1e}" +
 "开启分享\u{1e}" +
-"将为未分享的账号开启分享，并统一设置可用 station\u{1e}" +
+"将为 {n} 个账号开启分享，并统一设置可用的 station\u{1f}将为 1 个账号开启分享，并设置可用的 station\u{1e}" +
+"{said}，已跳过 {skip} 个不能分享的账号\u{1e}" +
+"将为其中 {u} 个未分享的账号开启分享，并为这 {n} 个账号统一设置可用的 station\u{1e}" +
 "停止分享\u{1e}" +
 "其他 station 将不能再使用这些账号，它们那里的副本会被移除\u{1e}" +
 "停止分享账号\u{1e}" +
@@ -29205,6 +29219,7 @@ let zh_packed : String =
 "未加入安全模式，暂无法分享给受保护 station\u{1e}" +
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
+"只给选中的几台用\u{1e}" +
 "指定 station\u{1e}" +
 "Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
 "Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
@@ -34455,7 +34470,9 @@ let zh_tw_packed : String =
 "已更新 {ok} 個，{failed} 個失敗：{why}\u{1e}" +
 "已選 {n} 項\u{1e}" +
 "開啟分享\u{1e}" +
-"將為未分享的帳號開啟分享，並統一設定可用 station\u{1e}" +
+"將為 {n} 個帳號開啟分享，並統一設定可用的 station\u{1f}將為 1 個帳號開啟分享，並設定可用的 station\u{1e}" +
+"{said}，已略過 {skip} 個無法分享的帳號\u{1e}" +
+"將為其中 {u} 個未分享的帳號開啟分享，並為這 {n} 個帳號統一設定可用的 station\u{1e}" +
 "停止分享\u{1e}" +
 "其他 station 將無法再使用這些帳號，它們那裡的副本會被移除\u{1e}" +
 "停止分享帳號\u{1e}" +
@@ -34751,6 +34768,7 @@ let zh_tw_packed : String =
 "未加入安全模式，暫無法分享給受保護 station\u{1e}" +
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
+"只給選中的幾台用\u{1e}" +
 "指定 station\u{1e}" +
 "Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
 "Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +

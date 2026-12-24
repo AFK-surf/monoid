@@ -46,12 +46,15 @@ pub fn panel_part_over(parent : view::View) -> Double {
 }
 
 ///|
-/// A part of a dialog's body `parent` of a page's own making (neither a card nor a note: a list of choices, say), made
-/// by `make` in it: as far from what is over it as a card or a note stands (panel_part_over).
-pub fn panel_part_node(parent : view::View, make : (view::View) -> Unit) -> Unit {
+/// A list of choice rows (choice_row_node) in a dialog's body `parent`, made by `make` in it, on no card: as far from
+/// what is over it as a card or a note stands (panel_part_over), its first row's words where theirs would be wide (the
+/// rows' own room over their words out past its top, so their grounds, none but the chosen one's drawn, reach into the
+/// room over it rather than add to it).
+pub fn panel_choices_node(parent : view::View, make : (view::View) -> Unit) -> Unit {
   let over = panel_part_over(parent)
+  let pull = if look_node(parent) is Look::Wide { wide_row_over } else { 0.0 }
   parent.box(fn(b) {
-    b.padding(.Is((0.0, over, 0.0, 0.0)), loc="src/controls/panel_card_node.pion@ui") |> ignore
+    b.margin(.Is((0.0, over - pull, 0.0, 0.0)), loc="src/controls/panel_card_node.pion@ui") |> ignore
     make(b)
   }, loc="src/controls/panel_card_node.pion@ui")
   |> ignore

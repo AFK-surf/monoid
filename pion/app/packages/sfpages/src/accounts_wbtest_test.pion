@@ -305,11 +305,14 @@ test "which stations may use a share is said with the stations it was chosen amo
       _ => []
     }
   }
-  // Maple left out: the list of those ticked, and every one listed as what it was chosen among
+  // Maple left out: 指定 station begins from the account's own list (this station alone), so the list of those ticked,
+  // and every one listed as what it was chosen among
   t.tap_text("分享给其他 station")
   t.run_for(motion::presence_in_ms)
-  t.click(.Switch, label="Maple")
-  t.frame()
+  if !(t.query(.Switch, label="Maple") is Option::None) { panic("a way other than 指定 station shows no station to tick") }
+  t.click(.Radio, label="指定 station")
+  t.run_for(ui::move_most_ms)
+  if !(t.get(.Switch, label="Maple").check == Some(.Off)) { panic("指定 station begins from the account's own list") }
   t.click(.Button, label="完成")
   t.run_for(motion::presence_out_ms)
   if !(calls.length() == 1) { panic("assert_eq failed at accounts_wbtest.mbt:161") }
@@ -424,9 +427,7 @@ test "sharing a Claude subscription asks about requests on the target stations b
     if !(t.get(.Radio, label="全部 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:314: " + at) }
     if !(t.get(.Radio, label="跟随工作区白名单").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:315: " + at) }
     if !(t.get(.Radio, label="指定 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:316: " + at) }
-    if !(t.get(.Switch, label="Maple").check == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:317: " + at) }
-    if !(t.get(.Switch, label="Willow").check == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:318: " + at) }
-    if !(t.get(.Switch, label="Willow").disabled) { panic("assertion failed at accounts_wbtest.mbt:319: " + at) }
+    if !(t.query(.Switch, label="Maple") is Option::None) { panic("following the whitelist shows no station to tick: " + at) }
     if t.get(.Button, label="已了解，分享账号").disabled { panic("assertion failed at accounts_wbtest.mbt:320: " + at) }
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:321: \{at}: " + t.audit().join("; ")) }
     t.click(.Button, label="取消")
@@ -463,8 +464,13 @@ test "sharing a Claude subscription asks about requests on the target stations b
     if !(old.get(.Radio, label="跟随工作区白名单").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:353: " + at) }
     if !(old.get(.Radio, label="指定 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:354: " + at) }
     if !(old.get(.Radio, label="跟随工作区白名单").disabled) { panic("assertion failed at accounts_wbtest.mbt:355: " + at) }
-    if !(old.get(.Switch, label="Maple").check == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:356: " + at) }
     if !(old.get(.Button, label="已了解，分享账号").disabled) { panic("assertion failed at accounts_wbtest.mbt:357: " + at) }
+    old.click(.Radio, label="指定 station")
+    old.run_for(ui::move_most_ms)
+    if !(old.get(.Switch, label="Maple").check == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:356: " + at) }
+    if !(old.get(.Switch, label="Willow").check == Some(view::Check::On)) { panic("its own station ticked under 指定 station: " + at) }
+    if !(old.get(.Switch, label="Willow").disabled) { panic("its own station not to be unticked: " + at) }
+    if !(old.get(.Button, label="已了解，分享账号").disabled) { panic("指定 station with no other station ticked shares nothing yet: " + at) }
     old.click(.Switch, label="Maple")
     old.run_for(ui::move_most_ms)
     if !(old.get(.Radio, label="指定 station").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:360: " + at) }

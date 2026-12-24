@@ -578,12 +578,13 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   // (批量管理's 开启分享 for two accounts on this station: unshared, following the whitelist; -shared: both shared to
   // a custom list of stations, nothing chosen yet and 在现有基础上增减 among the ways; -claude: a Claude subscription's
   // first share, its risk said; profiles-batch-move: its 迁移到… for them and a machine login it skips;
-  // profile-share-one: one shared account's 可用的 station, to some stations, with 停止分享)
-  if mode == "profiles-batch-share" || mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-claude" || mode == "profiles-batch-move" || mode == "profile-share-one" {
+  // profile-share-one: one shared account's 可用的 station, to some stations, with 停止分享; -adjust: -shared with
+  // 在现有基础上增减 chosen, its stations open under it)
+  if mode == "profiles-batch-share" || mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profiles-batch-share-claude" || mode == "profiles-batch-move" || mode == "profile-share-one" {
     sf::set_words(sfbase::fill)
     settings::fixture_page("settings-profiles-sum-a") |> ignore
     let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
-    let shared = mode == "profiles-batch-share-shared" || mode == "profile-share-one"
+    let shared = mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profile-share-one"
     let claude = mode == "profiles-batch-share-claude"
     let row = fn(id : String, name : String) {
       let profile = if claude {
@@ -622,6 +623,8 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
       sfpages::move_profiles_many(core, [rows[0], rows[1], machine], stations, signals::signal(false), fn(_) { })
     } else if mode == "profile-share-one" {
       sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Some(["st1", "st2"]), auto_ok=true, stop=true)
+    } else if shared {
+      sfpages::pick_stations_many_fixture(core, rows, stations, "ws1", mode == "profiles-batch-share-adjust")
     } else {
       sfpages::pick_stations_many(core, rows, stations, signals::signal(false), [], fn(_) { })
     }
