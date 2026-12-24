@@ -848,7 +848,7 @@ fn finish_chat_change(
     sql::SqlResult::Ok(writes) => {
       let mut kept_wrote = false
       if writes > 0 {
-        if json_only { match diffs { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.to_bytes().length() + cid.to_bytes().length() + raw.to_bytes().length()).to_int64(), source); None => () } }
+        if json_only { match diffs { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.length() + cid.length() + raw.length()).to_int64(), source); None => () } }
         match existing {
           Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_has_state && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1282,7 +1282,7 @@ fn StationEvents::put_summary_in_burst(
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        if diff_reason != "" { store::note_session_summary_diff(b.db, diff_reason, (self.station.to_bytes().length() + key.to_bytes().length() + raw_json.to_bytes().length()).to_int64()) }
+        if diff_reason != "" { store::note_session_summary_diff(b.db, diff_reason, (self.station.length() + key.length() + raw_json.length()).to_int64()) }
         let delta = summary_owner_delta(existing, listed, ord, prepend_strict, summary)
         store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, delta is store::ListedOwnerDelta::Unchanged, owner_delta=Some(delta))
         self.volatile_keys.remove(key)

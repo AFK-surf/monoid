@@ -49,10 +49,10 @@ fn ClientCore::drop_write_stats(self : ClientCore) -> Unit {
   let _ = take_write_stats([self])
 }
 
-/// The database in hand counts its writes only while the core may tell them (asked as the switch moves and as another
-/// database is taken).
+/// The database in hand counts its writes only while the core may tell them, now or once it is known (asked as the
+/// switch moves and as another database is taken).
 fn ClientCore::write_stats_on_db(self : ClientCore) -> Unit {
-  self.db.write_stats = self.client_reports.on != Some(false)
+  self.db.write_stats = self.client_reports.consent() != Some(false)
 }
 
 /// Drain and merge `"bucket=rows/bytes"` top-6 write attribution strings across unique account databases.

@@ -833,8 +833,11 @@ fn enqueue_prefs_reread_call(sess : RuntimeSession, req : protocol::CoreRequest,
   // (the person's own switch: off holds at once, kept or not; on only once it is kept)
   match req {
     protocol::CoreRequest::Call(_, "prefs.set", params, _) if base_codec::json_get(params, "reports").is_some() => {
-      dev.core.reports_consent().person_off = sync::prefs_reports_off(params)
-      settle_slots_reporting(dev)
+      if sync::prefs_reports_off(params) {
+        dev.core.reports_consent().press_off()
+        settle_slots_reporting(dev)
+        for s in all_slots(dev) { s.core.refresh_prefs_topic() }
+      }
     }
     _ => ()
   }

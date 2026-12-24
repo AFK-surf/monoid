@@ -28,6 +28,8 @@ struct RcHost {
   // (a key whose reads wait beside `device/prefs`: "", none)
   mut hold_key : String
   key_held : Array[Int64]
+  // (writes of `device/prefs` refused)
+  mut refuse_writes : Bool
   held : Array[Int64]
   exports : Array[RcExport]
   mut next_id : Int
@@ -56,6 +58,8 @@ fn RcHost::call(h : RcHost, id : Int64, op : String, args : base_codec::Json, by
     }
     if key != "" && key == h.hold_key { h.key_held.push(id); return }
     h.answer_get(id, key)
+  } else if op == "storage.set" && key == "device/prefs" && h.refuse_writes {
+    h.shell[0].refuse(id, "disk full")
   } else if op == "storage.set" {
     h.storage.set(key, bytes.unwrap_or(Bytes::new(0)))
     h.shell[0].answer(id, base_codec::json_obj([]))
@@ -71,8 +75,8 @@ fn RcHost::call(h : RcHost, id : Int64, op : String, args : base_codec::Json, by
   }
 }
 
-/// The app started with `subs` signed in, the databases of `off_in` saying reports off, `device/prefs` read as `read`.
-fn rc_start(read : RcRead, prefs : Option[String] = None, subs : Array[String] = ["s1"], off_in : Array[String] = [], hold_key : String = "") -> RcHost {
+/// A database for each of `subs`, those of `off_in` saying reports off.
+fn rc_seed(subs : Array[String], off_in : Array[String]) -> sqlite_shell::SqliteShell {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   for sub in subs {
     let db = cold_account(s, sub~)
@@ -84,11 +88,22 @@ fn rc_start(read : RcRead, prefs : Option[String] = None, subs : Array[String] =
     }
     db.close()
   }
+  s
+}
+
+/// The app started with `subs` signed in, the databases of `off_in` saying reports off, `device/prefs` read as `read`.
+fn rc_start(read : RcRead, prefs : Option[String] = None, subs : Array[String] = ["s1"], off_in : Array[String] = [], hold_key : String = "") -> RcHost {
+  let storage : Map[String, Bytes] = Map::new()
+  match prefs { Some(doc) => storage.set("device/prefs", doc.to_bytes()); None => () }
+  rc_run(rc_seed(subs, off_in), storage, read, subs, hold_key=hold_key)
+}
+
+/// One run of the app over what is kept, the runs before it included.
+fn rc_run(s : sqlite_shell::SqliteShell, storage : Map[String, Bytes], read : RcRead, subs : Array[String], hold_key : String = "") -> RcHost {
   let rt = effect::Runtime::new_at(None, COLD_NOW)
   pion_rt_test_set_now_ms(COLD_NOW)
   pion_rt_test_emitted_clear()
-  let h = RcHost::{ rt, shell: [], storage: Map::new(), prefs_read: read, hold_key, key_held: [], held: [], exports: [], next_id: 100 }
-  match prefs { Some(doc) => h.storage.set("device/prefs", doc.to_bytes()); None => () }
+  let h = RcHost::{ rt, shell: [], storage, prefs_read: read, hold_key, key_held: [], refuse_writes: false, held: [], exports: [], next_id: 100 }
   h.shell.push(shell::Shell::stood_in(
     rt,
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit { h.call(id, op, args, b) },
@@ -154,6 +169,27 @@ fn RcHost::read_now(h : RcHost, doc : Option[String]) -> Unit {
   for id in ids { h.answer_get(id, "device/prefs") }
   let _ = h.rt.run_ready()
   cold_wake()
+}
+
+/// The reads of `hold_key` held till now, answered.
+fn RcHost::let_key(h : RcHost) -> Unit {
+  let key = h.hold_key
+  h.hold_key = ""
+  let ids = h.key_held.copy()
+  h.key_held.clear()
+  for id in ids { h.answer_get(id, key) }
+}
+
+fn RcHost::kept(h : RcHost) -> String {
+  bytes_to_str(h.storage.get("device/prefs").unwrap_or(Bytes::new(0)))
+}
+
+/// What `prefs.get` answers of it.
+fn RcHost::shown_off(h : RcHost) -> Bool {
+  pion_rt_test_emitted_clear()
+  let _ = h.send("\"prefs.get\",\"params\":{}")
+  ct_must(emitted("\"traced\"") > 0, "prefs answered: " + emitted_text())
+  emitted("\"reports\":\"off\"") > 0
 }
 
 fn RcHost::spans(h : RcHost, name : String, access : String = "") -> Int {
@@ -319,12 +355,9 @@ test "reports consent: where the device keeps no prefs, an account not opened ye
     h.use_app(1)
     ct_must(h.key_held.length() > 0 && slot_of(rc_sess(), "s2").is_none(), "the second account is opening")
     h.pass(1500)
-    h.pass(60000)
-    if slot_of(rc_sess(), "s2").is_none() { h.none_sent("an account not read") }
-    h.hold_key = ""
-    let ids = h.key_held.copy()
-    h.key_held.clear()
-    for id in ids { h.answer_get(id, key) }
+    ct_must(slot_of(rc_sess(), "s2").is_none(), "the second account is still opening")
+    h.none_sent("an account not read")
+    h.let_key()
     h.pass(10000)
     ct_must(slot_of(rc_sess(), "s2").is_some(), "the second account opened")
     ct_must((h.spans("app.first_page") == 1) == !off, "off " + off.to_string())
@@ -396,5 +429,175 @@ test "reports consent: turned off by hand and not kept, a late read saying nothi
   h.use_app(2)
   h.pass(10000)
   h.none_sent("turned off this run")
+  h.stop()
+}
+
+test "reports consent: an account's own off on a device that keeps none outlives a restart" {
+  // (as every start does, the app says what it is, which writes the device's prefs before the accounts are read)
+  let said = "\"client.device\",\"params\":{\"app\":\"desktop\",\"build\":\"0.1.0\",\"locale\":\"en-US\"}"
+  let key = sync::host_pending_purges_key_for_sub("s2")
+  for case in ["read in time", "read late", "never opened", "write refused"] {
+    let s = rc_seed(["s1", "s2"], ["s2"])
+    let storage : Map[String, Bytes] = Map::new()
+    let late = case == "read late"
+    let h = rc_run(s, storage, if late { RcRead::Hold } else { RcRead::Answer }, ["s1", "s2"], hold_key=if late { "" } else { key })
+    let _ = h.send(said)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(1000)
+    if late {
+      ct_must(slot_of(rc_sess(), "s2").is_some(), "the second account opened before the read")
+      h.read_now(None)
+    } else {
+      ct_must(slot_of(rc_sess(), "s2").is_none() && h.kept().contains("0.1.0"), case + ": written before the second account opened: " + h.kept())
+    }
+    if case == "write refused" { h.refuse_writes = true }
+    if case != "never opened" && !late { h.let_key() }
+    h.pass(5000)
+    if case != "never opened" { ct_must(slot_of(rc_sess(), "s2").is_some(), case + ": the second account opened") }
+    if late || case == "read in time" { ct_must(h.kept().contains("\"reports\":\"off\""), case + ": the device keeps it: " + h.kept()) }
+    h.none_sent(case + ": the first run")
+    h.stop()
+    let again = rc_run(s, storage, RcRead::Answer, ["s1", "s2"])
+    let _ = again.send(said)
+    let _ = again.send(RC_ON)
+    again.use_app(2)
+    again.pass(10000)
+    again.none_sent(case + ": the second run")
+    ct_must(again.shown_off(), case + ": shown off")
+    ct_must(again.kept().contains("\"reports\":\"off\"") && !again.kept().contains("reportsUndecided"), case + ": the device keeps it alone: " + again.kept())
+    again.stop()
+  }
+}
+
+test "reports consent: the first account's own off outlives a start that never decided" {
+  let s = rc_seed(["s1", "s2"], ["s1"])
+  let storage : Map[String, Bytes] = Map::new()
+  storage.set("device/prefs", "{\"device\":{\"theme\":\"dark\"},\"reportsUndecided\":true,\"vaultOauth\":{\"a\":1}}".to_bytes())
+  for read in [RcRead::Answer, RcRead::Hold] {
+    let h = rc_run(s, storage, read, ["s1", "s2"])
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(5000)
+    if read is RcRead::Hold { h.read_now(Some(bytes_to_str(storage.get("device/prefs").unwrap_or(Bytes::new(0))))) }
+    h.pass(5000)
+    h.none_sent("the first account is off")
+    let kept = h.kept()
+    ct_must(kept.contains("\"reports\":\"off\"") && kept.contains("\"theme\":\"dark\"") && kept.contains("vaultOauth") && !kept.contains("reportsUndecided"), "kept whole: " + kept)
+    h.stop()
+  }
+}
+
+test "reports consent: every account read and none off, the device's record is an ordinary one" {
+  let key = sync::host_pending_purges_key_for_sub("s2")
+  let h = rc_start(RcRead::Answer, subs=["s1", "s2"], hold_key=key)
+  let _ = h.send("\"client.device\",\"params\":{\"app\":\"desktop\",\"build\":\"0.1.0\",\"locale\":\"en-US\"}")
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  h.pass(1000)
+  ct_must(h.kept().contains("reportsUndecided"), "undecided: " + h.kept())
+  h.none_sent("undecided")
+  h.let_key()
+  h.pass(5000)
+  ct_must(h.kept().contains("0.1.0") && !h.kept().contains("reportsUndecided"), "decided: " + h.kept())
+  ct_must(h.spans("app.first_page") == 1, "sent")
+  h.stop()
+}
+
+test "reports consent: turned off by hand and not kept, the app is shown off, and it is kept as soon as it can be" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  let _ = h.send("\"prefs.set\",\"params\":{\"reports\":\"off\"}")
+  h.pass(10000)
+  ct_must(h.shown_off(), "shown off before the read")
+  h.read_now(Some(RC_EMPTY_DOC))
+  h.pass(1000)
+  ct_must(h.shown_off(), "shown off after it")
+  ct_must(h.kept().contains("\"reports\":\"off\""), "kept: " + h.kept())
+  h.none_sent("turned off")
+  h.stop()
+}
+
+test "reports consent: turned on by hand and not kept after an off, the off stands" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send("\"prefs.set\",\"params\":{\"reports\":\"off\"}")
+  h.pass(10000)
+  let _ = h.send("\"prefs.set\",\"params\":{\"reports\":null}")
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  h.pass(10000)
+  ct_must(h.shown_off(), "shown off")
+  h.read_now(Some(RC_EMPTY_DOC))
+  h.pass(10000)
+  h.none_sent("off stands")
+  h.stop()
+}
+
+test "reports consent: an old off of the account's own, the device's record not read, is neither shown nor the device's" {
+  let h = rc_start(RcRead::Hold, off_in=["s1"])
+  ct_must(!h.shown_off(), "not shown as the device's")
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  h.pass(5000)
+  h.none_sent("not read")
+  h.read_now(Some(RC_EMPTY_DOC))
+  h.pass(10000)
+  ct_must(h.spans("core.start") == 1 && h.spans("app.first_page") == 1, "what waited is sent")
+  h.stop()
+}
+
+test "reports consent: the accounts read again after the start wait for each of them" {
+  let s = rc_seed(["s1", "s2"], ["s2"])
+  let h = rc_run(s, Map::new(), RcRead::Answer, [])
+  let sess = rc_sess()
+  sess.startup_sync_pending = true
+  sess.accounts_dir_sync_needed = true
+  let _ = h.send(RC_ON)
+  ct_must(sess.core.client_reporting().is_none(), "the accounts are not read")
+  let accounts : Array[base_codec::Json] = []
+  for sub in ["s1", "s2"] {
+    accounts.push(base_codec::json_obj([("sub", cs(sub)), ("email", cs(sub + "@example.com")), ("name", cs(sub)), ("picture", cs("")), ("access", cs("acc-" + sub)), ("refresh", cs("ref-" + sub)), ("access_expires", ci(2000000000)), ("session", cs("ses-" + sub))]))
+  }
+  set_accounts_file(base_codec::json_stringify(base_codec::json_arr(accounts)))
+  start_startup_dir_sync_retry(sess)
+  h.rt.advance(100)
+  let _ = h.rt.run_ready()
+  ct_must(sess.core.db_account_sub == Some("s1") && slot_of(sess, "s2").is_none(), "the first alone is open")
+  ct_must(sess.core.client_reporting().is_none(), "the second is not read")
+  h.use_app(1)
+  h.pass(10000)
+  h.none_sent("never opened, or off")
+  h.stop()
+}
+
+test "reports consent: no station is told to sample before it is known" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send(RC_ON)
+  let addr = "wss1/st1"
+  let seen : Array[String] = []
+  let asked = fn(headers : Array[(String, String)]) -> Unit {
+    for header in headers { if header.0 == "traceparent" { seen.push(header.1) } }
+  }
+  rc_sess().core.attach_station_transport(addr, sync::StationTransport::{
+    request_k: fn(_, _, headers, _, k) {
+      asked(headers)
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_, _, _, k) { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }, workspace="wss1")
+  let ask = fn() -> Bool {
+    seen.clear()
+    let _ = h.send("\"memory.get\",\"params\":{\"station\":\"" + addr + "\"}")
+    let _ = h.rt.run_ready()
+    cold_wake()
+    ct_must(seen.length() > 0, "asked")
+    let mut sampled = false
+    for at in seen { if at.ends_with("-01") { sampled = true } }
+    sampled
+  }
+  ct_must(!ask(), "sampled while not known")
+  h.read_now(Some(RC_EMPTY_DOC))
+  ct_must(ask(), "sampled once allowed")
   h.stop()
 }

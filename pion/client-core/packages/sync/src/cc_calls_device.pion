@@ -302,8 +302,15 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
     }
     Ok(next_prefs) => {
+      // (a choice of reports is written as one, never still undecided)
+      let consent = self.reports_consent()
+      let undecided = consent.undecided
+      if base_codec::json_get(params, "reports").is_some() { consent.undecided = false }
       let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
-        Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
+        Err(msg) => {
+          consent.undecided = undecided
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
+        }
         Ok(doc) => doc
       }
       match classic_patch {
