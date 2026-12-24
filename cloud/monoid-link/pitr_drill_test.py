@@ -488,6 +488,24 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 drill.run_pitr_drill("https://link-drill.monoid.build", "x" * 64, gate_token=gate_tok, wait_interval=0.0)
 
+        # Formal step encountering HTML 5xx must fail immediately without retry (default _api_json stays strict).
+        reg_hits = {"n": 0}
+
+        def fake_formal_html_502(url, *, method="GET", headers=None, body=None, timeout=30):
+            if url.endswith("/api/v1/auth/register"):
+                reg_hits["n"] += 1
+                return 502, "text/html", b"<html><title>Bad Gateway</title><body>RAW_502_HTML</body></html>", ""
+            return fake_http(url, method=method, headers=headers, body=body, timeout=timeout)
+
+        stderr_502 = io.StringIO()
+        with mock.patch.object(drill, "_drill_http_request", side_effect=fake_formal_html_502), \
+                redirect_stderr(stderr_502), self.assertRaises(SystemExit):
+            drill.run_pitr_drill("https://link-drill.monoid.build", "x" * 64, gate_token=gate_tok, wait_interval=0.0)
+        self.assertEqual(reg_hits["n"], 1)
+        self.assertIn("502", stderr_502.getvalue())
+        self.assertIn("Bad Gateway", stderr_502.getvalue())
+        self.assertNotIn("RAW_502_HTML", stderr_502.getvalue())
+
     def test_no_redirect_and_concise_non_json_error(self):
         target_hits = {"n": 0}
 
@@ -591,9 +609,110 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 drill._wait_gate_enforced("https://link-drill.monoid.build", gate_tok, max_attempts=3, interval_seconds=0.0)
 
-        # Verify default _wait_ready timeout budget is 24 attempts (120s at 5s interval).
+        # Verify default _wait_ready deadline is 180s and per-request timeout is capped to remaining time.
         import inspect
-        self.assertEqual(inspect.signature(drill._wait_ready).parameters["max_attempts"].default, 24)
+        self.assertEqual(inspect.signature(drill._wait_ready).parameters["deadline_seconds"].default, 180.0)
+        self.assertEqual(inspect.signature(drill._wait_gate_enforced).parameters["deadline_seconds"].default, 75.0)
+        self.assertEqual(inspect.signature(drill._wait_bookmark).parameters["deadline_seconds"].default, 75.0)
+
+        # _wait_ready retries HTML 522 and HTML 404 then succeeds on 200 JSON.
+        ready_seq = iter([
+            (522, "text/html", b"<html><title>Connection timed out</title><body>RAW</body></html>", ""),
+            (404, "text/html", b"<html><title>Not Found</title><body>RAW</body></html>", ""),
+            (200, "application/json", b'{"ok":true}', ""),
+        ])
+        ready_calls = []
+
+        def fake_ready(*_args, **kwargs):
+            ready_calls.append(kwargs.get("timeout"))
+            return next(ready_seq)
+
+        with mock.patch.object(drill, "_drill_http_request", side_effect=fake_ready):
+            drill._wait_ready("https://link-drill.monoid.build", interval_seconds=0.0)
+        self.assertEqual(len(ready_calls), 3)
+
+        # _wait_ready fails immediately on attempt 1 for 200 HTML login page (no retry).
+        html_200_calls = {"n": 0}
+
+        def fake_html_200(*_args, **_kwargs):
+            html_200_calls["n"] += 1
+            return 200, "text/html", b"<html><title>Sign in</title><body>SECRET_LOGIN</body></html>", ""
+
+        stderr_200 = io.StringIO()
+        with mock.patch.object(drill, "_drill_http_request", side_effect=fake_html_200), \
+                redirect_stderr(stderr_200), self.assertRaises(SystemExit):
+            drill._wait_ready("https://link-drill.monoid.build", interval_seconds=0.0)
+        self.assertEqual(html_200_calls["n"], 1)
+        self.assertIn("Sign in", stderr_200.getvalue())
+        self.assertNotIn("SECRET_LOGIN", stderr_200.getvalue())
+
+        # _wait_ready stops at the 180s monotonic deadline and caps each request timeout to remaining time.
+        clock_r = {"t": 100.0}
+        timeouts_r = []
+
+        def fake_mono_r():
+            return clock_r["t"]
+
+        def fake_sleep_r(secs):
+            clock_r["t"] += secs
+
+        def fake_timeout_r(*_args, **kwargs):
+            to = kwargs["timeout"]
+            timeouts_r.append(to)
+            clock_r["t"] += to
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(drill.time, "monotonic", side_effect=fake_mono_r), \
+                mock.patch.object(drill.time, "sleep", side_effect=fake_sleep_r), \
+                mock.patch.object(drill, "_drill_http_request", side_effect=fake_timeout_r):
+            with self.assertRaises(SystemExit):
+                drill._wait_ready("https://link-drill.monoid.build", interval_seconds=5.0)
+        self.assertEqual(timeouts_r, [30.0, 30.0, 30.0, 30.0, 30.0, 5.0])
+        self.assertEqual(clock_r["t"], 280.0)
+
+        # _wait_gate_enforced resets streak on HTML 5xx and OSError, then passes after 3 consecutive OK.
+        gate_seq = iter([
+            (403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            (502, "text/html", b"<html><title>Bad Gateway</title><body>RAW</body></html>", ""),
+            (403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            OSError("connection reset"),
+            (403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            (403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            (403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+        ])
+
+        def fake_gate_transient(*_args, **_kwargs):
+            item = next(gate_seq)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with mock.patch.object(drill, "_drill_http_request", side_effect=fake_gate_transient):
+            drill._wait_gate_enforced("https://link-drill.monoid.build", gate_tok, max_attempts=10, interval_seconds=0.0)
+
+        # _wait_gate_enforced stops at 75s monotonic deadline instead of exhausting all 15 attempts.
+        clock_g = {"t": 0.0}
+        timeouts_g = []
+
+        def fake_timeout_g(*_args, **kwargs):
+            to = kwargs["timeout"]
+            timeouts_g.append(to)
+            clock_g["t"] += to
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(drill.time, "monotonic", side_effect=lambda: clock_g["t"]), \
+                mock.patch.object(drill.time, "sleep", side_effect=lambda s: clock_g.__setitem__("t", clock_g["t"] + s)), \
+                mock.patch.object(drill, "_drill_http_request", side_effect=fake_timeout_g):
+            with self.assertRaises(SystemExit):
+                drill._wait_gate_enforced("https://link-drill.monoid.build", gate_tok, max_attempts=15, interval_seconds=5.0)
+        self.assertEqual(timeouts_g, [30.0, 30.0, 5.0])
+        self.assertLess(len(timeouts_g), 15)
+        self.assertEqual(clock_g["t"], 75.0)
 
     def test_wait_bookmark_requires_three_consecutive_ok(self):
         seq = [
@@ -645,6 +764,50 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         self.assertEqual(calls_302["n"], 1)
         self.assertIn("access.example", stderr_302.getvalue())
         self.assertNotIn("HTML", stderr_302.getvalue())
+
+        # HTML 5xx and HTTPException reset streak and retry until 3 consecutive OK.
+        bm_transient = iter([
+            (200, "application/json", b'{"bookmark":"bm-a"}', ""),
+            (503, "text/html", b"<html><title>Unavailable</title><body>RAW</body></html>", ""),
+            (200, "application/json", b'{"bookmark":"bm-b"}', ""),
+            http.client.RemoteDisconnected("peer closed"),
+            (200, "application/json", b'{"bookmark":"bm-c"}', ""),
+            (200, "application/json", b'{"bookmark":"bm-d"}', ""),
+            (200, "application/json", b'{"bookmark":"bm-e"}', ""),
+        ])
+
+        def fake_bm_transient(*_args, **_kwargs):
+            item = next(bm_transient)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with mock.patch.object(drill, "_drill_http_request", side_effect=fake_bm_transient):
+            got_t = drill._wait_bookmark(
+                "https://link-drill.monoid.build", "cid", "tok", gate_token="g" * 64, max_attempts=10, interval_seconds=0.0
+            )
+        self.assertEqual(got_t, "bm-e")
+
+        # Stops at 75s monotonic deadline instead of exhausting all 15 attempts.
+        clock_b = {"t": 0.0}
+        timeouts_b = []
+
+        def fake_timeout_b(*_args, **kwargs):
+            to = kwargs["timeout"]
+            timeouts_b.append(to)
+            clock_b["t"] += to
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(drill.time, "monotonic", side_effect=lambda: clock_b["t"]), \
+                mock.patch.object(drill.time, "sleep", side_effect=lambda s: clock_b.__setitem__("t", clock_b["t"] + s)), \
+                mock.patch.object(drill, "_drill_http_request", side_effect=fake_timeout_b):
+            with self.assertRaises(SystemExit):
+                drill._wait_bookmark(
+                    "https://link-drill.monoid.build", "cid", "tok", gate_token="g" * 64, max_attempts=15, interval_seconds=5.0
+                )
+        self.assertEqual(timeouts_b, [30.0, 30.0, 5.0])
+        self.assertLess(len(timeouts_b), 15)
+        self.assertEqual(clock_b["t"], 75.0)
 
     def test_workflow_isolation_and_always_cleanup(self):
         wf = (REPO_ROOT / ".github" / "workflows" / "pitr-drill-link.yml").read_text(encoding="utf-8")

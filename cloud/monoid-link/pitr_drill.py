@@ -14,7 +14,8 @@ Security & isolation invariants (all fail-closed):
      `wrangler secret put` on the disposable Worker — never written to disk, logs, `GITHUB_ENV`, step summary, or argv.
   6. Refuses all 3xx redirects and summarizes 3xx/non-JSON responses concisely (status, redirect host, HTML `<title>` only).
   7. Always deletes `monoid-link-pitr-drill` (`--force`), removes any residual `link-drill.monoid.build`
-     binding/DNS record belonging to the drill, verifies all 3 (Worker, custom domain, DNS) are absent,
+     custom domain binding owned by the drill Worker, waits for Cloudflare to auto-reclaim its DNS record
+     without ever deleting DNS records directly, verifies all 3 (Worker, custom domain, DNS) are absent,
      and confirms `app.monoid.build` and `link.monoid.build` `/healthz` stay 200.
 """
 from __future__ import annotations
@@ -37,6 +38,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -593,7 +595,7 @@ def _drill_http_request(
     method: str = "GET",
     headers: dict[str, str] | None = None,
     body: bytes | None = None,
-    timeout: int = 30,
+    timeout: float = 30.0,
 ) -> tuple[int, str, bytes, str]:
     req_headers = {"user-agent": deploy.USER_AGENT}
     if headers:
@@ -637,6 +639,13 @@ def summarize_unexpected_response(
     return f"HTTP {status} non-JSON response (content-type={short_ct})"
 
 
+_TRANSIENT_5XX_STATUSES = frozenset(range(500, 600))
+_READY_RETRY_NON_JSON_STATUSES = _TRANSIENT_5XX_STATUSES | frozenset({404})
+_DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
+_WAIT_READY_DEADLINE_SECONDS = 180.0
+_WAIT_STABILIZE_DEADLINE_SECONDS = 75.0
+
+
 def _api_json(
     base_url: str,
     method: str,
@@ -646,6 +655,8 @@ def _api_json(
     gate_token: str | None = None,
     body_obj: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
+    timeout: float = _DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    retryable_non_json_statuses: frozenset[int] = frozenset(),
 ) -> tuple[int, dict[str, Any]]:
     headers: dict[str, str] = {}
     if gate_token:
@@ -663,7 +674,7 @@ def _api_json(
         method=method,
         headers=headers,
         body=raw_body,
-        timeout=30,
+        timeout=timeout,
     )
     if 300 <= status < 400:
         fail(f"{method} {path_and_query} refused: {summarize_unexpected_response(status, content_type, raw, location)}")
@@ -672,68 +683,165 @@ def _api_json(
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except ValueError:
-        fail(f"{method} {path_and_query} refused: {summarize_unexpected_response(status, content_type, raw, location)}")
+        summary = summarize_unexpected_response(status, content_type, raw, location)
+        if status in retryable_non_json_statuses:
+            return status, {"_non_json_summary": summary}
+        fail(f"{method} {path_and_query} refused: {summary}")
     if not isinstance(parsed, dict):
-        fail(f"{method} {path_and_query} refused: {summarize_unexpected_response(status, content_type, raw, location)}")
+        summary = summarize_unexpected_response(status, content_type, raw, location)
+        if status in retryable_non_json_statuses:
+            return status, {"_non_json_summary": summary}
+        fail(f"{method} {path_and_query} refused: {summary}")
     return status, parsed
+
+
+def _remaining_timeout(deadline: float, cap: float = _DEFAULT_REQUEST_TIMEOUT_SECONDS) -> float | None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return min(cap, remaining)
+
+
+def _wait_with_deadline(
+    *,
+    deadline_seconds: float,
+    interval_seconds: float,
+    max_attempts: int | None,
+    step: Callable[[Callable[[], float | None]], str | None],
+) -> str:
+    """Run `step(next_timeout)` until it returns None (ok) or deadline/max_attempts expires."""
+    deadline = time.monotonic() + deadline_seconds
+    last_err = ""
+    attempts = 0
+    while max_attempts is None or attempts < max_attempts:
+        if deadline - time.monotonic() <= 0:
+            break
+        attempts += 1
+        err = step(lambda: _remaining_timeout(deadline))
+        if err is None:
+            return ""
+        last_err = err
+        if max_attempts is not None and attempts >= max_attempts:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        # timer: retry wait bounded by caller's monotonic deadline
+        time.sleep(min(interval_seconds, remaining))
+    return last_err or f"deadline of {deadline_seconds:.0f}s reached"
+
+
+def _format_api_error(status: int, body: dict[str, Any], fallback_code: str) -> str:
+    if "_non_json_summary" in body:
+        return str(body["_non_json_summary"])
+    return f"HTTP {status} {body.get('code', fallback_code)}"
 
 
 def _wait_ready(
     base_url: str,
     *,
-    max_attempts: int = 24,
+    deadline_seconds: float = _WAIT_READY_DEADLINE_SECONDS,
     interval_seconds: float = 5.0,
+    max_attempts: int | None = None,
 ) -> None:
-    last_err = ""
-    for attempt in range(max_attempts):
+    def attempt(next_timeout: Callable[[], float | None]) -> str | None:
+        req_timeout = next_timeout()
+        if req_timeout is None:
+            return "deadline reached"
         try:
-            # 3xx or non-JSON raises SystemExit immediately (not caught here).
-            status, body = _api_json(base_url, "GET", "/healthz")
+            # 3xx and non-JSON 200 (e.g. login pages) fail immediately; 404/5xx (JSON or HTML) retry.
+            status, body = _api_json(
+                base_url,
+                "GET",
+                "/healthz",
+                timeout=req_timeout,
+                retryable_non_json_statuses=_READY_RETRY_NON_JSON_STATUSES,
+            )
             if status == 200 and body.get("ok") is True:
-                return
-            last_err = f"HTTP {status}: {body}"
+                return None
+            if "_non_json_summary" in body:
+                return str(body["_non_json_summary"])
+            return f"HTTP {status}: {body}"
         except (OSError, http.client.HTTPException) as err:
-            last_err = str(err)
-        if attempt + 1 < max_attempts:
-            # timer: wait for custom domain DNS + edge TLS certificate issuance (first deploy can take 20-90s)
-            time.sleep(interval_seconds)
-    fail(f"drill Worker {base_url}/healthz did not become ready: {last_err}")
+            return str(err)
+
+    last_err = _wait_with_deadline(
+        deadline_seconds=deadline_seconds,
+        interval_seconds=interval_seconds,
+        max_attempts=max_attempts,
+        step=attempt,
+    )
+    if last_err:
+        fail(f"drill Worker {base_url}/healthz did not become ready: {last_err}")
 
 
 def _wait_gate_enforced(
     base_url: str,
     gate_token: str,
     *,
-    max_attempts: int = 15,
+    deadline_seconds: float = _WAIT_STABILIZE_DEADLINE_SECONDS,
+    max_attempts: int | None = 15,
     interval_seconds: float = 5.0,
     required_consecutive_ok: int = 3,
 ) -> None:
     """Confirm DRILL_GATE_TOKEN both rejects missing headers (403) and forwards valid headers (401)."""
-    last_err = ""
-    consecutive_ok = 0
-    for attempt in range(max_attempts):
-        st_no, body_no = _api_json(base_url, "GET", "/api/v1/me")
-        no_ok = st_no == 403 and body_no.get("code") == "drill_gate_denied"
-        if not no_ok:
-            consecutive_ok = 0
-            last_err = f"without gate header expected 403 drill_gate_denied, got HTTP {st_no} {body_no.get('code', 'unexpected')}"
-        else:
-            st_ok, body_ok = _api_json(base_url, "GET", "/api/v1/me", gate_token=gate_token)
+    state = {"consecutive_ok": 0}
+
+    def attempt(next_timeout: Callable[[], float | None]) -> str | None:
+        req_timeout = next_timeout()
+        if req_timeout is None:
+            return "deadline reached"
+        try:
+            st_no, body_no = _api_json(
+                base_url,
+                "GET",
+                "/api/v1/me",
+                timeout=req_timeout,
+                retryable_non_json_statuses=_TRANSIENT_5XX_STATUSES,
+            )
+            if not (st_no == 403 and body_no.get("code") == "drill_gate_denied"):
+                state["consecutive_ok"] = 0
+                return (
+                    "without gate header expected 403 drill_gate_denied, "
+                    f"got {_format_api_error(st_no, body_no, 'unexpected')}"
+                )
+            req_timeout2 = next_timeout()
+            if req_timeout2 is None:
+                state["consecutive_ok"] = 0
+                return "deadline reached before gated probe"
+            st_ok, body_ok = _api_json(
+                base_url,
+                "GET",
+                "/api/v1/me",
+                gate_token=gate_token,
+                timeout=req_timeout2,
+                retryable_non_json_statuses=_TRANSIENT_5XX_STATUSES,
+            )
             if st_ok == 401 and body_ok.get("code") == "unauthorized":
-                consecutive_ok += 1
-                if consecutive_ok >= required_consecutive_ok:
-                    return
-                last_err = f"stabilizing {consecutive_ok}/{required_consecutive_ok}"
-            else:
-                consecutive_ok = 0
-                last_err = f"with gate header expected 401 unauthorized, got HTTP {st_ok} {body_ok.get('code', 'unexpected')}"
-        if attempt + 1 < max_attempts:
-            # timer: wait for DRILL_GATE_TOKEN secret propagation across edge isolates
-            time.sleep(interval_seconds)
-    fail(
-        f"drill gate check failed to stabilize ({consecutive_ok}/{required_consecutive_ok} consecutive OK) "
-        f"on {base_url}: {last_err}"
+                state["consecutive_ok"] += 1
+                if state["consecutive_ok"] >= required_consecutive_ok:
+                    return None
+                return f"stabilizing {state['consecutive_ok']}/{required_consecutive_ok}"
+            state["consecutive_ok"] = 0
+            return (
+                "with gate header expected 401 unauthorized, "
+                f"got {_format_api_error(st_ok, body_ok, 'unexpected')}"
+            )
+        except (OSError, http.client.HTTPException) as err:
+            state["consecutive_ok"] = 0
+            return str(err)
+
+    last_err = _wait_with_deadline(
+        deadline_seconds=deadline_seconds,
+        interval_seconds=interval_seconds,
+        max_attempts=max_attempts,
+        step=attempt,
     )
+    if last_err:
+        fail(
+            f"drill gate check failed to stabilize ({state['consecutive_ok']}/{required_consecutive_ok} consecutive OK) "
+            f"on {base_url}: {last_err}"
+        )
 
 
 def _wait_bookmark(
@@ -742,38 +850,58 @@ def _wait_bookmark(
     pitr_token: str,
     *,
     gate_token: str = "",
-    max_attempts: int = 15,
+    deadline_seconds: float = _WAIT_STABILIZE_DEADLINE_SECONDS,
+    max_attempts: int | None = 15,
     interval_seconds: float = 5.0,
     required_consecutive_ok: int = 3,
 ) -> str:
-    last_err = ""
-    consecutive_ok = 0
-    for attempt in range(max_attempts):
-        # 3xx or non-JSON raises SystemExit immediately (never retried).
-        status, body = _api_json(
-            base_url,
-            "POST",
-            f"/internal/pitr/channels/{cid}/bookmark",
-            bearer=pitr_token,
-            gate_token=gate_token or None,
-        )
+    state: dict[str, Any] = {"consecutive_ok": 0, "bookmark": ""}
+
+    def attempt(next_timeout: Callable[[], float | None]) -> str | None:
+        req_timeout = next_timeout()
+        if req_timeout is None:
+            return "deadline reached"
+        try:
+            # 3xx and non-5xx non-JSON fail immediately; HTML/JSON 5xx and connection blips reset & retry.
+            status, body = _api_json(
+                base_url,
+                "POST",
+                f"/internal/pitr/channels/{cid}/bookmark",
+                bearer=pitr_token,
+                gate_token=gate_token or None,
+                timeout=req_timeout,
+                retryable_non_json_statuses=_TRANSIENT_5XX_STATUSES,
+            )
+        except (OSError, http.client.HTTPException) as err:
+            state["consecutive_ok"] = 0
+            return str(err)
         if status == 200 and isinstance(body.get("bookmark"), str) and body["bookmark"]:
-            consecutive_ok += 1
-            if consecutive_ok >= required_consecutive_ok:
-                return body["bookmark"]
-            last_err = f"stabilizing {consecutive_ok}/{required_consecutive_ok}"
-        else:
-            consecutive_ok = 0
-            last_err = f"HTTP {status}: {body.get('code', 'error')}"
-            if status != 404 and not (500 <= status < 600):
-                break
-        if attempt + 1 < max_attempts:
-            # timer: wait for ephemeral PITR_ADMIN_TOKEN secret version propagation across edge isolates
-            time.sleep(interval_seconds)
-    fail(
-        f"PITR bookmark failed to stabilize ({consecutive_ok}/{required_consecutive_ok} consecutive OK) "
-        f"on drill channel {cid}: {last_err}"
+            state["consecutive_ok"] += 1
+            if state["consecutive_ok"] >= required_consecutive_ok:
+                state["bookmark"] = body["bookmark"]
+                return None
+            return f"stabilizing {state['consecutive_ok']}/{required_consecutive_ok}"
+        state["consecutive_ok"] = 0
+        detail = _format_api_error(status, body, "error")
+        if status != 404 and not (500 <= status < 600):
+            fail(
+                f"PITR bookmark failed to stabilize (0/{required_consecutive_ok} consecutive OK) "
+                f"on drill channel {cid}: {detail}"
+            )
+        return detail
+
+    last_err = _wait_with_deadline(
+        deadline_seconds=deadline_seconds,
+        interval_seconds=interval_seconds,
+        max_attempts=max_attempts,
+        step=attempt,
     )
+    if last_err:
+        fail(
+            f"PITR bookmark failed to stabilize ({state['consecutive_ok']}/{required_consecutive_ok} consecutive OK) "
+            f"on drill channel {cid}: {last_err}"
+        )
+    return str(state["bookmark"])
 
 
 def _post_envelope_body(
