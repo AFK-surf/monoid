@@ -17,7 +17,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
                        merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
-  rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
+  rules_sched          pion-app-host-build's rules steps (pion/rules and pion/sched, amd64 and arm64)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; core_gate's view-work,
                        pc-scale, perf and budgets, the replay audit, math drawing and the allocation gate;
                        the client core's web packages to wasm32)
@@ -214,7 +214,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
     # (neither Windows host job sets Node up: check-native-host.sh windows calls neither Node nor native.ts)
     ((".node-version", ".github/actions/node/"),
-     ("web_build", "host", "client_core_test", "rules_sched", "client_core_contract")),
+     ("web_build", "host", "client_core_test", "client_core_contract")),
     (("scripts/native.ts",),
      ("web_build", "host", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
@@ -510,7 +510,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
     "pion/app/scripts/pion_git_checkouts.sh": ("ui_check", "host_win"),
-    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test", "rules_sched", "fullstack"),
+    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test", "fullstack"),
     "pion/app/scripts/realsize-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-flows-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
@@ -707,7 +707,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["ui_suites"] = True
         elif p.startswith(SCHED_INPUTS) or p in RULES_SCHED_MANIFESTS:
             # (the scheduler's own workspace, its example plugin, and the plugin_sdk manifests:
-            # no UI, host or contract depends on them; tested in pion-rules-sched alone)
+            # no UI, host or contract depends on them; tested in pion-app-host-build's rules_sched steps alone)
             out["rules_sched"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
@@ -776,7 +776,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
         if p == ".node-version":
             out["client_core_test"] = True
-            out["rules_sched"] = True
             out["client_core_contract"] = True
             out["web_build"] = True
         elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT or p in CORE_SHARED:
@@ -808,8 +807,7 @@ MAIN_DEADLINE_S = 45.0
 
 PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (where a job runs for two groups, each group its own steps;
-# none does now). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (where a job runs for several groups, each group its own steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": {
         "pion-ui-check": (
@@ -843,36 +841,18 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
     "client_core_test": {
-        "pion-client-core-test (1/4)": (
-            "Start structure gate, generators' checks and secure natives in background",
-            "Compute client-core CAS source hash",
-            "Start client-core format check in background",
-            "Check and test pion/client-core",
-        ),
-        "pion-client-core-test (2/4)": (
-            "Start structure gate, generators' checks and secure natives in background",
-            "Compute client-core CAS source hash",
-            "Start client-core format check in background",
-            "Check and test pion/client-core",
-        ),
-        "pion-client-core-test (3/4)": (
-            "Start structure gate, generators' checks and secure natives in background",
-            "Compute client-core CAS source hash",
-            "Start client-core format check in background",
-            "Check and test pion/client-core",
-        ),
-        "pion-client-core-test (4/4)": (
-            "Start structure gate, generators' checks and secure natives in background",
-            "Compute client-core CAS source hash",
-            "Start client-core format check in background",
-            "Check and test pion/client-core",
-        ),
+        "pion-client-core-test (1/4)": (),
+        "pion-client-core-test (2/4)": (),
+        "pion-client-core-test (3/4)": (),
+        "pion-client-core-test (4/4)": (),
     },
     "rules_sched": {
-        "pion-client-core-test (1/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
-        "pion-client-core-test (2/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
-        "pion-client-core-test (3/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
-        "pion-client-core-test (4/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
+        "pion-app-host-build": (
+            "Restore shared Zig 0.16.0 toolchain",
+            "Restore Zig arm64 sysroot cache",
+            "Restore qemu-aarch64-static cache",
+            "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",
+        ),
     },
     "client_core_contract": {"pion-client-core-contract": ()},
     "fullstack": {
@@ -1072,7 +1052,8 @@ def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
 
 def _planned_skip(group: str, jobs: list[dict]) -> bool:
     # GitHub skips a matrix before expansion. Require one empty job and no individual entries,
-    # or a shared job whose other group(s) ran while this group's gated steps were skipped.
+    # or a shared job that passed for another group while this group's gated steps were skipped (its other groups
+    # may each have run or been planned out too).
     by_job: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
     for run, gated in GROUP_RUNS[group].items():
         by_job.setdefault(job_of(run), []).append((run, gated))
@@ -1087,12 +1068,14 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
         ):
             continue
         for run, gated in entries:
-            other = tuple(
+            other = {
                 st for g, runs in GROUP_RUNS.items() if g != group
                 for r, steps in runs.items() if r == run for st in steps
-            )
+            }
             run_found = [j for j in found if j["name"] == run]
-            if not gated or not other or _job_problem(run_found, run, other, gated):
+            if not gated or _job_problem(run_found, run, (), gated):
+                return False
+            if not any(st.get("name") in other and st["conclusion"] == "success" for st in run_found[0]["steps"]):
                 return False
     return True
 
@@ -1492,7 +1475,7 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "host_win": _UI_CACHE_PINS,
     "web_build": _UI_CACHE_PINS | {"pion/client-core/pion.lock"},
     "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
-    # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
+    # rules_sched fetches these locks' git checkouts. Its Zig and QEMU keys are fixed.
     "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
     "client_core_test": _CLIENT_CORE_CACHE_PINS,
     "client_core_contract": _CLIENT_CORE_CACHE_PINS,

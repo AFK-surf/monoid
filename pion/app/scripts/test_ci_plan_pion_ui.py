@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -119,7 +120,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_sched_runs_rules_sched_alone(self) -> None:
-        # (pion-rules-sched tests pion/rules and pion/sched under its own rules_sched group)
+        # (pion-app-host-build tests pion/rules and pion/sched in steps of rules_sched's own)
         for p in (
             "pion/sched/packages/sched_core/src/decide.pion",
             "pion/sched/vectors/conformance.json",
@@ -200,7 +201,7 @@ class PlanPionUiTest(unittest.TestCase):
         )
 
     def test_plugin_protocol_and_registry_run_the_app_suites_too(self) -> None:
-        # (settings links them for a plugin ask's card, whatever the core; only plugin_proto is in pion-rules-sched)
+        # (settings links them for a plugin ask's card, whatever the core; only plugin_proto is what rules_sched tests)
         self.assertEqual(
             plan_paths(["pion/plugin_sdk/packages/plugin_proto/src/hooks.pion"]),
             {k: True for k in ALL_KEYS},
@@ -393,7 +394,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_git_pruner_and_motion_weights_scoping(self) -> None:
         self.assertEqual(
             plan_paths(["pion/app/scripts/prune_pion_git_cache.py"]),
-            {k: (k in ("ui_check", "host_win", "client_core_test", "rules_sched", "fullstack")) for k in ALL_KEYS},
+            {k: (k in ("ui_check", "host_win", "client_core_test", "fullstack")) for k in ALL_KEYS},
         )
         for p in (
             "pion/app/scripts/test_prune_pion_git_cache.py",
@@ -688,7 +689,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/link-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/scripts/build-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host", "web_build"}),
             ("pion/app/scripts/core-init-sym.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test", "rules_sched", "fullstack"}, {"ui_check", "client_core_test", "rules_sched"}),
+            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-sign-station-tar.sh", {"ui_check"}, {"ui_check"}),
@@ -1742,8 +1743,9 @@ class WorkflowTableTest(unittest.TestCase):
                     if line.startswith("/") and line.endswith("/**/*_test.pion")
                 }
                 if job == "pion-app-host-build":
-                    # sffullstack tests are gated to fullstack while src-hash keys host's CAS.
-                    sparse_test_dirs.discard("pion/fullstack/packages/sffullstack/")
+                    # sffullstack's, the rules' and the scheduler's tests are gated to fullstack and rules_sched while
+                    # src-hash keys host's CAS.
+                    sparse_test_dirs -= {"pion/fullstack/packages/sffullstack/", "pion/rules/", "pion/sched/"}
                 flag_test_dirs = {
                     got_flags[i + 1]
                     for i, tok in enumerate(got_flags)
@@ -2105,6 +2107,11 @@ class WorkflowTableTest(unittest.TestCase):
         import glob
         import tomllib
 
+        # (pion-app-host-build alone runs pion/rules' and pion/sched's tests)
+        rules_sched_tests = [
+            "pion/rules/packages/rules_core/src/rules_test.pion",
+            "pion/sched/packages/sched_core/conformance_vectors_test.pion",
+        ]
         specs = {
             "pion-app-sfpages": (True, ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
             "pion-app-pages-test": (True, ["pion/app/packages/sfapp_pages_test/src/about_test.pion"], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
@@ -2120,6 +2127,10 @@ class WorkflowTableTest(unittest.TestCase):
                 "pion/app/packages/stillfail_host/src/person_browser_test.pion",
                 "pion/app/packages/stillfail_host/src/readonly_test.pion",
                 "pion/fullstack/packages/sffullstack/src/stack_test.pion",
+                *rules_sched_tests,
+                "pion/sched/vectors/plugin_conformance.json",
+                "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+                "pion/plugin_sdk/examples/sched_model_router/manifest.json",
             ], [
                 "pion/app/packages/sfapp/src/home_wbtest_test.pion",
                 "pion/station/packages/sessions_actors/src/actors_test.pion",
@@ -2130,7 +2141,6 @@ class WorkflowTableTest(unittest.TestCase):
         common_excl = [
             "pion/client-core/packages/sync/src/chat_test.pion",
             "pion/base/packages/mesh/src/dial_test.pion",
-            "pion/rules/packages/rules_core/src/rules_test.pion",
             "pion/ui/packages/sf/src/button_wbtest_test.pion",
         ]
         manifest_tests: list[str] = []
@@ -2170,7 +2180,7 @@ class WorkflowTableTest(unittest.TestCase):
         for name, (drop_e2e, kept_extra, excl_extra) in specs.items():
             entries = all_checkouts[name]
             kept = list(manifest_tests) + kept_extra + (fullstack_manifest_tests if name == "pion-app-host-build" else [])
-            excl = list(common_excl) + excl_extra
+            excl = list(common_excl) + excl_extra + ([] if name == "pion-app-host-build" else rules_sched_tests)
             if drop_e2e:
                 excl.append(trace)
             else:
@@ -2315,7 +2325,7 @@ class MainPlanTest(unittest.TestCase):
             self.assertIsNotNone(group_evidence(api)["ui_check"], c)
 
     def test_realsize_and_fullstack_are_each_their_own_groups_evidence(self) -> None:
-        # (pion-app-realsize runs for ui_suites alone; pion-app-host-build gates host and fullstack by step)
+        # (pion-app-realsize runs for ui_suites alone; pion-app-host-build gates host, fullstack and rules_sched by step)
         for c in ("failure", "skipped", "cancelled"):
             ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-realsize" else "success"))
             self.assertIsNotNone(ev["ui_suites"], ("pion-app-realsize", c))
@@ -2326,13 +2336,13 @@ class MainPlanTest(unittest.TestCase):
         self.assertNotIn("pion-app-replay-motion", GROUP_RUNS["ui_suites"])
         self.assertEqual(
             sorted({job_of(r) for g, runs in GROUP_RUNS.items() for r, steps in runs.items() if steps}),
-            ["pion-app-host-build", "pion-client-core-test", "pion-ui-check"],
-            "only the consolidated pion-app-host-build, pion-client-core-test and pion-ui-check jobs gate per-group steps",
+            ["pion-app-host-build", "pion-ui-check"],
+            "only the consolidated pion-app-host-build and pion-ui-check jobs gate per-group steps",
         )
 
     def test_sfapp_smoke_and_rules_sched_are_each_their_own_groups_evidence(self) -> None:
-        # (pion-ui-check gates ui_check and ui_smoke by step; pion-client-core-test (1/4..4/4) gates client_core_test
-        # and rules_sched steps separately so each group's evidence stays independent)
+        # (pion-ui-check gates ui_check and ui_smoke by step; pion-client-core-test (1/4..4/4) is client_core_test's
+        # alone and pion-app-host-build holds rules_sched's steps, so neither group's failure is the other's)
         for c in ("failure", "skipped", "cancelled"):
             ev = group_evidence(_api_jobs(lambda n: c if n == "pion-ui-check" else "success"))
             self.assertIsNotNone(ev["ui_smoke"], ("pion-ui-check", c))
@@ -2348,7 +2358,41 @@ class MainPlanTest(unittest.TestCase):
                 "pion-client-core-test (4/4)",
             },
         )
-        self.assertIn("pion-client-core-test (3/4)", GROUP_RUNS["rules_sched"])
+        self.assertEqual(set(GROUP_RUNS["rules_sched"]), {"pion-app-host-build"})
+        rules = "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)"
+        for c in ("failure", "cancelled", "skipped", None):
+            api = _api_jobs()
+            host_build = next(a for a in api if a["name"] == "pion-app-host-build")
+            next(st for st in host_build["steps"] if st["name"] == rules)["conclusion"] = c
+            self.assertIsNotNone(group_evidence(api)["rules_sched"], c)
+            ev = group_evidence(_api_jobs(lambda n: c if n == "pion-client-core-test (3/4)" else "success"))
+            self.assertIsNotNone(ev["client_core_test"], c)
+            self.assertIsNone(ev["rules_sched"], c)
+
+    def test_a_planned_skip_in_a_job_of_three_groups_does_not_depend_on_which_others_ran(self) -> None:
+        import ci_plan_pion_ui as m
+        from itertools import product
+
+        shared = ("host", "fullstack", "rules_sched")
+        for ran in product((True, False), repeat=3):
+            jobs = _history_jobs(*(g for g, r in zip(shared, ran) if not r))
+            for g, r in zip(shared, ran):
+                self.assertEqual(m._planned_skip(g, jobs), not r, (ran, g))
+        # (host's two Android Java steps are skipped too where py_java is false: rules_sched was planned out all the same)
+        jobs = _history_jobs("rules_sched")
+        host_build = next(j for j in jobs if j["name"] == "pion-app-host-build")
+        for st in host_build["steps"]:
+            if st["name"] in ("Restore Android Java apk.lock deps cache", "Set up Node for host build"):
+                st["conclusion"] = "skipped"
+        self.assertTrue(m._planned_skip("rules_sched", jobs))
+        # (a job that did not pass, a step of its own that ran, or no other group's step that ran is no planned skip)
+        self.assertFalse(m._planned_skip("rules_sched", [dict(j, conclusion="failure") if j is host_build else j for j in jobs]))
+        for st in host_build["steps"]:
+            if st["name"] != "Set up job":
+                st["conclusion"] = "skipped"
+        self.assertFalse(m._planned_skip("rules_sched", jobs))
+        host_build["steps"][-1]["conclusion"] = "cancelled"
+        self.assertFalse(m._planned_skip("rules_sched", jobs))
 
     def test_plan_main(self) -> None:
         ok = {k: None for k in ALL_KEYS}
@@ -2379,10 +2423,10 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
         out, _ = plan_main(["client/unmapped-sentinel.ts"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_smoke", "client_core_test", "rules_sched", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_smoke", "client_core_test", "client_core_contract"})
         # (a job no sparse checkout is read for holds every file)
         out, _ = plan_main(["docs/development.md"], {k: v for k, v in self.sparse.items() if k != "pion-app-host-build"}, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"host", "fullstack"})
+        self.assertEqual({k for k, v in out.items() if v}, {"host", "fullstack", "rules_sched"})
         # (a name is never stripped: one ending in a space is another file, here unmapped at the root)
         out, why = plan_main(["pion/app/TOOLCHAIN ", " x"], self.sparse, ok)
         self.assertEqual(out, {k: True for k in ALL_KEYS})
@@ -2812,11 +2856,124 @@ class WorkflowConditionsTest(unittest.TestCase):
         plan_block = self.blocks["plan"]
         self.assertIn("rules_sched: ${{ steps.plan.outputs.rules_sched }}", plan_block)
         self.assertIn("rules_sched", plan_block.split("emit_all()", 1)[1].split("validate_plan()", 1)[0])
-        core_block = self.blocks["pion-client-core-test"]
-        self.assertIn(
-            "if: needs.plan.result != 'success' || needs.plan.outputs.rules_sched == 'true'",
-            core_block,
-        )
+        for name, block in self.blocks.items():
+            if name not in ("plan", "pion-app-host-build"):
+                self.assertNotIn("outputs.rules_sched", block, name)
+                self.assertNotIn("pion/sched", _code_of(block), name)
+
+    def _host_build_steps_run(self, result: str, on: set[str], event: str = "merge_group", ref: str = "refs/heads/x") -> set[str] | None:
+        """The names of pion-app-host-build's steps that start for a plan, every step before each passing (None: the
+        job is skipped). `needs.plan.outputs` are empty where the plan did not pass."""
+        ctx = {
+            "github.workflow": "pion-ui", "github.event_name": event, "github.ref": ref,
+            "github.repository": "o/r", "github.event.pull_request.head.repo.full_name": "o/r",
+            "github.event.pull_request.draft": "", "needs.plan.result": result,
+            "steps.checkout.outcome": "success", "steps.cas-cache.outputs.cache-hit": "",
+            "steps.zig-sysroot-cache.outputs.cache-hit": "", "steps.qemu-cache.outputs.cache-hit": "",
+            "steps.android-java-cache.outputs.cache-hit": "", "steps.build.outputs.mq_upload": "true",
+        }
+        if result == "success":
+            ctx.update({f"needs.plan.outputs.{k}": "true" if k in on else "false" for k in (*ALL_KEYS, "py_java")})
+
+        def true(cond: str) -> bool:
+            tokens = re.findall(r"\s*('[^']*'|&&|\|\||[!=]=|!|[()]|cancelled\(\)|always\(\)|[A-Za-z_][\w.-]*)", cond)
+            self.assertEqual("".join(tokens), re.sub(r"\s+", "", cond), cond)
+            words = {"&&": " and ", "||": " or ", "!": " not ", "cancelled()": "False", "always()": "True"}
+            code = "".join(words.get(x, x if x[0] in "'()=!" else repr(ctx.get(x, ""))) for x in tokens)
+            return bool(eval(code, {"__builtins__": {}}))  # noqa: S307 (the workflow's own conditions, tokenized above)
+
+        block = self.blocks["pion-app-host-build"]
+        if not true(re.search(r"^    if: \$\{\{ (.+) \}\}$", block, re.M).group(1)):
+            return None
+        ran = set()
+        for part in re.split(r"^      - ", block, flags=re.M)[1:]:
+            step = _steps("      - " + part)[0]
+            sid = re.search(r"^        id: (\S+)$", part, re.M)
+            starts = not step["if"] or true(step["if"])
+            if starts and step["name"]:
+                ran.add(step["name"])
+            if sid and sid.group(1) not in ("checkout",):
+                ctx[f"steps.{sid.group(1)}.outcome"] = "success" if starts else "skipped"
+                if starts:
+                    ctx.update({
+                        "src-hash": {"steps.src-hash.outputs.src_hash": "0" * 16},
+                        "rules-sched": {"steps.rules-sched.outputs.save_ok": "true"},
+                        "save-budget": {"steps.save-budget.outputs.ok": "true", "steps.save-budget.outputs.cas_ok": "true"},
+                    }.get(sid.group(1), {}))
+        return ran
+
+    def test_host_build_runs_each_groups_steps_for_that_groups_plan_alone(self) -> None:
+        from itertools import product
+
+        own = {g: set(GROUP_RUNS[g]["pion-app-host-build"]) for g in ("host", "fullstack", "rules_sched")}
+        common = {"Restore pinned Pion toolchain", "Configure pinned Pion toolchain", "Run ./.github/actions/linux-linker"}
+        others = set(ALL_KEYS) - set(own)
+        for ev in ("merge_group", "pull_request", "push"):
+            for picked in product((True, False), repeat=3):
+                on = {g for g, p in zip(own, picked) if p}
+                # (whatever else is planned: no other group starts the job)
+                for beside in (set(), others):
+                    ran = self._host_build_steps_run("success", on | beside | {"py_java"}, ev)
+                    if not on:
+                        self.assertIsNone(ran, (ev, beside))
+                        continue
+                    self.assertLessEqual(common, ran, (ev, on))
+                    for g, steps in own.items():
+                        self.assertEqual(ran & steps, steps if g in on else set(), (ev, on, g))
+        everything = set().union(*own.values())
+        # (a push to main that could not plan, and a run that plans nothing (a dispatch, TestFlight's call), run it all;
+        # on a branch the failed plan is red in the gate and starts nothing)
+        for result, ev, ref in (("failure", "push", "refs/heads/main"), ("cancelled", "push", "refs/heads/main"),
+                                ("skipped", "workflow_dispatch", "refs/heads/main"), ("skipped", "push", "refs/heads/main")):
+            self.assertLessEqual(everything, self._host_build_steps_run(result, set(), ev, ref), (result, ev))
+        for ev in ("merge_group", "pull_request"):
+            self.assertIsNone(self._host_build_steps_run("failure", set(), ev))
+
+    def test_host_build_saves_only_the_caches_of_the_groups_it_ran(self) -> None:
+        host = {"Check host-build cache save budget (main / workflow_dispatch / schedule)",
+                "Save host-build CAS (main / workflow_dispatch / schedule)"}
+        rules = {"Save Zig arm64 sysroot cache (main / workflow_dispatch)",
+                 "Save qemu-aarch64-static cache (main / workflow_dispatch)"}
+        for on, want in (({"rules_sched"}, rules), ({"fullstack"}, set()), ({"rules_sched", "fullstack"}, rules),
+                         ({"host"}, host), ({"host", "rules_sched"}, host | rules)):
+            ran = self._host_build_steps_run("success", on, "push", "refs/heads/main")
+            self.assertEqual(ran & (host | rules), want, on)
+            self.assertEqual(self._host_build_steps_run("success", on) & (host | rules), set(), on)
+
+    def test_rules_sched_steps_follow_fullstack_and_keep_every_check(self) -> None:
+        block = self.blocks["pion-app-host-build"]
+        names = [s["name"] for s in _steps(block)]
+        rules = "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)"
+        self.assertLess(names.index("Run sffullstack (the whole stack's journeys)"), names.index("Restore shared Zig 0.16.0 toolchain"))
+        self.assertLess(names.index("Restore qemu-aarch64-static cache"), names.index(rules))
+        self.assertLess(names.index(rules), names.index("Check host-build cache save budget (main / workflow_dispatch / schedule)"))
+        step = block.split(f"- name: {rules}\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertNotIn("continue-on-error", step)
+        for cmd in (
+            '"$PIONC" fmt --check pion/rules', '"$PIONC" test --release pion/rules',
+            'src.startswith("debug_assert", i)',
+            '"$PIONC" fmt --check pion/sched', '"$PIONC" check --json pion/sched', '"$PIONC" test --release pion/sched',
+            'stillfail-sched" conformance pion/sched/vectors/conformance.json',
+            'stillfail-sched" projection pion/sched/vectors/projection.json',
+            'stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json',
+            "plugin_cli_parity.py", "replay_cli_test.py", "gen_plugins.py --check",
+            "bash pion/sched/scripts/arm64-parity.sh", 'cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl"',
+            '[ "$RC_RULES" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]',
+        ):
+            self.assertIn(cmd, step, cmd)
+        # (the host's headers are only unpacked by then: an apt-get install here would first configure them all)
+        self.assertNotIn("apt-get install -y", step)
+
+    @unittest.skipIf(sys.platform == "win32", "runs the gate's bash")
+    def test_gate_is_red_unless_host_build_passed_or_was_skipped(self) -> None:
+        gate = self.blocks["pion-ui-gate"]
+        script = textwrap.dedent(gate.split("        run: |\n          set -euo pipefail\n", 1)[1].split("\n\n", 1)[0])
+        names = re.findall(r"^          (RES_\w+): ", gate, re.M)
+        self.assertIn("RES_HOST_BUILD", names)
+        for result, code in (("success", 0), ("skipped", 0), ("failure", 1), ("cancelled", 1), ("", 1)):
+            env = {**os.environ, **dict.fromkeys(names, "success"), "RES_HOST_BUILD": result}
+            p = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env=env, text=True, capture_output=True)
+            self.assertEqual(p.returncode, code, (result, p.stdout, p.stderr))
 
     def test_the_called_workflows_caller_gives_the_plan_its_permissions(self) -> None:
         with open(os.path.join(REPO_ROOT, ".github/workflows/testflight.yml"), encoding="utf-8") as fh:
@@ -3455,7 +3612,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_run],
             mg_trees={mg_sha: head_tree},
         )
-        self.assertEqual(got, {"host", "fullstack"}, logs)
+        self.assertEqual(got, {"host", "fullstack", "rules_sched"}, logs)
 
         # 4. Different tree_sha or run_attempt != 1 falls back cleanly to main baseline.
         got, logs = self.run_main(
@@ -3544,7 +3701,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_head, mg_c1],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
         )
-        self.assertEqual(got, {"host", "fullstack"}, logs)
+        self.assertEqual(got, {"host", "fullstack", "rules_sched"}, logs)
 
         # 4. Flake chain-breaking: base failed (`conclusion="failure"`), but C1 (at base) had a green MG and
         # C1..HEAD changed no UI input -> only the failed cache writer must run again.
@@ -3559,7 +3716,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_head, mg_c1],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
         )
-        self.assertEqual(got, {"host", "fullstack"}, logs)
+        self.assertEqual(got, {"host", "fullstack", "rules_sched"}, logs)
         self.assertIn("baseline run 50 did not finish host", "\n".join(logs))
 
         # 5. Shallow history / git rev-list error: safe fail-open!
@@ -3646,7 +3803,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_head, mg_c1],
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
         )
-        self.assertEqual(got, {"host", "fullstack"}, logs)
+        self.assertEqual(got, {"host", "fullstack", "rules_sched"}, logs)
 
         # 3. Counter-example: B..HEAD modifies UI input -> never skips UI groups.
         head2_sha = self.commit("pion/ui/packages/sf/src/after_b.pion")
@@ -4405,7 +4562,7 @@ class MainPushTest(unittest.TestCase):
                 mg_runs=[mg],
                 mg_trees={mg_sha: tree},
             )
-            self.assertEqual(got, {"client_core_test", "rules_sched"}, logs)
+            self.assertEqual(got, {"client_core_test"}, logs)
             self.assertIn(
                 f"client_core_test: run (refresh main cache (baseline run {72 + n} did not finish client_core_test); "
                 "merge_group does not save main caches)",
@@ -4484,7 +4641,7 @@ class MainPushTest(unittest.TestCase):
                         job["conclusion"] = conclusion
                 got, logs = self.run_main([dict(base, run_attempt=attempt, conclusion=conclusion), prior],
                                           jobs={**jobs, 50: failed}, **match)
-                self.assertEqual(got, {"client_core_test", "rules_sched"}, logs)
+                self.assertEqual(got, {"client_core_test"}, logs)
 
         base["head_sha"] = self.commit("pion/app/TOOLCHAIN")
         self.commit("docs/after-pin.md")
@@ -4558,7 +4715,7 @@ class MainPushTest(unittest.TestCase):
             mg_trees={mg_sha: tree},
             now_epoch=now_epoch,
         )
-        self.assertEqual(got, {"client_core_test", "rules_sched"}, logs)
+        self.assertEqual(got, {"client_core_test"}, logs)
         self.assertIn("baseline run 71 did not finish client_core_test", "\n".join(logs))
 
         # 3. Prior main run warmed groups, baseline failed on an unrelated job and skipped them,
