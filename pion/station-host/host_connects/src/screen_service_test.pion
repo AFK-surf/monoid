@@ -4,12 +4,12 @@ import "station_ops"
 
 test "screen service quotes its binary and names the requesting Windows user" {
   let path = "C:\\Users\\Lin's files\\stillfail-screen-svc.exe"
-  let install = screen_service_script(path,true,"S-1-5-21-12",true)
+  let install = screen_service_script(path,true,"S-1-5-21-12","monoid",true)
   debug_assert(install.contains("-FilePath 'C:\\Users\\Lin''s files\\stillfail-screen-svc.exe'"),"path remains one argument")
-  debug_assert(install.contains("@('install', '--user-sid', 'S-1-5-21-12')"),"the service is bound to the station's user")
+  debug_assert(install.contains("@('install', '--user-sid', 'S-1-5-21-12', '--product', 'monoid')"),"the service is bound to the station's user and shown under its product's name")
   debug_assert(install.contains("-Verb RunAs"),"a limited administrator is shown UAC")
   debug_assert(install.contains("NativeErrorCode -eq 1223"),"UAC refusal has its own result")
-  let uninstall = screen_service_script(path,false,"S-1-5-21-12",false)
+  let uninstall = screen_service_script(path,false,"S-1-5-21-12","monoid",false)
   debug_assert(uninstall.contains("@('uninstall')") && !uninstall.contains("-Verb RunAs"),"an elevated account can remove the service")
 }
 
@@ -61,13 +61,13 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
   non_admin.set_probe(ScreenServiceProbe::{..base_probe,admin:false,elevated:false},"")
   let mut ps_called = 0
   let ans1 : Channel[Result[String,String]] = Channel::new(1)
-  non_admin.step_command(true,ans1,fn(_s : String) -> (Result[String,String], Bool) { ps_called += 1; (Ok("0"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
+  non_admin.step_command(true,"monoid",ans1,fn(_s : String) -> (Result[String,String], Bool) { ps_called += 1; (Ok("0"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
   debug_assert(ans1.try_recv() is Ok(Some(Err("notAdmin"))) && ps_called == 0,"non-admin refuses with notAdmin without running ps")
 
   let no_bin = ScreenService::new()
   no_bin.set_probe(ScreenServiceProbe::{..base_probe,binary:""},"")
   let ans2 : Channel[Result[String,String]] = Channel::new(1)
-  no_bin.step_command(true,ans2,fn(_s : String) -> (Result[String,String], Bool) { ps_called += 1; (Ok("0"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
+  no_bin.step_command(true,"monoid",ans2,fn(_s : String) -> (Result[String,String], Bool) { ps_called += 1; (Ok("0"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
   debug_assert(ans2.try_recv() is Ok(Some(Err("notAvailable"))) && ps_called == 0,"missing binary refuses with notAvailable")
 
   // 2. Switching on (non-elevated admin): sends -Verb RunAs + --user-sid, enters step=asking, rejects concurrent 409 busy, completes on exit 0 + installed.
@@ -83,6 +83,7 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
   let mut ran_script = ""
   svc.step_command(
     true,
+    "monoid",
     ans3,
     fn(script : String) -> (Result[String,String], Bool) {
       ran_script = script
@@ -111,7 +112,7 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
   let dec = ScreenService::new()
   dec.set_probe(base_probe,"")
   let ans4 : Channel[Result[String,String]] = Channel::new(1)
-  dec.step_command(true,ans4,fn(_s : String) -> (Result[String,String], Bool) { (Ok("4"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
+  dec.step_command(true,"monoid",ans4,fn(_s : String) -> (Result[String,String], Bool) { (Ok("4"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
   let v_dec = dec.view(true)
   debug_assert(base_codec::json_get(v_dec,"failed") is Some(Str("declined")) && base_codec::json_get(v_dec,"want") is Some(Bool(true)) && base_codec::json_get(v_dec,"on") is Some(Bool(false)),"UAC declined recorded")
 
@@ -119,7 +120,7 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
   let tmo = ScreenService::new()
   tmo.set_probe(base_probe,"")
   let ans5 : Channel[Result[String,String]] = Channel::new(1)
-  tmo.step_command(true,ans5,fn(_s : String) -> (Result[String,String], Bool) { (Err("timed out"),true) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
+  tmo.step_command(true,"monoid",ans5,fn(_s : String) -> (Result[String,String], Bool) { (Err("timed out"),true) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
   let v_tmo = tmo.view(true)
   debug_assert(base_codec::json_get(v_tmo,"failed") is Some(Str("unanswered")) && base_codec::json_get(v_tmo,"want") is Some(Bool(true)),"timeout recorded as unanswered")
 
@@ -130,6 +131,7 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
   let mut uninst_script = ""
   elev.step_command(
     false,
+    "monoid",
     ans6,
     fn(script : String) -> (Result[String,String], Bool) {
       uninst_script = script
@@ -151,11 +153,11 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
   // 6. Non-zero exit (1) and exit-0 post-install mismatch both record failed=error.
   let fail1 = ScreenService::new()
   fail1.set_probe(base_probe,"")
-  fail1.step_command(true,Channel::new(1),fn(_s : String) -> (Result[String,String], Bool) { (Ok("1"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
+  fail1.step_command(true,"monoid",Channel::new(1),fn(_s : String) -> (Result[String,String], Bool) { (Ok("1"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
   debug_assert(base_codec::json_get(fail1.view(true),"failed") is Some(Str("error")),"exit 1 -> error")
 
   let mismatch = ScreenService::new()
   mismatch.set_probe(base_probe,"")
-  mismatch.step_command(true,Channel::new(1),fn(_s : String) -> (Result[String,String], Bool) { (Ok("0"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
+  mismatch.step_command(true,"monoid",Channel::new(1),fn(_s : String) -> (Result[String,String], Bool) { (Ok("0"),false) },fn() -> ScreenServiceProbe { base_probe },fn() -> Bool { false })
   debug_assert(base_codec::json_get(mismatch.view(true),"failed") is Some(Str("error")) && base_codec::json_get(mismatch.view(true),"on") is Some(Bool(false)),"exit 0 without install -> error")
 }
