@@ -10,12 +10,27 @@ fn bnt_script(path : String, text : String) -> String {
   path
 }
 
-fn bnt_said(path : String) -> Int {
-  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("nothing said at " + path) }
+// What `ps -o nice=` said: below 0 where the tests themselves run above the usual priority, as GitHub's Macs run a job.
+fn bnt_nice_of(said : String) -> Int {
+  let text = said.trim()
+  let below = text.starts_with("-")
+  let digits = (if below { text.slice(1, text.length()) } else { text }).to_bytes()
+  debug_assert(digits.length() > 0, "no niceness: " + said)
   let mut n = 0
-  let digits = raw.trim().to_bytes()
-  for i in 0..<digits.length() { n = n * 10 + (digits[i].to_int() - 0x30) }
-  n
+  for i in 0..<digits.length() {
+    let d = digits[i].to_int() - 0x30
+    debug_assert(d >= 0 && d <= 9, "no niceness: " + said)
+    n = n * 10 + d
+  }
+  if below { -n } else { n }
+}
+
+fn bnt_said(path : String) -> Int {
+  match station_sys::read_file_strict(path) { Ok(b) => bnt_nice_of(b.to_string()); Err(_) => panic("nothing said at " + path) }
+}
+
+test "a niceness is read with its sign" {
+  debug_assert(bnt_nice_of("-10\n") == -10 && bnt_nice_of("  0\n") == 0 && bnt_nice_of(" 10\n") == 10, "as ps says it")
 }
 
 test "the station's browser and members' terminals run lower than the station, a sign-in's browser as it does" (w : World) {

@@ -18,11 +18,12 @@ struct PoolRefusal {
   max : Option[Int]
 }
 
-fn pool_refusal(status : Int, name : String, max~ : Option[Int] = None) -> PoolRefusal {
-  PoolRefusal::{ status, key: "station.refused.profile." + name, max }
+// (`key` whole at each use: station/test/refusal-codes.test.ts reads which are said)
+fn pool_refusal(status : Int, key : String, max~ : Option[Int] = None) -> PoolRefusal {
+  PoolRefusal::{ status, key, max }
 }
 
-fn pool_settings_invalid() -> PoolRefusal { pool_refusal(400, "poolSettingsInvalid") }
+fn pool_settings_invalid() -> PoolRefusal { pool_refusal(400, "station.refused.profile.poolSettingsInvalid") }
 
 fn PoolRefusal::reply(self : PoolRefusal, words : host_upkeep::Words) -> host_http::Reply {
   let args : Array[(String, String)] = match self.max { Some(n) => [("max", n.to_string())]; None => [] }
@@ -71,7 +72,7 @@ fn pool_local_next(p : base_codec::Json, given : base_codec::Json, check : base_
   let policy = profile_model_policy(p)
   match base_codec::json_get(given, "expectedPolicy") {
     None => ()
-    Some(Str(asked)) if asked == "blocklist" || asked == "allowlist" => if asked != policy { return Err(pool_refusal(409, "poolSettingsChanged")) }
+    Some(Str(asked)) if asked == "blocklist" || asked == "allowlist" => if asked != policy { return Err(pool_refusal(409, "station.refused.profile.poolSettingsChanged")) }
     Some(_) => return Err(pool_settings_invalid())
   }
   let on = match base_codec::json_get(given, "enableModels") { Some(v) => pool_model_names(v)?; None => [] }
@@ -86,7 +87,7 @@ fn pool_local_next(p : base_codec::Json, given : base_codec::Json, check : base_
     for src in [models, named] { for m in string_items(base_codec::json_arr(src)) { toggled.set(key_of(m), true) } }
     if policy == "allowlist" && models.length() == 0 { for m in station_drivers::profile_allowed_models(upstream).unwrap_or([]) { toggled.set(key_of(m), true) } }
     for asked in [on, off] {
-      for m in asked { if !toggled.contains(key_of(m)) || !pool_gives_model(p, m) { return Err(pool_refusal(400, "poolModelUnavailable")) } }
+      for m in asked { if !toggled.contains(key_of(m)) || !pool_gives_model(p, m) { return Err(pool_refusal(400, "station.refused.profile.poolModelUnavailable")) } }
     }
     let kept : Array[String] = []
     let seen : Map[String, Bool] = Map::new()
@@ -114,7 +115,7 @@ fn pool_local_next(p : base_codec::Json, given : base_codec::Json, check : base_
         let least = context_least(upstream)
         let asked = match context_default_of(v, least~) { Some(n) => n; None => return Err(pool_settings_invalid()) }
         match context_default_of(prop(p, "contextDefault"), least~) {
-          Some(most) if asked > most => return Err(pool_refusal(400, "poolContextLimit", max=Some(most)))
+          Some(most) if asked > most => return Err(pool_refusal(400, "station.refused.profile.poolContextLimit", max=Some(most)))
           _ => base_codec::json_obj_set(next, "contextDefault", base_codec::json_int(asked))
         }
       }
@@ -126,7 +127,7 @@ fn pool_local_next(p : base_codec::Json, given : base_codec::Json, check : base_
     Some(v) => {
       let asked = match sessions_cap(v) { Some(n) => n; None => return Err(pool_settings_invalid()) }
       match sessions_cap(prop(p, "maxConcurrentSessions")) {
-        Some(most) if asked > most => return Err(pool_refusal(400, "poolConcurrencyLimit", max=Some(most)))
+        Some(most) if asked > most => return Err(pool_refusal(400, "station.refused.profile.poolConcurrencyLimit", max=Some(most)))
         _ => base_codec::json_obj_set(next, "maxConcurrentSessions", base_codec::json_int(asked))
       }
     }
@@ -147,9 +148,9 @@ fn ProfileDoor::edit_pool_local(
 ) -> Option[host_http::Reply] {
   let id = field(existing, "id")
   let home = match home_workspace_from_disk(self.data) { Ok(h) => h; Err(e) => return Some(said_json(500, e)) }
-  let managers_only = pool_refusal(403, "poolManagersOnly")
+  let managers_only = pool_refusal(403, "station.refused.profile.poolManagersOnly")
   if !pool_local_managed_by(ask.viewer, existing, home) { return Some(managers_only.reply(words)) }
-  if base_codec::json_get(given, "claudeArtifacts").is_some() { return Some(pool_refusal(400, "poolArtifactsUnavailable").reply(words)) }
+  if base_codec::json_get(given, "claudeArtifacts").is_some() { return Some(pool_refusal(400, "station.refused.profile.poolArtifactsUnavailable").reply(words)) }
   let keys = match given { Obj(fs) => fs; _ => [] }
   if keys.length() == 0 { return Some(pool_settings_invalid().reply(words)) }
   for kv in keys { if !base_codec::string_in(POOL_LOCAL_KEYS, kv.0) { return Some(pool_settings_invalid().reply(words)) } }
@@ -161,7 +162,7 @@ fn ProfileDoor::edit_pool_local(
     for p in values(prop(base_codec::json_obj(fs), "profiles")) {
       if field(p, "id") != id || found { next_ps.push(p); continue }
       found = true
-      if !host_upkeep::pool_editable(p) || !host_upkeep::pool_same_copy(existing, p) { return refuse(pool_refusal(409, "poolSettingsChanged")) }
+      if !host_upkeep::pool_editable(p) || !host_upkeep::pool_same_copy(existing, p) { return refuse(pool_refusal(409, "station.refused.profile.poolSettingsChanged")) }
       if !pool_local_managed_by(ask.viewer, p, home) { return refuse(managers_only) }
       match pool_local_next(p, given, check) {
         Ok(Some(local)) => next_ps.push(with_key(p, "share", with_key(prop(p, "share"), "poolLocal", local)))
@@ -169,7 +170,7 @@ fn ProfileDoor::edit_pool_local(
         Err(why) => return refuse(why)
       }
     }
-    if !found { return refuse(pool_refusal(409, "poolSettingsChanged")) }
+    if !found { return refuse(pool_refusal(409, "station.refused.profile.poolSettingsChanged")) }
     base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next_ps))
     Ok(true)
   }) {
