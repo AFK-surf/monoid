@@ -214,6 +214,11 @@ test "monoid.link phone page: an unsaved recovery code stays open through a swip
     spp_must(spp_swipe(t, spp_code) == 0.0, "nothing follows the finger")
     spp_must(spp_on() && t.find(spp_code) is Some(_), "the code stays, and the page")
   }
+  for _ in 0..<2 {
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(spp_on() && t.find(spp_code) is Some(_), "through the system's back too")
+  }
   t.click(.Button, label="我已保存，继续")
   t.run_for(ui::move_most_ms)
   spp_must(t.find(spp_code) is None && !sfbase::back_held_now(), "saved, the code goes and back is let go of")
