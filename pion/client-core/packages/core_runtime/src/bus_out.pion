@@ -201,7 +201,7 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
     "connect" => core_bus::TypedView::Connect(core_bus::typed_connect_from_base(v))
     "station" =>
     match v {
-      base_codec::Json::Obj(_) => core_bus::TypedView::Station(core_bus::typed_station_from_base(v))
+      base_codec::Json::Obj(_) => core_bus::TypedView::Station(match prev { Some((core_bus::TypedView::Station(p), was)) => core_bus::typed_station_from_base(v, prev=p, was=was); _ => core_bus::typed_station_from_base(v) })
       _ => {
         // (what went typed is not what the app holds now: the same come back must be said)
         state.forget(Some(id))
@@ -211,7 +211,7 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
     "stationPart" =>
     match topic.param("part") {
       Some(base_codec::Json::Str(part)) =>
-      match core_bus::typed_station_part_from_base(part, v) {
+      match (match prev { Some((core_bus::TypedView::StationPart(p), was)) => core_bus::typed_station_part_from_base(part, v, prev=p, was=was); _ => core_bus::typed_station_part_from_base(part, v) }) {
         Some(sp) => core_bus::TypedView::StationPart(sp)
         None => {
           state.forget(Some(id))

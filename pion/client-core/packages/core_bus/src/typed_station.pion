@@ -405,26 +405,21 @@ fn tst_auto_chats_of(v : Option[base_codec::Json]) -> Option[TypedAutoChatsView]
   Some(TypedAutoChatsView::{ enabled: bflag(v, "enabled"), can_edit: bflag(v, "canEdit") })
 }
 
-fn tst_connects_of(v : Option[base_codec::Json]) -> ImmArray[TypedStationConnect] {
-  let rows = bitems(v, "connects")
-  let out : Array[TypedStationConnect] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    out.push(TypedStationConnect::{
-      id: btext(rv, "id"),
-      name: btext(rv, "name"),
-      team: bopt_text(rv, "team"),
-      presence: btext(rv, "presence"),
-      status_text: btext(rv, "statusText"),
-      run_text: btext(rv, "runText"),
-      model_name: bopt_text(rv, "modelName"),
-    })
+fn tst_connect_of(row : base_codec::Json) -> TypedStationConnect {
+  let rv = Some(row)
+  TypedStationConnect::{
+    id: btext(rv, "id"),
+    name: btext(rv, "name"),
+    team: bopt_text(rv, "team"),
+    presence: btext(rv, "presence"),
+    status_text: btext(rv, "statusText"),
+    run_text: btext(rv, "runText"),
+    model_name: bopt_text(rv, "modelName"),
   }
-  out.take_imm()
 }
 
 fn tst_processes_of(v : Option[base_codec::Json]) -> ImmArray[TypedAgentProcess] {
-  let rows = bitems(v, "processes")
+  let rows = arr_of(v)
   let out : Array[TypedAgentProcess] = Array::with_capacity(rows.length())
   for row in rows {
     let rv = Some(row)
@@ -449,7 +444,7 @@ fn tst_counts_of(v : Option[base_codec::Json]) -> Option[TypedCounts] {
 }
 
 fn tst_mcp_servers_of(v : Option[base_codec::Json]) -> ImmArray[TypedMcpServer] {
-  let rows = bitems(v, "mcpServers")
+  let rows = arr_of(v)
   let out : Array[TypedMcpServer] = Array::with_capacity(rows.length())
   for row in rows {
     let rv = Some(row)
@@ -570,30 +565,18 @@ fn tst_move_offer_of(v : Option[base_codec::Json]) -> Option[TypedStationMoveOff
   Some(TypedStationMoveOffer::{ offered: bflag(v, "offered") })
 }
 
-fn tst_overview_of(v : Option[base_codec::Json]) -> Option[TypedStationOverview] {
+fn tst_overview_of(v : Option[base_codec::Json], prev~ : Option[TypedStationOverview] = None, was~ : Option[base_codec::Json] = None) -> Option[TypedStationOverview] {
   if !bis_obj(v) { return None }
-  let machine_logins = match bfield(v, "machineLogins") {
-    Some(j) => tp_machine_logins_of(j)
-    None => [].take_imm()
-  }
-  let updates = match bfield(v, "updates") {
-    Some(j) => tsp_updates_of(j)
-    None => [].take_imm()
-  }
-  let agent_env = match bfield(v, "agentEnv") {
-    Some(j) if j is base_codec::Json::Arr(_) => Some(tp_env_vars_of(j))
-    _ => None
-  }
   Some(TypedStationOverview::{
-    scheduling: tst_scheduling_of(bfield(v, "scheduling")),
-    archiving: tsp_archiving_of(bfield(v, "archiving")),
-    auto_chats: tst_auto_chats_of(bfield(v, "autoChats")),
+    scheduling: kept_field(v, was, "scheduling", prev, fn(p) { p.scheduling }, tst_scheduling_of),
+    archiving: kept_field(v, was, "archiving", prev, fn(p) { p.archiving }, tsp_archiving_of),
+    auto_chats: kept_field(v, was, "autoChats", prev, fn(p) { p.auto_chats }, tst_auto_chats_of),
     disabled_runtimes: tc_opt_strings(v, "disabledRuntimes"),
-    connects: tst_connects_of(v),
-    profiles: tp_station_profiles_of(v),
-    processes: tst_processes_of(v),
-    counts: tst_counts_of(bfield(v, "counts")),
-    machine_logins,
+    connects: kept_list(v, was, "connects", prev, fn(p) { p.connects }, "id", tst_connect_of),
+    profiles: kept_list(v, was, "profiles", prev, fn(p) { p.profiles }, "id", tp_station_profile_of),
+    processes: kept_field(v, was, "processes", prev, fn(p) { p.processes }, tst_processes_of),
+    counts: kept_field(v, was, "counts", prev, fn(p) { p.counts }, tst_counts_of),
+    machine_logins: kept_list(v, was, "machineLogins", prev, fn(p) { p.machine_logins }, "runtime", tp_machine_login_of),
     sharing: bflag(v, "sharing"),
     share_allow_auto: bflag(v, "shareAllowAuto"),
     claude_token_sign_in: tc_opt_bool(v, "claudeTokenSignIn"),
@@ -603,26 +586,26 @@ fn tst_overview_of(v : Option[base_codec::Json]) -> Option[TypedStationOverview]
     profile_withheld: tc_opt_bool(v, "profileWithheld"),
     profile_mode: bopt_text(v, "profileMode"),
     console_managed: tc_opt_bool(v, "consoleManaged"),
-    updates,
+    updates: kept_list(v, was, "updates", prev, fn(p) { p.updates }, "id", tsp_software_of),
     processes_text: btext(v, "processesText"),
-    agent_env,
-    mcp_servers: tst_mcp_servers_of(v),
-    drive: tst_drive_of(bfield(v, "drive")),
-    search: tst_search_of(bfield(v, "search")),
-    network: tst_network_of(bfield(v, "network")),
-    context: tst_context_of(bfield(v, "context")),
-    diagnostics: tst_diagnostics_of(bfield(v, "diagnostics")),
-    permissions: tst_permissions_of(bfield(v, "permissions")),
-    elevation: tst_elevation_of(bfield(v, "elevation")),
-    screen_service: tst_screen_service_of(bfield(v, "screenService")),
-    copies: tsp_copies_of(bfield(v, "copies")),
-    move_offer: tst_move_offer_of(bfield(v, "move")),
+    agent_env: kept_field(v, was, "agentEnv", prev, fn(p) { p.agent_env }, fn(j) { match j { Some(a) if a is base_codec::Json::Arr(_) => Some(tp_env_vars_of(a)); _ => None } }),
+    mcp_servers: kept_field(v, was, "mcpServers", prev, fn(p) { p.mcp_servers }, tst_mcp_servers_of),
+    drive: kept_field(v, was, "drive", prev, fn(p) { p.drive }, tst_drive_of),
+    search: kept_field(v, was, "search", prev, fn(p) { p.search }, tst_search_of),
+    network: kept_field(v, was, "network", prev, fn(p) { p.network }, tst_network_of),
+    context: kept_field(v, was, "context", prev, fn(p) { p.context }, tst_context_of),
+    diagnostics: kept_field(v, was, "diagnostics", prev, fn(p) { p.diagnostics }, tst_diagnostics_of),
+    permissions: kept_field(v, was, "permissions", prev, fn(p) { p.permissions }, tst_permissions_of),
+    elevation: kept_field(v, was, "elevation", prev, fn(p) { p.elevation }, tst_elevation_of),
+    screen_service: kept_field(v, was, "screenService", prev, fn(p) { p.screen_service }, tst_screen_service_of),
+    copies: kept_field(v, was, "copies", prev, fn(p) { p.copies }, fn(j) { tsp_copies_of(j, prev=match prev { Some(p) => p.copies; None => None }, was=bfield(was, "copies")) }),
+    move_offer: kept_field(v, was, "move", prev, fn(p) { p.move_offer }, tst_move_offer_of),
     features: tc_strings(v, "features"),
   })
 }
 
 fn tst_problems_of(v : Option[base_codec::Json]) -> ImmArray[TypedStationProblem] {
-  let rows = bitems(v, "problems")
+  let rows = arr_of(v)
   let out : Array[TypedStationProblem] = Array::with_capacity(rows.length())
   for row in rows {
     let rv = Some(row)
@@ -657,7 +640,7 @@ fn tst_link_of(v : Option[base_codec::Json]) -> Option[TypedLink] {
 }
 
 fn tst_runtimes_of(v : Option[base_codec::Json]) -> ImmArray[TypedRuntimeModels] {
-  let rows = bitems(v, "runtimes")
+  let rows = arr_of(v)
   let out : Array[TypedRuntimeModels] = Array::with_capacity(rows.length())
   for row in rows {
     let rv = Some(row)
@@ -670,7 +653,7 @@ fn tst_runtimes_of(v : Option[base_codec::Json]) -> ImmArray[TypedRuntimeModels]
 }
 
 fn tst_profile_groups_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedStationProfileGroup]] {
-  match bfield(v, "profileGroups") {
+  match v {
     Some(base_codec::Json::Arr(rows)) => {
       let out : Array[TypedStationProfileGroup] = Array::with_capacity(rows.length())
       for row in rows {
@@ -688,19 +671,24 @@ fn tst_profile_groups_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedS
   }
 }
 
-fn tst_profile_states_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedProfileStateEntry]] {
-  match bfield(v, "profileStates") {
+/// The states said, by account: those that are objects.
+fn tst_state_rows(v : Option[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  match v {
     Some(base_codec::Json::Obj(fields)) => {
-      let out : Array[TypedProfileStateEntry] = Array::with_capacity(fields.length())
-      for f in fields {
-        if f.1 is base_codec::Json::Obj(_) {
-          out.push(TypedProfileStateEntry::{ id: f.0, state: tp_profile_state_of(Some(f.1)) })
-        }
-      }
-      Some(out.take_imm())
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fields.length())
+      for f in fields { if f.1 is base_codec::Json::Obj(_) { out.push(f) } }
+      out
     }
-    _ => None
+    _ => []
   }
+}
+
+fn tst_profile_states_of(v : Option[base_codec::Json], prev~ : Option[ImmArray[TypedProfileStateEntry]] = None, was~ : Option[base_codec::Json] = None) -> Option[ImmArray[TypedProfileStateEntry]] {
+  guard v is Some(base_codec::Json::Obj(_)) else { return None }
+  let olds = match prev { Some(xs) => xs; None => [].take_imm() }
+  Some(kept_rows(tst_state_rows(v), tst_state_rows(was), olds, fn(a, b) { a.0 == b.0 && physical_equal(a.1, b.1) }, fn(f) { f.0 }, fn(f) {
+    TypedProfileStateEntry::{ id: f.0, state: tp_profile_state_of(Some(f.1)) }
+  }))
 }
 
 fn tst_host_of(v : Option[base_codec::Json]) -> Option[TypedHost] {
@@ -806,7 +794,9 @@ fn tst_way_of(v : Option[base_codec::Json]) -> Option[TypedStationWay] {
   Some(TypedStationWay::{ path: btext(v, "path"), via: bopt_text(v, "via") })
 }
 
-pub fn typed_station_from_base(j : base_codec::Json) -> TypedStationView {
+/// The `station` value `j` read typed: what is the same in `was`, the value `prev` was read of, is `prev`'s own
+/// (`kept_field`, `kept_rows`).
+pub fn typed_station_from_base(j : base_codec::Json, prev? : TypedStationView, was? : base_codec::Json) -> TypedStationView {
   let v = Some(j)
   TypedStationView::{
     station: btext(v, "station"),
@@ -821,19 +811,19 @@ pub fn typed_station_from_base(j : base_codec::Json) -> TypedStationView {
     blocked: bopt_text(v, "blocked"),
     state_text: btext(v, "stateText"),
     state_busy: bflag(v, "stateBusy"),
-    problems: tst_problems_of(v),
+    problems: kept_field(v, was, "problems", prev, fn(p) { p.problems }, tst_problems_of),
     unprotected: tc_opt_bool(v, "unprotected"),
     protect: tc_opt_bool(v, "protect"),
-    safe_mode_block: tst_safe_mode_block_of(bfield(v, "safeModeBlock")),
+    safe_mode_block: kept_field(v, was, "safeModeBlock", prev, fn(p) { p.safe_mode_block }, tst_safe_mode_block_of),
     version: bopt_text(v, "version"),
-    link: tst_link_of(bfield(v, "link")),
-    runtimes: tst_runtimes_of(v),
-    overview: tst_overview_of(bfield(v, "overview")),
-    profile_groups: tst_profile_groups_of(v),
-    profile_states: tst_profile_states_of(v),
+    link: kept_field(v, was, "link", prev, fn(p) { p.link }, tst_link_of),
+    runtimes: kept_field(v, was, "runtimes", prev, fn(p) { p.runtimes }, tst_runtimes_of),
+    overview: kept_field(v, was, "overview", prev, fn(p) { p.overview }, fn(j) { tst_overview_of(j, prev=match prev { Some(p) => p.overview; None => None }, was=bfield(was, "overview")) }),
+    profile_groups: kept_field(v, was, "profileGroups", prev, fn(p) { p.profile_groups }, tst_profile_groups_of),
+    profile_states: kept_field(v, was, "profileStates", prev, fn(p) { p.profile_states }, fn(j) { tst_profile_states_of(j, prev=match prev { Some(p) => p.profile_states; None => None }, was=bfield(was, "profileStates")) }),
     beta_offered: bflag(v, "betaOffered"),
-    host: tst_host_of(bfield(v, "host")),
-    way: tst_way_of(bfield(v, "way")),
+    host: kept_field(v, was, "host", prev, fn(p) { p.host }, tst_host_of),
+    way: kept_field(v, was, "way", prev, fn(p) { p.way }, tst_way_of),
     joined: bflag(v, "joined"),
     home: bopt_text(v, "home"),
     mine: bflag(v, "mine"),
@@ -841,6 +831,50 @@ pub fn typed_station_from_base(j : base_codec::Json) -> TypedStationView {
     profile_mode: bopt_text(v, "profileMode"),
     console_managed: tc_opt_bool(v, "consoleManaged"),
     head: BusJson::Obj([].take_imm()),
+  }
+}
+
+/// `==` of two overviews, what both hold as the same object told at once.
+fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOverview]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) =>
+    physical_equal(x, y) || (
+      opt_kept_same(x.scheduling, y.scheduling) &&
+      opt_kept_same(x.archiving, y.archiving) &&
+      opt_kept_same(x.auto_chats, y.auto_chats) &&
+      x.disabled_runtimes == y.disabled_runtimes &&
+      rows_same(x.connects, y.connects) &&
+      rows_same(x.profiles, y.profiles) &&
+      rows_same(x.processes, y.processes) &&
+      opt_kept_same(x.counts, y.counts) &&
+      rows_same(x.machine_logins, y.machine_logins) &&
+      x.sharing == y.sharing &&
+      x.share_allow_auto == y.share_allow_auto &&
+      x.claude_token_sign_in == y.claude_token_sign_in &&
+      x.qoder_profiles == y.qoder_profiles &&
+      x.can_manage_acp == y.can_manage_acp &&
+      x.profile_disabled_models == y.profile_disabled_models &&
+      x.profile_withheld == y.profile_withheld &&
+      x.profile_mode == y.profile_mode &&
+      x.console_managed == y.console_managed &&
+      rows_same(x.updates, y.updates) &&
+      x.processes_text == y.processes_text &&
+      opt_rows_same(x.agent_env, y.agent_env) &&
+      rows_same(x.mcp_servers, y.mcp_servers) &&
+      opt_kept_same(x.drive, y.drive) &&
+      opt_kept_same(x.search, y.search) &&
+      opt_kept_same(x.network, y.network) &&
+      opt_kept_same(x.context, y.context) &&
+      opt_kept_same(x.diagnostics, y.diagnostics) &&
+      opt_kept_same(x.permissions, y.permissions) &&
+      opt_kept_same(x.elevation, y.elevation) &&
+      opt_kept_same(x.screen_service, y.screen_service) &&
+      opt_kept_same(x.copies, y.copies) &&
+      opt_kept_same(x.move_offer, y.move_offer) &&
+      x.features == y.features
+    )
+    (None, None) => true
+    _ => false
   }
 }
 
@@ -857,18 +891,18 @@ pub fn typed_station_same(a : TypedStationView, b : TypedStationView) -> Bool {
   a.blocked == b.blocked &&
   a.state_text == b.state_text &&
   a.state_busy == b.state_busy &&
-  a.problems == b.problems &&
+  rows_same(a.problems, b.problems) &&
   a.unprotected == b.unprotected &&
   a.protect == b.protect &&
   a.safe_mode_block == b.safe_mode_block &&
   a.version == b.version &&
   a.link == b.link &&
-  a.runtimes == b.runtimes &&
-  a.overview == b.overview &&
-  a.profile_groups == b.profile_groups &&
-  a.profile_states == b.profile_states &&
+  rows_same(a.runtimes, b.runtimes) &&
+  tst_overview_same(a.overview, b.overview) &&
+  opt_rows_same(a.profile_groups, b.profile_groups) &&
+  opt_rows_same(a.profile_states, b.profile_states) &&
   a.beta_offered == b.beta_offered &&
-  a.host == b.host &&
+  opt_kept_same(a.host, b.host) &&
   a.way == b.way &&
   a.joined == b.joined &&
   a.home == b.home &&

@@ -1125,44 +1125,17 @@ fn tp_machine_login_of(row : base_codec::Json) -> TypedMachineLogin {
   }
 }
 
-fn tp_profiles_of(j : base_codec::Json) -> ImmArray[TypedProfile] {
-  match j {
-    base_codec::Json::Arr(rows) => {
-      let out : Array[TypedProfile] = Array::with_capacity(rows.length())
-      for row in rows { out.push(tp_profile_of(row)) }
-      out.take_imm()
-    }
-    _ => [].take_imm()
-  }
+/// The rows of `j`, those the same in `was` taken from `olds`, what `was` was read as (`kept_rows`).
+fn tp_profiles_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedProfile] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedProfile] {
+  kept_items(arr_of(j), arr_of(was), olds, "id", tp_profile_of)
 }
 
-fn tp_station_profiles_of(v : Option[base_codec::Json]) -> ImmArray[TypedStationProfile] {
-  let rows = bitems(v, "profiles")
-  let out : Array[TypedStationProfile] = Array::with_capacity(rows.length())
-  for row in rows { out.push(tp_station_profile_of(row)) }
-  out.take_imm()
+fn tp_pending_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedPendingLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedPendingLogin] {
+  kept_items(arr_of(j), arr_of(was), olds, "id", tp_pending_login_of)
 }
 
-fn tp_pending_logins_of(j : base_codec::Json) -> ImmArray[TypedPendingLogin] {
-  match j {
-    base_codec::Json::Arr(rows) => {
-      let out : Array[TypedPendingLogin] = Array::with_capacity(rows.length())
-      for row in rows { out.push(tp_pending_login_of(row)) }
-      out.take_imm()
-    }
-    _ => [].take_imm()
-  }
-}
-
-fn tp_machine_logins_of(j : base_codec::Json) -> ImmArray[TypedMachineLogin] {
-  match j {
-    base_codec::Json::Arr(rows) => {
-      let out : Array[TypedMachineLogin] = Array::with_capacity(rows.length())
-      for row in rows { out.push(tp_machine_login_of(row)) }
-      out.take_imm()
-    }
-    _ => [].take_imm()
-  }
+fn tp_machine_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedMachineLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedMachineLogin] {
+  kept_items(arr_of(j), arr_of(was), olds, "runtime", tp_machine_login_of)
 }
 
 fn tp_profiles_need_sanitize(ps : ImmArray[TypedProfile]) -> Bool {

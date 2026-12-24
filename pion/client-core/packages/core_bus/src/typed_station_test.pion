@@ -7,8 +7,9 @@ fn tst_parse(s : String) -> base_codec::Json {
   }
 }
 
-test "typed_station decodes full fields, preserves empty string vs absent, and normalizes NaN/-0.0/Inf" {
-  let raw = tst_parse(
+/// A station with every field said.
+fn tst_whole() -> base_codec::Json {
+  tst_parse(
     #|{
     #|  "station": "ws1/st1",
     #|  "id": "st1",
@@ -78,6 +79,10 @@ test "typed_station decodes full fields, preserves empty string vs absent, and n
     #|  "consoleManaged": true
     #|}
   )
+}
+
+test "typed_station decodes full fields, preserves empty string vs absent, and normalizes NaN/-0.0/Inf" {
+  let raw = tst_whole()
   let sv = typed_station_from_base(raw)
   if !bus_json_equal(sv.head, BusJson::Obj([].take_imm())) { panic("station head must be empty obj") }
   if sv.emoji != Some("") || sv.icon != None || sv.home != Some("") { panic("empty string vs null") }
