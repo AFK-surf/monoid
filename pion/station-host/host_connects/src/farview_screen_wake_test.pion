@@ -1,0 +1,512 @@
+// Deterministic loopback TCP tests for Farview `ScreenSourceWake` and `gone` cancel token.
+// Uses `fv_wake_must` (panic) instead of `debug_assert` so assertions remain active under `--release`.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_sys"
+
+let FV_WAKE_FALLBACK_MS : Int = 10000
+
+fn fv_wake_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn fv_wake_jpeg_bytes() -> Bytes {
+  let sb = StringBuilder()
+  sb.write_string("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAg+Pkk+SVVVVVVVVWRdZGhoaGRkZGRoaGhwcHCDg4NwcHBoaHBwfHyDg4+Tj4eHg4eTk5ubm7q6srLZ2eD/////xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAUGEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgBaAKAAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AgAGoSA")
+  for _ in 0..<1837 { sb.write_string("A") }
+  sb.write_string("H/9k=")
+  match base_codec::base64_decode(sb.to_string()) {
+    Some(b) => b
+    None => panic("fv_wake: decode jpeg fixture failed")
+  }
+}
+
+fn fv_wake_frame_wire(seq : Int, jpg : Bytes) -> String {
+  let hdr = "{\"frame\":{\"seq\":" + seq.to_string() + ",\"width\":640,\"height\":360,\"format\":\"jpeg\",\"bytes\":" + jpg.length().to_string() + "}}\n"
+  hdr + jpg.to_string()
+}
+
+fn fv_wake_write_all(w : World, fd : Int, data : String) -> Result[Unit, String] {
+  let r : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())?
+  if !r.add(w, fd, 0, net::EV_WRITE) { r.close(w); return Err("fv_wake: write reactor add failed") }
+  let mut at = 0
+  while at < data.length() {
+    let n = tcp_write_nb(w, fd, data, at)
+    if n > 0 { at += n; continue }
+    if n != net::IO_AGAIN { r.close(w); return Err("fv_wake: write failed") }
+    let _ = r.wait(w, 15000)?
+  }
+  r.close(w)
+  Ok(())
+}
+
+fn fv_wake_read_some(w : World, fd : Int, r : host_runtime::Reactor[Int], timeout_ms : Int) -> Result[String, String] {
+  while true {
+    let out = StringBuilder()
+    let got = tcp_read_nb(w, fd, out, 32768)
+    if got > 0 { return Ok(out.to_string()) }
+    if got == 0 { return Ok("") }
+    if got != net::IO_AGAIN { return Err("fv_wake: read failed") }
+    for ev in r.wait(w, timeout_ms)? {
+      match ev {
+        Source(_, _) => ()
+        Cancelled => return Err("fv_wake: read cancelled")
+        Timeout => return Err("fv_wake: read timed out")
+      }
+    }
+  }
+  Ok("")
+}
+
+fn fv_wake_read_nb_all(w : World, fd : Int) -> String {
+  let sb = StringBuilder()
+  while true {
+    let n = tcp_read_nb(w, fd, sb, 32768)
+    if n <= 0 { break }
+  }
+  sb.to_string()
+}
+
+fn fv_wake_u32(b : Bytes, off : Int) -> Int64 {
+  ((b[off].to_int() & 255).to_int64() << 24) |
+  ((b[off + 1].to_int() & 255).to_int64() << 16) |
+  ((b[off + 2].to_int() & 255).to_int64() << 8) |
+  (b[off + 3].to_int() & 255).to_int64()
+}
+
+struct FvWakeClient {
+  fd : Int
+  reactor : host_runtime::Reactor[Int]
+  mut buf : String
+  mut videos : Int
+  mut curtains : Int
+  mut clips : Array[String]
+  mut last_stamp : Bytes
+  mut ended_gone : Bool
+  mut ended_finished : Bool
+  mut eof : Bool
+}
+
+fn FvWakeClient::new(w : World, fd : Int) -> Result[FvWakeClient, String] {
+  let r : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())?
+  if !r.add(w, fd, 0, net::EV_READ) { r.close(w); return Err("fv_wake: client reactor add failed") }
+  Ok(FvWakeClient::{
+    fd,
+    reactor: r,
+    buf: "",
+    videos: 0,
+    curtains: 0,
+    clips: [],
+    last_stamp: Bytes::new(0),
+    ended_gone: false,
+    ended_finished: false,
+    eof: false,
+  })
+}
+
+fn FvWakeClient::close(self : FvWakeClient, w : World) -> Unit {
+  self.reactor.close(w)
+  tcp_close(w, self.fd)
+}
+
+fn FvWakeClient::pump_one(self : FvWakeClient, w : World, timeout_ms : Int) -> Result[Unit, String] {
+  while self.buf.length() < 5 {
+    let chunk = fv_wake_read_some(w, self.fd, self.reactor, timeout_ms)?
+    if chunk == "" { self.eof = true; return Ok(()) }
+    self.buf = self.buf + chunk
+  }
+  let hdr = self.buf.slice(0, 5).to_bytes()
+  let kind = hdr[0].to_int() & 255
+  let plen = fv_wake_u32(hdr, 1).to_int()
+  while self.buf.length() < 5 + plen {
+    let chunk = fv_wake_read_some(w, self.fd, self.reactor, timeout_ms)?
+    if chunk == "" { self.eof = true; return Ok(()) }
+    self.buf = self.buf + chunk
+  }
+  let body = self.buf.slice(5, 5 + plen)
+  self.buf = self.buf.slice(5 + plen, self.buf.length())
+  if kind == 2 {
+    self.videos += 1
+    let raw = body.to_bytes()
+    if raw.length() >= 9 { self.last_stamp = raw.slice(1, 9) }
+  } else if kind == 3 {
+    if body.contains("\"curtain\"") { self.curtains += 1 }
+    if body.contains("\"ended\":\"gone\"") { self.ended_gone = true }
+    if body.contains("\"ended\":\"finished\"") { self.ended_finished = true }
+  } else if kind == 4 {
+    self.clips.push(body)
+  }
+  Ok(())
+}
+
+fn FvWakeClient::wait_videos(self : FvWakeClient, w : World, want : Int) -> Result[Unit, String] {
+  while self.videos < want && !self.eof && !self.ended_gone && !self.ended_finished {
+    self.pump_one(w, 15000)?
+  }
+  if self.videos < want {
+    return Err("fv_wake: expected " + want.to_string() + " videos, got " + self.videos.to_string())
+  }
+  Ok(())
+}
+
+fn FvWakeClient::wait_clip(self : FvWakeClient, w : World, needle : String) -> Result[Unit, String] {
+  while !self.eof && !self.ended_gone && !self.ended_finished {
+    for c in self.clips { if c.contains(needle) { return Ok(()) } }
+    self.pump_one(w, 15000)?
+  }
+  Err("fv_wake: did not receive clipboard containing " + needle)
+}
+
+fn FvWakeClient::ping(self : FvWakeClient, w : World) -> Result[Unit, String] {
+  let target = self.curtains + 1
+  fv_wake_write_all(w, self.fd, screen_packet(16, "{\"t\":\"curtain\",\"on\":true}"))?
+  while self.curtains < target && !self.eof && !self.ended_gone && !self.ended_finished {
+    self.pump_one(w, 15000)?
+  }
+  if self.curtains < target { return Err("fv_wake: curtain ping did not reply") }
+  Ok(())
+}
+
+struct FvWakeServer {
+  fd : Int
+  reactor : host_runtime::Reactor[Int]
+  mut buf : String
+}
+
+fn FvWakeServer::new(w : World, fd : Int) -> Result[FvWakeServer, String] {
+  let _ = tcp_set_nonblock(w, fd, true)
+  let r : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())?
+  if !r.add(w, fd, 0, net::EV_READ) { r.close(w); return Err("fv_wake: server reactor add failed") }
+  Ok(FvWakeServer::{ fd, reactor: r, buf: "" })
+}
+
+fn FvWakeServer::close(self : FvWakeServer, w : World) -> Unit {
+  self.reactor.close(w)
+  tcp_close(w, self.fd)
+}
+
+fn FvWakeServer::wait_line_containing(self : FvWakeServer, w : World, needle : String) -> Result[String, String] {
+  while true {
+    let nl = self.buf.index_of("\n")
+    if nl >= 0 {
+      let line = self.buf.slice(0, nl)
+      self.buf = self.buf.slice(nl + 1, self.buf.length())
+      if line.contains(needle) { return Ok(line) }
+      continue
+    }
+    let chunk = fv_wake_read_some(w, self.fd, self.reactor, 15000)?
+    if chunk == "" { return Err("fv_wake: server EOF before line containing " + needle) }
+    self.buf = self.buf + chunk
+  }
+  Err("unreachable")
+}
+
+fn fv_wake_curtain_cb() -> (Option[Bool], Bool, Int) -> Option[(Bool, String, Bool)] {
+  fn(_on : Option[Bool], _force : Bool, _held : Int) -> Option[(Bool, String, Bool)] {
+    Some((true, "", false))
+  }
+}
+
+fn fv_wake_run(
+  w : World,
+  cancel_on_exit : Bool,
+  body : (FvWakeClient, FvWakeServer, ScreenStreamStats, host_runtime::CancelToken, host_runtime::CancelToken, Channel[Int], Bytes) -> Result[Unit, String],
+  pre_cancel_tab_before_loop : Bool = false,
+) -> Result[(String, ScreenStreamStats), String] {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  fv_wake_must(lfd >= 0, "fv_wake: tcp_listen failed")
+  let port = tcp_local_port(w, lfd)
+  let accepted : Channel[Int] = Channel::new(1)
+  let (link_fd, cli_fd) = host_runtime::socketpair(true)?
+  let _ = tcp_set_nonblock(w, link_fd, true)
+  let _ = tcp_set_nonblock(w, cli_fd, true)
+  let link_stop = host_runtime::CancelToken::new()
+  let tab_stop = host_runtime::CancelToken::new()
+  let capture_stop = host_runtime::CancelToken::any(tab_stop, link_stop)
+  let cli = FvWakeClient::new(w, cli_fd)?
+  let views = ScreenViews::new()
+  let reader = ScreenReader::{ name: "fv", device: "mac", client: "", app: "", self_id: "" }
+  let view = views.join("browser:fv_0123456789abcdef01234567", reader, true, false, 1L)
+  let stats = ScreenStreamStats::new()
+  let ready = stats.arm_wait_signal()
+  let err_slot = Mutex::new("")
+  let jpg = fv_wake_jpeg_bytes()
+
+  let mut body_err = ""
+  let mut srv_opt : Option[FvWakeServer] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, lfd)
+      let _ = accepted.send(fd)
+      tcp_close(w, lfd)
+    })
+    let stats_t = stats
+    let views_t = views
+    let view_t = view
+    spawn(s, fn() -> Unit {
+      let words = host_upkeep::config_lang(w, ".")
+      let r = (fn() -> Result[Unit, String] {
+        let lr : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, link_stop)?
+        if !lr.add(w, link_fd, 0, net::EV_READ) { lr.close(w); return Err("fv_wake: link reactor add failed") }
+        let link = SocketStream::{ fd: link_fd, reactor: lr, stream: host_runtime::Stream::new(link_fd), stop: link_stop, received: "", eof: false }
+        let source = BrowserViewOpen::{
+          ws: "",
+          stop: capture_stop,
+          target: "fv_0123456789abcdef01234567",
+          title: "FV Wake",
+          url: "https://fv.test/",
+          owner: "chat:fv",
+          context: "",
+          login_workspace: None,
+          passkeys: None,
+          target_meta: None,
+          frame_port: port,
+          binding_epoch: 0L,
+        }
+        let doc = base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))])
+        let res = farview_capture(w, source, "browser:fv_0123456789abcdef01234567", doc, None, fn(cap : ScreenCapture) -> Result[Unit, String] {
+          let first = cap.first_picture()?
+          if pre_cancel_tab_before_loop { host_runtime::cancel(tab_stop) }
+          screen_stream_loop(w, link, views_t, Some(view_t), cap, first, FV_WAKE_FALLBACK_MS, words, curtain=Some(fv_wake_curtain_cb()), stats=Some(stats_t))
+        }, gone=Some(tab_stop))
+        lr.close(w)
+        res
+      })()
+      if let Err(e) = r {
+        let _ = err_slot.lock()
+        err_slot.set(e)
+        err_slot.unlock()
+      }
+      stats_t.signal_wait(0)
+      let _ = host_runtime::shutdown_write(link_fd)
+    })
+    let step = (fn() -> Result[Unit, String] {
+      let fv_fd = match accepted.recv() {
+        Some(fd) if fd >= 0 => fd
+        _ => return Err("fv_wake: accept failed")
+      }
+      let srv = FvWakeServer::new(w, fv_fd)?
+      srv_opt = Some(srv)
+      let _ = srv.wait_line_containing(w, "\"frame\"")?
+      fv_wake_write_all(w, srv.fd, fv_wake_frame_wire(1, jpg))?
+      body(cli, srv, stats, tab_stop, link_stop, ready, jpg)
+    })()
+    if let Err(e) = step { body_err = e }
+    if cancel_on_exit || body_err != "" { host_runtime::cancel(link_stop) }
+  })
+  // Close the fake Farview socket only after the stream thread joins so exit never races into EOF.
+  if let Some(srv) = srv_opt { srv.close(w) }
+  cli.close(w)
+  tcp_close(w, link_fd)
+  if body_err != "" { return Err(body_err) }
+  let e = err_slot.lock()
+  err_slot.unlock()
+  Ok((if cancel_on_exit && e == "station stopping" { "" } else { e }, stats))
+}
+
+fn fv_wake_assert_no_spin(label : String, cli : FvWakeClient, w : World, stats : ScreenStreamStats, k : Int) -> Result[Unit, String] {
+  for _ in 0..<2 { cli.ping(w)? }
+  let iters0 = stats.loop_iters.load()
+  let sw0 = stats.source_wakes.load()
+  let zp0 = stats.zero_polls.load()
+  for _ in 0..<k { cli.ping(w)? }
+  let iters1 = stats.loop_iters.load()
+  let sw1 = stats.source_wakes.load()
+  let zp1 = stats.zero_polls.load()
+  if zp1 != zp0 {
+    return Err(label + ": spin detected zero_polls increased: " + zp0.to_string() + " -> " + zp1.to_string())
+  }
+  if sw1 != sw0 {
+    return Err(label + ": source_wakes increased while idle: " + sw0.to_string() + " -> " + sw1.to_string())
+  }
+  let delta = iters1 - iters0
+  if delta > k + 3 {
+    return Err(label + ": spin detected loop_iters delta=" + delta.to_string() + " for k=" + k.to_string())
+  }
+  if stats.timeouts.load() != 0 {
+    return Err(label + ": unexpected timeouts=" + stats.timeouts.load().to_string())
+  }
+  Ok(())
+}
+
+test "farview_screen wake scenario 1: changed event wakes immediately and sends frame 2" (w : World) {
+  let (err, stats) = match fv_wake_run(w, true, fn(cli, srv, stats, _tab_stop, _link_stop, ready, jpg) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    let sw0 = stats.source_wakes.load()
+    fv_wake_write_all(w, srv.fd, "{\"changed\":2}\n")?
+    let _ = srv.wait_line_containing(w, "\"frame\"")?
+    fv_wake_write_all(w, srv.fd, fv_wake_frame_wire(2, jpg))?
+    cli.wait_videos(w, 2)?
+    if stats.source_wakes.load() <= sw0 {
+      return Err("expected source_wakes to increase, got " + stats.source_wakes.load().to_string())
+    }
+    if stats.source_watches.load() < 1 {
+      return Err("expected source_watches >= 1, got " + stats.source_watches.load().to_string())
+    }
+    Ok(())
+  }) {
+    Ok(v) => v
+    Err(e) => panic("scenario 1 failed: " + e)
+  }
+  fv_wake_must(err == "", "scenario 1 stream err: " + err)
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 1 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_unwatches.load() >= 1, "scenario 1 expected source_unwatches >= 1")
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 1 unbalanced watches")
+}
+
+test "farview_screen wake scenario 2: partial JSON line does not spin and completion wakes immediately" (w : World) {
+  let (err, stats) = match fv_wake_run(w, true, fn(cli, srv, stats, _tab_stop, _link_stop, ready, jpg) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    // Arm before writing the partial chunk so we wait until the loop wakes on tag 1, drains it, and parks again.
+    let after_partial = stats.arm_wait_signal()
+    fv_wake_write_all(w, srv.fd, "{\"changed\":")?
+    let _ = after_partial.recv()
+    if stats.source_wakes.load() < 1 {
+      return Err("expected source_wakes >= 1 after partial write, got " + stats.source_wakes.load().to_string())
+    }
+    fv_wake_assert_no_spin("partial_json", cli, w, stats, 2)?
+    let pending = srv.buf + fv_wake_read_nb_all(w, srv.fd)
+    if pending.contains("\"frame\"") {
+      return Err("unexpected frame request on incomplete JSON line: " + pending)
+    }
+    fv_wake_write_all(w, srv.fd, "3}\n")?
+    let _ = srv.wait_line_containing(w, "\"frame\"")?
+    fv_wake_write_all(w, srv.fd, fv_wake_frame_wire(3, jpg))?
+    cli.wait_videos(w, 2)
+  }) {
+    Ok(v) => v
+    Err(e) => panic("scenario 2 failed: " + e)
+  }
+  fv_wake_must(err == "", "scenario 2 stream err: " + err)
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 2 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 2 unbalanced watches")
+}
+
+test "farview_screen wake scenario 3: copied event wakes, delivers clipboard without frame fetch, and does not spin" (w : World) {
+  let (err, stats) = match fv_wake_run(w, true, fn(cli, srv, stats, _tab_stop, _link_stop, ready, _jpg) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    // Record a deliberate user gesture so BrowserClipboard::copied admits the copy event,
+    // then wait for the loop to park again in screen_wait_turn before sending copied.
+    let after_text = stats.arm_wait_signal()
+    fv_wake_write_all(w, cli.fd, screen_packet(16, "{\"t\":\"text\",\"text\":\"x\"}"))?
+    let _ = srv.wait_line_containing(w, "\"text\"")?
+    let _ = after_text.recv()
+    let sw0 = stats.source_wakes.load()
+    let after_copy = stats.arm_wait_signal()
+    fv_wake_write_all(w, srv.fd, "{\"copied\":\"hello\"}\n")?
+    let _ = after_copy.recv()
+    cli.wait_clip(w, "hello")?
+    if stats.source_wakes.load() <= sw0 {
+      return Err("expected source_wakes to increase on copied line, got " + stats.source_wakes.load().to_string())
+    }
+    let pending = srv.buf + fv_wake_read_nb_all(w, srv.fd)
+    if pending.contains("\"frame\"") {
+      return Err("unexpected frame request on copied event: " + pending)
+    }
+    fv_wake_assert_no_spin("copied_event", cli, w, stats, 2)
+  }) {
+    Ok(v) => v
+    Err(e) => panic("scenario 3 failed: " + e)
+  }
+  fv_wake_must(err == "", "scenario 3 stream err: " + err)
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 3 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 3 unbalanced watches")
+}
+
+test "farview_screen wake scenario 4: cancelling source.stop emits ended=gone immediately without timeout" (w : World) {
+  let (err, stats) = match fv_wake_run(w, false, fn(cli, _srv, _stats, tab_stop, _link_stop, ready, _jpg) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    host_runtime::cancel(tab_stop)
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if !cli.ended_gone {
+      return Err("expected ended=gone, got ended_gone=" + cli.ended_gone.to_string() + " ended_finished=" + cli.ended_finished.to_string())
+    }
+    Ok(())
+  }) {
+    Ok(v) => v
+    Err(e) => panic("scenario 4 failed: " + e)
+  }
+  fv_wake_must(err == "", "scenario 4 stream err: " + err)
+  fv_wake_must(stats.source_wakes.load() == 0, "scenario 4 expected tag 2 not to increment source_wakes, got " + stats.source_wakes.load().to_string())
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 4 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 4 unbalanced watches")
+}
+
+test "farview_screen wake scenario 5: remote EOF exits cleanly without hanging or spinning" (w : World) {
+  let (err, stats) = match fv_wake_run(w, false, fn(cli, srv, _stats, _tab_stop, _link_stop, ready, _jpg) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    let _ = host_runtime::shutdown_write(srv.fd)
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.ended_finished || cli.ended_gone {
+      return Err("unexpected ended packet on remote EOF")
+    }
+    Ok(())
+  }) {
+    Ok(v) => v
+    Err(e) => panic("scenario 5 failed: " + e)
+  }
+  fv_wake_must(err == "Farview closed its frame port", "scenario 5 expected EOF err, got: " + err)
+  fv_wake_must(stats.source_wakes.load() >= 1, "scenario 5 expected source_wakes >= 1")
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 5 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_unwatches.load() >= 1, "scenario 5 expected source_unwatches >= 1")
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 5 unbalanced watches")
+}
+
+test "farview_screen wake scenario 6: cancelling only link_stop never emits ended=gone" (w : World) {
+  let (err, stats) = match fv_wake_run(w, false, fn(cli, _srv, _stats, _tab_stop, link_stop, ready, _jpg) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    host_runtime::cancel(link_stop)
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.ended_gone {
+      return Err("link_stop cancellation must never emit ended=gone")
+    }
+    if cli.ended_finished {
+      return Err("link_stop cancellation must not emit ended=finished")
+    }
+    Ok(())
+  }) {
+    Ok(v) => v
+    Err(e) => panic("scenario 6 failed: " + e)
+  }
+  fv_wake_must(err == "station stopping", "scenario 6 expected station stopping, got: " + err)
+  fv_wake_must(stats.source_wakes.load() == 0, "scenario 6 expected source_wakes == 0, got " + stats.source_wakes.load().to_string())
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 6 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 6 unbalanced watches")
+}
+
+test "farview_screen wake scenario 7: tab_stop cancelled before attach emits ended=gone immediately without timeout" (w : World) {
+  let (err, stats) = match fv_wake_run(w, false, fn(cli, _srv, _stats, _tab_stop, _link_stop, _ready, _jpg) {
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if !cli.ended_gone {
+      return Err("expected ended=gone when tab_stop cancelled before attach")
+    }
+    Ok(())
+  }, pre_cancel_tab_before_loop=true) {
+    Ok(v) => v
+    Err(e) => panic("scenario 7 failed: " + e)
+  }
+  fv_wake_must(err == "", "scenario 7 stream err: " + err)
+  fv_wake_must(stats.source_wakes.load() == 0, "scenario 7 expected source_wakes == 0, got " + stats.source_wakes.load().to_string())
+  fv_wake_must(stats.timeouts.load() == 0, "scenario 7 timeouts=" + stats.timeouts.load().to_string())
+  fv_wake_must(stats.source_watches.load() == stats.source_unwatches.load(), "scenario 7 unbalanced watches")
+}
+
+test "farview_screen wake matrix: farview_has_buffered ignores partial lines and triggers on complete line, seq, or EOF" {
+  fv_wake_must(!farview_has_buffered(false, "", 0, 0), "empty buffer")
+  fv_wake_must(!farview_has_buffered(false, "{\"changed\":", 0, 0), "partial JSON line must not spin")
+  fv_wake_must(farview_has_buffered(false, "{\"changed\":2}\n", 0, 0), "complete changed line")
+  fv_wake_must(farview_has_buffered(false, "{\"copied\":\"hello\"}\n", 0, 0), "complete copied line")
+  fv_wake_must(farview_has_buffered(false, "", 2, 1), "pending_seq > sent_seq")
+  fv_wake_must(!farview_has_buffered(false, "", 2, 2), "pending_seq == sent_seq")
+  fv_wake_must(farview_has_buffered(true, "", 0, 0), "eof reports buffered so next() errors cleanly")
+}

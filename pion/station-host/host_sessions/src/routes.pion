@@ -219,6 +219,8 @@ pub enum Request {
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
   WarmBackground(String,String,Bool)
+  // What a session's process has in its background now: its key, the process's stamp, the list (background_work.pion).
+  BackgroundTasks(String,String,String)
   Read(String,String)
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.

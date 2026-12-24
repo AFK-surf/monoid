@@ -323,6 +323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.failover.handoff_plane = plane
     owner.failover.handoff_plugins = plugins
     owner.failover.handoff_here = field(remoting.cloud_state(), "station")
+    owner.failover.tell_work = Some(fn(key : String, event : base_codec::Json) -> Unit { remoting.tell_work(key, event) })
     owner.failover.tell_live = Some(fn(name : String, payload : base_codec::Json, to : base_codec::Json) -> Unit {
       remoting.events.tell_now(name, payload, to)
     })
@@ -987,6 +988,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         screens.publish(data,remoting.events,connect_pool)
         remoting.account_summary_tick(w,owner)
         watch.at_sub(SUB_TIMERS)
+        settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -1392,7 +1394,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let now_m = owner.mono_ms()
                 if !lengths.note_live_payload(db, session, payload, now_m, w=Some(w)) {
                   if is_live_step_refresh_payload(payload) { lengths.request_live_step_refresh(session, now_m) }
-                  remoting.events.tell_live(session, payload)
+                  remoting.tell_step(session, payload)
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
                 note_live_said(owner, session, payload)
@@ -2037,6 +2039,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
+              Some(BackgroundTasks(key,stamp,tasks)) => { let _ = background_said(owner,key,stamp,tasks) }
               Some(SteerReceipt(key, turn, seq, receipt)) => {
                 match batch_receipt(db, owner, key, turn, seq, receipt, clock_now_ms(w)) {
                   Err(err) => io_eprintln(w, err.message)
@@ -2055,7 +2058,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(false) => ()
               }
               Some(SteerRejected(key,turn)) => {
-                io_eprintln(w, "WARN Vibe rejected mid-turn delivery. Queued messages will wait for the next turn.")
+                io_eprintln(w, "WARN " + steered_runtime(db,key) + " rejected mid-turn delivery. Queued messages will wait for the next turn.")
                 handle_turn_steer_rejected(owner,key,turn)
               }
               Some(Ended(key,turn,error,fail_kind)) => settle_ended(key,turn,error,fail_kind)

@@ -2,6 +2,8 @@ import "host_runtime"
 import "net"
 import "base_codec"
 import "nodepath"
+import "sql_db"
+import "station_common"
 import "station_drivers"
 import "station_sys"
 
@@ -153,6 +155,7 @@ fn agy_drain_and_steer(
   eff_skills : Option[String],
   queued : Array[String],
   pending_read : Array[Bool],
+  steered : Array[String],
 ) -> Result[Unit, String] {
   while true {
     match input.inbox.receive() {
@@ -165,6 +168,7 @@ fn agy_drain_and_steer(
   }
   if queued.length() == 0 || p.kept.session.turn.steering.length() > 0 { return Ok(()) }
   let steer_text = queued.join("\n\n")
+  steered.push(steer_text)
   queued.clear()
   let sid = acp_new_id("steer")
   match eff_skills {
@@ -198,6 +202,35 @@ fn agy_drain_and_steer(
   if !input.report(Request::Written(input.key, input.turn)) { return Err("station stopped") }
   pending_read[0] = true
   Ok(())
+}
+
+// Whether Antigravity CLI said a conversation has no trajectory (agy.ts `ending`: `/\btrajectory not found\b/i`).
+fn agy_trajectory_lost(said : String) -> Bool {
+  let words = "trajectory not found"
+  let text = station_common::ascii_lower(said).to_bytes()
+  let is_word = fn(at : Int) -> Bool {
+    if at < 0 || at >= text.length() { return false }
+    let c = text[at].to_int()
+    (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+  }
+  let want = words.to_bytes()
+  for at in 0..<(text.length() - want.length() + 1) {
+    let mut same = true
+    for i in 0..<want.length() { if text[at + i].to_int() != want[i].to_int() { same = false; break } }
+    if same && !is_word(at - 1) && !is_word(at + want.length()) { return true }
+  }
+  false
+}
+
+// Whether turn `turn` said its state, as the store has it: read off the actor, on a connection of its own. A store that
+// cannot be read is taken to say so: nothing is done twice on a guess.
+fn turn_declared_on_disk(data : String, turn : String) -> Bool {
+  let path = data + "/stillfail.db"
+  if data == "" || turn == "" || station_sys::lstat_raw(path).is_none() { return false }
+  let db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(_) => return true }
+  let said = match db.first("SELECT declared FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => text_column(r, "declared") != ""; Ok(None) => false; Err(_) => true }
+  db.close()
+  said
 }
 
 // Re-aligns `o.waiting`, `o.prompt_id`, and `p.owner` when `parse_acp` promoted an older in-flight `agy` prompt
