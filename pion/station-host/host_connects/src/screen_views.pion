@@ -575,8 +575,8 @@ fn ScreenViews::mode_kept(self : ScreenViews, screen : String) -> Bool {
   self.modes_before.with_lock(fn(kept) { kept.contains(screen) })
 }
 
-/// `screen`'s mode before, taken to put back where no view of it is open any more (agents' too).
-fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String) -> Option[String] {
+/// `screen`'s mode before (its scale: `what` SCALE_KEPT), taken to put back where no view of it is open any more (agents' too).
+fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String, what : String = "") -> Option[String] {
   self.views.with_lock(fn(views) {
     let mut open = false
     for key in views.keys() {
@@ -584,8 +584,8 @@ fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String) -> Option
       if v.screen == screen && v.view.ended.load() == 0 { open = true }
     }
     let mode = self.modes_before.with_lock(fn(kept) {
-      let mode = if open { None } else { kept.get(screen) }
-      if mode is Some(_) { let _ = kept.remove(screen) }
+      let mode = if open { None } else { kept.get(screen+what) }
+      if mode is Some(_) { let _ = kept.remove(screen+what) }
       mode
     })
     mode

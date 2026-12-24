@@ -5,7 +5,7 @@ fn test_mode() -> Array[base_codec::Json] {
 
 /// A display whose helper says `now` and keeps each ask; `refuse`: every set refused.
 fn test_resolution(asked : Array[String], refuse : Bool, views : ScreenViews = ScreenViews::new(), now : Array[base_codec::Json] = test_mode()) -> ScreenResolution {
-  ScreenResolution::{views,screen:"desktop",ask:fn(fields : Array[(String,base_codec::Json)]) -> Option[base_codec::Json] {
+  ScreenResolution::{views,screen:"desktop",scale:None,ask:fn(fields : Array[(String,base_codec::Json)]) -> Option[base_codec::Json] {
     if fields.length() == 0 { return Some(now[0]) }
     asked.push(base_codec::json_stringify(base_codec::json_obj(fields)))
     if refuse { return None }
