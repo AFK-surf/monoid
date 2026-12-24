@@ -111,7 +111,37 @@ fn ring_at(deg : Double, r : Double) -> (Double, Double) {
 
 ///|
 fn num(x : Double) -> String {
-  dmath::format_double_shortest((dmath::round_half_up((x * 1000.0)) / 1000.0))
+  let out = StringBuilder()
+  write_thousandths(out, x)
+  out.to_string()
+}
+
+///|
+/// Writes `x` to its nearest thousandth, no digit more than it takes ("-0.5", "12"): dmath::format_double_shortest's
+/// words for it, written from the whole number of thousandths (an icon is a hundred of them; the shortest digits of any
+/// double are searched for, these are known).
+fn write_thousandths(out : StringBuilder, x : Double) -> Unit {
+  let k = dmath::round_half_up(x * 1000.0)
+  if k == 0.0 || !(k.abs() < 1.0e9) {
+    out.write_string(dmath::format_double_shortest(k / 1000.0))
+    return
+  }
+  let mut n = k.to_int()
+  if n < 0 {
+    out.write_string("-")
+    n = -n
+  }
+  out.write_string((n / 1000).to_string())
+  let mut rest = n % 1000
+  if rest > 0 {
+    out.write_string(".")
+    let mut unit = 100
+    while rest > 0 {
+      out.write_string((rest / unit).to_string())
+      rest = rest % unit
+      unit = unit / 10
+    }
+  }
 }
 
 ///|
