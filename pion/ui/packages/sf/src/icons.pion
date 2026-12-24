@@ -61,9 +61,16 @@ impl collections::MapKey for IconPartsKey {
 pub fn icon_path(name : String) -> String {
   match collections::ordered_map_get_mapkey(icon_data, name) {
     Some(text) => text
-    None => match icon_numbers(name) {
-      Some(d) => numbers_text(d)
-      None => ""
+    None => match collections::ordered_map_get_mapkey(icon_told, name) {
+      Some(text) => text
+      None => match icon_numbers(name) {
+        Some(d) => {
+          let text = numbers_text(d)
+          icon_told.set(name, text)
+          text
+        }
+        None => ""
+      }
     }
   }
 }
