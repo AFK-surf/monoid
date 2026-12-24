@@ -246,6 +246,7 @@ fn AsyncRecapState::new(
   inline~ : Bool = false,
   turn_bytes~ : Int = recap_turn_bytes,
   last_error~ : () -> RecapGpuError = recap_gpu_error,
+  pipeline_state~ : (ui::Gpu3dPipeline) -> RecapPipelineState = recap_pipeline_state,
 ) -> AsyncRecapState {
   AsyncRecapState::{
     worker,
@@ -256,7 +257,7 @@ fn AsyncRecapState::new(
     gen: 0,
     dark: false,
     surface: 0,
-    replay: RecapReplay::new(last_error~),
+    replay: RecapReplay::new(last_error~, pipeline_state~),
     in_flight: false,
     ready_frame: None,
     unavailable: false,
