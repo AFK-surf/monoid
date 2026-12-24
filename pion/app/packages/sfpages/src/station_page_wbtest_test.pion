@@ -3751,6 +3751,32 @@ test "归档后本地保留: shown only where the station says it, the steps wit
 }
 
 ///|
+test "when software was last checked is a row of its card: its words begin where the others' do, with a row's room under them" {
+  let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  })
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  let words = t.words()
+  let find = fn(said : String) {
+    match collections::arr_search_by(words, fn(x) { x.0.starts_with(said) }) {
+      Some(i) => words[i]
+      Option::None => panic("missing \{said}")
+    }
+  }
+  let newer = find("有新版本")
+  let checked = find("上次检查")
+  let next = find("权限")
+  if (newer.1 - checked.1).abs() > 0.5 {
+    panic("its words begin at \{dmath::format_double_shortest(checked.1)}, the others' at \{dmath::format_double_shortest(newer.1)}")
+  }
+  let under = next.2 - (checked.2 + checked.4)
+  if under < 40.0 {
+    panic("only \{dmath::format_double_shortest(under)} from its words to the next section: the row has no room under them")
+  }
+}
+
+///|
 test "FB-153: runtime install 403 renders inline in that row and pops toast across wide/narrow, 1.3x font, and dark theme" {
   let err_msg = "只有 workspace 的 owner 或管理员能更新 station 和它的运行时"
   let updates_json = codec::Json::Array([

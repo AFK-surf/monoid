@@ -2226,6 +2226,16 @@ fn station_software_node(b : view::View, core : settings::Core, s : () -> Option
 }
 
 ///|
+/// What a card of software says under its pieces (when it was last checked, with checking again; why an update failed):
+/// a row of the card as theirs are (item_row_node), its lines 4 apart where it takes more than one.
+fn sw_foot_row_node(g : view::View, body : (view::View) -> Unit) -> Unit {
+  sf::item_row_node(g, fn(foot) {
+    foot.wraps(.Is(Some(sw_foot_lines)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    body(foot)
+  }, loc="src/sfpages/station_node.pion@stillfail")
+}
+
+///|
 /// A station's software (software_list's): a row each, then when it was last checked, with checking again.
 fn software_list_node(g : view::View, core : settings::Core, station : String, updates : () -> Array[codec::Json], manager : Bool, beta : () -> Bool, online : () -> Bool, supports_disable : () -> Bool, is_disabled : (String) -> Bool, tips : sf::TipLayer) -> Unit {
   let batch = fn() { settings::is_doing(core, ["software.updateAll"], [("station", station)]) }
@@ -2244,9 +2254,7 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
         _ => Option::None
       }
     }
-    f.box(fn(foot) {
-      sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/station_node.pion@stillfail")
-      foot.wraps(.Is(Some(sw_foot_lines)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    sw_foot_row_node(f, fn(foot) {
       sf::words_node(foot, fn() {
         match checked() {
           Option::None => sf::t("web-main.versions.checkingVersions")
@@ -2274,8 +2282,7 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
         }, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
-    }, loc="src/sfpages/station_node.pion@stillfail")
-    |> ignore
+    })
   }, loc="src/sfpages/station_node.pion@stillfail")
 }
 

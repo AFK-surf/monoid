@@ -17255,11 +17255,6 @@ let sw_failed : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Dan
 // origin: station_cards.mbt:219:1:38:38
 let sw_failed_line : ui::TextStyle = sw_failed.then(ui::text_style(wrap=true, w=ui::Len::Full))
 
-// origin: station_cards.mbt:224:1:27:27
-fn sw_foot() -> ui::Style {
-  css_kept("row w=Full px=S3 pt=S2 gap=S3 align=ACenter")
-}
-
 // origin: station_cards.mbt:228:1:37:37
 let sw_foot_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
