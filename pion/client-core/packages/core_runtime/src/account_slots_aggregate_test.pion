@@ -481,7 +481,6 @@ fn ag_settle_recap(h : Harness, slot : RuntimeSession) -> Unit {
 test "multi-account recap: fetch the second personal report for a shared workspace without linking it" {
   let h = Harness::new()
   let (sess, cs, _, c) = ag_signed_in(h)
-  cs.core.start()
   let calls = ag_recap_reader(cs)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":403,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WP + "\",\"year\":2026}}")

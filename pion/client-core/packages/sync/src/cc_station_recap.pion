@@ -31,7 +31,7 @@ pub fn ClientCore::set_recap_read(self : ClientCore, reader : RecapRead) -> Unit
 /// Shared workspaces keep their normal link on one account only. The other
 /// account must read its own report, never through that link.
 fn ClientCore::recap_target(self : ClientCore, station : String) -> Option[AutodialTarget] {
-  if self.recap_read.is_none() || !self.live { return None }
+  if self.recap_read.is_none() || self.push_only { return None }
   let slash = station.index_of("/")
   if slash <= 0 { return None }
   let ws = station.slice(0, slash)
@@ -177,6 +177,12 @@ fn ClientCore::recap_places_let_go(self : ClientCore, gone : (String) -> Bool) -
   self.recap_pump()
 }
 
+/// An account with only shared workspaces has no event stream to start.
+/// Its one-off reads follow the open recap instead.
+fn ClientCore::can_fetch_recap(self : ClientCore, station : String) -> Bool {
+  if self.station_sync_of(station).is_some() { self.live } else { self.recap_target(station).is_some() }
+}
+
 fn ClientCore::recap_pump(self : ClientCore) -> Unit {
   let mut turn = self.recap_places.turns()
   while turn.length() > 0 {
@@ -185,7 +191,7 @@ fn ClientCore::recap_pump(self : ClientCore) -> Unit {
       self.recap_waiting.remove(k)
       match w {
         Some((st, year, tz, force)) =>
-        if self.live && self.recap_years_shown_for(st).contains(year) {
+        if self.can_fetch_recap(st) && self.recap_years_shown_for(st).contains(year) {
           self.fetch_station_recap(st, year, tz, force)
         }
         None => ()
@@ -407,7 +413,7 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
         }
       }
       self.recap_place_back(k)
-      if was_pending && self.live && self.station_recaps_refused.get(k) != Some(404) && self.recap_years_shown_for(station).contains(year) {
+      if was_pending && self.can_fetch_recap(station) && self.station_recaps_refused.get(k) != Some(404) && self.recap_years_shown_for(station).contains(year) {
         self.want_station_recap(station, year, tz, true)
       }
       done_k(effect::Exit::Succeeded(()))

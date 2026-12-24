@@ -928,10 +928,12 @@ fn ClientCore::append_recap_sources(self : ClientCore, anchor : String, year : I
   for b in briefs {
     let k = recap_cache_key_cc(b.address, year, tz)
     // A background workspace can have a cached online flag but no active transport.
-    let online = if self.station_sync_of(b.address).is_some() { b.online } else { self.recap_target(b.address).is_some() }
+    let linked = self.station_sync_of(b.address).is_some()
+    let online = if linked { b.online } else { self.recap_target(b.address).is_some() }
+    let available = online && (!linked || self.live)
     // Each slot starts requests only from its own subscription. A peer can
     // evaluate this view before the runtime has subscribed this slot.
-    if fetch && self.live && online {
+    if fetch && available {
       if self.station_recaps_live.get(k) != Some(true) && self.station_recaps_refused.get(k) != Some(404) {
         self.want_station_recap(b.address, year, tz, false)
       }
@@ -950,7 +952,7 @@ fn ClientCore::append_recap_sources(self : ClientCore, anchor : String, year : I
     let is_live = self.station_recaps_live.get(k) == Some(true)
     // Keep ready cached data visible while revalidating (usage event, reconnect, or reopen);
     // only report `loading` when no non-reading snapshot is available yet.
-    let loading = self.live && online && !is_live && !refused_404 && !failed && !has_ready_doc
+    let loading = available && !is_live && !refused_404 && !failed && !has_ready_doc
     sources.push(present::UsageRecapSource::{
       station: b.address,
       online,
