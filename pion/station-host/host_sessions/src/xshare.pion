@@ -261,6 +261,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
   self.lapse_later()
   self.reconcile()
   self.sync_reach()
+  self.plane.reach_said()
   self.list_borrowed()
   while true {
     let now = self.now()
