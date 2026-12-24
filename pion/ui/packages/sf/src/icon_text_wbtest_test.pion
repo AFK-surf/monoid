@@ -1,0 +1,66 @@
+import "collections"
+import "dmath"
+import "invar_icons"
+
+// An icon's text for a host that draws it in its own bars (icon_path): what it says, and that it is written once.
+
+///|
+/// `data` as text the way the shortest digits of any double are found, one number at a time.
+fn icon_text_plainly(data : Array[Double]) -> String {
+  collections::arr_map(data, fn(x) { dmath::format_double_shortest(dmath::round_half_up(x * 1000.0) / 1000.0) }).join(" ")
+}
+
+///|
+test "a number written to its thousandth is its shortest digits" {
+  for k in -30000..=30000 {
+    let x = k.to_double() / 1000.0
+    for by in [0.0, 0.0004, -0.0004] {
+      let want = dmath::format_double_shortest(dmath::round_half_up((x + by) * 1000.0) / 1000.0)
+      if num(x + by) != want { panic("\{k} thousandths and \{by}: \{num(x + by)}, not \{want}") }
+    }
+  }
+  for x in [0.0, -0.0, 0.0005, -0.0005, 999999.999, -999999.999, 1.0e6, 1.0e7, -1.0e12, 1.0e22] {
+    let want = dmath::format_double_shortest(dmath::round_half_up(x * 1000.0) / 1000.0)
+    if num(x) != want { panic("\{num(x)}, not \{want}") }
+  }
+}
+
+///|
+test "every icon's text says its drawing, and is written once until icons are registered again" {
+  let mut own = 0
+  // (every name Invar has a drawing by; those the pages ask for by it are their own here)
+  let names = invar_icons::invar_names()
+  for name in ["agent", "chats", "chats-fill", "bell-fill", "boxes", "boxes-fill", "settings", "monitor", "stations", "panel-open", "panel-close", "quota", "web", "zap-fast", "zap-ultrafast"] {
+    names.push(name)
+  }
+  let first : Array[(String, String)] = []
+  for name in names {
+    guard invar_icon_of(name) is Some(_) && collections::ordered_map_get_mapkey(icon_data, name) is Option::None else { continue }
+    let text = icon_path(name)
+    let want = icon_text_plainly(collections::opt_unwrap(icon_numbers(name)))
+    if text != want || text == "" { panic("\{name}: \{text}, not \{want}") }
+    first.push((name, text))
+    own += 1
+  }
+  if own < 60 { panic("\{own} icons of Invar's asked for") }
+  let mut again = 0
+  for one in first {
+    if !physical_equal(icon_path(one.0), one.1) { again += 1 }
+  }
+  if again != 0 { panic("\{again} of \{own} icons' texts written again") }
+  // (a name that is no icon is not kept)
+  let kept = icon_told.length()
+  for i in 0..<100 {
+    if icon_path("no-such-icon-\{i}") != "" { panic("an icon of no name") }
+  }
+  if icon_told.length() != kept { panic("names of no icon kept") }
+  // (registered over, an icon is what was registered)
+  let (name, _) = first[0]
+  let m : Map[String, String] = Map::new()
+  m.set(name, "0 2 2 4 4 20 20")
+  register_icons(m)
+  if icon_path(name) != "0 2 2 4 4 20 20" { panic("\{name} kept from before it was registered") }
+  reset_assets()
+  if icon_told.length() != 0 { panic("texts kept past reset_assets") }
+  let _ = register_sf_wbtest_assets()
+}
