@@ -1,0 +1,111 @@
+// Unit tests for Pi model-level compat and Anthropic cacheControlFormat in build_pi_launch.
+
+fn pi_compat_setup(profile : Profile, model : String, effort : Option[String]) -> base_codec::Json {
+  let base_opts = OpenOptions::new(
+    "s-pi-compat",
+    profile,
+    "/tmp/ws",
+    "http://127.0.0.1:4750/mcp",
+    "tok_compat",
+    "/tmp/assets",
+    fn(_ : String) -> Bool { true },
+    fn() -> String { "11111111-2222-4333-8444-555555555555" },
+  )
+  let opts = OpenOptions::{ ..base_opts, model: Some(model), effort: effort }
+  let spec = match build_pi_launch(opts) {
+    Ok(s) => s
+    Err(e) => panic("build_pi_launch failed: " + e)
+  }
+  let mut raw = ""
+  for i in 0..<spec.env.length() {
+    if spec.env[i].0 == "STILLFAIL_PI_SETUP" {
+      raw = spec.env[i].1
+    }
+  }
+  match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic("invalid STILLFAIL_PI_SETUP JSON: " + e)
+  }
+}
+
+fn pi_compat_model0(setup : base_codec::Json) -> base_codec::Json {
+  let prov = match base_codec::json_get(setup, "provider") {
+    Some(v) => v
+    None => panic("missing provider")
+  }
+  match base_codec::json_get(prov, "models") {
+    Some(base_codec::Json::Arr(arr)) if arr.length() == 1 => arr[0]
+    _ => panic("missing models[0]")
+  }
+}
+
+fn pi_compat_bool(obj : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn pi_compat_str(obj : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+test "build_pi_launch puts compat on model entry and enables anthropic cacheControlFormat for Claude on openai-completions" {
+  // 1. OpenRouter Claude Opus -> models[0].compat has cacheControlFormat="anthropic", provider.compat absent.
+  let or_prof = Profile::{
+    ..Profile::default("or", None, "/tmp/or"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("openrouter"),
+  }
+  let or_setup = pi_compat_setup(or_prof, "anthropic/claude-opus-5.6", Some("medium"))
+  let or_prov = match base_codec::json_get(or_setup, "provider") {
+    Some(v) => v
+    None => panic("missing provider")
+  }
+  debug_assert(base_codec::json_get(or_prov, "compat") is None, "provider.compat must not be set")
+  let or_compat = match base_codec::json_get(pi_compat_model0(or_setup), "compat") {
+    Some(v) => v
+    None => panic("missing model.compat")
+  }
+  debug_assert(pi_compat_bool(or_compat, "supportsDeveloperRole") == Some(false), "or supportsDeveloperRole")
+  debug_assert(pi_compat_bool(or_compat, "supportsStore") == Some(false), "or supportsStore")
+  debug_assert(pi_compat_str(or_compat, "cacheControlFormat") == Some("anthropic"), "or cacheControlFormat")
+
+  // 2. OpenCode Go bare claude-* ID -> models[0].compat also gets cacheControlFormat="anthropic".
+  let oc_prof = Profile::{
+    ..Profile::default("oc", None, "/tmp/oc"),
+    access_kind: AccessKind::OpencodeGo,
+  }
+  let oc_setup = pi_compat_setup(oc_prof, "claude-opus-5-6", Some("high"))
+  let oc_compat = match base_codec::json_get(pi_compat_model0(oc_setup), "compat") {
+    Some(v) => v
+    None => panic("missing model.compat")
+  }
+  debug_assert(pi_compat_str(oc_compat, "cacheControlFormat") == Some("anthropic"), "oc cacheControlFormat")
+
+  // 3. Non-Claude model on openai-completions (Google Gemini) -> no cacheControlFormat.
+  let g_prof = Profile::{
+    ..Profile::default("g", None, "/tmp/g"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("google"),
+  }
+  let g_setup = pi_compat_setup(g_prof, "gemini-3-flash", None)
+  let g_compat = match base_codec::json_get(pi_compat_model0(g_setup), "compat") {
+    Some(v) => v
+    None => panic("missing model.compat")
+  }
+  debug_assert(pi_compat_bool(g_compat, "supportsDeveloperRole") == Some(false), "g supportsDeveloperRole")
+  debug_assert(pi_compat_bool(g_compat, "supportsStore") == Some(false), "g supportsStore")
+  debug_assert(base_codec::json_get(g_compat, "cacheControlFormat") is None, "non-Claude must not set cacheControlFormat")
+
+  // 4. Direct anthropic-messages -> no compat override needed.
+  let a_prof = Profile::{
+    ..Profile::default("a", None, "/tmp/a"),
+    access_kind: AccessKind::AnthropicApi,
+  }
+  let a_setup = pi_compat_setup(a_prof, "claude-opus-5-6", None)
+  debug_assert(base_codec::json_get(pi_compat_model0(a_setup), "compat") is None, "anthropic-messages needs no compat")
+}

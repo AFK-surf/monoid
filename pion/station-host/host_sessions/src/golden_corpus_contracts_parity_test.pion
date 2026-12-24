@@ -319,14 +319,19 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
     debug_assert(gcc_arg_after(spec.args.to_array(), "--thinking") == gc_jstr(exp, "thinkingArg"), id + ": --thinking arg")
 
     let setup_json = gcc_parse_bc(gcc_env_get(spec.env.to_array(), "STILLFAIL_PI_SETUP"))
-    let compat = prop(prop(setup_json, "provider"), "compat")
+    let provider_json = prop(setup_json, "provider")
+    let model_json = match prop(provider_json, "models") {
+      Arr(arr) if arr.length() > 0 => arr[0]
+      _ => panic(id + ": provider.models[0] missing")
+    }
+    let compat = prop(model_json, "compat")
     let supports_dev = match prop(compat, "supportsDeveloperRole") {
       Bool(b) => b
       _ => true
     }
     debug_assert(
       supports_dev == gc_jbool(exp, "supportsDeveloperRole"),
-      id + ": provider.compat.supportsDeveloperRole mismatch",
+      id + ": provider.models[0].compat.supportsDeveloperRole mismatch",
     )
     let supports_store = match prop(compat, "supportsStore") {
       Bool(b) => b
@@ -334,7 +339,7 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
     }
     debug_assert(
       supports_store == gc_jbool(exp, "supportsStore"),
-      id + ": provider.compat.supportsStore mismatch",
+      id + ": provider.models[0].compat.supportsStore mismatch",
     )
   }
   debug_assert(ran == 1, "expected 1 pi-setup case in pi.jsonl")

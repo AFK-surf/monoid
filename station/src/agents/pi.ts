@@ -69,16 +69,35 @@ const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 /// An extension's dialogs, which wait for an answer (the others only tell).
 const DIALOGS = ["select", "confirm", "input", "editor"];
 
+/// Whether a model ID on an OpenAI-compatible gateway (e.g. OpenRouter's `anthropic/claude-opus-5.6` or a gateway's
+/// `claude-opus-5-6`) is an Anthropic Claude model, which needs explicit `cache_control` markers for prompt caching.
+/// Pi's `openai-completions` auto-detection only sets `cacheControlFormat: "anthropic"` when `model.provider === "openrouter"`,
+/// never for our registered `"stillfail"` provider.
+function isAnthropicModel(model: string): boolean {
+  const m = model.toLowerCase();
+  return m.startsWith("anthropic/") || m.startsWith("claude-") || m.includes("/claude-") || m.includes(".claude-");
+}
+
 /// The provider as Pi's `registerProvider` takes it, for a profile's route and the session's model: its window and most
 /// output as the model catalog says them (Pi knows nothing of a model on a provider of its own), images where the model
 /// reads them, and the profile's effort taken (a model Pi has no entry for is taken as one without reasoning). As
 /// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on an OpenAI
 /// protocol anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
-/// Gemini's OpenAI-compatible API reject the `store` field with HTTP 400.
+/// Gemini's OpenAI-compatible API reject the `store` field with HTTP 400. `compat` goes on the model entry itself
+/// because Pi's `registerProvider` (`extensionModelFromDefinition`) copies model fields directly and ignores
+/// provider-level `compat`.
 export function piProvider(route: PiRoute, model: string, effort: string | undefined, sessionRoute: string): Json {
   const known = facts(model);
   const window = known?.context;
   const output = known?.output;
+  const compat: Json = {};
+  if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) {
+    compat.supportsDeveloperRole = false;
+    compat.supportsStore = false;
+  }
+  if (route.api === "openai-completions" && isAnthropicModel(model)) {
+    compat.cacheControlFormat = "anthropic";
+  }
   const entry: Json = {
     id: model,
     name: model,
@@ -87,10 +106,10 @@ export function piProvider(route: PiRoute, model: string, effort: string | undef
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(window !== undefined && Number.isInteger(window) && window > 0 ? { contextWindow: window } : {}),
     ...(output !== undefined && Number.isInteger(output) && output > 0 && (window === undefined || output < window) ? { maxTokens: output } : {}),
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
   };
   const provider: Json = { name: route.name, baseUrl: route.baseURL, api: route.api, apiKey: `$${PI_KEY}`, models: [entry] };
   if (route.headers) provider.headers = expandRoute(route.headers, sessionRoute);
-  if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
   return provider;
 }
 
