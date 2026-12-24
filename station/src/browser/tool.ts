@@ -28,7 +28,7 @@ export const BROWSER = {
       tab: { type: "string", description: "Farview tab id (default: first)." },
       url: { type: "string" },
       engine: { type: "string", enum: ["chrome", "farview"], description: "This chat's browser from now on." },
-      proxy: { type: "string", description: "Chrome's proxy for this chat from now on (scheme://host:port, no password), \"\" for none. A change closes its tabs." },
+      proxy: { type: "string", description: "This chat's Chrome proxy (scheme://host:port, no password), \"\" for none. Closes its tabs." },
     },
     additionalProperties: false,
   },
