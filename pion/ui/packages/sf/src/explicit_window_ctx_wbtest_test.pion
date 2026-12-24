@@ -107,6 +107,7 @@ test "sf migrated WindowSlot states stay isolated across windows" {
 test "what a child window's binding reads of what is presented stays its own window's, read again from the first" {
   let shared = signals::signal(0)
   let anchor : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let first : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let items_serial = 900001
   let items = [Some(menu_item_of("改前", fn() { }))]
@@ -120,6 +121,7 @@ test "what a child window's binding reads of what is presented stays its own win
     }, fn(on) { seen.set(name, on) })
   }
   let t = ui::Tester::tree(fn(root) {
+    first.v = Some(root)
     watch(root, "first presenting", presenting)
     watch(root, "first foot", fn() { sheet_foot_cover(root) > 0.5 })
     presented_nodes(root, loc="src/controls/explicit_window_ctx_wbtest_test.pion@ui")
@@ -192,5 +194,27 @@ test "what a child window's binding reads of what is presented stays its own win
   }
   tell()
   all_say(false, "once the menu is closed")
+
+  // (a binding left of the child once it is closed reads nothing of what the first window presents)
+  let runs : signals::Ref[Int] = signals::ref_new(0)
+  let left : signals::Ref[Bool] = signals::ref_new(false)
+  let stop : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  t.in_window(child, fn() {
+    stop.v = Some(signals::effect(fn() {
+      shared.get() |> ignore
+      runs.v += 1
+      left.v = presented_drawn() || presenting()
+    }))
+  })
+  ui::window_close_here(child)
+  t.run_for(ui::move_most_ms)
+  menu([Some(menu_item_of("首窗菜单项", fn() { }))], from=Beside::Node(collections::opt_unwrap(first.v)))
+  t.run_for(ui::move_most_ms)
+  if !seen.get("first presenting").unwrap_or(false) { panic("the first window's menu is not open") }
+  let before = runs.v
+  tell()
+  if runs.v == before { panic("the binding left was not read again") }
+  if left.v { panic("a closed window's binding took the first window's menu for its own") }
+  collections::opt_unwrap(stop.v)()
   t.dispose()
 }
