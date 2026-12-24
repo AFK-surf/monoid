@@ -48,15 +48,28 @@ pub fn RecapRecorder::take(self : RecapRecorder) -> ImmArray[RecapGpuCmd] {
   out
 }
 
-///| After a frame that failed half way: its drawing is dropped, and what it made, changed or let go of stays for the
-///| next `take`, as the renderer holds it done.
+///| Drops the drawing recorded since the last `take`. What it made, changed or let go of stays for the next one, as the
+///| renderer holds it done; a buffer both made and let go of since goes with the drawing it was for.
 pub fn RecapRecorder::drop_drawing(self : RecapRecorder) -> Unit {
-  let kept : Array[RecapGpuCmd] = []
+  let made : Map[Int64, Bool] = Map::new()
+  let gone : Map[Int64, Bool] = Map::new()
   for c in self.cmds {
     match c {
+      .CreateBuffer(id, _, _) => made.set(id, true)
+      .DestroyBuffer(id) => if made.contains(id) { gone.set(id, true) }
+      _ => ()
+    }
+  }
+  let kept : Array[RecapGpuCmd] = []
+  for c in self.cmds {
+    let keep = match c {
       // (the renderer makes mipmaps this way of what a pass drew alone: a texture's own come with `CreateTexture`)
-      .Pass(_, _, _) | .GenerateMipmaps(_) => ()
-      _ => kept.push(c)
+      .Pass(_, _, _) | .GenerateMipmaps(_) => false
+      .CreateBuffer(id, _, _) | .UpdateBuffer(id, _, _) | .DestroyBuffer(id) => !gone.contains(id)
+      _ => true
+    }
+    if keep {
+      kept.push(c)
     }
   }
   self.cmds = kept

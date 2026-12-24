@@ -27,6 +27,8 @@ pub struct RecapPipeline {
   pub msl_vertex_entry : String
   pub msl_fragment_entry : String
   pub hlsl : Option[gpu::HlslShader]
+  ///| What `"webgpu"` compiles (every pipeline has it there); other backends pay it no mind.
+  pub wgsl : Option[gpu::WgslShader]
   pub uniform_blocks : ImmArray[(Int, String)]
   pub texture_bindings : ImmArray[(Int, Int, String)]
   ///| The one stream of a pipeline whose `vertex_streams` is empty.
@@ -93,6 +95,15 @@ pub fn RecapGpuCmd::is_setup(self : RecapGpuCmd) -> Bool {
   }
 }
 
+///| The bytes the command hands to the device as it makes something (0: an update, or nothing to upload).
+fn RecapGpuCmd::upload_bytes(self : RecapGpuCmd) -> Int {
+  match self {
+    .CreateBuffer(_, _, data) => data.length()
+    .CreateTexture(_, _, _, _, _, data) => data.length()
+    _ => 0
+  }
+}
+
 fn recap_stream(s : gpu::VertexStream) -> RecapVertexStream {
   RecapVertexStream::{ stride: s.stride, step_mode: s.step_mode, attrs: s.attrs.to_imm() }
 }
@@ -109,6 +120,7 @@ fn recap_pipeline(d : gpu::PipelineDesc, o : gpu::PipelineOptions) -> RecapPipel
     msl_vertex_entry: d.msl_vertex_entry,
     msl_fragment_entry: d.msl_fragment_entry,
     hlsl: o.hlsl,
+    wgsl: o.wgsl,
     uniform_blocks: d.uniform_blocks.to_imm(),
     texture_bindings: d.texture_bindings.to_imm(),
     vertex_layout: RecapVertexStream::{ stride: d.vertex_layout.stride, step_mode: .Vertex, attrs: d.vertex_layout.attrs.to_imm() },

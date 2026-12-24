@@ -2,11 +2,13 @@
 // waits for the GPU process before the first frame. Each frame of the app takes the scene one step on: some of its parts
 // are made (`RecapBuild`), then every pipeline is sent to the driver at once, then the driver is asked whether they are
 // compiled, then the first frame is drawn, and read back once the GPU is through with it. From then on a frame is drawn
-// and read in one step, as `recap_threep_player` does. The recap shows itself with its first `Ready`.
+// and read in one step. The recap shows itself with its first `Ready`. That is the way that reads back (`recap_route`): a
+// scene drawn by the page's own device is `recap_threep_inline_player`'s.
 
 import "hostapi"
 import "sfnoel"
 import "threep"
+import "ui"
 
 ///| What a frame of the app may give to making the scene, in ms: a part is begun only within it.
 let making_ms : Double = 12.0
@@ -162,19 +164,49 @@ fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
 
 ///| The player `stillfail_web` registers (`sfnoel::recap_register_3d_player`).
 pub fn recap_threep_web_player() -> sfnoel::Recap3dPlayer {
-  recap_web_player_on(web_recap_scene)
+  recap_web_player_by(
+    fn() { recap_route(ui::gpu3d_backend_name(), ui::platform()) is Record(_) },
+    recap_threep_inline_player(),
+    recap_web_player_on(web_recap_scene),
+  )
 }
+
+///| Each scene by the player of the way it takes as it is made: `direct`'s handles count up from 1, `stepped`'s from past
+///| `web_handles_after`.
+fn recap_web_player_by(
+  takes_direct : () -> Bool,
+  direct : sfnoel::Recap3dPlayer,
+  stepped : sfnoel::Recap3dPlayer,
+) -> sfnoel::Recap3dPlayer {
+  let of = fn(handle : Int) -> sfnoel::Recap3dPlayer { if handle > web_handles_after { stepped } else { direct } }
+  sfnoel::Recap3dPlayer::{
+    create: fn(dark) { if takes_direct() { (direct.create)(dark) } else { (stepped.create)(dark) } },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(handle) { (of(handle).dispose)(handle) },
+    step: Some(fn(handle, w, h, dpr, t, f) {
+      match of(handle).step {
+        Some(step) => step(handle, w, h, dpr, t, f)
+        None => .Failed
+      }
+    }),
+  }
+}
+
+///| Where the handles of the scenes read back begin, past any the other player gives.
+let web_handles_after : Int = 1000000000
 
 ///| `recap_threep_web_player` on the scenes `make` gives.
 fn recap_web_player_on(make : (Bool) -> Option[WebRecapScene]) -> sfnoel::Recap3dPlayer {
   let scenes : Map[Int, WebRecap] = Map::new()
-  let made = [0]
+  let made = [web_handles_after]
   sfnoel::Recap3dPlayer::{
     create: fn(dark) {
       match make(dark) {
         Some(scene) => {
           made[0] = made[0] + 1
           scenes.set(made[0], WebRecap::{ scene, size: SizeTaken::new(), stage: WebRecapStage::Making })
+          sfnoel::recap_say_3d_via(made[0], recap_via(ui::gpu3d_backend_name(), ui::platform()))
           made[0]
         }
         None => 0
@@ -184,6 +216,7 @@ fn recap_web_player_on(make : (Bool) -> Option[WebRecapScene]) -> sfnoel::Recap3
     render_to_rgba: fn(_, _, _) { None },
     dispose: fn(handle) {
       if scenes.get(handle) is Some(r) {
+        sfnoel::recap_forget_3d_via(handle)
         scenes.remove(handle)
         (r.scene.dispose)()
       }

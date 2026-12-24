@@ -137,14 +137,8 @@ test "compile batch matches unprewarmed frame and leaves no render target bound"
   }
 }
 
-test "async worker renders frame 0 deterministically and matches sync RGBA byte-for-byte" {
-  // Probe whether this host has a GPU before running the end-to-end GPU comparison.
-  let sync_player = recap_threep_player()
-  let sync_h = (sync_player.create)(true)
-  if sync_h <= 0 {
-    return // (no GPU here)
-  }
-  let f0 = sfnoel::Recap3dFrame::{
+fn recap_cover0() -> sfnoel::Recap3dFrame {
+  sfnoel::Recap3dFrame::{
     cover: true,
     embedded: true,
     year_view: 0.0,
@@ -155,15 +149,22 @@ test "async worker renders frame 0 deterministically and matches sync RGBA byte-
     entry_idle: 0.0,
     entry_start: 0.0,
   }
-  recap_check((sync_player.resize)(sync_h, 64, 40, 1.0), "sync resize")
-  let (sync_bw, sync_bh, sync_px0) = match (sync_player.render_to_rgba)(sync_h, 0.0, f0) {
-    Some(v) => v
-    None => {
-      (sync_player.dispose)(sync_h)
-      panic("sync render_to_rgba failed")
+}
+
+test "async worker renders frame 0 deterministically and matches sync RGBA byte-for-byte" {
+  // Probe whether this host has a GPU before running the end-to-end GPU comparison.
+  let (sync_bw, sync_bh, sync_px0) = match RecapScene::new(64, 40, dark=true) {
+    Err(_) => return // (no GPU here)
+    Ok(s) => {
+      let drawn = recap_draw_frame(s, 0.0, frame_options(0.0, recap_cover0()))
+      s.dispose()
+      match drawn {
+        Ok(Picture(w, h, px)) => (w, h, px)
+        _ => panic("a scene with a device draws a picture")
+      }
     }
   }
-  (sync_player.dispose)(sync_h)
+  let f0 = recap_cover0()
 
   // Deterministic async protocol check: zero sleep, zero wall-clock threshold.
   let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
