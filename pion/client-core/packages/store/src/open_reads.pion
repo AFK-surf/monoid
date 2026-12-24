@@ -9,6 +9,7 @@ import "sql"
 let CACHE_OUTBOX : String = "outbox_row"
 let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
 let CACHE_SESSION_JOBS : String = "session_jobs"
+let CACHE_SESSION_JOBS_SUMMARY : String = "session_jobs_summary"
 let CACHE_SESSION_JOBS_OVERLAY : String = "session_jobs_overlay"
 let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
 // Trusted writable handles only; cleared on ROLLBACK/external/snapshot writes.
@@ -215,6 +216,7 @@ fn keep_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String, raw : Option
   projection_put_pair(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
 }
 
+// Raw full-jobs JSON cache lookup (callers parse job-body JSON).
 fn cached_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[Option[String]] {
   match projection_hit_pair(db, CACHE_SESSION_JOBS, sg, jg, entry) {
     Some(t) => return Some(if t.starts_with("1") { Some(t.slice(1, t.length())) } else { None })
@@ -263,9 +265,10 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
 /// without jobs need the card query, which also warms the next chat open.
 pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, Option[Array[base_codec::Json]]] {
   let out : Map[String, Option[Array[base_codec::Json]]] = Map::new()
-  let trusted = !db.is_closed() && row_cache_trusted(db)
-  let sg = db.table_generation("session")
-  let jg = jobs_generation(db)
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  let trusted = !(tbl_guard.settle(db) is DbSettle::Unusable)
+  let sg = if trusted { tbl_guard.gens[0] } else { 0L }
+  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] } else { 0L }
   let missed : Array[String] = []
   for key in keys {
     if key == "" || out.contains(key) { continue }
@@ -337,6 +340,256 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
   out
 }
 
+/// Summary-mode entry from `session_jobs_summary_many`: either native covering-index columns
+/// (`jid`, `is_service`, `tone`, `ended_at`) without reading or parsing job-body JSON for backfilled rows
+/// (`jid` JSON strings and summary cache entries are still parsed), or a raw `Legacy` JSON job.
+pub enum SessionJobSummaryItem {
+  Native(String, Bool, String, Double)
+  Legacy(base_codec::Json)
+}
+
+/// Summary query over `session_job_meta_current` keeping only the lowest `ord` per `(station, key, jid)`.
+/// Note: when duplicate job ids in one agent include a shadowed corrupt JSON row, the legacy `group_concat`
+/// array path fails parsing the whole group and returns empty, while this query still returns the remaining
+/// valid rows.
+pub fn sql_session_jobs_summary(one : Bool) -> String {
+  let fetch_legacy = "CASE WHEN m.is_service < 0 THEN (SELECT s2.json FROM session_job s2 WHERE s2.station = m.station AND s2.key = m.key AND s2.ord = m.ord) ELSE NULL END"
+  let first_id = " AND NOT EXISTS (SELECT 1 FROM session_job p INDEXED BY session_job_jid WHERE p.station = m.station AND p.key = m.key AND p.jid = m.jid AND p.ord < m.ord)"
+  if one {
+    "SELECT m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
+    " FROM session_job_meta m INDEXED BY session_job_meta_current WHERE m.station = ?1 AND m.key = ?2 AND (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')))" + first_id + " ORDER BY m.ord"
+  } else {
+    "SELECT m.key, m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
+    " FROM json_each(?1) AS k CROSS JOIN session_job_meta AS m INDEXED BY session_job_meta_current ON m.station = ?2 AND m.key = k.value WHERE (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')))" + first_id + " ORDER BY m.key, m.ord"
+  }
+}
+
+fn decode_job_jid(raw_jid : Option[String]) -> String {
+  match raw_jid {
+    Some(s) if s.starts_with("\"") => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Str(id)) => id
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn encode_summary_items(items : Array[SessionJobSummaryItem]) -> String {
+  if items.is_empty() { return "[]" }
+  let arr : Array[base_codec::Json] = []
+  for item in items {
+    match item {
+      SessionJobSummaryItem::Native(jid, svc, tone, ended_at) =>
+      arr.push(base_codec::json_arr([
+        base_codec::json_int(0),
+        base_codec::json_str(jid),
+        base_codec::json_int(if svc { 1 } else { 0 }),
+        base_codec::json_str(tone),
+        base_codec::json_int64(ended_at.to_int64()),
+      ]))
+      SessionJobSummaryItem::Legacy(job) =>
+      arr.push(base_codec::json_arr([base_codec::json_int(1), job]))
+    }
+  }
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+fn decode_summary_items(payload : String) -> Option[Array[SessionJobSummaryItem]] {
+  if payload == "[]" { return Some([]) }
+  let xs = match base_codec::json_parse(payload) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[SessionJobSummaryItem] = []
+  for item in xs {
+    match item {
+      base_codec::Json::Arr(cols) if cols.length() == 5 => match (cols[0], cols[1], cols[2], cols[3], cols[4]) {
+        (base_codec::Json::Num(tag, _), base_codec::Json::Str(jid), base_codec::Json::Num(svc, _), base_codec::Json::Str(tone), base_codec::Json::Num(end_ms, _)) if tag == 0.0 =>
+        out.push(SessionJobSummaryItem::Native(jid, svc == 1.0, tone, end_ms))
+        _ => return None
+      }
+      base_codec::Json::Arr(cols) if cols.length() == 2 => match cols[0] {
+        base_codec::Json::Num(tag, _) if tag == 1.0 => out.push(SessionJobSummaryItem::Legacy(cols[1]))
+        _ => return None
+      }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+fn keep_jobs_summary(db : sql::Sql, sg : Int64, jg : Int64, entry : String, items : Option[Array[SessionJobSummaryItem]], split : Bool = false) -> Unit {
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  if tbl_guard.settle(db) is DbSettle::Unusable { return }
+  if tbl_guard.gens[0] != sg || tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] != jg { return }
+  let prefix = if split { "2" } else { "1" }
+  let encoded = match items { Some(xs) => prefix + encode_summary_items(xs); None => "0" }
+  projection_put_pair(db, CACHE_SESSION_JOBS_SUMMARY, sg, jg, entry, encoded)
+}
+
+fn wrap_legacy_jobs(jobs : Option[Array[base_codec::Json]]) -> Option[Array[SessionJobSummaryItem]] {
+  match jobs {
+    None => None
+    Some(xs) => {
+      let out : Array[SessionJobSummaryItem] = []
+      for j in xs { out.push(SessionJobSummaryItem::Legacy(j)) }
+      Some(out)
+    }
+  }
+}
+
+/// Summary-mode jobs reader using narrow `session_job_meta` (`session_job_meta_current` covering index)
+/// for normalized `jobs='s'` rows (zero `group_concat`, and no `json` overflow read or job-body `json_parse`
+/// for backfilled rows where `is_service >= 0`; `jid` JSON strings and summary cache entries are still parsed).
+/// Legacy/downgrade/non-derivable rows (`is_service < 0`), pending backfill, read-only/partial-failure handles
+/// without verified side table, and non-split overlays fall back transparently. Keys served from the partial
+/// `session_job_meta_current` index are appended to `split_out`.
+pub fn session_jobs_summary_many(
+  db : sql::Sql,
+  st : String,
+  keys : Array[String],
+  split_out : Array[String] = [],
+) -> Map[String, Option[Array[SessionJobSummaryItem]]] {
+  let out : Map[String, Option[Array[SessionJobSummaryItem]]] = Map::new()
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  let trusted = !(tbl_guard.settle(db) is DbSettle::Unusable)
+  let sg = if trusted { tbl_guard.gens[0] } else { 0L }
+  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] } else { 0L }
+  let missed : Array[String] = []
+  for key in keys {
+    if key == "" || out.contains(key) { continue }
+    out.set(key, None)
+    if trusted {
+      let entry = open_reads_key(st, key)
+      match projection_hit_pair(db, CACHE_SESSION_JOBS_SUMMARY, sg, jg, entry) {
+        Some(encoded) if encoded.starts_with("1") || encoded.starts_with("2") => {
+          match decode_summary_items(encoded.slice(1, encoded.length())) {
+            Some(items) => {
+              if encoded.starts_with("2") { split_out.push(key) }
+              out.set(key, Some(items))
+              continue
+            }
+            None => ()
+          }
+        }
+        Some(_) => continue
+        None => ()
+      }
+    }
+    missed.push(key)
+  }
+  if missed.is_empty() { return out }
+  if !has_session_detail_jobs(db) || !has_session_job(db) || !has_session_job_meta_ready(db) {
+    let fallback_keys : Array[String] = []
+    for key in missed {
+      if trusted {
+        match cached_jobs(db, sg, jg, open_reads_key(st, key)) {
+          Some(Some(raw)) => { out.set(key, wrap_legacy_jobs(parse_session_jobs_raw(raw))); continue }
+          Some(None) => continue
+          None => ()
+        }
+      }
+      fallback_keys.push(key)
+    }
+    if !fallback_keys.is_empty() {
+      let fallback = session_jobs_many(db, st, fallback_keys)
+      for key in fallback_keys { out.set(key, wrap_legacy_jobs(fallback.get(key).unwrap_or(None))) }
+    }
+    return out
+  }
+  let mut at = 0
+  while at < missed.length() {
+    let batch : Array[String] = []
+    while at < missed.length() && batch.length() < 200 {
+      batch.push(missed[at])
+      at += 1
+    }
+    let one = batch.length() == 1
+    let rows : Map[String, String] = Map::new()
+    match db.query_each(if one { JOBS_ONE } else { JOBS_MANY_LOOKUP }, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
+      if one { rows.set(batch[0], r.col_text(0)) } else { rows.set(r.col_text(0), r.col_text(1)) }
+      true
+    }) {
+      sql::SqlResult::Err(_) => {
+        let fallback = session_jobs_many(db, st, batch)
+        for key in batch { out.set(key, wrap_legacy_jobs(fallback.get(key).unwrap_or(None))) }
+        continue
+      }
+      _ => ()
+    }
+    let split_keys : Array[String] = []
+    let legacy_keys : Array[String] = []
+    for key in batch {
+      match rows.get(key) {
+        Some("s") => split_keys.push(key)
+        Some(raw) => {
+          let wrapped = wrap_legacy_jobs(parse_session_jobs_raw(raw))
+          out.set(key, wrapped)
+          if trusted {
+            let entry = open_reads_key(st, key)
+            keep_jobs(db, sg, jg, entry, Some(raw))
+            keep_jobs_summary(db, sg, jg, entry, wrapped)
+          }
+        }
+        None => legacy_keys.push(key)
+      }
+    }
+    if !split_keys.is_empty() {
+      let split_one = split_keys.length() == 1
+      let collected : Map[String, Array[SessionJobSummaryItem]] = Map::new()
+      for k in split_keys { collected.set(k, []) }
+      let bad_legacy : Map[String, Bool] = Map::new()
+      match db.query_each(sql_session_jobs_summary(split_one), elsewhere_params(st, split_keys), fn(r : sql::SqlRow) -> Bool {
+        let key = if split_one { split_keys[0] } else { r.col_text(0) }
+        let off = if split_one { 1 } else { 2 }
+        let is_svc = r.col_int(off + 1)
+        let bucket = match collected.get(key) { Some(xs) => xs; None => return true }
+        if is_svc < 0 {
+          if is_svc == -1 { session_job_meta_note_pending(db, st, key) }
+          match r.col_opt_text(off + 4) {
+            Some(raw_json) => match base_codec::json_parse(raw_json) {
+              base_codec::JsonParseResult::Ok(v) => bucket.push(SessionJobSummaryItem::Legacy(v))
+              _ => bad_legacy.set(key, true)
+            }
+            None => bad_legacy.set(key, true)
+          }
+        } else {
+          let jid = decode_job_jid(r.col_opt_text(off))
+          let tone = r.col_text(off + 2)
+          let ended = r.col_int64(off + 3).to_double()
+          bucket.push(SessionJobSummaryItem::Native(jid, is_svc == 1, tone, ended))
+        }
+        true
+      }) {
+        sql::SqlResult::Err(_) => {
+          for k in split_keys { legacy_keys.push(k) }
+        }
+        sql::SqlResult::Ok(_) => {
+          for k in split_keys {
+            if bad_legacy.contains(k) {
+              legacy_keys.push(k)
+            } else {
+              let items = collected.get(k).unwrap_or([])
+              split_out.push(k)
+              out.set(k, Some(items))
+              if trusted { keep_jobs_summary(db, sg, jg, open_reads_key(st, k), Some(items), split=true) }
+            }
+          }
+        }
+      }
+    }
+    if !legacy_keys.is_empty() {
+      let fallback = session_jobs_many(db, st, legacy_keys)
+      for key in legacy_keys {
+        let wrapped = wrap_legacy_jobs(fallback.get(key).unwrap_or(None))
+        out.set(key, wrapped)
+        if trusted && wrapped.is_some() { keep_jobs_summary(db, sg, jg, open_reads_key(st, key), wrapped) }
+      }
+    }
+  }
+  out
+}
+
 // A job event cannot patch a missing detail or one without a jobs array. All entries share
 // both generations. The empty key holds the second one (open_reads_key starts with a digit).
 fn session_detail_no_jobs_hit(db : sql::Sql, st : String, key : String) -> Bool {
@@ -368,7 +621,7 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
-  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY] {
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_SUMMARY, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY] {
     match db.row_caches.get(cache) {
       Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
       _ => ()
@@ -592,7 +845,7 @@ fn session_listed_owners_apply_at(
 pub fn session_removed_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, key : String) -> Unit {
   let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
   let entry = open_reads_key(st, key)
-  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_ELSEWHERE_BASE, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_SESSION_DETAIL_NO_JOBS] {
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_ELSEWHERE_BASE, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_SUMMARY, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_SESSION_DETAIL_NO_JOBS] {
     match db.row_caches.get(name) {
       Some((gen, rows)) if gen == before_session_gen => {
         rows.remove(entry)
@@ -795,7 +1048,7 @@ fn preserve_projections(
   if after != sg + sessions || detail != dg + details || total != jg + details + jobs { return }
   if sessions == 1L { session_volatile_advance(db, sg, after, "", []) }
   let entry = open_reads_key(st, key)
-  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_ELSEWHERE_BASE] {
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_SUMMARY, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_ELSEWHERE_BASE] {
     let base = name == CACHE_ELSEWHERE_BASE
     if base && sessions == 0L && details == 0L { continue }
     let before = if base { dg } else { jg }

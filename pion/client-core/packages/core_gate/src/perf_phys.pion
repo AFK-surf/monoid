@@ -251,7 +251,11 @@ fn perf_physical_write_gate(
     ("writes", perf_meter_obj(ps)),
     ("misses", base_codec::json_int64(ps.cache_misses())),
   ])
-  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 5L * summary_updates.to_int64() ||
+  // Baseline writes 4 dirty pages per commit (81 across 20 updates); maintaining `session_job_meta` and its
+  // partial covering index `session_job_meta_current` adds 2 dirty pages per commit (6/commit, 121 total).
+  // `7L * summary_updates` (140) catches even +1 extra dirty page per commit (141), preserving the same tightness
+  // as the prior 100-vs-81 gate alongside unchanged `misses <= 24`, `commits`, and `session_detail` guards.
+  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 7L * summary_updates.to_int64() ||
   ps.cache_misses() > 24L || ps.commits() != summary_updates.to_int64() || store::session_jobs(db, station, "s-big").unwrap_or([]).length() != 1 {
     ps.close()
     return Err("session job writes exceeded their budget or lost a job " + base_codec::json_stringify(jobs_meter))

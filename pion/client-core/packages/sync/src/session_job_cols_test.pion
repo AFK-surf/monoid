@@ -1,0 +1,1491 @@
+// Real-SQLite tests for Track 3: narrow `session_job_meta` side table beside untouched
+// 5-column `session_job`, partial covering index `session_job_meta_current`, triggers
+// (including downgraded writers with `recursive_triggers=OFF`), O(1) trigger-drift
+// recovery (`["c"]` -> `["b"]`), and zero-JSON `chatJobs(summary=true)` parity.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn sjc_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("session_job_cols_test: " + e.message)
+  }
+}
+
+fn sjc_must(c : Bool, msg : String) -> Unit {
+  if !c { panic("session_job_cols_test: " + msg) }
+}
+
+fn sjc_pad(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string("x") }
+  sb.to_string()
+}
+
+fn sjc_chat(db : sql::Sql, st : String, keys : Array[String]) -> Unit {
+  let agents : Array[base_codec::Json] = []
+  for key in keys { agents.push(co_agent(key)) }
+  let doc = base_codec::json_obj([
+    ("id", base_codec::json_str("id")),
+    ("session", base_codec::json_str("sess")),
+    ("thread", base_codec::json_int(7)),
+    ("agents", base_codec::json_arr(agents)),
+  ])
+  mt_run(db, "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,thread,json) VALUES (?,0,'id',1,'sess',7,?)",
+    params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(doc))])
+}
+
+fn sjc_summary_legacy(db : sql::Sql, st : String, clock : present::PresentClock) -> (String, Option[Double]) {
+  let jobs = sjc_ok(views::collect_chat_jobs(db, st, 7, [], summary=true))
+  let (v, next) = present::chat_jobs_of(jobs, clock, summary=true)
+  (base_codec::json_stringify(v), next)
+}
+
+fn sjc_summary_fast(db : sql::Sql, st : String, clock : present::PresentClock) -> (String, Option[Double]) {
+  let items = sjc_ok(views::collect_chat_jobs_summary(db, st, 7, []))
+  let mapped : Array[present::JobSummaryItem] = []
+  for it in items {
+    match it {
+      store::SessionJobSummaryItem::Native(_, svc, tone, end_ms) => mapped.push(present::JobSummaryItem::Native(svc, tone, end_ms))
+      store::SessionJobSummaryItem::Legacy(j) => mapped.push(present::JobSummaryItem::Full(j))
+    }
+  }
+  let (v, next) = present::chat_jobs_summary_of(mapped, clock)
+  (base_codec::json_stringify(v), next)
+}
+
+fn sjc_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let parts : Array[String] = []
+  for r in sjc_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn sjc_run_maint(core : ClientCore, max_steps : Int) -> Unit {
+  core.maint_begin()
+  let mut steps = 0
+  while core.maint_has(store::SESSION_JOB_COLS_TASK) && steps < max_steps {
+    let _ = core.maint_turn(core.rt.now(), None, false)
+    steps += 1
+  }
+  sjc_must(!core.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols completed within " + max_steps.to_string() + " steps")
+}
+
+fn sjc_count(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  sql::col_int(sjc_ok(db.all(q, params=params))[0], 0)
+}
+
+test "session_job_meta_current matches legacy chatJobs summary byte-for-byte with 500 historical jobs and edge cases" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-parity")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["a1", "a2"])
+
+  // Ensure source `session_job` keeps exactly 5 columns (no ALTER TABLE).
+  sjc_must(sjc_ok(db.all("PRAGMA table_info(session_job)")).length() == 5, "session_job stays 5 columns")
+
+  let pad = sjc_pad(512)
+  let jobs_a1 : Array[base_codec::Json] = []
+  for i in 0..<500 {
+    jobs_a1.push(base_codec::json_obj([
+      ("id", base_codec::json_str("hist-" + i.to_string())),
+      ("state", base_codec::json_str("exited")),
+      ("exitCode", base_codec::json_int(0)),
+      ("endedAt", base_codec::json_int64(now - 500000000L + i.to_int64())),
+      ("log", base_codec::json_str(pad)),
+    ]))
+  }
+  let edge_cases : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("live-bg")), ("state", base_codec::json_str("running")), ("startedAt", base_codec::json_int64(now - 1000L))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-up")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(8080))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-port-zero")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(0))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-port-null")), ("state", base_codec::json_str("exited")), ("port", base_codec::Json::Null), ("exitCode", base_codec::json_int(1))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-restart")), ("state", base_codec::json_str("exited")), ("port", base_codec::json_int(3000)), ("exitCode", base_codec::json_int(0))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-fail-recent")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(3001)), ("endedAt", base_codec::json_int64(now - 3600000L))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-fail-old")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(3002)), ("endedAt", base_codec::json_int64(now - 90000000L))]),
+    base_codec::json_obj([("id", base_codec::json_str("svc-fail-started")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(3003)), ("startedAt", base_codec::json_int64(now - 1800000L))]),
+    base_codec::json_obj([("id", base_codec::json_str("bg-fail-recent")), ("state", base_codec::json_str("failed")), ("endedAt", base_codec::json_int64(now - 1000L))]),
+    base_codec::json_obj([("id", base_codec::json_str("bg-paused")), ("state", base_codec::json_str("paused")), ("port", base_codec::json_int(9000))]),
+    base_codec::json_obj([("id", base_codec::json_str("bg-stopped")), ("state", base_codec::json_str("stopped"))]),
+    base_codec::json_obj([("id", base_codec::json_str("esc\"id\\slash\nline")), ("state", base_codec::json_str("running"))]),
+    base_codec::json_obj([("id", base_codec::json_str("unicode-漢")), ("state", base_codec::json_str("running"))]),
+    base_codec::json_obj([("id", base_codec::json_str("")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(9999))]),
+    base_codec::json_obj([("id", base_codec::json_int(42)), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(9998))]),
+    base_codec::json_obj([("id", base_codec::Json::Null), ("state", base_codec::json_str("running"))]),
+    base_codec::json_obj([("state", base_codec::json_str("running"))]),
+    base_codec::json_obj([("id", base_codec::json_str("frac-fail")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(4000)), ("endedAt", base_codec::json_num(now.to_double() - 2500.5))]),
+    base_codec::json_obj([("id", base_codec::json_str("shared-id")), ("state", base_codec::json_str("running"))]),
+  ]
+  for j in edge_cases { jobs_a1.push(j) }
+  sjc_must(store::session_detail_put(db, st, "a1", base_codec::json_obj([("jobs", base_codec::json_arr(jobs_a1))])), "put a1")
+
+  let jobs_a2 : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("shared-id")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(5000)), ("endedAt", base_codec::json_int64(now - 500L))]),
+    base_codec::json_obj([("id", base_codec::json_str("a2-svc")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(5001))]),
+  ]
+  sjc_must(store::session_detail_put(db, st, "a2", base_codec::json_obj([("jobs", base_codec::json_arr(jobs_a2))])), "put a2")
+
+  let frac_svc = sjc_count(db, "SELECT is_service FROM session_job_meta WHERE station=? AND key='a1' AND jid='\"frac-fail\"'", params=[base_codec::json_str(st)])
+  sjc_must(frac_svc == -2, "fractional endedAt fails open as -2: " + frac_svc.to_string())
+  let hist_cnt = sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='a1' AND is_service=0 AND tone='off'", params=[base_codec::json_str(st)])
+  sjc_must(hist_cnt == 501, "500 historical + bg-stopped rows indexed as (0, 'off'): " + hist_cnt.to_string())
+
+  let plan_one = sjc_plan(db, store::sql_session_jobs_summary(true), [base_codec::json_str(st), base_codec::json_str("a1")])
+  let plan_many = sjc_plan(db, store::sql_session_jobs_summary(false), [base_codec::json_str("[\"a1\",\"a2\"]"), base_codec::json_str(st)])
+  sjc_must(plan_one.contains("COVERING INDEX session_job_meta_current"), "single plan: " + plan_one)
+  sjc_must(plan_many.contains("COVERING INDEX session_job_meta_current"), "multi plan: " + plan_many)
+
+  db.invalidate_caches()
+  let from = sh.ran.length()
+  let fast = sjc_summary_fast(db, st, clock)
+  sjc_must(co_ran(sh, from, "group_concat") == 0, "no group_concat in summary fast path")
+  sjc_must(co_ran(sh, from, "session_job_meta_current") == 1, "expected 1 session_job_meta_current query")
+  let legacy = sjc_summary_legacy(db, st, clock)
+  sjc_must(fast.0 == legacy.0 && fast.1 == legacy.1, "summary mismatch:\nfast=" + fast.0 + "\nlegacy=" + legacy.0)
+
+  sjc_chat(db, st, ["a1"])
+  db.invalidate_caches()
+  let from_one = sh.ran.length()
+  let fast_one = sjc_summary_fast(db, st, clock)
+  sjc_must(co_ran(sh, from_one, "group_concat") == 0 && co_ran(sh, from_one, "session_job_meta_current") == 1, "single-key fast path")
+  let legacy_one = sjc_summary_legacy(db, st, clock)
+  sjc_must(fast_one.0 == legacy_one.0 && fast_one.1 == legacy_one.1, "single-key mismatch")
+
+  // Identical job edit on a fractional-endedAt row (-2) must do zero writes.
+  let frac_job = base_codec::json_obj([("id", base_codec::json_str("frac-fail")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(4000)), ("endedAt", base_codec::json_num(now.to_double() - 2500.5))])
+  let before_frac_gen = db.table_generation("session_job")
+  let before_meta_gen = db.table_generation("session_job_meta")
+  let frac_changed = sjc_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(b, st, "a1", frac_job)
+  }))
+  sjc_must(!frac_changed && db.table_generation("session_job") == before_frac_gen && db.table_generation("session_job_meta") == before_meta_gen, "no rewrite for unchanged -2 row")
+
+  // Remote job dedup when local Native row shares (station, id) vs distinct remote id.
+  let ev = core.events
+  core.note_station_link(st, ConnectionState::Connected)
+  let roster = base_codec::json_obj([("id", base_codec::json_str(CF_WS)), ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("maple")), ("name", base_codec::json_str("Maple"))])]))])
+  let _ = store::upsert_workspace(db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
+  let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+  let base_sum = match core.evaluate_chat_jobs_topic(1L, topic_sum) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing base summary") }
+  let base_bg = j_int(base_sum, "backgroundCount")
+  ev.authoritative_jobs_by_id.set("live-bg", base_codec::json_obj([("id", base_codec::json_str("live-bg")), ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")), ("state", base_codec::json_str("running"))]))
+  ev.authoritative_jobs_order.push("live-bg")
+  ev.authoritative_jobs_by_id.set("remote-extra", base_codec::json_obj([("id", base_codec::json_str("remote-extra")), ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")), ("state", base_codec::json_str("running"))]))
+  ev.authoritative_jobs_order.push("remote-extra")
+  ev.authoritative_jobs_loaded = true
+  let sum_val = match core.evaluate_chat_jobs_topic(2L, topic_sum) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing summary") }
+  let legacy_remote = sjc_ok(views::collect_chat_jobs(db, st, 7, [], summary=true))
+  let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+  core.append_remote_jobs(st, ["a1", "a2"], legacy_remote, briefs)
+  let (legacy_sum, _) = present::chat_jobs_of(legacy_remote, core.station_clock(), summary=true)
+  sjc_must(j_int(sum_val, "backgroundCount") == base_bg + 1, "remote dedup+append count mismatch")
+  sjc_must(j_int(sum_val, "backgroundCount") == j_int(legacy_sum, "backgroundCount"), "remote summary vs legacy mismatch")
+  core.stop()
+  sh.dispose()
+}
+
+test "legacy 5-column upgrade keeps session_job untouched, resumes backfill, skips computed rows, guards concurrent edits, and handles downgrade writers" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core0 = cf_core(rt, sh, "sjc-upgrade")
+  let db = core0.db
+  let st = core0.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["k1"])
+
+  // Simulate a pre-Track-3 database: 5-column `session_job` only, no `session_job_meta` table or triggers.
+  mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?,'k1',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?,'k1','{}')", params=[base_codec::json_str(st)])
+  sjc_ok(db.exec("DROP TRIGGER session_job_meta_ins; DROP TRIGGER session_job_meta_upd; DROP TRIGGER session_job_meta_del; DROP TABLE session_job_meta"))
+  mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'k1','s')", params=[base_codec::json_str(st)])
+  for i in 0..<500 {
+    let raw = "{\"id\":\"h" + i.to_string() + "\",\"state\":\"exited\",\"exitCode\":0}"
+    mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k1',?,?,?)", params=[base_codec::json_str(st), base_codec::json_int(i), base_codec::json_str("\"h" + i.to_string() + "\""), base_codec::json_str(raw)])
+  }
+  let live_raw = "{\"id\":\"live-legacy\",\"state\":\"running\"}"
+  let svc_raw = "{\"id\":\"svc-legacy\",\"state\":\"failed\",\"port\":8080,\"endedAt\":" + (now - 1000L).to_string() + "}"
+  let frac_raw = "{\"id\":\"frac-legacy\",\"state\":\"failed\",\"port\":8081,\"endedAt\":" + (now.to_double() - 2500.5).to_string() + "}"
+  mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k1',500,'\"live-legacy\"',?),(?,'k1',501,'\"svc-legacy\"',?),(?,'k1',502,'\"frac-legacy\"',?)",
+    params=[base_codec::json_str(st), base_codec::json_str(live_raw), base_codec::json_str(st), base_codec::json_str(svc_raw), base_codec::json_str(st), base_codec::json_str(frac_raw)])
+
+  // Read-only legacy DB without side table still answers via fallback.
+  let ro_legacy = sjc_ok(sql::Sql::open(sh.sh, "sjc-upgrade"))
+  ro_legacy.set_read_only(true)
+  sjc_must(sjc_summary_fast(ro_legacy, st, clock).0 == sjc_summary_legacy(ro_legacy, st, clock).0, "read-only legacy fallback parity")
+  ro_legacy.close()
+  core0.stop()
+
+  // First reopen installs empty `session_job_meta` + `session_job_meta_current` + 3 triggers + `["b"]` cursor (0 ALTER, 0 backfill).
+  let up_start = sh.ran.length()
+  let core_up = cf_core(rt, sh, "sjc-upgrade")
+  core_up.maint_open()
+  let upgraded = core_up.db
+  for i in up_start..<sh.ran.length() {
+    let q = sh.ran[i]
+    sjc_must(!q.starts_with("ALTER TABLE"), "must not ALTER session_job: " + q)
+    sjc_must(!q.contains("session_job_current"), "must not reference old session_job_current: " + q)
+    sjc_must(!q.starts_with("UPDATE session_job") && !q.starts_with("DELETE FROM session_job") && !q.starts_with("DROP TABLE session_job"), "must not touch session_job rows: " + q)
+    sjc_must(!q.starts_with("DELETE FROM session_job_meta"), "must not DELETE side table on open: " + q)
+  }
+  sjc_must(upgraded.verified_tables.get(store::SESSION_JOB_META_NAME) == Some(true), "empty side table + index verified on open")
+  sjc_must(upgraded.tasks_later.contains(store::SESSION_JOB_COLS_TASK), "backfill deferred")
+  sjc_must(core_up.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols queued")
+  sjc_must(!core_up.maint_has("session.jobIndex"), "no session.jobIndex task")
+  sjc_must(sjc_count(upgraded, "SELECT count(*) FROM session_job_meta") == 0, "side table starts empty")
+
+  // While backfill is pending, readers stay on legacy `group_concat` fallback.
+  let before_maint_at = sh.ran.length()
+  let up_fast = sjc_summary_fast(upgraded, st, clock)
+  sjc_must(co_ran(sh, before_maint_at, "session_job_meta_current") == 0, "must not query side table before backfill finishes")
+  let up_legacy = sjc_summary_legacy(upgraded, st, clock)
+  sjc_must(up_fast.0 == up_legacy.0 && up_fast.0.contains("\"hasServices\":true") && up_fast.0.contains("\"backgroundCount\":1"), "upgraded fallback parity")
+
+  // Interruptible backfill: run one bounded step of 200 rows.
+  sjc_must(store::maint_session_job_cols(upgraded, None, 200) is store::MaintStepped::More(true), "first bounded step")
+  sjc_must(sjc_count(upgraded, "SELECT count(*) FROM session_job_meta WHERE is_service >= 0") == 200, "200 rows backfilled")
+  // Pre-seed a computed row ahead of the cursor (ord=499) and verify backfill never overwrites it.
+  mt_run(upgraded, "INSERT INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,'k1',499,'\"h499\"',1,'up',12345)", params=[base_codec::json_str(st)])
+  // Concurrent edits: ahead of cursor (ord=500), behind cursor (ord=5), and concurrent delete (ord=10).
+  let edited_live = base_codec::json_obj([("id", base_codec::json_str("live-legacy")), ("state", base_codec::json_str("stopped"))])
+  sjc_must(sjc_ok(sql::Burst::new(upgraded).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(b, st, "k1", edited_live)
+  })), "concurrent edit ahead of cursor")
+  let edited_five = base_codec::json_obj([("id", base_codec::json_str("h5")), ("state", base_codec::json_str("running"))])
+  sjc_must(sjc_ok(sql::Burst::new(upgraded).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(b, st, "k1", edited_five)
+  })), "concurrent edit behind cursor")
+  sjc_must(sjc_ok(sql::Burst::new(upgraded).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_out_in_burst(b, st, "k1", "h10")
+  })), "concurrent delete behind cursor")
+  core_up.stop()
+
+  // Reopen mid-backfill: strictly 0 DDL and 0 writes on session_job/session_job_meta, cursor resumed.
+  let resume_start = sh.ran.length()
+  let core_res = cf_core(rt, sh, "sjc-upgrade")
+  core_res.maint_open()
+  let resumed = core_res.db
+  for i in resume_start..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("session_job") {
+      sjc_must(!q.starts_with("CREATE") && !q.starts_with("ALTER") && !q.starts_with("DROP") && !q.starts_with("DELETE"), "unexpected DDL/delete on resume open: " + q)
+    }
+  }
+  sjc_must(core_res.maint_has(store::SESSION_JOB_COLS_TASK), "task resumed after reopen")
+  sjc_run_maint(core_res, 100)
+  sjc_must(!resumed.tasks_later.contains(store::SESSION_JOB_COLS_TASK), "tasks_later cleared")
+  // Verify concurrent edits survived, pre-computed row was NOT overwritten, and deleted row stayed deleted.
+  sjc_must(sql::col_text(sjc_ok(resumed.all("SELECT tone FROM session_job_meta WHERE station=? AND key='k1' AND ord=499", params=[base_codec::json_str(st)]))[0], 0) == "up", "backfill never overwrote computed row")
+  sjc_must(sql::col_text(sjc_ok(resumed.all("SELECT tone FROM session_job_meta WHERE station=? AND key='k1' AND ord=500", params=[base_codec::json_str(st)]))[0], 0) == "off", "ord=500 concurrent edit preserved")
+  sjc_must(sql::col_text(sjc_ok(resumed.all("SELECT tone FROM session_job_meta WHERE station=? AND key='k1' AND ord=5", params=[base_codec::json_str(st)]))[0], 0) == "live", "ord=5 concurrent edit preserved")
+  sjc_must(sjc_count(resumed, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k1' AND ord=10", params=[base_codec::json_str(st)]) == 0, "ord=10 delete preserved")
+  // Restore ord=499 to its real state before parity check.
+  mt_run(resumed, "UPDATE session_job_meta SET is_service=0, tone='off', ended_at=0 WHERE station=? AND key='k1' AND ord=499", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(resumed, "SELECT count(*) FROM session_job_meta WHERE is_service = -1") == 0, "zero -1 rows remain")
+  sjc_must(sjc_count(resumed, "SELECT count(*) FROM session_job_meta WHERE is_service = -2") == 1, "one -2 non-derivable row (fractional)")
+  sjc_must(sjc_count(resumed, "SELECT count(*) FROM meta WHERE key = 'session_job_meta_cursor'") == 0, "cursor deleted")
+  // Parity with -2 fractional row.
+  sjc_must(sjc_summary_fast(resumed, st, clock).0 == sjc_summary_legacy(resumed, st, clock).0, "post-maint parity with -2 fractional row")
+  // Put a corrupt JSON row inside the queried key `k1` alongside valid rows; verify it actually triggers `group_concat` fallback.
+  mt_run(resumed, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k1',503,'\"bad-legacy\"','{bad-json')", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(resumed, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=503", params=[base_codec::json_str(st)]) == -1, "corrupt row starts at -1")
+  resumed.invalidate_caches()
+  let bad_note = sjc_summary_fast(resumed, st, clock)
+  sjc_must(bad_note.0 == sjc_summary_legacy(resumed, st, clock).0, "corrupt -1 row parity")
+  sjc_must(store::maint_session_job_cols(resumed, None, 16) is store::MaintStepped::More(false), "repair promoted corrupt row")
+  sjc_must(sjc_count(resumed, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=503", params=[base_codec::json_str(st)]) == -2, "corrupt row marked -2")
+  resumed.invalidate_caches()
+  let bad_at = sh.ran.length()
+  let bad_fast = sjc_summary_fast(resumed, st, clock)
+  sjc_must(co_ran(sh, bad_at, "group_concat") == 1, "corrupt -2 row in queried key triggers group_concat fallback")
+  let bad_leg = sjc_summary_legacy(resumed, st, clock)
+  sjc_must(bad_fast.0 == bad_leg.0 && bad_fast.1 == bad_leg.1 && !bad_fast.0.contains("\"hasServices\":true"), "corrupt -2 row matches legacy")
+  // Delete corrupt JSON row and confirm covering index query hits directly again.
+  let _ = sjc_ok(resumed.run("DELETE FROM session_job WHERE station=? AND key='k1' AND ord=503", params=[base_codec::json_str(st)]))
+  sjc_must(sjc_count(resumed, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k1' AND ord=503", params=[base_codec::json_str(st)]) == 0, "DELETE trigger cleared meta")
+  resumed.invalidate_caches()
+  let post_at = sh.ran.length()
+  let post_fast = sjc_summary_fast(resumed, st, clock)
+  sjc_must(co_ran(sh, post_at, "group_concat") == 0 && co_ran(sh, post_at, "session_job_meta_current") == 1, "post-maint uses covering index")
+  sjc_must(post_fast.0 == sjc_summary_legacy(resumed, st, clock).0 && post_fast.0.contains("\"hasServices\":true"), "post-maint parity")
+  core_res.stop()
+
+  // Steady-state reopen executes 0 DDL and 0 writes.
+  let steady_start = sh.ran.length()
+  let steady = sjc_ok(store::open_account_db(sh.sh, "sjc-upgrade")).db
+  for i in steady_start..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("session_job") {
+      sjc_must(!q.starts_with("CREATE") && !q.starts_with("ALTER") && !q.starts_with("DROP") && !q.starts_with("UPDATE") && !q.starts_with("DELETE") && !q.starts_with("INSERT"), "unexpected DDL/write on steady reopen: " + q)
+    }
+  }
+
+  // Downgrade simulation with `PRAGMA recursive_triggers=OFF`: INSERT, REPLACE, UPDATE json/jid/PK, DELETE.
+  sjc_ok(steady.exec("PRAGMA recursive_triggers=OFF"))
+  mt_run(steady, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k1',600,'\"down-live\"','{\"id\":\"down-live\",\"state\":\"running\"}')", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(steady, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)]) == -1, "downgrade INSERT marks -1")
+  let down_fast = sjc_summary_fast(steady, st, clock)
+  let down_legacy = sjc_summary_legacy(steady, st, clock)
+  sjc_must(down_fast.0 == down_legacy.0 && down_fast.0.contains("\"backgroundCount\":2"), "downgrade INSERT detected")
+  // Self-heal via identical edit_slot writes ONLY session_job_meta (does not rewrite session_job).
+  let heal_at = sh.ran.length()
+  let down_job = base_codec::json_obj([("id", base_codec::json_str("down-live")), ("state", base_codec::json_str("running"))])
+  sjc_must(!sjc_ok(sql::Burst::new(steady).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(b, st, "k1", down_job)
+  })), "identical heal edit changed=false")
+  sjc_must(co_ran(sh, heal_at, "UPDATE session_job SET") == 0 && co_ran(sh, heal_at, "INSERT INTO session_job_meta") == 1, "heal wrote meta only")
+  sjc_must(sjc_count(steady, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)]) == 0, "downgrade row healed to 0")
+
+  // REPLACE on existing row marks -1.
+  mt_run(steady, "INSERT OR REPLACE INTO session_job(station,key,ord,jid,json) VALUES (?,'k1',600,'\"down-live\"','{\"id\":\"down-live\",\"state\":\"failed\",\"port\":8090,\"endedAt\":" + (now - 1000L).to_string() + "}')", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(steady, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)]) == -1, "downgrade REPLACE marks -1")
+  sjc_must(sjc_summary_fast(steady, st, clock).0 == sjc_summary_legacy(steady, st, clock).0, "downgrade REPLACE parity")
+  // Heal, then UPDATE jid only -> marks -1 and updates jid.
+  mt_run(steady, "UPDATE session_job_meta SET is_service=1, tone='fail', ended_at=1 WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)])
+  mt_run(steady, "UPDATE session_job SET jid='\"down-renamed\"' WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)])
+  sjc_must(sql::col_text(sjc_ok(steady.all("SELECT jid FROM session_job_meta WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)]))[0], 0) == "\"down-renamed\"", "UPDATE jid synced")
+  sjc_must(sjc_count(steady, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)]) == -1, "UPDATE jid marks -1")
+  // Heal, then UPDATE PK ord -> old key deleted, new key -1.
+  mt_run(steady, "UPDATE session_job_meta SET is_service=1, tone='fail', ended_at=1 WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)])
+  mt_run(steady, "UPDATE session_job SET ord=601 WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(steady, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k1' AND ord=600", params=[base_codec::json_str(st)]) == 0, "UPDATE PK deleted old key")
+  sjc_must(sjc_count(steady, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k1' AND ord=601", params=[base_codec::json_str(st)]) == -1, "UPDATE PK created new -1 key")
+  // `session_detail_jobs` DELETE / REPLACE / UPDATE cascades through `session_job` triggers into `session_job_meta`.
+  mt_run(steady, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'k-cas','s')", params=[base_codec::json_str(st)])
+  mt_run(steady, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k-cas',0,'\"c0\"','{\"id\":\"c0\",\"state\":\"running\"}')", params=[base_codec::json_str(st)])
+  mt_run(steady, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'k-cas','[]')", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(steady, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k-cas'", params=[base_codec::json_str(st)]) == 0, "sdj REPLACE cascade cleared meta")
+  mt_run(steady, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'k-cas','s')", params=[base_codec::json_str(st)])
+  mt_run(steady, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k-cas',0,'\"c1\"','{\"id\":\"c1\",\"state\":\"running\"}')", params=[base_codec::json_str(st)])
+  mt_run(steady, "UPDATE session_detail_jobs SET jobs='[]' WHERE station=? AND key='k-cas'", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(steady, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k-cas'", params=[base_codec::json_str(st)]) == 0, "sdj UPDATE cascade cleared meta")
+  mt_run(steady, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'k-cas','s')", params=[base_codec::json_str(st)])
+  mt_run(steady, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k-cas',0,'\"c2\"','{\"id\":\"c2\",\"state\":\"running\"}')", params=[base_codec::json_str(st)])
+  mt_run(steady, "DELETE FROM session_detail_jobs WHERE station=? AND key='k-cas'", params=[base_codec::json_str(st)])
+  sjc_must(sjc_count(steady, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k-cas'", params=[base_codec::json_str(st)]) == 0, "sdj DELETE cascade cleared meta")
+  steady.close()
+  sh.dispose()
+}
+
+test "trigger loss resets cursor O(1) to clear stale and orphan meta rows, partial failure falls back, and orphan session_job cleans on trigger drift" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core0 = cf_core(rt, sh, "sjc-trigd")
+  let db = core0.db
+  let st = core0.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["t1"])
+  sjc_must(store::session_detail_put(db, st, "t1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("j-live")), ("state", base_codec::json_str("running"))]),
+      base_codec::json_obj([("id", base_codec::json_str("j-done")), ("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0))]),
+    ])),
+  ])), "seed t1")
+  // Simulate trigger loss: drop `session_job_meta_upd`, corrupt row `j-live` in side table, and inject an orphan row.
+  sjc_ok(db.exec("DROP TRIGGER session_job_meta_upd"))
+  mt_run(db, "UPDATE session_job_meta SET tone='off' WHERE station=? AND key='t1' AND ord=0", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,'ghost',0,'\"g\"',1,'fail',1)", params=[base_codec::json_str(st)])
+  core0.stop()
+
+  let trig_start = sh.ran.length()
+  let core1 = cf_core(rt, sh, "sjc-trigd")
+  core1.maint_open()
+  let re = core1.db
+  for i in trig_start..<sh.ran.length() {
+    let q = sh.ran[i]
+    sjc_must(!q.starts_with("DELETE FROM session_job_meta"), "open must not wipe side table synchronously: " + q)
+  }
+  sjc_must(re.tasks_later.contains(store::SESSION_JOB_COLS_TASK), "cursor set on trigger loss")
+  sjc_must(sql::col_text(sjc_ok(re.all("SELECT value FROM meta WHERE key='session_job_meta_cursor'"))[0], 0) == "[\"c\"]", "starts in clear phase")
+  // While clear/backfill pending, summary reads legacy fallback (never trusts stale row).
+  let fb_at = sh.ran.length()
+  let fb = sjc_summary_fast(re, st, clock)
+  sjc_must(co_ran(sh, fb_at, "session_job_meta_current") == 0, "fallback while clear pending")
+  sjc_must(fb.0 == sjc_summary_legacy(re, st, clock).0 && fb.0.contains("\"backgroundCount\":1"), "did not miss j-live")
+  sjc_run_maint(core1, 50)
+  sjc_must(sjc_count(re, "SELECT count(*) FROM session_job_meta WHERE key='ghost'") == 0, "orphan meta row cleared")
+  sjc_must(sql::col_text(sjc_ok(re.all("SELECT tone FROM session_job_meta WHERE station=? AND key='t1' AND ord=0", params=[base_codec::json_str(st)]))[0], 0) == "live", "stale meta row repaired")
+  sjc_must(sjc_summary_fast(re, st, clock).0 == sjc_summary_legacy(re, st, clock).0, "parity after trigger recovery")
+  core1.stop()
+
+  // Partial failure: VIEW shadowing `session_job_meta_current` on a non-empty side table must keep open O(1)
+  // (no synchronous DROP INDEX / CREATE INDEX), mark index unverified, defer reset to `session.jobCols`, and fall back cleanly.
+  let bad = sjc_ok(store::open_account_db(sh.sh, "sjc-corrupt")).db
+  sjc_chat(bad, st, ["b1"])
+  mt_run(bad, "INSERT INTO session(station,key,listed,summary) VALUES (?,'b1',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(bad, "INSERT INTO session_detail_jobs(station,key,jobs) VALUES (?,'b1','s')", params=[base_codec::json_str(st)])
+  mt_run(bad, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'b1',0,'\"bj\"','{\"id\":\"bj\",\"state\":\"running\"}')", params=[base_codec::json_str(st)])
+  sjc_ok(bad.exec("DROP INDEX session_job_meta_current; CREATE VIEW session_job_meta_current AS SELECT 1"))
+  bad.close()
+  let bad_at = sh.ran.length()
+  let bad_re = sjc_ok(store::open_account_db(sh.sh, "sjc-corrupt")).db
+  for i in bad_at..<sh.ran.length() {
+    let q = sh.ran[i]
+    sjc_must(!q.starts_with("DROP INDEX session_job_meta_current") && !q.starts_with("CREATE INDEX"), "non-empty view-shadowed open must not rebuild index: " + q)
+    sjc_must(!q.starts_with("DELETE FROM session_job_meta"), "non-empty view-shadowed open must not wipe side table: " + q)
+  }
+  sjc_must(bad_re.verified_tables.get(store::SESSION_JOB_META_NAME) == Some(true), "table+triggers verified on view-shadowed index")
+  sjc_must(bad_re.verified_tables.get(store::SESSION_JOB_META_CURRENT_NAME) == Some(false), "view-shadowed index marked unverified")
+  sjc_must(bad_re.tasks_later.contains(store::SESSION_JOB_COLS_TASK), "view-shadowed index deferred to session.jobCols")
+  let bad_fast = sjc_summary_fast(bad_re, st, clock)
+  sjc_must(bad_fast.0 == sjc_summary_legacy(bad_re, st, clock).0 && bad_fast.0.contains("\"backgroundCount\":1"), "view-shadowed fallback parity")
+  // Running maintenance fails safely on the VIEW without flipping readiness or dropping the cursor.
+  let _ = store::maint_session_job_cols(bad_re, None, 16)
+  sjc_must(bad_re.verified_tables.get(store::SESSION_JOB_META_CURRENT_NAME) == Some(false), "view-shadowed index stays unverified after maint error")
+  sjc_must(bad_re.tasks_later.contains(store::SESSION_JOB_COLS_TASK), "view-shadowed task stays pending")
+  bad_re.close()
+
+  // Missing or drifted index on non-empty `session_job_meta` defers rebuild to `session.jobCols` (clear -> create on empty -> backfill).
+  for drifted in [false, true] {
+    let name = if drifted { "sjc-idx-drift" } else { "sjc-idx-miss" }
+    let c0 = cf_core(rt, sh, name)
+    let d0 = c0.db
+    sjc_chat(d0, st, ["m1"])
+    sjc_must(store::session_detail_put(d0, st, "m1", base_codec::json_obj([
+      ("jobs", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("m-live")), ("state", base_codec::json_str("running"))]),
+        base_codec::json_obj([("id", base_codec::json_str("m-done")), ("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0))]),
+      ])),
+    ])), "seed m1")
+    sjc_ok(d0.exec("DROP INDEX session_job_meta_current"))
+    if drifted {
+      sjc_ok(d0.exec("CREATE INDEX session_job_meta_current ON session_job_meta (station, key, ord)"))
+    }
+    mt_run(d0, "UPDATE session_job_meta SET tone='off' WHERE station=? AND key='m1' AND ord=0", params=[base_codec::json_str(st)])
+    c0.stop()
+
+    let open_at = sh.ran.length()
+    let c1 = cf_core(rt, sh, name)
+    c1.maint_open()
+    let d1 = c1.db
+    for i in open_at..<sh.ran.length() {
+      let q = sh.ran[i]
+      sjc_must(!q.starts_with("CREATE INDEX") && !q.starts_with("DROP INDEX session_job_meta_current"), name + " must not touch index on non-empty open: " + q)
+      sjc_must(!q.starts_with("DELETE FROM session_job_meta"), name + " must not wipe side table on open: " + q)
+    }
+    sjc_must(d1.verified_tables.get(store::SESSION_JOB_META_NAME) == Some(true), name + " table+triggers verified")
+    sjc_must(d1.verified_tables.get(store::SESSION_JOB_META_CURRENT_NAME) == Some(false), name + " index unverified until cleared")
+    sjc_must(d1.tasks_later.contains(store::SESSION_JOB_COLS_TASK), name + " deferred")
+    sjc_must(sql::col_text(sjc_ok(d1.all("SELECT value FROM meta WHERE key='session_job_meta_cursor'"))[0], 0) == "[\"c\"]", name + " starts in clear phase")
+    let fb_idx = sh.ran.length()
+    let fb_res = sjc_summary_fast(d1, st, clock)
+    sjc_must(co_ran(sh, fb_idx, "session_job_meta_current") == 0, name + " falls back while index missing")
+    sjc_must(fb_res.0 == sjc_summary_legacy(d1, st, clock).0 && fb_res.0.contains("\"backgroundCount\":1"), name + " fallback parity")
+    sjc_run_maint(c1, 50)
+    sjc_must(d1.verified_tables.get(store::SESSION_JOB_META_CURRENT_NAME) == Some(true), name + " index verified after maint")
+    sjc_must(!d1.tasks_later.contains(store::SESSION_JOB_COLS_TASK), name + " task cleared after maint")
+    sjc_must(sql::col_text(sjc_ok(d1.all("SELECT tone FROM session_job_meta WHERE station=? AND key='m1' AND ord=0", params=[base_codec::json_str(st)]))[0], 0) == "live", name + " stale row repaired")
+    let fast_idx = sh.ran.length()
+    let fast_res = sjc_summary_fast(d1, st, clock)
+    sjc_must(co_ran(sh, fast_idx, "session_job_meta_current") > 0, name + " fast path active after rebuild")
+    sjc_must(fast_res.0 == sjc_summary_legacy(d1, st, clock).0, name + " post-rebuild parity")
+    c1.stop()
+  }
+
+  // Missing index on an EMPTY `session_job_meta` is still rebuilt immediately on open (O(1)).
+  let em0 = sjc_ok(store::open_account_db(sh.sh, "sjc-idx-empty")).db
+  sjc_ok(em0.exec("DROP INDEX session_job_meta_current"))
+  em0.close()
+  let em1 = sjc_ok(store::open_account_db(sh.sh, "sjc-idx-empty")).db
+  sjc_must(em1.verified_tables.get(store::SESSION_JOB_META_CURRENT_NAME) == Some(true), "empty side table rebuilds index on open")
+  sjc_must(!em1.tasks_later.contains(store::SESSION_JOB_COLS_TASK), "empty side table needs no task")
+  em1.close()
+
+  // Drifted `session_job_drop` trigger still cleans orphan `session_job` rows.
+  let orph = sjc_ok(store::open_account_db(sh.sh, "sjc-orphan")).db
+  sjc_ok(orph.exec("PRAGMA recursive_triggers=OFF"))
+  mt_run(orph, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'ghost',0,'\"g\"','{}')", params=[base_codec::json_str(st)])
+  sjc_ok(orph.exec("DROP TRIGGER session_job_drop; CREATE TRIGGER session_job_drop AFTER DELETE ON session_detail_jobs BEGIN SELECT 1; END"))
+  orph.close()
+  let orph_re = sjc_ok(store::open_account_db(sh.sh, "sjc-orphan")).db
+  sjc_must(sjc_count(orph_re, "SELECT count(*) FROM session_job WHERE key='ghost'") == 0, "orphan session_job dropped on trigger drift")
+  sjc_must(sjc_count(orph_re, "SELECT count(*) FROM session_job_meta WHERE key='ghost'") == 0, "orphan session_job_meta dropped too")
+  orph_re.close()
+  sh.dispose()
+}
+
+test "session_jobs_summary_many cache survives summary writes and invalidates on job, meta, session, rollback and read-only changes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-cache")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["c1"])
+  sjc_must(store::session_detail_put(db, st, "c1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("j1")), ("state", base_codec::json_str("running"))])])),
+  ])), "seed c1")
+
+  let _ = sjc_summary_fast(db, st, clock)
+  let warm_at = sh.ran.length()
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).length() == 1, "warm count")
+  sjc_must(sh.ran.length() == warm_at, "warm summary cache hit executes 0 SQL")
+
+  store::sessions_put(db, st, [base_codec::json_obj([("key", base_codec::json_str("c1")), ("turns", base_codec::json_int(2))])])
+  let after_sum_at = sh.ran.length()
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).length() == 1, "preserved after summary")
+  sjc_must(sh.ran.length() == after_sum_at, "summary write did not evict summary cache")
+
+  // Raw UPDATE session_job_meta invalidates.
+  let _ = sjc_ok(db.run("UPDATE session_job_meta SET tone='off' WHERE station=? AND key='c1'", params=[base_codec::json_str(st)]))
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).is_empty(), "UPDATE session_job_meta invalidates")
+
+  // Raw UPDATE session_job marks -1 and invalidates cache.
+  let _ = sjc_ok(db.run("UPDATE session_job SET json='{\"id\":\"j1\",\"state\":\"running\",\"v\":2}' WHERE station=? AND key='c1'", params=[base_codec::json_str(st)]))
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).length() == 1, "UPDATE session_job invalidates and falls back")
+
+  // Savepoint & rollback fail closed.
+  mt_run(db, "UPDATE session_job_meta SET is_service=0, tone='live', ended_at=0 WHERE station=? AND key='c1'", params=[base_codec::json_str(st)])
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).length() == 1, "re-primed live")
+  for save in [false, true] {
+    sjc_ok(db.exec("BEGIN IMMEDIATE"))
+    if save { sjc_ok(db.exec("SAVEPOINT sp")) }
+    let _ = sjc_ok(db.run("DELETE FROM session_job WHERE station=? AND key='c1'", params=[base_codec::json_str(st)]))
+    sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).is_empty(), "uncommitted delete visible")
+    sjc_ok(db.exec(if save { "ROLLBACK TO SAVEPOINT sp" } else { "ROLLBACK" }))
+    if save { sjc_ok(db.exec("RELEASE SAVEPOINT sp; COMMIT")) }
+    sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).length() == 1, "rollback restored live")
+  }
+
+  let _ = sjc_ok(db.run("DELETE FROM session WHERE station=? AND key='c1'", params=[base_codec::json_str(st)]))
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).is_none(), "DELETE FROM session invalidates")
+
+  sjc_must(store::session_detail_put(db, st, "c1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("j2")), ("state", base_codec::json_str("running"))])])),
+  ])), "re-seed c1")
+  db.set_read_only(true)
+  let ro_at = sh.ran.length()
+  sjc_must(store::session_jobs_summary_many(db, st, ["c1"]).get("c1").unwrap_or(None).unwrap_or([]).length() == 1, "read-only fast path")
+  sjc_must(sh.ran.length() > ro_at, "read-only bypasses cache")
+  db.set_read_only(false)
+  core.stop()
+  sh.dispose()
+}
+
+fn sjc_summary_fast_with(
+  db : sql::Sql,
+  st : String,
+  clock : present::PresentClock,
+  open_jobs : Array[base_codec::Json],
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
+) -> (String, Option[Double]) {
+  let items = sjc_ok(views::collect_chat_jobs_summary(db, st, 7, open_jobs, preloaded_target~))
+  let mapped : Array[present::JobSummaryItem] = []
+  for it in items {
+    match it {
+      store::SessionJobSummaryItem::Native(_, svc, tone, end_ms) => mapped.push(present::JobSummaryItem::Native(svc, tone, end_ms))
+      store::SessionJobSummaryItem::Legacy(j) => mapped.push(present::JobSummaryItem::Full(j))
+    }
+  }
+  let (v, next) = present::chat_jobs_summary_of(mapped, clock)
+  (base_codec::json_stringify(v), next)
+}
+
+fn sjc_summary_legacy_with(
+  db : sql::Sql,
+  st : String,
+  clock : present::PresentClock,
+  open_jobs : Array[base_codec::Json],
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
+) -> (String, Option[Double]) {
+  let jobs = sjc_ok(views::collect_chat_jobs(db, st, 7, open_jobs, summary=true, preloaded_target~))
+  let (v, next) = present::chat_jobs_of(jobs, clock, summary=true)
+  (base_codec::json_stringify(v), next)
+}
+
+fn sjc_put_legacy_jobs(db : sql::Sql, st : String, key : String, jobs : Array[base_codec::Json]) -> Unit {
+  mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,?,1,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+  mt_run(
+    db,
+    "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,?,?)",
+    params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(jobs)))],
+  )
+}
+
+test "summary dedup counterexample 1: stopped job in earlier agent suppresses running job in later agent (both orders and escaped id)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-ce1")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let esc_id = "esc\"stopped\\id\n1"
+
+  // Order 1: [a1(stopped), a2(running)] -> legacy ignores running copy (0 background jobs).
+  sjc_chat(db, st, ["a1", "a2"])
+  sjc_must(store::session_detail_put(db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("stopped"))]),
+      base_codec::json_obj([("id", base_codec::json_str(esc_id)), ("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0))]),
+    ])),
+  ])), "put a1")
+  sjc_must(store::session_detail_put(db, st, "a2", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("running"))]),
+      base_codec::json_obj([("id", base_codec::json_str(esc_id)), ("state", base_codec::json_str("running"))]),
+    ])),
+  ])), "put a2")
+  let fast1 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, [], preloaded_target=Some(("id", Some("sess"), ["a1", "a2"]))) }
+  let leg1 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, [], preloaded_target=Some(("id", Some("sess"), ["a1", "a2"]))) }
+  sjc_must(leg1.0.contains("\"backgroundCount\":0"), "legacy [a1,a2] must be 0: " + leg1.0)
+  sjc_must(fast1.0 == leg1.0 && fast1.1 == leg1.1, "fast [a1,a2] mismatch:\nfast=" + fast1.0 + "\nlegacy=" + leg1.0)
+
+  // Order 2: [a2(running), a1(stopped)] -> running copy wins (2 background jobs).
+  sjc_chat(db, st, ["a2", "a1"])
+  let fast2 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, [], preloaded_target=Some(("id", Some("sess"), ["a2", "a1"]))) }
+  let leg2 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, [], preloaded_target=Some(("id", Some("sess"), ["a2", "a1"]))) }
+  sjc_must(leg2.0.contains("\"backgroundCount\":2"), "legacy [a2,a1] must be 2: " + leg2.0)
+  sjc_must(fast2.0 == leg2.0 && fast2.1 == leg2.1, "fast [a2,a1] mismatch:\nfast=" + fast2.0 + "\nlegacy=" + leg2.0)
+  core.stop()
+  sh.dispose()
+}
+
+test "summary dedup counterexample 2: same-station remote job is suppressed by local stopped job" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-ce2")
+  let db = core.db
+  let st = core.station
+  let esc_id = "rem\"stop\\id"
+  sjc_chat(db, st, ["a1"])
+  sjc_must(store::session_detail_put(db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("stopped"))]),
+      base_codec::json_obj([("id", base_codec::json_str(esc_id)), ("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0))]),
+    ])),
+  ])), "put a1")
+  core.note_station_link(st, ConnectionState::Connected)
+  let roster = base_codec::json_obj([
+    ("id", base_codec::json_str(CF_WS)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("maple")), ("name", base_codec::json_str("Maple"))]),
+    ])),
+  ])
+  let _ = store::upsert_workspace(db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
+  let ev = core.events
+  ev.authoritative_jobs_by_id.set("X", base_codec::json_obj([
+    ("id", base_codec::json_str("X")),
+    ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")),
+    ("state", base_codec::json_str("running")),
+  ]))
+  ev.authoritative_jobs_order.push("X")
+  ev.authoritative_jobs_by_id.set(esc_id, base_codec::json_obj([
+    ("id", base_codec::json_str(esc_id)),
+    ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")),
+    ("state", base_codec::json_str("running")),
+  ]))
+  ev.authoritative_jobs_order.push(esc_id)
+  ev.authoritative_jobs_by_id.set("rem-fresh", base_codec::json_obj([
+    ("id", base_codec::json_str("rem-fresh")),
+    ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")),
+    ("state", base_codec::json_str("running")),
+  ]))
+  ev.authoritative_jobs_order.push("rem-fresh")
+  ev.authoritative_jobs_loaded = true
+  let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+  db.invalidate_caches()
+  let got = match core.evaluate_chat_jobs_topic(1L, topic_sum) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => panic("missing summary topic value")
+  }
+  db.invalidate_caches()
+  let legacy_jobs = sjc_ok(views::collect_chat_jobs(db, st, 7, [], summary=true))
+  let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+  core.append_remote_jobs(st, ["a1"], legacy_jobs, briefs)
+  let clock = core.station_clock()
+  let (legacy_v, _) = present::chat_jobs_of(legacy_jobs, clock, summary=true)
+  let want = base_codec::json_stringify(present::as_shaped("ChatJobsView", present::present_times(legacy_v, clock)))
+  sjc_must(want.contains("\"backgroundCount\":1"), "legacy remote dedup must be 1: " + want)
+  sjc_must(got == want, "remote dedup mismatch:\nfast=" + got + "\nlegacy=" + want)
+  core.stop()
+  sh.dispose()
+}
+
+test "summary dedup counterexample 3: open_jobs is suppressed by local stopped job (1 and 2 agents)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-ce3")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let open_jobs : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("X")), ("session", base_codec::json_str("sess")), ("thread", base_codec::json_int(7)), ("state", base_codec::json_str("running"))]),
+    base_codec::json_obj([("id", base_codec::json_str("open-fresh")), ("session", base_codec::json_str("sess")), ("thread", base_codec::json_int(7)), ("state", base_codec::json_str("running"))]),
+  ]
+
+  sjc_chat(db, st, ["a1"])
+  sjc_must(store::session_detail_put(db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "put a1")
+  let fast1 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, open_jobs) }
+  let leg1 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, open_jobs) }
+  sjc_must(leg1.0.contains("\"backgroundCount\":1"), "legacy 1-agent open_jobs must be 1: " + leg1.0)
+  sjc_must(fast1.0 == leg1.0 && fast1.1 == leg1.1, "fast 1-agent open_jobs mismatch:\nfast=" + fast1.0 + "\nlegacy=" + leg1.0)
+
+  sjc_chat(db, st, ["a1", "a2"])
+  sjc_must(store::session_detail_put(db, st, "a2", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("other-done")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "put a2")
+  let fast2 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, open_jobs) }
+  let leg2 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, open_jobs) }
+  sjc_must(leg2.0.contains("\"backgroundCount\":1"), "legacy 2-agent open_jobs must be 1: " + leg2.0)
+  sjc_must(fast2.0 == leg2.0 && fast2.1 == leg2.1, "fast 2-agent open_jobs mismatch:\nfast=" + fast2.0 + "\nlegacy=" + leg2.0)
+  core.stop()
+  sh.dispose()
+}
+
+test "summary dedup check_order fallback when indexed agent order puts running before stopped" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-order")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+
+  // chat.json order is ["z-stopped", "a-running"]; wrong preloaded/index order is ["a-running", "z-stopped"].
+  sjc_chat(db, st, ["z-stopped", "a-running"])
+  sjc_must(store::session_detail_put(db, st, "z-stopped", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "put z-stopped")
+  sjc_must(store::session_detail_put(db, st, "a-running", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("running"))]),
+    ])),
+  ])), "put a-running")
+
+  let fast_pre = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, [], preloaded_target=Some(("id", Some("sess"), ["a-running", "z-stopped"]))) }
+  let leg_pre = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, [], preloaded_target=Some(("id", Some("sess"), ["a-running", "z-stopped"]))) }
+  sjc_must(leg_pre.0.contains("\"backgroundCount\":0"), "legacy check_order preloaded must be 0: " + leg_pre.0)
+  sjc_must(fast_pre.0 == leg_pre.0 && fast_pre.1 == leg_pre.1, "fast check_order preloaded mismatch:\nfast=" + fast_pre.0 + "\nlegacy=" + leg_pre.0)
+
+  let fast_idx = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, []) }
+  let leg_idx = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, []) }
+  sjc_must(leg_idx.0.contains("\"backgroundCount\":0"), "legacy check_order indexed must be 0: " + leg_idx.0)
+  sjc_must(fast_idx.0 == leg_idx.0 && fast_idx.1 == leg_idx.1, "fast check_order indexed mismatch:\nfast=" + fast_idx.0 + "\nlegacy=" + leg_idx.0)
+  core.stop()
+  sh.dispose()
+}
+
+test "summary dedup mixes legacy jobs<>s and split jobs=s agents in both orders" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-mixed")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+
+  // Subcase A: legacy stopped FIRST, split running SECOND (and reversed).
+  sjc_put_legacy_jobs(db, st, "z-leg-stop", [
+    base_codec::json_obj([("id", base_codec::json_str("mix-a")), ("state", base_codec::json_str("stopped"))]),
+  ])
+  sjc_must(store::session_detail_put(db, st, "a-split-run", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("mix-a")), ("state", base_codec::json_str("running"))]),
+    ])),
+  ])), "put a-split-run")
+  sjc_chat(db, st, ["z-leg-stop", "a-split-run"])
+  let fast_a1 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, []) }
+  let leg_a1 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, []) }
+  sjc_must(leg_a1.0.contains("\"backgroundCount\":0"), "legacy mix-a [leg,split] must be 0: " + leg_a1.0)
+  sjc_must(fast_a1.0 == leg_a1.0 && fast_a1.1 == leg_a1.1, "fast mix-a [leg,split] mismatch:\nfast=" + fast_a1.0 + "\nlegacy=" + leg_a1.0)
+  sjc_chat(db, st, ["a-split-run", "z-leg-stop"])
+  let fast_a2 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, []) }
+  let leg_a2 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, []) }
+  sjc_must(leg_a2.0.contains("\"backgroundCount\":1"), "legacy mix-a [split,leg] must be 1: " + leg_a2.0)
+  sjc_must(fast_a2.0 == leg_a2.0 && fast_a2.1 == leg_a2.1, "fast mix-a [split,leg] mismatch:\nfast=" + fast_a2.0 + "\nlegacy=" + leg_a2.0)
+
+  // Subcase B: split stopped FIRST, legacy running SECOND (and reversed).
+  sjc_must(store::session_detail_put(db, st, "z-split-stop", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("mix-b")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "put z-split-stop")
+  sjc_put_legacy_jobs(db, st, "a-leg-run", [
+    base_codec::json_obj([("id", base_codec::json_str("mix-b")), ("state", base_codec::json_str("running"))]),
+  ])
+  sjc_chat(db, st, ["z-split-stop", "a-leg-run"])
+  let fast_b1 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, []) }
+  let leg_b1 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, []) }
+  sjc_must(leg_b1.0.contains("\"backgroundCount\":0"), "legacy mix-b [split,leg] must be 0: " + leg_b1.0)
+  sjc_must(fast_b1.0 == leg_b1.0 && fast_b1.1 == leg_b1.1, "fast mix-b [split,leg] mismatch:\nfast=" + fast_b1.0 + "\nlegacy=" + leg_b1.0)
+  sjc_chat(db, st, ["a-leg-run", "z-split-stop"])
+  let fast_b2 = { db.invalidate_caches(); sjc_summary_fast_with(db, st, clock, []) }
+  let leg_b2 = { db.invalidate_caches(); sjc_summary_legacy_with(db, st, clock, []) }
+  sjc_must(leg_b2.0.contains("\"backgroundCount\":1"), "legacy mix-b [leg,split] must be 1: " + leg_b2.0)
+  sjc_must(fast_b2.0 == leg_b2.0 && fast_b2.1 == leg_b2.1, "fast mix-b [leg,split] mismatch:\nfast=" + fast_b2.0 + "\nlegacy=" + leg_b2.0)
+  core.stop()
+  sh.dispose()
+}
+
+test "summary single-agent without open_jobs or same-station remote jobs keeps SQL count unchanged and skips session_job_jid" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-sqlcount")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["a1"])
+  sjc_must(store::session_detail_put(db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("live-1")), ("state", base_codec::json_str("running"))]),
+      base_codec::json_obj([("id", base_codec::json_str("stop-1")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "put a1")
+  db.invalidate_caches()
+  let cold_at = sh.ran.length()
+  let cold = sjc_summary_fast_with(db, st, clock, [])
+  let cold_sql = sh.ran.length() - cold_at
+  sjc_must(cold.0.contains("\"backgroundCount\":1"), "cold count=1: " + cold.0)
+  sjc_must(co_ran(sh, cold_at, "session_job sj INDEXED BY session_job_jid") == 0 && co_ran(sh, cold_at, "CROSS JOIN json_each(?2) AS j") == 0, "no owner query on single agent")
+  let cold_log : Array[String] = []
+  for i in cold_at..<sh.ran.length() { cold_log.push(sh.ran[i]) }
+  sjc_must(cold_sql == 4, "expected 4 cold SQL statements for single agent, got " + cold_sql.to_string() + ": " + cold_log.join(" | "))
+
+  let warm_at = sh.ran.length()
+  let warm = sjc_summary_fast_with(db, st, clock, [])
+  let warm_sql = sh.ran.length() - warm_at
+  sjc_must(warm.0 == cold.0, "warm matches cold")
+  sjc_must(co_ran(sh, warm_at, "session_job sj INDEXED BY session_job_jid") == 0 && co_ran(sh, warm_at, "CROSS JOIN json_each(?2) AS j") == 0, "no owner query warm")
+  sjc_must(warm_sql == 1, "expected 1 warm SQL statement for single agent, got " + warm_sql.to_string())
+
+  // Remote job on a DIFFERENT station (`oak`) must not trigger session_job_jid either.
+  core.note_station_link(st, ConnectionState::Connected)
+  core.note_station_link(CF_WS + "/oak", ConnectionState::Connected)
+  let roster = base_codec::json_obj([
+    ("id", base_codec::json_str(CF_WS)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("maple")), ("name", base_codec::json_str("Maple"))]),
+      base_codec::json_obj([("id", base_codec::json_str("oak")), ("name", base_codec::json_str("Oak"))]),
+    ])),
+  ])
+  let _ = store::upsert_workspace(db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
+  core.register_station_transport(CF_WS + "/oak", SimStation::new(rt).transport(), workspace=CF_WS)
+  let oak_ev = match core.station_events(CF_WS + "/oak") { Some(e) => e; None => panic("missing oak events") }
+  oak_ev.authoritative_jobs_by_id.set("stop-1", base_codec::json_obj([
+    ("id", base_codec::json_str("stop-1")),
+    ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")),
+    ("state", base_codec::json_str("running")),
+  ]))
+  oak_ev.authoritative_jobs_order.push("stop-1")
+  oak_ev.authoritative_jobs_loaded = true
+  let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+  let rem_at = sh.ran.length()
+  let rem_val = match core.evaluate_chat_jobs_topic(1L, topic_sum) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => panic("missing remote oak summary")
+  }
+  sjc_must(co_ran(sh, rem_at, "session_job sj INDEXED BY session_job_jid") == 0 && co_ran(sh, rem_at, "CROSS JOIN json_each(?2) AS j") == 0, "no owner query when remote job is on another station")
+  sjc_must(rem_val.contains("\"backgroundCount\":2"), "other-station remote job still appended: " + rem_val)
+  core.stop()
+  sh.dispose()
+}
+
+test "summary dedup matches legacy across ready, not-ready, read-only, and missing session_job_jid states" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dedup-states")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["a1", "a2"])
+  sjc_must(store::session_detail_put(db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "put a1")
+  sjc_must(store::session_detail_put(db, st, "a2", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("X")), ("state", base_codec::json_str("running"))]),
+      base_codec::json_obj([("id", base_codec::json_str("Y")), ("state", base_codec::json_str("running"))]),
+    ])),
+  ])), "put a2")
+  let open_jobs : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("X")), ("session", base_codec::json_str("sess")), ("thread", base_codec::json_int(7)), ("state", base_codec::json_str("running"))]),
+  ]
+  core.note_station_link(st, ConnectionState::Connected)
+  let roster = base_codec::json_obj([
+    ("id", base_codec::json_str(CF_WS)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("maple")), ("name", base_codec::json_str("Maple"))]),
+    ])),
+  ])
+  let _ = store::upsert_workspace(db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
+  let ev = core.events
+  ev.authoritative_jobs_by_id.set("X", base_codec::json_obj([
+    ("id", base_codec::json_str("X")),
+    ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a2")),
+    ("state", base_codec::json_str("running")),
+  ]))
+  ev.authoritative_jobs_order.push("X")
+  ev.authoritative_jobs_loaded = true
+  let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+  let want_leg = {
+    db.invalidate_caches()
+    sjc_summary_legacy_with(db, st, clock, open_jobs)
+  }
+  sjc_must(want_leg.0.contains("\"backgroundCount\":1"), "legacy count=1: " + want_leg.0)
+  let want_topic = {
+    db.invalidate_caches()
+    let leg = sjc_ok(views::collect_chat_jobs(db, st, 7, [], summary=true))
+    let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+    core.append_remote_jobs(st, ["a1", "a2"], leg, briefs)
+    let c = core.station_clock()
+    base_codec::json_stringify(present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(leg, c, summary=true).0, c)))
+  }
+  sjc_must(want_topic.contains("\"backgroundCount\":1"), "legacy topic count=1: " + want_topic)
+
+  let check_state = fn(label : String) -> Unit {
+    db.invalidate_caches()
+    let got = sjc_summary_fast_with(db, st, clock, open_jobs)
+    sjc_must(got.0 == want_leg.0 && got.1 == want_leg.1, label + " summary mismatch:\nfast=" + got.0 + "\nlegacy=" + want_leg.0)
+    db.invalidate_caches()
+    let got_topic = match core.evaluate_chat_jobs_topic(1L, topic_sum) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic(label + " missing topic value")
+    }
+    sjc_must(got_topic == want_topic, label + " topic mismatch:\nfast=" + got_topic + "\nlegacy=" + want_topic)
+  }
+
+  // 1. Ready side table
+  sjc_must(store::session_job_meta_ready(db), "ready state")
+  check_state("ready")
+
+  // 2. Read-only handle with ready side table
+  db.set_read_only(true)
+  check_state("read-only")
+  db.set_read_only(false)
+
+  // 3. Not ready (pending backfill cursor)
+  mt_run(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('session_job_meta_cursor', '[\"b\"]')")
+  db.verified_tables.remove(store::SESSION_JOB_META_NAME)
+  db.verified_tables.remove(store::SESSION_JOB_META_CURRENT_NAME)
+  db.invalidate_caches()
+  sjc_must(!store::session_job_meta_ready(db), "not-ready state")
+  check_state("not-ready")
+  mt_run(db, "DELETE FROM meta WHERE key = 'session_job_meta_cursor'")
+  db.tasks_later.remove(store::SESSION_JOB_COLS_TASK)
+  db.verified_tables.remove(store::SESSION_JOB_META_NAME)
+  db.verified_tables.remove(store::SESSION_JOB_META_CURRENT_NAME)
+  db.invalidate_caches()
+  sjc_must(store::session_job_meta_ready(db), "restored ready state")
+
+  // 4. Missing session_job_jid index triggers Err fallback cleanly (both view & remote topic)
+  mt_run(db, "DROP INDEX IF EXISTS session_job_jid")
+  check_state("missing-jid-index")
+  mt_run(db, "CREATE INDEX IF NOT EXISTS session_job_jid ON session_job (station, key, jid) WHERE jid IS NOT NULL")
+  core.stop()
+  sh.dispose()
+}
+
+test "summary intra-agent duplicate ids match legacy (orders, failed service, mixed -1, single/multi, cold/warm)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-intra-dup")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let seed_agent = fn(key : String, jobs : Array[(String, String, Int)]) -> Unit {
+    mt_run(db, "DELETE FROM session_job WHERE station=? AND key=?", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,?,1,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session_detail(station,key,detail) VALUES (?,?,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,?,'s')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    for ord in 0..<jobs.length() {
+      let (jid, raw, mark) = jobs[ord]
+      mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,?,?,?,?)", params=[
+        base_codec::json_str(st),
+        base_codec::json_str(key),
+        base_codec::json_int(ord),
+        base_codec::json_str(jid),
+        base_codec::json_str(raw),
+      ])
+      if mark >= 0 {
+        let cols = match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(v) => store::session_job_cols(v)
+          _ => panic("bad test job json")
+        }
+        mt_run(db, "INSERT OR REPLACE INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,?,?,?,?,?,?)", params=[
+          base_codec::json_str(st),
+          base_codec::json_str(key),
+          base_codec::json_int(ord),
+          base_codec::json_str(jid),
+          base_codec::json_int(cols.0),
+          base_codec::json_str(cols.1),
+          base_codec::json_int64(cols.2),
+        ])
+      } else {
+        mt_run(db, "INSERT OR REPLACE INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,?,?,?,-1,'',0)", params=[
+          base_codec::json_str(st),
+          base_codec::json_str(key),
+          base_codec::json_int(ord),
+          base_codec::json_str(jid),
+        ])
+      }
+    }
+  }
+  let stopped = "{\"id\":\"dup\",\"state\":\"stopped\"}"
+  let running = "{\"id\":\"dup\",\"state\":\"running\"}"
+  let failed_svc = "{\"id\":\"dup\",\"state\":\"failed\",\"port\":8080,\"endedAt\":" + (now - 1000L).to_string() + "}"
+  let other_live = "{\"id\":\"other\",\"state\":\"running\"}"
+  let fmt_next = fn(o : Option[Double]) -> String {
+    match o {
+      Some(v) => v.to_string()
+      None => "none"
+    }
+  }
+  let check_case = fn(label : String, keys : Array[String]) -> Unit {
+    sjc_chat(db, st, keys)
+    db.invalidate_caches()
+    let cold = sjc_summary_fast_with(db, st, clock, [])
+    let warm = sjc_summary_fast_with(db, st, clock, [])
+    db.invalidate_caches()
+    let leg = sjc_summary_legacy_with(db, st, clock, [])
+    sjc_must(cold.0 == leg.0 && cold.1 == leg.1, label + " cold mismatch:\nfast=" + cold.0 + " next=" + fmt_next(cold.1) + "\nlegacy=" + leg.0 + " next=" + fmt_next(leg.1))
+    sjc_must(warm.0 == leg.0 && warm.1 == leg.1, label + " warm mismatch:\nfast=" + warm.0 + " next=" + fmt_next(warm.1) + "\nlegacy=" + leg.0 + " next=" + fmt_next(leg.1))
+  }
+  // 1. [stopped, running] single & multi
+  seed_agent("a1", [("\"dup\"", stopped, 0), ("\"dup\"", running, 0)])
+  seed_agent("a2", [("\"other\"", other_live, 0)])
+  check_case("single [off,live]", ["a1"])
+  check_case("multi [off,live]", ["a1", "a2"])
+  // 2. [running, stopped] single & multi
+  seed_agent("a1", [("\"dup\"", running, 0), ("\"dup\"", stopped, 0)])
+  check_case("single [live,off]", ["a1"])
+  check_case("multi [live,off]", ["a1", "a2"])
+  // 3. [stopped, failed service] (must NOT raise serviceAlarm or alarm next)
+  seed_agent("a1", [("\"dup\"", stopped, 0), ("\"dup\"", failed_svc, 0)])
+  check_case("single [off,failed_svc]", ["a1"])
+  check_case("multi [off,failed_svc]", ["a1", "a2"])
+  // 4. [failed service, stopped] (must raise serviceAlarm and match alarm next)
+  seed_agent("a1", [("\"dup\"", failed_svc, 0), ("\"dup\"", stopped, 0)])
+  check_case("single [failed_svc,off]", ["a1"])
+  check_case("multi [failed_svc,off]", ["a1", "a2"])
+  // 5. Mixed -1 rows in both orders
+  seed_agent("a1", [("\"dup\"", stopped, 0), ("\"dup\"", running, -1)])
+  check_case("single [off(0),live(-1)]", ["a1"])
+  check_case("multi [off(0),live(-1)]", ["a1", "a2"])
+  seed_agent("a1", [("\"dup\"", stopped, -1), ("\"dup\"", running, 0)])
+  check_case("single [off(-1),live(0)]", ["a1"])
+  check_case("multi [off(-1),live(0)]", ["a1", "a2"])
+  seed_agent("a1", [("\"dup\"", stopped, 0), ("\"dup\"", failed_svc, -1)])
+  check_case("single [off(0),failed_svc(-1)]", ["a1"])
+  check_case("multi [off(0),failed_svc(-1)]", ["a1", "a2"])
+  core.stop()
+  sh.dispose()
+}
+
+test "downgrade -1 rows discovered on read are repaired lazily without flipping readiness for other keys" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core0 = cf_core(rt, sh, "sjc-downgrade-repair")
+  let db0 = core0.db
+  let st = core0.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  // Seed fully backfilled k1 (active + ended), k2 (clean), k_many (18 rows), k_minus2 (fractional endedAt).
+  sjc_must(store::session_detail_put(db0, st, "k1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("h0")), ("state", base_codec::json_str("stopped"))]),
+      base_codec::json_obj([("id", base_codec::json_str("live-0")), ("state", base_codec::json_str("running"))]),
+    ])),
+  ])), "seed k1")
+  sjc_must(store::session_detail_put(db0, st, "k2", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("k2-stop")), ("state", base_codec::json_str("stopped"))]),
+      base_codec::json_obj([("id", base_codec::json_str("k2-live")), ("state", base_codec::json_str("running"))]),
+    ])),
+  ])), "seed k2")
+  sjc_must(store::session_detail_put(db0, st, "k_minus2", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("frac")), ("state", base_codec::json_str("failed")), ("port", base_codec::json_int(8080)), ("endedAt", base_codec::json_num(now.to_double() - 1200.5))]),
+    ])),
+  ])), "seed k_minus2")
+  sjc_must(store::session_detail_put(db0, st, "k_many", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("m-init")), ("state", base_codec::json_str("stopped"))]),
+    ])),
+  ])), "seed k_many")
+  sjc_run_maint(core0, 20)
+  sjc_must(sjc_count(db0, "SELECT count(*) FROM meta WHERE key = 'session_job_meta_cursor'") == 0, "no cursor before downgrade")
+  sjc_must(sjc_count(db0, "SELECT is_service FROM session_job_meta WHERE station=? AND key='k_minus2' AND ord=0", params=[base_codec::json_str(st)]) == -2, "k_minus2 is -2")
+  // Simulate downgraded core writes with recursive_triggers=OFF.
+  sjc_ok(db0.exec("PRAGMA recursive_triggers=OFF"))
+  mt_run(db0, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k1',2,'\"down-live\"','{\"id\":\"down-live\",\"state\":\"running\"}')", params=[base_codec::json_str(st)])
+  for i in 1..<19 {
+    let raw = if i == 18 {
+      "{\"id\":\"m" + i.to_string() + "\",\"state\":\"running\"}"
+    } else {
+      "{\"id\":\"m" + i.to_string() + "\",\"state\":\"stopped\"}"
+    }
+    mt_run(db0, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k_many',?,?,?)", params=[
+      base_codec::json_str(st),
+      base_codec::json_int(i),
+      base_codec::json_str("\"m" + i.to_string() + "\""),
+      base_codec::json_str(raw),
+    ])
+  }
+  sjc_must(sjc_count(db0, "SELECT count(*) FROM session_job_meta WHERE is_service = -1") == 19, "19 downgraded -1 rows")
+  core0.stop()
+
+  // Genuinely reopen DB: triggers match and no cursor exists, so maint_open does NOT enqueue session.jobCols.
+  let core1 = cf_core(rt, sh, "sjc-downgrade-repair")
+  core1.maint_open()
+  let db1 = core1.db
+  sjc_must(!core1.maint_has(store::SESSION_JOB_COLS_TASK), "not queued on reopen")
+  sjc_must(store::session_job_meta_ready(db1), "ready on reopen")
+  sjc_must(!store::session_job_meta_repair_pending(db1), "no repairs noted on reopen")
+
+  let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+
+  // Read-only handle never queues repairs or writes.
+  sjc_chat(db1, st, ["k1"])
+  let ro = sjc_ok(sql::Sql::open(sh.sh, "sjc-downgrade-repair"))
+  ro.set_read_only(true)
+  let ro_writes = sql::statements(sh.sh).write_calls
+  let ro_fast = sjc_summary_fast(ro, st, clock)
+  sjc_must(sql::statements(sh.sh).write_calls == ro_writes, "read-only performed zero writes")
+  sjc_must(!store::session_job_meta_repair_pending(ro), "read-only did not note repair")
+  sjc_must(ro_fast.0 == sjc_summary_legacy(ro, st, clock).0 && ro_fast.0.contains("\"backgroundCount\":2"), "read-only parity")
+  ro.close()
+
+  // `-2` row alone must NOT queue repair.
+  sjc_chat(db1, st, ["k_minus2"])
+  db1.invalidate_caches()
+  let _ = core1.evaluate_chat_jobs_topic(1L, topic_sum)
+  sjc_must(!store::session_job_meta_repair_pending(db1), "-2 must not note repair")
+  sjc_must(!core1.maint_has(store::SESSION_JOB_COLS_TASK), "-2 must not enqueue session.jobCols")
+
+  // Reading k1 notes k1, keeps read path write-free, keeps ready=true, and genuinely enqueues session.jobCols.
+  sjc_chat(db1, st, ["k1"])
+  db1.invalidate_caches()
+  let read_writes = sql::statements(sh.sh).write_calls
+  let k1_val = match core1.evaluate_chat_jobs_topic(2L, topic_sum) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => panic("missing k1 summary")
+  }
+  sjc_must(sql::statements(sh.sh).write_calls == read_writes, "read path performed zero DB writes")
+  sjc_must(k1_val.contains("\"backgroundCount\":2"), "k1 sees downgraded live row: " + k1_val)
+  sjc_must(store::session_job_meta_repair_pending(db1), "k1 noted for repair")
+  sjc_must(store::session_job_meta_ready(db1), "readiness stays true while repair set is non-empty")
+  sjc_must(core1.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols enqueued after read")
+
+  // Other key k2 stays on the fast covering-index path (Native items only, zero group_concat).
+  sjc_chat(db1, st, ["k2"])
+  db1.invalidate_caches()
+  let k2_at = sh.ran.length()
+  let k2_items = store::session_jobs_summary_many(db1, st, ["k2"]).get("k2").unwrap_or(None).unwrap_or([])
+  sjc_must(co_ran(sh, k2_at, "group_concat") == 0 && co_ran(sh, k2_at, "session_job_meta_current") == 1, "k2 stays on fast path")
+  sjc_must(k2_items.length() == 1, "k2 active count=1")
+  for it in k2_items {
+    sjc_must(it is store::SessionJobSummaryItem::Native(_, _, _, _), "k2 item must be Native")
+  }
+
+  // First finish k1 alone so k_many is guaranteed to exercise multi-step n=16 bounding.
+  sjc_run_maint(core1, 10)
+  sjc_must(sjc_count(db1, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k1' AND is_service = -1", params=[base_codec::json_str(st)]) == 0, "k1 repaired alone")
+  sjc_must(sjc_count(db1, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_many' AND is_service = -1", params=[base_codec::json_str(st)]) == 18, "k_many untouched until read")
+  sjc_must(!store::session_job_meta_repair_pending(db1), "repair flag cleared after k1")
+  sjc_must(!core1.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols dropped after k1")
+
+  // Queue k_many (18 `-1` rows) and verify bounded n=16 stepping.
+  sjc_chat(db1, st, ["k_many"])
+  db1.invalidate_caches()
+  let _ = core1.evaluate_chat_jobs_topic(3L, topic_sum)
+  let step1 = store::maint_session_job_cols(db1, None, 16)
+  sjc_must(step1 is store::MaintStepped::More(true), "bounded step leaves remaining rows")
+  sjc_must(sjc_count(db1, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_many' AND is_service = -1", params=[base_codec::json_str(st)]) == 2, "exactly 2 -1 rows remain after n=16 step")
+  sjc_run_maint(core1, 10)
+  sjc_must(sjc_count(db1, "SELECT count(*) FROM session_job_meta WHERE is_service = -1") == 0, "all -1 rows repaired")
+  sjc_must(!store::session_job_meta_repair_pending(db1), "repair flag cleared")
+  sjc_must(!core1.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols dropped after repair")
+
+  // Next cold read of k1 returns strictly Native items (never reads session_job.json).
+  sjc_chat(db1, st, ["k1"])
+  db1.invalidate_caches()
+  let k1_items = store::session_jobs_summary_many(db1, st, ["k1"]).get("k1").unwrap_or(None).unwrap_or([])
+  sjc_must(k1_items.length() == 2, "k1 active count=2 after repair")
+  for it in k1_items {
+    sjc_must(it is store::SessionJobSummaryItem::Native(_, _, _, _), "repaired k1 item must be Native (no json read)")
+  }
+  sjc_must(sjc_summary_fast(db1, st, clock).0 == sjc_summary_legacy(db1, st, clock).0, "repaired k1 parity")
+
+  // Bounded cap=256 drops overflow safely without growing unboundedly.
+  for i in 0..<260 {
+    store::session_job_meta_note_pending(db1, st, "cap-" + i.to_string())
+  }
+  let mut cap_cnt = 0
+  for k in db1.tasks_later.keys() {
+    if k.starts_with("session.jobCols.k:") { cap_cnt += 1 }
+  }
+  sjc_must(cap_cnt == 256, "repair set capped at 256, got " + cap_cnt.to_string())
+  sjc_must(!db1.tasks_later.contains("session.jobCols.k:" + st.length().to_string() + ":" + st + ":cap-259"), "overflow key dropped")
+  // Post-cursor check: if a meta cursor finishes while repair keys exist, repair keys still drain.
+  mt_run(db1, "INSERT OR REPLACE INTO meta(key, value) VALUES ('session_job_meta_cursor', '[\"b\"]')")
+  db1.tasks_later.set(store::SESSION_JOB_COLS_TASK, true)
+  core1.maint_open()
+  sjc_run_maint(core1, 300)
+  sjc_must(!store::session_job_meta_repair_pending(db1), "all capped repair keys drained after cursor")
+  sjc_must(sjc_count(db1, "SELECT count(*) FROM meta WHERE key = 'session_job_meta_cursor'") == 0, "cursor deleted")
+  core1.stop()
+  sh.dispose()
+}
+
+test "summary fallback does not cache query failure as empty jobs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fail_flag = [false]
+  let refused_sql = [""]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    let q = j_str(args, "sql")
+    if fail_flag[0] && op == "sql.all" && !q.starts_with("SELECT sdj.jobs FROM session_detail_jobs") && (q.contains("session_detail") || q.contains("FROM session ")) {
+      refused_sql[0] = q
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected" })
+    }
+    sh.sh.ask(op, args)
+  }, fn(size) { sh.sh.random(size) })
+  let db = sjc_ok(store::open_account_db(bridge, "sjc-p2-1-fail")).db
+  let st = CF_WS + "/maple"
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  sjc_chat(db, st, ["k-leg"])
+  mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?,'k-leg',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?,'k-leg','{\"jobs\":[{\"id\":\"leg-1\",\"state\":\"running\"}]}')", params=[base_codec::json_str(st)])
+  db.invalidate_caches()
+  let writes_before = sql::statements(sh.sh).write_calls
+  fail_flag[0] = true
+  let bad = sjc_summary_fast(db, st, clock)
+  fail_flag[0] = false
+  sjc_must(refused_sql[0] != "", "injected failure hit fallback query")
+  sjc_must(sql::statements(sh.sh).write_calls == writes_before, "failure performed zero writes")
+  sjc_must(bad.0.contains("\"backgroundCount\":0"), "failure returned empty view: " + bad.0)
+  // Retry without invalidating caches: must NOT have cached failure as empty jobs.
+  let retry = sjc_summary_fast(db, st, clock)
+  sjc_must(retry.0.contains("\"backgroundCount\":1"), "retry returned real job: " + retry.0)
+  sjc_must(retry.0 == sjc_summary_legacy(db, st, clock).0, "retry matches legacy")
+  db.close()
+  sh.dispose()
+}
+
+test "summary prefers narrow side table over warm full jobs cache" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-p2-2-cache")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let arr : Array[base_codec::Json] = []
+  let pad = sjc_pad(1024)
+  for i in 0..<500 {
+    arr.push(base_codec::json_obj([("id", base_codec::json_str("h" + i.to_string())), ("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(0)), ("pad", base_codec::json_str(pad))]))
+  }
+  arr.push(base_codec::json_obj([("id", base_codec::json_str("live-1")), ("state", base_codec::json_str("running"))]))
+  sjc_chat(db, st, ["k1"])
+  sjc_must(store::session_detail_put(db, st, "k1", base_codec::json_obj([("jobs", base_codec::json_arr(arr))])), "seed k1")
+  db.invalidate_caches()
+  // First read full jobs (warms CACHE_SESSION_JOBS).
+  let full = store::session_jobs_many(db, st, ["k1"]).get("k1").unwrap_or(None).unwrap_or([])
+  sjc_must(full.length() == 501, "full jobs count=501")
+  // Now read summary: must prefer narrow session_job_meta_current instead of parsing 501 cached JSON jobs.
+  let sum_at = sh.ran.length()
+  let fast = sjc_summary_fast(db, st, clock)
+  let sum_sql = sh.ran.length() - sum_at
+  sjc_must(co_ran(sh, sum_at, "session_job_meta_current") == 1, "summary used covering index despite warm full cache")
+  sjc_must(co_ran(sh, sum_at, "group_concat") == 0, "no group_concat")
+  sjc_must(fast.0.contains("\"backgroundCount\":1"), "summary count=1: " + fast.0)
+  sjc_must(sum_sql == 4, "expected 4 cold-summary SQL statements after full read, got " + sum_sql.to_string())
+  let items = store::session_jobs_summary_many(db, st, ["k1"]).get("k1").unwrap_or(None).unwrap_or([])
+  sjc_must(items.length() == 1 && items[0] is store::SessionJobSummaryItem::Native(_, _, _, _), "returned Native item")
+  sjc_must(fast.0 == sjc_summary_legacy(db, st, clock).0, "matches legacy")
+  core.stop()
+  sh.dispose()
+}
+
+test "downgrade repair drops stuck key on Out at n=1, Failed, and Refused without starving other keys" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let inject = [""]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    let q = j_str(args, "sql")
+    if inject[0] == "fail" && op == "sql.run" && q.starts_with("INSERT INTO session_job_meta ") {
+      inject[0] = ""
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected repair failure" })
+    }
+    if inject[0] == "refuse_begin" && op == "sql.begin" {
+      inject[0] = ""
+      return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "injected_refusal" })
+    }
+    sh.sh.ask(op, args)
+  }, fn(size) { sh.sh.random(size) })
+  let core = cf_core(rt, sh, "sjc-stuck-repair")
+  let db = core.db
+  let bridge_db = sjc_ok(store::open_account_db(bridge, "sjc-stuck-repair")).db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let rk_of = fn(k : String) -> String {
+    "session.jobCols.k:" + st.length().to_string() + ":" + st + ":" + k
+  }
+  let seed_ready_agent = fn(key : String) -> Unit {
+    mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,?,1,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session_detail(station,key,detail) VALUES (?,?,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,?,'s')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+  }
+  seed_ready_agent("k_a_stuck")
+  seed_ready_agent("k_z_ok")
+  seed_ready_agent("k_fail")
+  seed_ready_agent("k_ref")
+  // Give k_a_stuck 500 non-derivable (-2) rows before its single -1 row so even LIMIT 1 scans past
+  // 500 rows in session_job_meta_current while k_z_ok repairs in far fewer SQLite VM steps.
+  sjc_ok(db.exec("BEGIN"))
+  for i in 0..<500 {
+    mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k_a_stuck',?,?,?)", params=[
+      base_codec::json_str(st),
+      base_codec::json_int(i),
+      base_codec::json_str("\"m2-" + i.to_string() + "\""),
+      base_codec::json_str("{\"id\":\"m2-" + i.to_string() + "\",\"state\":\"stopped\"}"),
+    ])
+    mt_run(db, "INSERT OR REPLACE INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,'k_a_stuck',?,?,-2,'',0)", params=[
+      base_codec::json_str(st),
+      base_codec::json_int(i),
+      base_codec::json_str("\"m2-" + i.to_string() + "\""),
+    ])
+  }
+  sjc_ok(db.exec("COMMIT"))
+  // Add one downgraded -1 live row to each key (triggers keep them at -1 with recursive_triggers=OFF).
+  sjc_ok(db.exec("PRAGMA recursive_triggers=OFF"))
+  for pair in [("k_a_stuck", 500), ("k_z_ok", 0), ("k_fail", 0), ("k_ref", 0)] {
+    let (k, ord) = pair
+    mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,?,?,? ,?)", params=[
+      base_codec::json_str(st),
+      base_codec::json_str(k),
+      base_codec::json_int(ord),
+      base_codec::json_str("\"live-" + k + "\""),
+      base_codec::json_str("{\"id\":\"live-" + k + "\",\"state\":\"running\"}"),
+    ])
+  }
+  sjc_must(sjc_count(db, "SELECT count(*) FROM meta WHERE key = 'session_job_meta_cursor'") == 0, "no cursor before repair")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE is_service = -1") == 4, "4 pending -1 rows")
+
+  // Budget large enough for BEGIN + cursor check + repairing k_z_ok (37 VM steps for the query),
+  // too small to scan past 500 -2 rows in k_a_stuck (2037 VM steps for the query).
+  let small_budget = sql::budget(steps=Some(1000L))
+  let rk_stuck = rk_of("k_a_stuck")
+  let rk_ok = rk_of("k_z_ok")
+  store::session_job_meta_note_pending(db, st, "k_a_stuck")
+  store::session_job_meta_note_pending(db, st, "k_z_ok")
+  db.tasks_later.set(store::SESSION_JOB_COLS_TASK, true)
+  core.maint_open()
+  sjc_must(core.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols queued")
+
+  // 1. Out at n=16 must keep k_a_stuck so the executor can shrink step size and retry.
+  let out16 = store::maint_session_job_cols(db, Some(small_budget), 16)
+  sjc_must(out16 is store::MaintStepped::Out, "n=16 hits Out on k_a_stuck")
+  sjc_must(db.tasks_later.contains(rk_stuck), "n=16 Out must keep k_a_stuck")
+  sjc_must(store::session_job_meta_repair_pending(db), "repair flag stays true after n=16 Out")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_a_stuck' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_a_stuck stays -1 after n=16 Out")
+
+  // 2. Out at n=1 must drop k_a_stuck (leaving its -1 row untouched in SQLite), keep k_z_ok and flag.
+  let out1 = store::maint_session_job_cols(db, Some(small_budget), 1)
+  sjc_must(out1 is store::MaintStepped::Out, "n=1 hits Out on k_a_stuck")
+  sjc_must(!db.tasks_later.contains(rk_stuck), "n=1 Out must drop k_a_stuck")
+  sjc_must(db.tasks_later.contains(rk_ok), "k_z_ok stays queued")
+  sjc_must(store::session_job_meta_repair_pending(db), "repair flag stays true while k_z_ok remains")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_a_stuck' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_a_stuck row remains -1 after rollback")
+
+  // 3. Next step under the same small budget repairs k_z_ok's single row (limit=1 fills the page ->
+  // More(true)); the following step sees 0 rows left, clears the key and flag, and lets the task exit.
+  let step_ok = store::maint_session_job_cols(db, Some(small_budget), 1)
+  sjc_must(step_ok is store::MaintStepped::More(true), "k_z_ok repairs its row at limit=1 (full page)")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_z_ok' AND is_service=-1", params=[base_codec::json_str(st)]) == 0, "k_z_ok repaired")
+  let done_ok = store::maint_session_job_cols(db, Some(small_budget), 1)
+  sjc_must(done_ok is store::MaintStepped::More(false), "k_z_ok finishes repair on empty follow-up page")
+  sjc_must(!store::session_job_meta_repair_pending(db), "repair flag cleared after k_z_ok")
+  sjc_run_maint(core, 10)
+
+  // 4. k_a_stuck still falls back on its -1 row and matches legacy summary byte-for-byte.
+  sjc_chat(db, st, ["k_a_stuck"])
+  db.invalidate_caches()
+  let stuck_fast = sjc_summary_fast(db, st, clock)
+  let stuck_leg = sjc_summary_legacy(db, st, clock)
+  sjc_must(stuck_fast.0 == stuck_leg.0 && stuck_fast.1 == stuck_leg.1, "k_a_stuck parity after drop: " + stuck_fast.0 + " vs " + stuck_leg.0)
+  sjc_must(stuck_fast.0.contains("\"backgroundCount\":1"), "k_a_stuck still sees live row: " + stuck_fast.0)
+
+  // 5. Failed removes the attempted key, clears flag when empty, and leaves row at -1.
+  let rk_fail = rk_of("k_fail")
+  store::session_job_meta_note_pending(bridge_db, st, "k_fail")
+  inject[0] = "fail"
+  let failed = store::maint_session_job_cols(bridge_db, None, 16)
+  sjc_must(failed is store::MaintStepped::Failed(_), "injected error returns Failed")
+  sjc_must(!bridge_db.tasks_later.contains(rk_fail), "Failed must drop k_fail")
+  sjc_must(!store::session_job_meta_repair_pending(bridge_db), "repair flag cleared after Failed dropped sole key")
+  sjc_must(sjc_count(bridge_db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_fail' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_fail row remains -1 after rollback")
+
+  // 6. Refused on sql.begin never enters the step closure, so attempted_rk is None: do not drop an
+  // unattempted key (session_job.pion still handles Refused with attempted_rk if a wrapper returns it).
+  let rk_ref = rk_of("k_ref")
+  store::session_job_meta_note_pending(bridge_db, st, "k_ref")
+  inject[0] = "refuse_begin"
+  let refused = store::maint_session_job_cols(bridge_db, Some(sql::budget(steps=Some(1000000L))), 16)
+  sjc_must(refused is store::MaintStepped::Refused(_), "injected sql.begin refusal returns Refused")
+  sjc_must(bridge_db.tasks_later.contains(rk_ref), "Refused before step entry keeps unattempted k_ref")
+  sjc_must(store::session_job_meta_repair_pending(bridge_db), "repair flag stays true when k_ref was not attempted")
+  sjc_must(sjc_count(bridge_db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_ref' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_ref row remains -1 after Refused")
+  sjc_chat(bridge_db, st, ["k_ref"])
+  bridge_db.invalidate_caches()
+  sjc_must(sjc_summary_fast(bridge_db, st, clock).0 == sjc_summary_legacy(bridge_db, st, clock).0, "k_ref parity after Refused")
+
+  bridge_db.close()
+  core.stop()
+  sh.dispose()
+}
+
+test "summary duplicate id with shadowed corrupt JSON keeps valid rows (documented divergence from legacy)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dup-corrupt")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,'a1',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT OR REPLACE INTO session_detail(station,key,detail) VALUES (?,'a1','{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'a1','s')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'a1',0,'\"dup\"','{\"id\":\"dup\",\"state\":\"stopped\"}'),(?,'a1',1,'\"dup\"','{bad-json'),(?,'a1',2,'\"other\"','{\"id\":\"other\",\"state\":\"running\"}')", params=[base_codec::json_str(st), base_codec::json_str(st), base_codec::json_str(st)])
+  mt_run(db, "INSERT OR REPLACE INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,'a1',0,'\"dup\"',0,'off',0),(?,'a1',1,'\"dup\"',-2,'',0),(?,'a1',2,'\"other\"',0,'live',0)", params=[base_codec::json_str(st), base_codec::json_str(st), base_codec::json_str(st)])
+  sjc_chat(db, st, ["a1"])
+  db.invalidate_caches()
+  let fast = sjc_summary_fast(db, st, clock)
+  let leg = sjc_summary_legacy(db, st, clock)
+  sjc_must(fast.0.contains("\"backgroundCount\":1"), "fast keeps valid other row: " + fast.0)
+  sjc_must(leg.0.contains("\"backgroundCount\":0"), "legacy drops whole array on corrupt JSON: " + leg.0)
+  core.stop()
+  sh.dispose()
+}
