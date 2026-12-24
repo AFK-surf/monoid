@@ -20,11 +20,11 @@
   Before enabling any `L4ES_*` var: provision a `>=4 vCPU` high-CPU/low-RAM `runner-ubuntu24` pool (`max_runners >= 30`),
   restrict its org Runner Group to `AFK-surf/monoid` and only those two workflows + require external fork PR approval
   (workflow expressions are not a fork boundary), and pass a `workflow_dispatch` canary (incl. `pion-main-unit` TSan).
-  The pipeline builds only missing parts. `natives-build-linux` (`linux-x64`) and `natives-build` (Linux ARM64 and Windows) split
-  heavy Rust builds (`mesh`, `rescue`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
-  `workflows/native-cargo-cache.yml`). `client/shell` changes seldom and its fat LTO takes minutes: `workflows/prebuild.yml`
-  alone builds it for every target (run it on the branch that changes it), other jobs only fetch it. Web and bundle wait on `natives-build-wasm` (`wasm32`), Android on
-  `natives-build-android` (`android-arm64`). `check-linux` needs Wasm and Linux x64 builds and readers.
+  Every native part made of Rust (`scripts/native.ts` `apart`) is built by `workflows/prebuild.yml` alone, run by hand on
+  the branch that changes it (`stable.yml`: on the release branch); all other jobs fetch it or fail saying so. Two merged
+  changes of one part's sources need it run again after a rebase. The pipeline builds only missing Pion, zig and Swift
+  parts: `natives-build-linux` (`linux-x64`) and `natives-build` (Linux ARM64 and Windows). `check-linux` needs their
+  Linux x64 builds and readers. `workflows/native-cargo-cache.yml` warms the Cargo target of `launcher-windows`' tests.
   Main jobs bypass the `natives` join used by other workflows and `gate`; queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
@@ -34,8 +34,7 @@
 - Run Apple jobs on Macs. Queue `check-mac`, `station-host-macos*` and `desktop-build` on
   `macos-26` (main uses `macos-ci` unless `vars.MINI1 = 'off'`). Keep stable R2 `--hand` on hosted Macs.
   Only `workflows/macos-pion-cache.yml` may save hosted CAS on `release/*` after a manual warm.
-  Keep `natives-mac*` separate for the 5m cap, one hosted VM per heavy Rust part. Match hosted
-  cache keys, paths and cleanup to `warm-mac`. Use `--publish` on main's hosted Macs. With the production token,
+  Keep `natives-mac*` separate for the 5m cap. Use `--publish` on main's hosted Macs. With the production token,
   use `--publish-store` on main's self-hosted Macs and stable's `station-natives-*` for faster uploads and reruns. Build Android on `ubuntu-24.04` and sign Mac builds on `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`

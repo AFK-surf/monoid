@@ -1438,6 +1438,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         None
       }
     }
+    CoreRequest::Shown(_) => None
     CoreRequest::Cancel(_id, _cancel) => {
       // Matches `client/core-ts/src/core.ts` `case "cancel"`: silent interrupt, emits nothing.
       None

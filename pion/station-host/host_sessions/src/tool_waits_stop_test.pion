@@ -168,7 +168,7 @@ test "tool-waits-stop: a send to a chat of another workspace waits for the share
       // (asked how the request goes, the shares' actor says nothing)
       match x.input.recv() { Some(XAddress(_, _, _)) => host_runtime::cancel(stop); _ => panic("the way asked first") }
     })
-    match x.send_to(plane, stop, "ws1", "st-b", base_codec::json_obj([("method", base_codec::json_str("session.read"))])) {
+    match peer_ask(plane, Some(x), stop, "ws1", "st-b", base_codec::json_obj([("method", base_codec::json_str("session.read"))])) {
       Err(e) => debug_assert(e == READ_STOPPED, "answered " + e)
       Ok(_) => panic("nothing answered it")
     }

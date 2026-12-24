@@ -316,14 +316,15 @@ final class FloatingDropPanel: NSPanel {
 
     /// stillfail: where macOS 27.3's steps are read, which go on through dialogs that reach below System Settings, their
     /// last Allow button lowest: beside its window, level with its top, on the right or the roomier side. A screen too
-    /// narrow for that has it over the window's sidebar, above the dialogs' buttons, never over the lists.
+    /// narrow for that has it over the window's sidebar, above the dialogs' buttons, and above their titles where there is
+    /// room, never over the lists.
     static func resolveGuideFrame(
         for settingsFrame: CGRect,
         in screenFrame: CGRect,
         sidebarWidth: CGFloat = 230,
         screenInset: CGFloat = 12,
         gap: CGFloat = 8,
-        preferredWidth: CGFloat = 336,
+        preferredWidth: CGFloat = 360,
         minimumSideWidth: CGFloat = 240,
         measureHeight: (CGFloat) -> CGFloat
     ) -> (frame: CGRect, edge: PlacementEdge) {
@@ -347,7 +348,7 @@ final class FloatingDropPanel: NSPanel {
             frame(
                 x: { max(usable.minX, edge - $0) },
                 room: max(200, edge - usable.minX),
-                atLeast: settingsFrame.minY + guideDialogButtons
+                atLeast: max(settingsFrame.minY + guideDialogButtons, settingsFrame.maxY - guideDialogTitle)
             ),
             .left
         )
@@ -355,6 +356,8 @@ final class FloatingDropPanel: NSPanel {
 
     /// How far above the bottom of System Settings the buttons of macOS 27.3's dialogs reach.
     static let guideDialogButtons: CGFloat = 220
+    /// How far below the top of System Settings the titles of those dialogs begin.
+    static let guideDialogTitle: CGFloat = 165
 
     /// stillfail: pure geometry resolver shared by live layout and unit tests.
     static func resolveTargetFrame(

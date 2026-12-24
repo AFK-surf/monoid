@@ -1247,6 +1247,14 @@ fn reports_start() -> Unit {
         ("waiting_seen", flag(o.waiting_seen)),
         ("cancelled", flag(o.cancelled)),
       ])
+      match o.press {
+        Some(p) => {
+          if p.press_ms >= 0.0 { attrs.set("press_ms", ms(p.press_ms)) }
+          if p.ahead_ms >= 0.0 { attrs.set("ahead_ms", ms(p.ahead_ms)) }
+          attrs.set("ahead_state", codec::Json::String(p.ahead_state()))
+        }
+        Option::None => ()
+      }
       if o.open_id > 0 {
         attrs.set("open_id", codec::Json::Number(o.open_id.to_double(), Option::None))
       }
