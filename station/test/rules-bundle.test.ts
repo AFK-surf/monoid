@@ -4,17 +4,18 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { build, stop } from "esbuild";
 import * as rules from "../../shared/rules-runtime.ts";
 import { handover, world } from "./lock-moved-world.ts";
 import { walk, walkOf } from "./rules-walk.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
-// (esbuild's service is a process of its own, ended with the file's tests)
-after(() => stop());
+// esbuild's sync calls with no worker thread run to completion via execFileSync, avoiding the
+// background service SIGTERM race caught by test/setup-env.mjs (matching test/src-reachable.test.ts).
+process.env.ESBUILD_WORKER_THREADS = "0";
+const { buildSync } = await import("esbuild");
 
 const w = world();
 handover(w);
@@ -22,14 +23,14 @@ const W = walkOf(w);
 
 /// A release's station/ in a directory of its own: main.js as build:node bundles it (its banner and flags), and
 /// pion-rules/ as build:node writes it, unless `pion` is false.
-async function release(pion: boolean) {
+function release(pion: boolean) {
   // (its real path: what main.js finds itself at, macOS's /tmp being /private/tmp)
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "rules-bundle-")));
   const station = join(dir, "stillfail", "station");
   mkdirSync(station, { recursive: true });
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   const banner = /--banner:js="(.*?)"/.exec(pkg.scripts["build:node"])![1]!;
-  await build({
+  buildSync({
     absWorkingDir: ROOT, entryPoints: ["test/rules-bundle-entry.ts"], bundle: true, minify: true, keepNames: true, platform: "node", format: "esm",
     target: "node24", outfile: join(station, "main.js"), external: ["*.node"], banner: { js: banner }, logLevel: "silent",
   });
@@ -43,8 +44,8 @@ async function release(pion: boolean) {
   return { dir, station, ...result };
 }
 
-test("a bundled station walks a moved workspace with just pion-rules/rules.wasm", async () => {
-  const r = await release(true);
+test("a bundled station walks a moved workspace with just pion-rules/rules.wasm", () => {
+  const r = release(true);
   try {
     assert.equal(r.status, 0, r.stderr);
     const got = JSON.parse(r.stdout);
@@ -56,8 +57,8 @@ test("a bundled station walks a moved workspace with just pion-rules/rules.wasm"
   }
 });
 
-test("a station with no rules.wasm fails at startup and reports each path in search order", async () => {
-  const r = await release(false);
+test("a station with no rules.wasm fails at startup and reports each path in search order", () => {
+  const r = release(false);
   try {
     assert.equal(r.status, 1, r.stderr);
     const paths = ["rules.wasm", "pion-rules/rules.wasm", "../pion/rules/js/rules.wasm"].map((name) => join(r.station, name));
