@@ -142,6 +142,12 @@ test "manual_fold: every account turned off by hand still lists, folded, never a
 ///|
 /// One station's list (`only`), its profiles `list` in the states the station's page says of them (`states`).
 fn pmf_station_tester(list : Array[codec::Json], states : Array[(String, codec::Json)], w : Double) -> ui::Tester {
+  pmf_station_said(Some(codec::Json::Array(list)), states, w)
+}
+
+///|
+/// The same, its profiles' part as the core says it (`part`): None not come yet, null none to say.
+fn pmf_station_said(part : Option[codec::Json], states : Array[(String, codec::Json)], w : Double) -> ui::Tester {
   sfbase::reset()
   reset()
   settings::reset()
@@ -156,7 +162,7 @@ fn pmf_station_tester(list : Array[codec::Json], states : Array[(String, codec::
     match name {
       "stations" => Some(codec::Json::Array([st, office]))
       "station" => Some(station_view)
-      "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => Some(codec::Json::Array(list))
+      "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => part
       _ => Option::None
     }
   })
@@ -202,6 +208,18 @@ test "manual_fold: a station's own list folds those turned off by hand away, its
     t.run_for(ui::move_most_ms)
     pmf_shown(t, ["dan@example.com"], label + ", open")
     pmf_clean(t, label + ", open")
+  }
+}
+
+///|
+test "a station's own list: its profiles not come yet are being read, come as null or empty there are none" {
+  for c in [("not come", Option::None, true), ("null", Some(codec::Json::Null), false), ("empty", Some(codec::Json::Array([])), false)] {
+    let (label, part, reading) = c
+    let t = pmf_station_said(part, [], 390.0)
+    if (t.find("正在读取") is Some(_)) != reading { panic(label + ": reading said otherwise") }
+    if (t.find("此机器暂无 Profile") is Some(_)) == reading { panic(label + ": none said otherwise") }
+    // (the wait's words come up a moment after, nothing to read yet)
+    if !reading { pmf_clean(t, label) }
   }
 }
 

@@ -304,7 +304,6 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     out
   }, fn(e) { e.0 }, same=pl_entry_same)
   let row_lit = sf::CardRowLit::new()
-  // the machines' own logins not used yet, a block a station up that offers one
   // the machines' own logins not used yet, a block a station up that offers one: the workspace's by station, each
   // block reading its own
   let offers : signals::KeyedList[String, (codec::Json, Array[codec::Json])] = v.keyed_by(fn() { if only == "" { settings::profiles_offers(profiles().value) } else { [] } }, fn(o) { settings::text(Some(o.0), "station") }, same=fn(a, b) { json_same(a.0, b.0) && jsons_same(a.1, b.1) })
@@ -535,7 +534,8 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       "empty" =>
       sf::group_node(b, fn(g) {
-        g.pick(fn() { (settings::field(one(), "overview") is Option::None || station_profiles_now.get() is Option::None) && settings::flag(one(), "online") }, fn(p, reading) {
+        // (not come yet, not come as none: a station whose overview is not read says null)
+        g.pick(fn() { (settings::field(one(), "overview") is Option::None || settings::station_part(core, here(), only, "profiles") is Option::None) && settings::flag(one(), "online") }, fn(p, reading) {
           if reading {
             p.box(fn(w) {
               sf::style_node(w, fn() { pl_wait_room() }, loc="src/sfpages/profiles_list.pion@stillfail")

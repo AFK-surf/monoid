@@ -677,8 +677,8 @@ fn station_logins_shown(view : Option[codec::Json], online : Bool) -> Array[Stri
 /// before it), what the machine is, its version, where it is from; what is wrong with it under them; at its end trying
 /// it again while away or silent, 启动 where it is this machine's and stopped here, its ⋯. This machine's as the host
 /// says it, asked again every few seconds from when it is made (it starts, stops and updates on its own time: a
-/// moment said each time). `bones`: all of it in its bones while what it says is read the first time. `s`: the station
-/// as its head reads it (station_narrowed's: none of its overview or its machine), `whole` all of it.
+/// moment said each time). `bones`: all of it in its bones while what it says is read the first time. `s`: the station,
+/// read by its head through computeds: a change of what the head does not show runs none of it.
 fn station_head_node(h : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView], host : signals::Signal[String], manager : Bool, bones : Bool, stint : () -> Int, tips : sf::TipLayer) -> Unit {
   if bones {
     sf::waiting_node(h, fn(w) { station_head_node(w, core, here, s, host, manager, false, stint, tips) }, loc="src/sfpages/station_node.pion@stillfail")
@@ -786,7 +786,7 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
 ///|
 /// What its head does at its end (station_head's): trying it again while away or silent, 启动 where it is this
 /// machine's and stopped here (`stopped`), how its renaming goes and its ⋯ for its managers. `s`: the station as they
-/// read it (station_narrowed's), `whole` all of it, which its ⋯ reads as it is pressed.
+/// read it, its ⋯ as it is pressed.
 fn station_actions_node(a : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView], stopped : () -> Option[codec::Json], manager : Bool, tips : sf::TipLayer) -> Unit {
   let address = match signals::untracked(s) { Some(sv) => sv.station; Option::None => "" }
   let online_now = signals::computed(fn(_) { station_online(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
