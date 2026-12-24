@@ -229,7 +229,7 @@ fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAs
 
 fn cloud_origin_refusal(viewer : host_mesh::Viewer, words : host_upkeep::Words) -> Option[host_http::Reply] {
   if viewer.managed_by_org { return Some(coded(403, "this station is managed by an organization; manage its cloud origin in the organization console", ORG_MANAGED_STATION)) }
-  if !viewer.manages_station() || !viewer.home { return Some(said(403, words.tr("station.cloudOrigin.managersOnly", []))) }
+  if !viewer.manages_station() { return Some(said(403, words.tr("station.cloudOrigin.ownersAdminsOnly", []))) }
   None
 }
 

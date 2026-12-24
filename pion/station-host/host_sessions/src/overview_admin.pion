@@ -410,10 +410,10 @@ fn build_overview_fields(
   if let Some(copies) = owner.copies {
     overview.push(("copies", copies.overview_json(w, data, viewer_ws_id, manages)))
   }
-  // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
-  // workspace's managers change it: PUT /scheduling/station)
+  // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its
+  // workspaces' managers change it: PUT /scheduling/station)
   match host_upkeep::station_scheduling_of(cfg) {
-    Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_station_editor(v); None => true }))])))
+    Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_manager(v); None => true }))])))
     _ => ()
   }
   // (the viewer's workspace's scheduling policy in force: its new chats by automatic assignment are asked of it, though

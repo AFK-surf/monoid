@@ -112,7 +112,7 @@ function poolProfileRaw(overrides: Record<string, unknown> = {}) {
 }
 
 describe("pool local run settings: profilesView & overview cache", () => {
-  test("exposes poolSettings and upper bounds only to eligible home managers and isolates overview round cache", async (t) => {
+  test("exposes poolSettings and upper bounds only to managers of a workspace the account serves and isolates overview round cache", async (t) => {
     const raw = {
       profiles: [
         poolProfileRaw({
@@ -189,11 +189,14 @@ describe("pool local run settings: profilesView & overview cache", () => {
     assert.equal(openMember.share.poolContextMax, undefined);
     assert.equal(openMember.share.poolSessionMax, undefined);
 
-    // Joined-workspace admin does not manage home station -> no poolSettings.
+    // A joined workspace's admin edits the accounts that serve it, and sees none of the home workspace's.
     const joinedViews = accounts.profilesView(joinedAdmin);
     const joinedPool = joinedViews.find((p) => p.id === "pool-joined-only")!;
     assert.equal(joinedPool.share.origin, "pool");
-    assert.equal(joinedPool.share.poolSettings, undefined);
+    assert.equal(joinedPool.share.poolSettings, true);
+    assert.deepEqual(joinedViews.map((p) => p.id), ["pool-joined-only"]);
+    const joinedMember = accounts.profilesView({ ...joinedAdmin, role: "member" }).find((p) => p.id === "pool-joined-only")!;
+    assert.equal(joinedMember.share.poolSettings, undefined);
 
     // Overview round cache: same OverviewRound shared between admin and member must not leak poolSettings.
     const deps: any = {
@@ -280,11 +283,11 @@ describe("pool local run settings: PUT validation & effective hubConfig", () => 
         "pool-cursor": ["cursor-fast"],
       },
     });
-    // Non-manager and joined admin refused with 403.
+    // A member, and the admin of a workspace the account does not serve, refused with 403.
     await assert.rejects(() => accounts.putProfile("pool-sh-1", { maxConcurrentSessions: 2 }, homeMember, "zh"),
-      poolRefusal(403, "HomeManagersOnly", "只有此 station 主工作区的所有者和管理员可以修改这些设置，请联系他们。"));
+      poolRefusal(403, "ManagersOnly", "只有此账号所服务的 workspace 的所有者和管理员可以修改这些设置，请联系他们。"));
     await assert.rejects(() => accounts.putProfile("pool-sh-1", { maxConcurrentSessions: 2 }, joinedAdmin, "zh"),
-      poolRefusal(403, "HomeManagersOnly", "只有此 station 主工作区的所有者和管理员可以修改这些设置，请联系他们。"));
+      poolRefusal(403, "ManagersOnly", "只有此账号所服务的 workspace 的所有者和管理员可以修改这些设置，请联系他们。"));
 
     // Normal borrowed profile still refused with 409.
     await assert.rejects(() => accounts.putProfile("normal-borrowed", { maxConcurrentSessions: 2 }, homeOwner, "en"), { status: 409 });
