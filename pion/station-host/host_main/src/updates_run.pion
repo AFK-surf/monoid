@@ -60,6 +60,13 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     Some(i) => { i.installed = true; i.version = station_version_in(w, app); i.note = station_note(w, data, app) }
     None => ()
   }
+  match u.backoff {
+    Some(b) if b.next_retry_at > clock_now_ms(w) => {
+      u.tried = Some(b.version)
+      u.retry_at = b.next_retry_at
+    }
+    _ => ()
+  }
   u
 }
 
@@ -478,15 +485,11 @@ fn Updates::to_update_to_state(self : Updates, channel : String, auto : Bool, wh
   let item = self.items.get("station").unwrap_or(empty_item())
   if item.note is Some(_) || item.updating is Some(_) || item.channel != Some(channel) || self.runtime_updating() is Some(_) { return None }
   let latest = item.latest?
-  let mut backoff_expired = false
   match self.backoff {
-    Some(b) if b.version == latest => {
-      if now_ms < b.next_retry_at { return None }
-      backoff_expired = true
-    }
+    Some(b) if b.version == latest && now_ms < b.next_retry_at => return None
     _ => ()
   }
-  let due = self.tried != Some(latest) || self.retry_due == Some(latest) || backoff_expired
+  let due = self.tried != Some(latest) || self.retry_due == Some(latest)
   match self.override_meta {
     Some(o) => {
       let x = when?

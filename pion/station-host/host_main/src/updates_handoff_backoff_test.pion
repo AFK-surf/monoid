@@ -146,12 +146,25 @@ test "backoff expiry, newer release, success exit, and manual clear all unblock 
   let now = clock_now_ms(w)
   let active = "{\"version\":\"0.1.17681\",\"failures\":1,\"nextRetryAt\":" + (now + 300000L).to_string() + "}"
 
-  // 1. Backoff expiry allows retry of same version.
+  // 1. Restart with unexpired backoff arms tried & retry_at; expiry alone never bypasses tried until on_retry_tick fires.
   let u1 = backoff_fixture(w, Some("0.1.17681"), None, None, Some(active))
-  u1.tried = Some("0.1.17681")
+  debug_assert(u1.tried == Some("0.1.17681"), "restart with unexpired backoff sets tried")
+  debug_assert(u1.retry_at == now + 300000L, "restart with unexpired backoff arms retry_at")
   debug_assert(u1.to_update_to_state("stable", true, None, now + 299999L) is None, "still blocked before expiry")
-  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) == Some("0.1.17681"), "unblocked at expiry")
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) is None, "expired backoff does not bypass tried without retry_due")
+  debug_assert(u1.on_retry_tick(now + 300000L) == Some("0.1.17681"), "retry tick arms retry_due at expiry")
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) == Some("0.1.17681"), "unblocked via on_retry_tick at expiry")
+  // Simulating Started(Err) where retry_due is cleared leaves tried blocking immediate loop.
+  u1.retry_due = None
+  debug_assert(u1.to_update_to_state("stable", true, None, now + 300000L) is None, "no immediate loop after retry attempt fails before follow")
   close_backoff_fixture(u1)
+
+  // 1b. Restart with already-expired backoff leaves tried unset so first check retries once.
+  let expired = "{\"version\":\"0.1.17681\",\"failures\":1,\"nextRetryAt\":" + (now - 1000L).to_string() + "}"
+  let u1b = backoff_fixture(w, Some("0.1.17681"), None, None, Some(expired))
+  debug_assert(u1b.tried is None && u1b.retry_at == -1L, "already-expired backoff does not hold first check")
+  debug_assert(u1b.to_update_to(w) == Some("0.1.17681"), "already-expired backoff allows one retry on startup")
+  close_backoff_fixture(u1b)
 
   // 2. Newer release clears persisted backoff file immediately.
   let u2 = backoff_fixture(w, Some("0.1.17682"), None, None, Some(active))

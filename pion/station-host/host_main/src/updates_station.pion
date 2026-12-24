@@ -228,6 +228,13 @@ fn write_update_backoff(data : String, b : UpdateBackoff) -> Bool {
 }
 
 fn Updates::clear_backoff(self : Updates, w : World) -> Unit {
+  match self.backoff {
+    Some(b) => {
+      if self.tried == Some(b.version) { self.tried = None }
+      if self.retry_at == b.next_retry_at { self.retry_at = -1L }
+    }
+    None => ()
+  }
   self.backoff = None
   let _ = fs_remove(w, self.data + UPDATE_BACKOFF_FILE)
 }
@@ -349,6 +356,7 @@ fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[
 
 fn Updates::follow(self : Updates, w : World, st : StartedUpdate) -> Unit {
   self.following = Some(st)
+  self.retry_at = -1L
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(st.at); i.step = None; i.progress = None; i.percent = None; i.failed = None; i.done = None })
   self.follow_at = clock_now_ms(w)
 }
