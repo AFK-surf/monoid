@@ -1,0 +1,1238 @@
+// Regression tests for FB-246/FB-251/FB-253 PR 2:
+// duplicate `sign_key` rejection, dual-key transition, whole-device resumable self-healing,
+// reliable `vault-box` cert reissue, safe personal pairing retry, tri-state notice, and fault-first UI/retry.
+
+fn sh_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("fb246_self_heal_test: " + msg)
+  }
+}
+
+fn sh_sign_with(seed : Bytes) -> (Bytes) -> Option[Bytes] {
+  fn(bytes : Bytes) -> Option[Bytes] {
+    match crypto::ed25519_sign(seed, bytes) {
+      Ok(sig) if sig.length() == 64 => Some(sig)
+      _ => None
+    }
+  }
+}
+
+fn sh_wire_dual_key(
+  core : ClientCore,
+  active_seed : Array[Bytes],
+  staged_seed : Array[Option[Bytes]],
+  active_id : Array[String],
+  staged_id : Array[Option[String]],
+  ensured_count : Array[Int],
+  fail_promote : Array[Bool],
+  next_seed : Bytes,
+  next_id : String,
+  peers : () -> Array[ClientCore],
+) -> Unit {
+  // The key the present one replaced (`lock-signer-prev`): signed with where asked for by its id.
+  let retired : Array[(String, Bytes)] = []
+  core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+    (sh_sign_with(active_seed[0]))(bytes)
+  }))
+  core.set_lock_signer_with(Some(fn(key_id : String, bytes : Bytes) -> Option[Bytes] {
+    if key_id == active_id[0] {
+      return (sh_sign_with(active_seed[0]))(bytes)
+    }
+    if staged_id[0] == Some(key_id) {
+      return match staged_seed[0] {
+        Some(s) => (sh_sign_with(s))(bytes)
+        None => None
+      }
+    }
+    if retired.length() > 0 && retired[0].0 == key_id {
+      return (sh_sign_with(retired[0].1))(bytes)
+    }
+    None
+  }))
+  core.set_all_slots_for_heal(Some(peers))
+  core.set_self_heal_hooks(
+    fn(cb : (Result[String, String]) -> Unit) -> Unit {
+      ensured_count[0] += 1
+      if staged_seed[0].is_none() {
+        staged_seed[0] = Some(next_seed)
+        staged_id[0] = Some(next_id)
+      }
+      for c in peers() {
+        let _ = c.set_device_identity(c.device_id, Some(active_id[0]), next_sign_key=Some(staged_id[0]))
+      }
+      cb(Ok(next_id))
+    },
+    fn(expected : String, cb : (Result[String, String]) -> Unit) -> Unit {
+      if fail_promote[0] {
+        cb(Err("injected promote failure"))
+        return
+      }
+      sh_must(expected == next_id, "promote expects staged next_id")
+      let was = active_id[0]
+      retired.clear()
+      retired.push((was, active_seed[0]))
+      match staged_seed[0] {
+        Some(s) => active_seed[0] = s
+        None => panic("missing staged seed")
+      }
+      active_id[0] = next_id
+      staged_seed[0] = None
+      staged_id[0] = None
+      for c in peers() {
+        let _ = c.set_device_identity(c.device_id, Some(next_id), next_sign_key=Some(None), prev_sign_key=Some(Some(was)))
+      }
+      cb(Ok(next_id))
+    },
+  )
+}
+
+/// An app whose own id is not read, or whose keys are at fault, uses `key` for all that is known; a web page never does.
+fn sh_gate_unread(core : ClientCore, key : String) -> Unit {
+  let (id, fault, kind) = (core.device_id, core.secure_fault, core.device_kind)
+  let uses = fn() -> (KeyUse, KeyUse) { (core.slot_workspace_locks_key_use(key), core.slot_personal_key_use(key)) }
+  let whole = uses()
+  core.device_id = ""
+  sh_must(uses().0 == KeyUse::Unknown && uses().1 == KeyUse::Unknown, "no id read: not known")
+  core.device_kind = "web"
+  sh_must(uses().0 == KeyUse::ConfirmedUnused && uses().1 == KeyUse::ConfirmedUnused, "a page signs nothing")
+  core.device_kind = kind
+  core.device_id = id
+  core.secure_fault = Some("secure_io_retry")
+  sh_must(uses().0 == KeyUse::Unknown && uses().1 == KeyUse::Unknown, "at fault: not known")
+  core.secure_fault = fault
+  sh_must(uses().0 == whole.0 && uses().1 == whole.1, "read: as before")
+}
+
+fn sh_try(core : ClientCore, ws : String) -> PairTry {
+  PairTry::{
+    run: core.pair.runs,
+    begin_seq: core.pair.begin_seq,
+    epoch: core.account_epoch,
+    sub: core.membership.effective_sub(),
+    base: "abc",
+    state: "finding",
+    asking: false,
+    left: None,
+    error: None,
+    lost: false,
+    approved_in: None,
+    workspaces: [ws],
+    met: Map::new(),
+    met_order: [],
+    approvers: Map::new(),
+    credential_errors: Map::new(),
+    searching: false,
+    last_ends: [],
+    off_reread: false,
+    answering: Map::new(),
+    answered: [],
+    asked: [],
+    active: 0,
+    credentialed: [],
+    hello: None,
+    hello_parts: None,
+    boxed: None,
+    oversized: false,
+    on_signed: None,
+    personal: None,
+    bound_personal: None,
+    adopt: None,
+    dup_key_retried: false,
+    dup_key_retry_fn: None,
+    sign_key: None,
+  }
+}
+
+test "fb246 pair_rules: rejects duplicate sign_key held by another live device, allows self upgrade" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+  let st = match lock::fold([g], Some(1.0), native_lock_crypto()) {
+    Ok(s) => s
+    Err(_) => panic("fold")
+  }
+  let me = lw_pub_hex(k.a1_base)
+  let key = lw_key_id(k.a1_sign)
+  let n = lw_pub_hex(k.n_base)
+  let shared = Some(ed25519_key_id(k.a2_sign))
+  sh_must(pair_rules(st, me, key, "u-alice", n, "u-alice", "", "app", shared, 1.0) == Err("duplicate_sign_key"),
+    "new device sharing a2's sign_key must be rejected with duplicate_sign_key")
+  sh_must(pair_rules(st, me, key, "u-alice", lw_pub_hex(k.a2_base), "u-alice", "", "app", Some(lw_key_id(k.n_sign)), 1.0) == Ok(false),
+    "existing device upgrading to a fresh unique sign_key is allowed")
+}
+
+test "fb246 personal_add_device_k: rejects duplicate sign_key on personal lock" {
+  let rt = effect::Runtime::new()
+  let pseed = lw_seed(301)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let core = pl_core(rt, "sh-pers-dup", h, LwStation::new(rt), [])
+  let shared_sk = ed25519_key_id(lw_keys().a1_sign)
+  let g = pl_genesis(pseed, Some(shared_sk))
+  pl_pin(core, [g])
+  let out : Array[Result[Array[base_codec::Json], protocol::CoreError]] = []
+  core.personal_add_device_k(
+    core.personal_fence(),
+    1,
+    ed25519_key_id(lw_seed(302)),
+    lw_pub_hex(lw_seed(303)),
+    "Alice Cloned App",
+    Some(shared_sk),
+    true,
+    fn(r) -> Unit { out.push(r) },
+  )
+  sh_must(out.length() == 1 && match out[0] { Err(e) => e.code == "duplicate_sign_key"; _ => false },
+    "personal_add_device_k must reject duplicate_sign_key")
+}
+
+test "fb246 self-heal: colliding A + non-colliding B both rotate K1 -> K2 before promote, B zero mismatch, vault-box reissued" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let shared_seed = k.a1_sign
+  let shared_id = ed25519_key_id(shared_seed)
+  let next_seed = lw_seed(91)
+  let next_id = ed25519_key_id(next_seed)
+  let ws_a = LW_WS
+  let ws_b = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+
+  // Workspace A (`LW_WS`): a1 and a2 share K1. Workspace B: ONLY a1 uses K1 (no collision!).
+  let lwk_a = LwKeys::{ a1_base: k.a1_base, a1_sign: shared_seed, a2_sign: shared_seed, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(71)) }
+  let lwk_b = LwKeys::{ a1_base: k.a1_base, a1_sign: shared_seed, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(72)) }
+  let g_a = lw_genesis(lwk_a, ws_a)
+  let g_b = lw_genesis(lwk_b, ws_b)
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "sh-ab", lwk_a, Some(shared_seed), st)
+  core.membership.set_role(ws_a, "owner")
+  core.membership.set_role(ws_b, "owner")
+  let _ = store::upsert_workspace(core.db, ws_a, "{\"id\":\"" + ws_a + "\",\"name\":\"A\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  let _ = store::upsert_workspace(core.db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"B\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(ws_b + "/" + LW_ST, st.transport(), workspace=ws_b, persist_bindings=false, refresh_wants=false)
+  // Attach vault host with `vault-box-pub` and NO vault to prove reissue bypasses `vault_auto_box`'s vault gate.
+  let vh = VtHost::new()
+  let box_seed = lw_seed(95)
+  let box_pub = match vault_core::box_public(box_seed) { Ok(p) => p; Err(e) => panic(e) }
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  core.set_vault_host(vh.host())
+  core.vault.box = Some(Some(box_pub))
+  // Stations live inside each workspace JSON above so PUT /vault/boxes fires.
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let active_seed : Array[Bytes] = [shared_seed]
+  let staged_seed : Array[Option[Bytes]] = [None]
+  let active_id : Array[String] = [shared_id]
+  let staged_id : Array[Option[String]] = [None]
+  let ensured_count = [0]
+  let fail_promote = [false]
+  sh_wire_dual_key(core, active_seed, staged_seed, active_id, staged_id, ensured_count, fail_promote, next_seed, next_id, fn() { [core] })
+  core.workspace = ws_a
+  core.viewer_sub = "u-alice"
+  core.viewer_role = "owner"
+  core.device_kind = "app"
+  match core.apply_lock_chain([g_b], lw_hash(g_b), now=Some(1.0), workspace=ws_b) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(shared_id))
+
+  // Step 1: Workspace A rotation posted first; K1 MUST stay active and B MUST keep signing!
+  sh_must(ensured_count[0] == 1 && cloud.asked.length() == 1, "posted ws_a rotation first")
+  let posted_a = lw_posted_entries(cloud.asked[0].3)
+  sh_must(staged_id[0] == Some(next_id) && active_id[0] == shared_id, "K1 stays active until both A and B rotate")
+  cloud.reply(200, base_codec::json_obj([]))
+  let mut pre_safety = 0
+  while st.next < st.seen.length() && pre_safety < 16 {
+    st.reply_any(200, "{}")
+    pre_safety += 1
+  }
+  // After A committed K2 while B is still on K1: NO premature promote, and BOTH A & B show signs=true!
+  sh_must(staged_id[0] == Some(next_id) && active_id[0] == shared_id, "must NOT promote while B still holds K1")
+  let view_a_mid = core.safe_mode_view_for(ws_a)
+  let view_b_mid = core.safe_mode_view_for(ws_b)
+  sh_must(view_a_mid.signs && view_b_mid.signs,
+    "dual-key keeps BOTH A (K2) and B (K1) signing cleanly: a=" + view_a_mid.signs.to_string() + " b=" + view_b_mid.signs.to_string() +
+    " k1=" + core.device_sign_key.unwrap_or("-") + " k2=" + core.device_next_sign_key.unwrap_or("-") +
+    " eff_a=" + core.lock_effective_sign_key_for_ws(ws_a).unwrap_or("-") + " eff_b=" + core.lock_effective_sign_key_for_ws(ws_b).unwrap_or("-"))
+
+  // Step 2: Workspace B rotation posted next; once committed, promote K1 -> K2!
+  sh_must(cloud.asked.length() >= 2, "posted ws_b rotation: asked=" + cloud.asked.length().to_string() + " active=" + active_id[0] + " staged=" + staged_id[0].unwrap_or("-"))
+  let posted_b = lw_posted_entries(cloud.asked[1].3)
+  cloud.reply(200, base_codec::json_obj([]))
+  let mut box_puts = 0
+  let mut safety = 0
+  while st.next < st.seen.length() && safety < 32 {
+    let req = st.seen[st.next]
+    if req.starts_with("PUT /vault/boxes ") {
+      box_puts += 1
+      let body = bytes_to_str(req.to_bytes().slice(17, req.to_bytes().length()))
+      st.reply_any(200, "{\"box\":" + body + "}")
+    } else {
+      st.reply_any(200, "{}")
+    }
+    safety += 1
+  }
+  sh_must(active_id[0] == next_id && staged_id[0].is_none(), "promoted K2 only after BOTH A and B rotated")
+  sh_must(box_puts >= 2, "reissued vault-box certs for A and B even with no vault: got " + box_puts.to_string() + " seen=" + st.seen.length().to_string() + " pending_a=" + core.read_box_reissue_pref(ws_a).is_some().to_string() + " pending_b=" + core.read_box_reissue_pref(ws_b).is_some().to_string())
+  sh_must(core.read_box_reissue_pref(ws_a).is_none() && core.read_box_reissue_pref(ws_b).is_none(), "box reissue markers cleared after confirmation")
+  sh_must(core.safe_mode_view_for(ws_a).signs && core.safe_mode_view_for(ws_b).signs, "both A and B authorized after promote")
+
+  // Dismissible old-device notice appears on A; unloaded lock MUST NOT clear `rotatedSharedSignKey`!
+  let view1 = core.safe_mode_view_for(ws_a)
+  let mut notice_id = ""
+  for i in 0..<view1.pending_rows.length() {
+    let id = match base_codec::json_get(view1.pending_rows[i], "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if id.starts_with(ROTATED_SHARED_NOTICE_PREFIX) { notice_id = id }
+  }
+  sh_must(notice_id.length() > 0, "old-device notice appears on ws_a")
+  // The notice names the device as the device list does; every one of them where there are several.
+  let said = fn() -> String {
+    for row in core.safe_mode_view_for(ws_a).pending_rows {
+      if j_str(row, "id") == notice_id { return j_str(row, "text") }
+    }
+    ""
+  }
+  let old_names = core.old_key_device_names(ws_a, shared_id)
+  sh_must(old_names.length() == 1 && old_names[0].length() > 0, "one device still on the old key: " + old_names.join("|"))
+  sh_must(said() == i18n::tr(core.lang, "core-misc.lock.sharedSignerOldDeviceNamed", [("name", old_names[0])]), "named in the notice: " + said())
+  let mut listed = false
+  for m in core.safe_mode_view_for(ws_a).members_json {
+    if base_codec::json_stringify(m).contains(base_codec::json_stringify(base_codec::json_str(old_names[0]))) { listed = true }
+  }
+  sh_must(listed, "the name is the device list's: " + old_names[0])
+  // Simulate ws_a lock temporarily unloaded: read-only notice projection & reconcile MUST keep pref!
+  let saved_state = core.lock_state
+  core.lock_state = None
+  core.lock_read_pending = true
+  let _ = core.append_rotated_shared_notice(ws_a, views::LockPendingQueue::new())
+  core.reconcile_rotated_shared_notices()
+  sh_must(core.read_rotated_shared_pref(ws_a).is_some(), "unloaded lock must NOT clear rotatedSharedSignKey")
+  core.lock_state = saved_state
+  core.lock_read_pending = false
+
+  sh_must(core.dismiss_lock_pending(ws_a, notice_id).is_ok(), "notice dismisses cleanly")
+  // Removing old device clears pref on ConfirmedGone.
+  let rm_a2 = lw_entry(next_seed, ws_a, 2, Some(lock_entry_hash(posted_a[0], native_lock_crypto())), 2.0, "device.remove", form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(29))))]))
+  match core.apply_lock_chain([g_a, posted_a[0], rm_a2], lw_hash(g_a), now=Some(2.0), workspace=ws_a) { Ok(_) => (); Err(e) => panic(e) }
+  core.reconcile_rotated_shared_notices()
+  sh_must(core.read_rotated_shared_pref(ws_a).is_none(), "notice pref auto-cleared after ConfirmedGone")
+  let _ = posted_b
+}
+
+test "fb246 self-heal: unmoved + personal colliding simultaneously, resume after crash, and promote failure retains next key" {
+  let rt = effect::Runtime::new()
+  let pseed = lw_seed(401)
+  let p2 = lw_seed(402)
+  let k = lw_keys()
+  let shared_seed = k.a1_sign
+  let shared_id = ed25519_key_id(shared_seed)
+  let next_seed = lw_seed(403)
+  let next_id = ed25519_key_id(next_seed)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let st = LwStation::new(rt)
+  let lwk = LwKeys::{ a1_base: k.a1_base, a1_sign: shared_seed, a2_sign: shared_seed, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(73)) }
+  let core = lw_core(rt, "sh-dual", lwk, Some(shared_seed), st)
+  core.set_personal_host(h.host())
+  let ws_raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  let me_raw = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me_raw), base_codec::json_int64(1000L)])
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(!h.fail_keep) })
+  core.membership.set_role(LW_WS, "owner")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let active_seed : Array[Bytes] = [shared_seed]
+  let staged_seed : Array[Option[Bytes]] = [Some(next_seed)]
+  let active_id : Array[String] = [shared_id]
+  let staged_id : Array[Option[String]] = [Some(next_id)]
+  let ensured_count = [0]
+  let fail_promote = [true]
+  sh_wire_dual_key(core, active_seed, staged_seed, active_id, staged_id, ensured_count, fail_promote, next_seed, next_id, fn() { [core] })
+  // Workspace lock already committed K2 before simulated crash; personal lock still holds K1 with collision!
+  let g_ws = lw_genesis(lwk, LW_WS)
+  let ws_rot = lw_entry(shared_seed, LW_WS, 1, Some(lock_entry_hash(g_ws, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(k.a1_base))),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Alice A1")),
+    ("sign_key", lw_s(next_id)),
+  ]))
+  match core.apply_lock_chain([g_ws, ws_rot], lw_hash(g_ws), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(e) => panic(e) }
+  let g_p = pl_genesis(pseed, Some(shared_id))
+  let d2 = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g_p, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(p2))),
+    ("id", lw_s(lw_pub_hex(lw_seed(404)))),
+    ("label", lw_s("Other Phone")),
+    ("sign_key", lw_s(shared_id)),
+  ]))
+  pl_pin(core, [g_p, d2])
+  core.lock_writes.personal.loaded = true
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(shared_id), next_sign_key=Some(Some(next_id)))
+  // During dual-key transition: unmoved ws (K2) signs cleanly while personal lock (K1) awaits confirmSigner!
+  sh_must(core.safe_mode_view_for(LW_WS).signs, "unmoved ws on K2 keeps signing while personal lock still on K1")
+  sh_must(core.personal_signer_unsaid(), "colliding personal lock marks signer_unsaid")
+  sh_must(staged_id[0] == Some(next_id) && active_id[0] == shared_id, "must NOT promote while personal lock holds K1")
+
+  // confirmSigner commits K2 to personal lock, then injected promote failure keeps `lock-signer-next` and returns Err!
+  let _ = lw_call(core, 1, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+  sh_must(cloud.asked.length() == 1, "confirmSigner posts K2 to person log")
+  let posted = lw_posted_entries(cloud.asked[0].3)
+  cloud.reply(200, base_codec::json_obj([]))
+  if st.seen.length() > 0 { st.reply_any(200, "{}") }
+  sh_must(staged_id[0] == Some(next_id) && active_id[0] == shared_id, "promote failure retains lock-signer-next and never reverts to K1")
+  sh_must(!core.personal_signer_unsaid(), "personal lock already holds K2 so not colliding")
+  // The device's keys at fault: nothing is healed until the fault is cleared.
+  fail_promote[0] = false
+  let _ = core.set_secure_fault(Some("secure_io_retry"))
+  core.self_heal_check_soon()
+  sh_must(active_id[0] == shared_id && staged_id[0] == Some(next_id), "no self-heal while the device's keys are at fault")
+  // Resume with promote succeeding: the fault cleared, `self_heal_check_soon` sees `lock-signer-next` and promotes!
+  let _ = core.set_secure_fault(None)
+  sh_must(active_id[0] == next_id && staged_id[0].is_none(), "resumed self-heal promotes K2 after restart")
+  let _ = posted
+}
+
+test "fb246 personal_join & lock_view: dup_key retries safely without overwriting active K1, repeated returns localized text, fault-first retry works" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let shared_seed = k.a1_sign
+  let shared_id = ed25519_key_id(shared_seed)
+  let next_seed = lw_seed(99)
+  let next_id = ed25519_key_id(next_seed)
+  let lwk = LwKeys::{ a1_base: k.a1_base, a1_sign: shared_seed, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(74)) }
+  let g = lw_genesis(lwk, PT_WS)
+  let core = lw_core(rt, "sh-retry", lwk, Some(shared_seed), LwStation::new(rt))
+  core.membership.set_role(PT_WS, "owner")
+  core.device_kind = "app"
+  match core.apply_lock_chain([g], lw_hash(g), now=Some(1.0), workspace=PT_WS) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(shared_id))
+  let staged = [0]
+  let retries : Array[String] = []
+  core.set_self_heal_hooks(
+    fn(cb : (Result[String, String]) -> Unit) -> Unit {
+      staged[0] += 1
+      cb(Ok(next_id))
+    },
+    fn(_ : String, cb : (Result[String, String]) -> Unit) -> Unit { cb(Ok(next_id)) },
+  )
+  core.pair.runs = 1
+  core.pair.begin_seq = 1L
+  let y = sh_try(core, PT_WS)
+  y.dup_key_retry_fn = Some(fn(sk : String) -> Unit { retries.push(sk) })
+  core.pair.trying = Some(y)
+  // Because PT_WS actively uses K1, pairing MUST stage `lock-signer-next` instead of overwriting `lock-signer`!
+  sh_must(core.pair_maybe_retry_dup_key(y), "first duplicate_sign_key retries")
+  sh_must(staged[0] == 1 && retries.length() == 1 && retries[0] == next_id,
+    "active K1 MUST NOT be overwritten; stages lock-signer-next instead")
+  sh_must(!core.pair_maybe_retry_dup_key(y), "second duplicate_sign_key does not loop")
+  let msg = pair_ended_text("en", [protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" }])
+  sh_must(msg == i18n::tr("en", "core-misc.lock.pairDuplicateKey"), "localized duplicate_sign_key message: " + msg)
+
+  // Fault-first lock_view: suppresses waiting/unsigned, shows retry confirm_text, and lock.confirmSigner invokes retry hook!
+  let _ = core.set_secure_fault(Some("secure_kek_locked"))
+  let v_fault = core.safe_mode_view_for(PT_WS)
+  sh_must(!v_fault.signs && !v_fault.me.waiting && !v_fault.me.unsigned, "secure_fault suppresses waiting/unsigned")
+  sh_must(v_fault.me.confirm_text == Some(i18n::tr(core.lang, "core-misc.lock.secure.retry")), "retryable fault exposes retry button")
+  // The `lock` topic's value as pages get it keeps the fault's title, its words and its button.
+  let shaped = match base_codec::json_get(lock_view_shaped(v_fault.to_json()), "me") { Some(m) => m; None => panic("lock topic without me") }
+  sh_must(proto_str(shaped, "faultTitleText") == Some(i18n::tr(core.lang, "core-misc.lock.secure.faultTitle")) &&
+    proto_str(shaped, "stateText") == Some(i18n::tr(core.lang, "core-misc.lock.secure.kekLocked")) &&
+    proto_str(shaped, "confirmText") == Some(i18n::tr(core.lang, "core-misc.lock.secure.retry")),
+    "lock topic drops the fault's title: " + base_codec::json_stringify(shaped))
+  // Safe mode off says it the same way, once: no pending row beside the card.
+  let v_off = views::project_safe_mode(
+    None,
+    views::SafeModeInput::{
+      available: true, viewer_sub: "u-alice", viewer_role: "owner", device_id: "d1", device_kind: "app",
+      device_sign_key: None, personal_standing: "none", personal_unbound: true, signer_unsaid: false,
+      no_device_answered: false, rebound_admins: [], station_names: Map::new(), online_stations: Map::new(),
+      pending: views::LockPendingQueue::new(),
+    },
+    lang="en",
+    secure_fault=Some("secure_backend_mismatch"),
+  )
+  sh_must(v_off.pending_rows.length() == 0 && v_off.me.confirm_text == Some("Retry") &&
+    v_off.me.fault_title_text == Some(i18n::tr("en", "core-misc.lock.secure.faultTitle")), "safe-mode-off shows the fault's card with retry, once")
+  let retried = [0]
+  core.set_secure_retry_hook(Some(fn(cb : (Result[Unit, String]) -> Unit) -> Unit {
+    retried[0] += 1
+    let _ = core.set_secure_fault(None)
+    cb(Ok(()))
+  }))
+  let _ = lw_call(core, 99, "lock.confirmSigner", "{\"workspace\":\"" + PT_WS + "\"}")
+  sh_must(retried[0] == 1 && core.secure_fault().is_none(), "confirmSigner invokes retry_secure_bootstrap and clears fault")
+}
+
+test "fb246 R3: dual-key per-lock selection, unmounted account gate, unverified peer guard, CAS 409 dup check, and immediate box reissue" {
+  // 1) Dual-key per-lock selection across roster, vault_sign, and pw_sign (ws_a on K2, ws_b on K1).
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let k1_seed = k.a1_sign
+  let k1_id = ed25519_key_id(k1_seed)
+  let k2_seed = lw_seed(111)
+  let k2_id = ed25519_key_id(k2_seed)
+  let ws_a = LW_WS
+  let ws_b = "01ARZ3NDEKTSV4RRFFQ69G5FB3"
+  let lwk_a = LwKeys::{ a1_base: k.a1_base, a1_sign: k1_seed, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(81)) }
+  let g_a = lw_genesis(lwk_a, ws_a)
+  let rot_a = lw_entry(k1_seed, ws_a, 1, Some(lock_entry_hash(g_a, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
+  ]))
+  let g_b = lw_genesis(lwk_a, ws_b)
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "sh-r3-dk", lwk_a, Some(k1_seed), st)
+  core.membership.set_role(ws_a, "owner")
+  core.membership.set_role(ws_b, "owner")
+  let _ = store::upsert_workspace(core.db, ws_a, "{\"id\":\"" + ws_a + "\",\"name\":\"A\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  let _ = store::upsert_workspace(core.db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"B\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(ws_b + "/" + LW_ST, st.transport(), workspace=ws_b, persist_bindings=false, refresh_wants=false)
+  let active_seed : Array[Bytes] = [k1_seed]
+  let staged_seed : Array[Option[Bytes]] = [Some(k2_seed)]
+  let active_id : Array[String] = [k1_id]
+  let staged_id : Array[Option[String]] = [Some(k2_id)]
+  let ensured_count = [0]
+  let fail_promote = [false]
+  sh_wire_dual_key(core, active_seed, staged_seed, active_id, staged_id, ensured_count, fail_promote, k2_seed, k2_id, fn() { [core] })
+  core.workspace = ws_a
+  core.viewer_sub = "u-alice"
+  core.viewer_role = "owner"
+  core.device_kind = "app"
+  match core.apply_lock_chain([g_a, rot_a], lw_hash(g_a), now=Some(1.0), workspace=ws_a) { Ok(_) => (); Err(e) => panic(e) }
+  match core.apply_lock_chain([g_b], lw_hash(g_b), now=Some(1.0), workspace=ws_b) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+
+  let st_a = match core.held_lock_state(ws_a) { Some(s) => s; None => panic("st_a") }
+  let st_b = match core.held_lock_state(ws_b) { Some(s) => s; None => panic("st_b") }
+  sh_must(core.signer_role_in(st_a, "u-alice") == Some("owner"), "signer_role_in uses K2 on ws_a")
+  sh_must(core.signer_role_in(st_b, "u-alice") == Some("owner"), "signer_role_in uses K1 on ws_b")
+  let va_sig = match core.vault_sign(base_codec::json_obj([("ws", base_codec::json_str(ws_a)), ("at", base_codec::json_int64(1L))]), vault_core::tag_box) { Ok(j) => j; Err(e) => panic(e.message) }
+  let vb_sig = match core.vault_sign(base_codec::json_obj([("ws", base_codec::json_str(ws_b)), ("at", base_codec::json_int64(1L))]), vault_core::tag_box) { Ok(j) => j; Err(e) => panic(e.message) }
+  sh_must(pair_jstr(base_codec::json_get(va_sig, "sig").unwrap_or(base_codec::json_null()), "key") == Some(k2_id), "vault_sign picks K2 on ws_a")
+  sh_must(pair_jstr(base_codec::json_get(vb_sig, "sig").unwrap_or(base_codec::json_null()), "key") == Some(k1_id), "vault_sign picks K1 on ws_b")
+  let pa_sig = match core.pw_sign(ws_a, base_codec::json_obj([("ws", base_codec::json_str(ws_a))]), "stillfail-password-grant/1") { Ok(j) => j; Err(e) => panic(e.message) }
+  let pb_sig = match core.pw_sign(ws_b, base_codec::json_obj([("ws", base_codec::json_str(ws_b))]), "stillfail-password-grant/1") { Ok(j) => j; Err(e) => panic(e.message) }
+  sh_must(pair_jstr(base_codec::json_get(pa_sig, "sig").unwrap_or(base_codec::json_null()), "key") == Some(k2_id), "pw_sign picks K2 on ws_a")
+  sh_must(pair_jstr(base_codec::json_get(pb_sig, "sig").unwrap_or(base_codec::json_null()), "key") == Some(k1_id), "pw_sign picks K1 on ws_b")
+
+  // 2) Unmounted secondary account blocks promote AND forces pair_maybe_retry_dup_key to stage K2 (K1 kept).
+  let core_u = lw_core(rt, "sh-r3-unmount", lwk_a, Some(k1_seed), LwStation::new(rt))
+  core_u.lock_effective = None
+  core_u.lock_root = None
+  core_u.lock_kept_entries = []
+  core_u.device_kind = "app"
+  let _ = core_u.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  core_u.set_all_accounts_mounted(Some(fn() -> Bool { false }))
+  let u_stage = [0]
+  core_u.set_self_heal_hooks(fn(cb) { u_stage[0] += 1; cb(Ok(k2_id)) }, fn(_, cb) { cb(Ok(k2_id)) })
+  sh_must(core_u.all_locks_key_use(k1_id) == KeyUse::Unknown, "unmounted secondary account yields KeyUse::Unknown")
+  sh_must(!core_u.self_heal_can_promote(k1_id, k2_id), "Unknown blocks promote")
+  core_u.pair.runs = 1
+  core_u.pair.begin_seq = 1L
+  let yu = sh_try(core_u, ws_a)
+  yu.dup_key_retry_fn = Some(fn(_) {})
+  core_u.pair.trying = Some(yu)
+  sh_must(core_u.pair_maybe_retry_dup_key(yu) && u_stage[0] == 1 && core_u.device_sign_key == Some(k1_id), "Unknown stages K2, the present key kept")
+
+  // 3) Unverified peer `duplicate_sign_key` staging K2 does NOT activate whole-device rotation of healthy workspace B.
+  let core_nv = lw_core(rt, "sh-r3-nv", lwk_a, Some(k1_seed), LwStation::new(rt))
+  core_nv.membership.set_role(ws_b, "owner")
+  let nv_cloud = LwCloud::new(rt)
+  nv_cloud.wire(core_nv)
+  core_nv.workspace = ws_b
+  core_nv.lock_root = None
+  core_nv.lock_state = None
+  core_nv.lock_effective = None
+  core_nv.lock_kept_entries = []
+  core_nv.viewer_sub = "u-alice"
+  core_nv.viewer_role = "owner"
+  core_nv.device_kind = "app"
+  match core_nv.apply_lock_chain([g_b], lw_hash(g_b), now=Some(1.0), workspace=ws_b) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = core_nv.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  core_nv.set_self_heal_hooks(fn(cb) { cb(Ok(k2_id)) }, fn(_, cb) { cb(Ok(k2_id)) })
+  core_nv.set_lock_signer(Some(sh_sign_with(k1_seed)))
+  sh_must(!core_nv.self_heal_transition_verified(k1_id), "staged K2 without verified collision/K2 lock does NOT activate")
+  core_nv.self_heal_check_soon()
+  sh_must(nv_cloud.asked.length() == 0, "unverified peer dup key does NOT rotate healthy ws_b")
+
+  // 4) Non-colliding personal lock during verified K1 -> K2 transition exposes confirmSigner and never reverts K2 -> K1.
+  let pseed = lw_seed(501)
+  let ph = PlHost::new(pseed)
+  ph.id = Some(ed25519_key_id(pseed))
+  core.set_personal_host(ph.host())
+  let g_p = pl_genesis(pseed, Some(k1_id))
+  pl_pin(core, [g_p])
+  core.lock_writes.personal.loaded = true
+  sh_must(core.self_heal_transition_verified(k1_id), "ws_a holding K2 activates verified transition")
+  sh_must(core.personal_signer_unsaid(), "non-colliding personal lock still on K1 exposes confirmSigner")
+  let p_k2 = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g_p, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
+  ]))
+  pl_pin(core, [g_p, p_k2])
+  sh_must(core.personal_effective_sign_key() == Some(k2_id), "personal_effective_sign_key sticks to K2, never reverts to K1")
+  sh_must(!core.personal_signer_unsaid(), "personal lock holding K2 clears confirmSigner")
+
+  // 5) Personal lock CAS re-check rejects `duplicate_sign_key` for `id != self.device_id` right inside `personal_sign_here_out_k`.
+  let p2_seed = lw_seed(502)
+  let d_other = lw_entry(pseed, "person:u-alice", 2, Some(lock_entry_hash(p_k2, native_lock_crypto())), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(p2_seed))), ("id", lw_s(lw_pub_hex(lw_seed(503)))), ("label", lw_s("Other")), ("sign_key", lw_s(k1_id)),
+  ]))
+  pl_pin(core, [g_p, p_k2, d_other])
+  let cas_out : Array[PersonalSignOut] = []
+  core.personal_sign_here_out_k(
+    core.personal_fence(), 1, "device",
+    form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(504)))), ("id", lw_s(lw_pub_hex(lw_seed(505)))), ("label", lw_s("Dup")), ("sign_key", lw_s(k1_id))]),
+    false, 1, None, fn(o) { cas_out.push(o) },
+  )
+  sh_must(cas_out.length() == 1 && match cas_out[0] { PersonalSignOut::Failed(e, _) => e.code == "duplicate_sign_key"; _ => false },
+    "CAS re-sign rejects duplicate_sign_key on latest folded personal state")
+
+  // 6) `local_vault_box_pub_k` read error preserves `vaultBoxReissuePending`, AND single-lock K2 commit reissues without global promote.
+  let vh = VtHost::new()
+  let box_pub = match vault_core::box_public(lw_seed(506)) { Ok(p) => p; Err(e) => panic(e) }
+  core.vault.box = None
+  vh.fail_get = Some("injected io error")
+  core.set_vault_host(vh.host())
+  sh_must(core.put_box_reissue_pref(ws_a, k1_id, k2_id), "put_box_reissue_pref succeeds")
+  let re_err : Array[Result[Unit, String]] = []
+  core.self_heal_reissue_box_k(ws_a, k1_id, k2_id, fn(r) { re_err.push(r) })
+  sh_must(re_err.length() == 1 && re_err[0].is_err() && core.read_box_reissue_pref(ws_a).is_some(),
+    "storage read error MUST preserve vaultBoxReissuePending")
+  vh.fail_get = None
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  let st_before = st.seen.length()
+  let re_ok : Array[Result[Unit, String]] = []
+  core.self_heal_reissue_box_k(ws_a, k1_id, k2_id, fn(r) { re_ok.push(r) })
+  let _ = rt.run_ready()
+  let mut saw_put = false
+  let mut safety6 = 0
+  while st.next < st.seen.length() && safety6 < 16 {
+    let req = st.seen[st.next]
+    if req.starts_with("PUT /vault/boxes ") {
+      saw_put = true
+      let body = bytes_to_str(req.to_bytes().slice(17, req.to_bytes().length()))
+      st.reply_any(200, "{\"box\":" + body + "}")
+    } else {
+      st.reply_any(200, "{}")
+    }
+    let _ = rt.run_ready()
+    safety6 += 1
+  }
+  let re_err_msg = if re_ok.length() > 0 {
+    match re_ok[0] {
+      Ok(_) => "ok"
+      Err(e) => "err:" + e
+    }
+  } else {
+    "none"
+  }
+  sh_must(saw_put && st.seen.length() > st_before && re_ok[0].is_ok() && core.read_box_reissue_pref(ws_a).is_none(),
+    "single-lock K2 box reissue publishes and clears pending marker WITHOUT waiting for global promote" +
+    " saw_put=" + saw_put.to_string() + " delta=" + (st.seen.length() - st_before).to_string() +
+    " re_ok=" + re_err_msg + " pending=" + core.read_box_reissue_pref(ws_a).is_some().to_string() +
+    " seen=" + st.seen.join("|"))
+}
+
+test "fb246 R4: unmigrated bound ws vault_sign+confirm, dual-key return_linear, persist timing, K2 fail guard, cold-start box reissue, P2s" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let k1_seed = k.a1_sign
+  let k1_id = ed25519_key_id(k1_seed)
+  let k2_seed = lw_seed(211)
+  let k2_id = ed25519_key_id(k2_seed)
+  let pseed = lw_seed(212)
+  let p2_seed = lw_seed(213)
+  let ws = LW_WS
+  let lwk = LwKeys::{ a1_base: k.a1_base, a1_sign: k1_seed, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(214)) }
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "sh-r4", lwk, Some(k1_seed), st)
+  core.membership.set_role(ws, "owner")
+  core.workspace = ws
+  core.viewer_sub = "u-alice"
+  core.viewer_role = "owner"
+  core.device_kind = "app"
+  let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  let ph = PlHost::new(pseed)
+  ph.id = Some(ed25519_key_id(pseed))
+  core.set_personal_host(ph.host())
+  let active_seed : Array[Bytes] = [k1_seed]
+  let staged_seed : Array[Option[Bytes]] = [Some(k2_seed)]
+  let active_id : Array[String] = [k1_id]
+  let staged_id : Array[Option[String]] = [Some(k2_id)]
+  let ensured_count = [0]
+  let fail_promote = [false]
+  sh_wire_dual_key(core, active_seed, staged_seed, active_id, staged_id, ensured_count, fail_promote, k2_seed, k2_id, fn() { [core] })
+
+  // 1) Unmigrated workspace bound to personal lock: K1 stage -> K2 ws / K1 personal stage -> K2 both stage.
+  let g_p = pl_genesis(pseed, Some(k1_id))
+  let p_other = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g_p, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(p2_seed))), ("id", lw_s(lw_pub_hex(lw_seed(215)))), ("label", lw_s("Other")), ("sign_key", lw_s(k1_id)),
+  ]))
+  pl_pin(core, [g_p, p_other])
+  core.lock_writes.personal.loaded = true
+  let g_ws = lw_genesis(lwk, ws)
+  let bind_p = lw_entry(k1_seed, ws, 1, Some(lock_entry_hash(g_ws, native_lock_crypto())), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("person", lw_s(lock_entry_hash(g_p, native_lock_crypto()))),
+  ]))
+  match core.apply_lock_chain([g_ws, bind_p], lw_hash(g_ws), now=Some(1.0), workspace=ws) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  // Stage A: both ws and personal lock on K1.
+  let test_box_pub = match vault_core::box_public(lw_seed(217)) { Ok(p) => p; Err(e) => panic(e) }
+  let lv1 = match core.vault_lock_of(ws) { Ok(l) => l; Err(e) => panic(e.message) }
+  let rec1 = match core.vault_sign(vault_box_cert_body(ws, core.device_id, test_box_pub, None, 1L), vault_core::tag_box) { Ok(j) => j; Err(e) => panic(e.message) }
+  sh_must(pair_jstr(base_codec::json_get(rec1, "sig").unwrap_or(base_codec::json_null()), "key") == Some(k1_id), "unmigrated bound ws stage A signs with K1")
+  sh_must(vault_cert_owners(lv1, rec1, true, checks=core.vault_verify_crypto()).contains("u-alice"), "stage A record verifies against vault_lock_of")
+  // Stage B: workspace chain rotated to K2, personal lock still on K1 (colliding).
+  let ws_rot = lw_entry(k1_seed, ws, 2, Some(lock_entry_hash(bind_p, native_lock_crypto())), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
+  ]))
+  match core.apply_lock_chain([g_ws, bind_p, ws_rot], lw_hash(g_ws), now=Some(2.0), workspace=ws) { Ok(_) => (); Err(e) => panic(e) }
+  let lv2 = match core.vault_lock_of(ws) { Ok(l) => l; Err(e) => panic(e.message) }
+  let rec2 = match core.vault_sign(vault_box_cert_body(ws, core.device_id, test_box_pub, None, 2L), vault_core::tag_box) { Ok(j) => j; Err(e) => panic(e.message) }
+  sh_must(vault_cert_owners(lv2, rec2, true, checks=core.vault_verify_crypto()).contains("u-alice"), "stage B record verifies against vault_lock_of")
+  // `slot_locks_using_key(K1)` MUST exclude unmigrated ws whose own chain is already on K2!
+  sh_must(core.slot_locks_using_key(k1_id).length() == 0, "slot_locks_using_key(K1) ignores personal K1 for unmigrated ws on K2")
+  sh_must(core.slot_locks_using_key(k2_id).length() == 1, "slot_locks_using_key(K2) lists unmigrated ws on K2")
+  // `safe_mode_view_for(ws)` keeps `signs == true` AND exposes `confirm_text` + `sharedSignerUnsaid`!
+  let v_bound = core.safe_mode_view_for(ws)
+  sh_must(v_bound.signs, "unmigrated bound ws on K2 keeps signs == true")
+  sh_must(v_bound.me.confirm_text.is_some(), "unmigrated bound ws exposes confirm_text while personal lock still colliding")
+  sh_must(v_bound.me.state_text == Some(i18n::tr(core.lang, "core-misc.lock.sharedSignerUnsaid")), "unmigrated bound ws shows sharedSignerUnsaid")
+  // Stage C: personal lock updated to K2.
+  let p_k2 = lw_entry(pseed, "person:u-alice", 2, Some(lock_entry_hash(p_other, native_lock_crypto())), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
+  ]))
+  pl_pin(core, [g_p, p_other, p_k2])
+  let lv3 = match core.vault_lock_of(ws) { Ok(l) => l; Err(e) => panic(e.message) }
+  let rec3 = match core.vault_sign(vault_box_cert_body(ws, core.device_id, test_box_pub, None, 3L), vault_core::tag_box) { Ok(j) => j; Err(e) => panic(e.message) }
+  sh_must(pair_jstr(base_codec::json_get(rec3, "sig").unwrap_or(base_codec::json_null()), "key") == Some(k2_id), "stage C signs with K2")
+  sh_must(vault_cert_owners(lv3, rec3, true, checks=core.vault_verify_crypto()).contains("u-alice"), "stage C verifies against vault_lock_of")
+
+  // 2) Dual-key `return_linear` entry signing with `sign_key=Some(K2)` passes `verified_workspace_chain`.
+  let ret_body = form::Json::Obj([
+    ("owner", lw_s("u-alice")),
+    ("origins", form::Json::Arr([lw_s("https://cloud.example")])),
+    ("rp_id", lw_s("cloud.example")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr([form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id))])])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr([])),
+    ("gateways", form::Json::Arr([])),
+  ])
+  let rf0 = match core.sign_lock_entry_here(return_unsigned(ws, 0, None, 3.0, "genesis", ret_body), sign_key=Some(k2_id)) { Ok(e) => e; Err(e) => panic(e.message) }
+  let rf_hash = lock_entry_hash(rf0, core.verified_lock_crypto())
+  let rf1 = match core.sign_lock_entry_here(return_unsigned(ws, 1, Some(rf_hash), 3.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lock_entry_hash(g_p, native_lock_crypto())))])), sign_key=Some(k2_id)) { Ok(e) => e; Err(e) => panic(e.message) }
+  sh_must(verified_workspace_chain(ws, [rf0, rf1], 3.0, c=core.verified_lock_crypto()) == Some(rf_hash), "dual-key K2 return_linear chain verifies")
+
+  // 3) Personal lock persistence in-flight (`PersonWrite.writing`) blocks promote until written.
+  pl_pin(core, [g_p, p_other])
+  let r4_pin_cbs : Array[(Bool) -> Unit] = []
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    r4_pin_cbs.push(done)
+  })
+  core.keep_person_lock_pinned_k("u-alice", fn(_ok : Bool) -> Unit {})
+  sh_must(r4_pin_cbs.length() == 1, "keep_person_lock_pinned_k holds PersonWrite in flight")
+  sh_must(core.slot_personal_key_use(k1_id) == KeyUse::Unknown, "PersonWrite.writing yields Unknown")
+  sh_must(!core.self_heal_can_promote(k1_id, k2_id), "PersonWrite.writing blocks promote")
+  r4_pin_cbs[0](true)
+
+  // 4) K2 read failure does NOT revert personal lock's non-K1 `sign_key` back to K1 in `personal_restate_k`.
+  let core_k2f = lw_core(rt, "sh-r4-k2f", lwk, Some(k1_seed), LwStation::new(rt))
+  core_k2f.device_kind = "app"
+  let cloud_k2f = LwCloud::new(rt)
+  cloud_k2f.wire(core_k2f)
+  let ph_f = PlHost::new(pseed)
+  ph_f.id = Some(ed25519_key_id(pseed))
+  core_k2f.set_personal_host(ph_f.host())
+  pl_pin(core_k2f, [g_p, p_other, p_k2])
+  core_k2f.lock_writes.personal.loaded = true
+  let _ = core_k2f.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(None))
+  core_k2f.set_next_signer_status("failed")
+  let restate_done = [0]
+  core_k2f.personal_restate_k(core_k2f.personal_fence(), 1, fn() { restate_done[0] += 1 })
+  sh_must(restate_done[0] == 1 && cloud_k2f.asked.length() == 0, "failed K2 refuses to write K1 back to personal lock")
+
+  // 5) Cold-start recovery: personal lock holds K2, NO `vaultBoxReissuePending`, personal-only ws (safe mode OFF) still reissues box cert with K2!
+  let ws_po = "01ARZ3NDEKTSV4RRFFQ69G5FB4"
+  let st_po = LwStation::new(rt)
+  let core_po = lw_core(rt, "sh-r4-po", lwk, Some(k1_seed), st_po)
+  core_po.membership.set_role(ws_po, "owner")
+  core_po.workspace = ws_po
+  core_po.viewer_sub = "u-alice"
+  core_po.viewer_role = "owner"
+  core_po.device_kind = "app"
+  core_po.lock_state = None
+  core_po.lock_effective = None
+  core_po.lock_root = None
+  core_po.lock_kept_entries = []
+  let _ = store::upsert_workspace(core_po.db, ws_po, "{\"id\":\"" + ws_po + "\",\"name\":\"PO\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  core_po.attach_station_transport(ws_po + "/" + LW_ST, st_po.transport(), workspace=ws_po, persist_bindings=false, refresh_wants=false)
+  let ph_po = PlHost::new(pseed)
+  ph_po.id = Some(ed25519_key_id(pseed))
+  core_po.set_personal_host(ph_po.host())
+  pl_pin(core_po, [g_p, p_other, p_k2])
+  core_po.lock_writes.personal.loaded = true
+  let _ = core_po.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  let act_po = [k1_seed]
+  let stg_po : Array[Option[Bytes]] = [Some(k2_seed)]
+  let act_id_po = [k1_id]
+  let stg_id_po : Array[Option[String]] = [Some(k2_id)]
+  let ens_po = [0]
+  let fp_po = [false]
+  sh_wire_dual_key(core_po, act_po, stg_po, act_id_po, stg_id_po, ens_po, fp_po, k2_seed, k2_id, fn() { [core_po] })
+  let vh_po = VtHost::new()
+  let box_pub_env = match vault_core::box_public(lw_seed(216)) { Ok(p) => p; Err(e) => panic(e) }
+  // Seed stale plain cache AND authoritative SFV2 envelope to verify `local_vault_box_pub_k` prefers envelope!
+  vh_po.storage.set(VAULT_BOX_PUB, "stale-wrong-pub".to_bytes())
+  core_po.set_vault_peek_pub_key(Some(fn(key : String, user : Bool) -> Result[Option[String], String] {
+    if key == VAULT_BOX_KEY && user { Ok(Some(box_pub_env)) } else { Ok(None) }
+  }))
+  core_po.vault.box = None
+  core_po.set_vault_host(vh_po.host())
+  let lp_got : Array[Result[Option[String], String]] = []
+  core_po.local_vault_box_pub_k(fn(r) { lp_got.push(r) })
+  sh_must(lp_got.length() == 1 && match lp_got[0] { Ok(Some(p)) => p == box_pub_env; _ => false }, "local_vault_box_pub_k prefers envelope over stale cache")
+  sh_must(core_po.read_box_reissue_pref(ws_po).is_none(), "no vaultBoxReissuePending before cold-start recovery")
+  core_po.self_heal_check_soon()
+  let _ = rt.run_ready()
+  let mut saw_po_put = false
+  let mut po_guard = 0
+  while st_po.next < st_po.seen.length() && po_guard < 16 {
+    let req = st_po.seen[st_po.next]
+    if req.starts_with("PUT /vault/boxes ") {
+      saw_po_put = true
+      let body = bytes_to_str(req.to_bytes().slice(17, req.to_bytes().length()))
+      sh_must(body.contains(k2_id) && body.contains(box_pub_env), "cold-start box cert signed by K2 using envelope pub")
+      st_po.reply_any(200, "{\"box\":" + body + "}")
+    } else {
+      st_po.reply_any(200, "{}")
+    }
+    let _ = rt.run_ready()
+    po_guard += 1
+  }
+  sh_must(saw_po_put && core_po.read_box_reissue_pref(ws_po).is_none(), "cold-start recovery reissues personal-only ws box cert with NO prior pending pref")
+
+  // 6) P2: unverified personal hint returns Unknown; never-read workspace in list_workspaces returns Unknown.
+  let core_p2 = lw_core(rt, "sh-r4-p2", lwk, Some(k1_seed), LwStation::new(rt))
+  core_p2.device_kind = "app"
+  core_p2.lock_writes.personal.loaded = true
+  core_p2.person_lock_entries = []
+  core_p2.lock_writes.personal.cloud_unverified = true
+  sh_must(core_p2.personal_lock_known() == "unverified", "hint marks personal_lock_known unverified")
+  sh_must(core_p2.slot_personal_key_use(k1_id) == KeyUse::Unknown, "unverified personal hint yields KeyUse::Unknown")
+  sh_must(core_p2.other_device_still_uses_key_state(ws, k1_id) == OldKeyUse::Unknown, "unverified personal hint yields OldKeyUse::Unknown")
+  core_p2.lock_effective = None
+  core_p2.lock_root = None
+  core_p2.lock_kept_entries = []
+  core_p2.lock_read_part(core_p2.workspace).known = false
+  sh_must(core_p2.slot_workspace_locks_key_use(k1_id) == KeyUse::Unknown, "never-read workspace yields KeyUse::Unknown")
+
+  // 7) P2: `pair_conclude_k` auto-retry on `duplicate_sign_key` returns non-terminal `Ok({"retrying": true})`.
+  let core_pr = lw_core(rt, "sh-r4-pr", lwk, Some(k1_seed), LwStation::new(rt))
+  core_pr.membership.set_role(PT_WS, "owner")
+  core_pr.device_kind = "app"
+  core_pr.set_self_heal_hooks(fn(cb) { cb(Ok(k2_id)) }, fn(_, cb) { cb(Ok(k2_id)) })
+  core_pr.pair.runs = 1
+  core_pr.pair.begin_seq = 1L
+  let yr = sh_try(core_pr, PT_WS)
+  yr.dup_key_retry_fn = Some(fn(_) {})
+  core_pr.pair.trying = Some(yr)
+  let conclude_out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  let dummy_line = PairLine::new(PairDuplex::{
+    send_fn: fn(_j) {},
+    checked_send_fn: None,
+    listen_fn: fn(_cb) {},
+    close_fn: fn() {},
+  })
+  let dummy_met = PairMet::{
+    uid: 1,
+    id: "peer",
+    line: dummy_line,
+    hello: base_codec::json_obj([]),
+    workspaces: [PT_WS],
+    until: 0L,
+    confirmed: false,
+    roots: None,
+    roots_kept: false,
+    v2: false,
+    retried: false,
+  }
+  core_pr.pair_conclude_k(
+    yr,
+    [(dummy_met, PairTried::Ended(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" }))],
+    [],
+    fn(r) { conclude_out.push(r) },
+  )
+  sh_must(conclude_out.length() == 1 && match conclude_out[0] {
+    Ok(j) => match base_codec::json_get(j, "retrying") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+    Err(_) => false
+  }, "pair_conclude_k auto-retry returns non-terminal Ok({retrying:true}), not terminal pairDuplicateKey")
+}
+
+test "fb246 R5: PersonWrite failure, confirmSigner K2 failed guard, unbound safe-mode-off confirm, envelope-first mem, unauth box reissue" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let k1_seed = k.a1_sign
+  let k1_id = ed25519_key_id(k1_seed)
+  let k2_seed = lw_seed(311)
+  let k2_id = ed25519_key_id(k2_seed)
+  let pseed = lw_seed(312)
+  let p2_seed = lw_seed(313)
+  let ws = LW_WS
+  let lwk = LwKeys::{ a1_base: k.a1_base, a1_sign: k1_seed, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(314)) }
+  let g_p = pl_genesis(pseed, Some(k1_id))
+  let p_other = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g_p, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(p2_seed))), ("id", lw_s(lw_pub_hex(lw_seed(315)))), ("label", lw_s("Other")), ("sign_key", lw_s(k1_id)),
+  ]))
+  let p_k2 = lw_entry(pseed, "person:u-alice", 2, Some(lock_entry_hash(p_other, native_lock_crypto())), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
+  ]))
+
+  // 1) `PersonWrite` failure (`w.kept == false`) blocks promotion; `lock.confirmSigner` refuses K1 revert when K2 is `failed`.
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "sh-r5", lwk, Some(k1_seed), st)
+  core.membership.set_role(ws, "owner")
+  core.workspace = ws
+  core.viewer_sub = "u-alice"
+  core.viewer_role = "owner"
+  core.device_kind = "app"
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ph = PlHost::new(pseed)
+  ph.id = Some(ed25519_key_id(pseed))
+  core.set_personal_host(ph.host())
+  pl_pin(core, [g_p, p_other, p_k2])
+  core.lock_writes.personal.loaded = true
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(false) })
+  core.keep_person_lock_pinned_k("u-alice", fn(_ok : Bool) -> Unit {})
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  sh_must(core.slot_personal_key_use(k1_id) == KeyUse::Unknown, "failed PersonWrite yields KeyUse::Unknown")
+  sh_must(!core.self_heal_can_promote(k1_id, k2_id), "failed PersonWrite blocks promote")
+  sh_gate_unread(core, k1_id)
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  core.keep_person_lock_pinned_k("u-alice", fn(_ok : Bool) -> Unit {})
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(None))
+  core.set_next_signer_status("failed")
+  let _ = lw_call(core, 51, "lock.confirmSigner", "{\"workspace\":\"" + ws + "\"}")
+  let c_frame = match lw_frame(lw_frames(core), 51) { Some(j) => base_codec::json_stringify(j); None => "" }
+  sh_must(c_frame.contains("lock_key") && cloud.asked.length() == 0, "confirmSigner refuses K1 revert when K2 failed: " + c_frame)
+  // Pressed again, K2 is read again first: said unread only where it still is, and taken where it is read now.
+  let rereads = [0]
+  let readable = [false]
+  core.set_next_signer_reread(Some(fn(done : () -> Unit) -> Unit {
+    rereads[0] += 1
+    if readable[0] {
+      core.set_next_signer_status("loaded")
+      let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)), heal=false)
+    }
+    done()
+  }))
+  for status in ["failed", "unloaded"] {
+    core.set_next_signer_status(status)
+    rereads[0] = 0
+    let _ = lw_call(core, 52, "lock.confirmSigner", "{\"workspace\":\"" + ws + "\"}")
+    let still = match lw_frame(lw_frames(core), 52) { Some(j) => base_codec::json_stringify(j); None => "" }
+    sh_must(rereads[0] == 1 && still.contains(i18n::tr(core.lang, "core-misc.lock.secure.nextKeyUnread")) && cloud.asked.length() == 0, "read again once, still unread: " + still)
+  }
+  readable[0] = true
+  rereads[0] = 0
+  let _ = lw_call(core, 53, "lock.confirmSigner", "{\"workspace\":\"" + ws + "\"}")
+  let read_now = lw_frame(lw_frames(core), 53)
+  sh_must(rereads[0] == 1 && lw_ok(read_now) && cloud.asked.length() == 0, "read now: its own key is on the lock already: " + lw_err(read_now))
+
+  // 2) Unbound / safe-mode-off workspace still exposes `confirm_text` + `sharedSignerUnsaid`.
+  let core_off = lw_core(rt, "sh-r5-off", lwk, Some(k1_seed), LwStation::new(rt))
+  core_off.membership.set_role(ws, "owner")
+  core_off.workspace = ws
+  core_off.viewer_sub = "u-alice"
+  core_off.viewer_role = "owner"
+  core_off.device_kind = "app"
+  core_off.lock_state = None
+  core_off.lock_effective = None
+  core_off.lock_root = None
+  core_off.lock_kept_entries = []
+  let ph_off = PlHost::new(pseed)
+  ph_off.id = Some(ed25519_key_id(pseed))
+  core_off.set_personal_host(ph_off.host())
+  pl_pin(core_off, [g_p, p_other])
+  core_off.lock_writes.personal.loaded = true
+  let _ = core_off.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(None))
+  let v_off = core_off.safe_mode_view_for(ws)
+  sh_must(!v_off.locked && v_off.me.confirm_text.is_some(), "unbound safe-mode-off workspace exposes confirm_text")
+  sh_must(v_off.me.state_text == Some(i18n::tr(core_off.lang, "core-misc.lock.sharedSignerUnsaid")), "unbound safe-mode-off workspace shows sharedSignerUnsaid")
+
+  // 3) `local_vault_box_pub_k` prefers envelope over stale in-memory `self.vault.box`.
+  let box_pub_env = match vault_core::box_public(lw_seed(316)) { Ok(p) => p; Err(e) => panic(e) }
+  core_off.vault.box = Some(Some("stale-mem-pub"))
+  core_off.set_vault_peek_pub_key(Some(fn(key : String, user : Bool) -> Result[Option[String], String] {
+    if key == VAULT_BOX_KEY && user { Ok(Some(box_pub_env)) } else { Ok(None) }
+  }))
+  let mem_got : Array[Result[Option[String], String]] = []
+  core_off.local_vault_box_pub_k(fn(r) { mem_got.push(r) })
+  sh_must(mem_got.length() == 1 && match mem_got[0] { Ok(Some(p)) => p == box_pub_env; _ => false },
+    "local_vault_box_pub_k prefers envelope even over stale self.vault.box")
+
+  // 4) Pre-persisted `vaultBoxReissuePending` when lock still authorizes K1 (not K2) refuses to sign/publish/clear.
+  let st_u = LwStation::new(rt)
+  let core_u = lw_core(rt, "sh-r5-unauth", lwk, Some(k1_seed), st_u)
+  core_u.membership.set_role(ws, "owner")
+  core_u.workspace = ws
+  core_u.viewer_sub = "u-alice"
+  core_u.viewer_role = "owner"
+  core_u.device_kind = "app"
+  let _ = store::upsert_workspace(core_u.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"U\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  core_u.attach_station_transport(ws + "/" + LW_ST, st_u.transport(), workspace=ws, persist_bindings=false, refresh_wants=false)
+  let g_ws = lw_genesis(lwk, ws)
+  match core_u.apply_lock_chain([g_ws], lw_hash(g_ws), now=Some(1.0), workspace=ws) { Ok(_) => (); Err(e) => panic(e) }
+  let act_u = [k1_seed]
+  let stg_u : Array[Option[Bytes]] = [Some(k2_seed)]
+  let act_id_u = [k1_id]
+  let stg_id_u : Array[Option[String]] = [Some(k2_id)]
+  let ens_u = [0]
+  let fp_u = [false]
+  sh_wire_dual_key(core_u, act_u, stg_u, act_id_u, stg_id_u, ens_u, fp_u, k2_seed, k2_id, fn() { [core_u] })
+  let _ = core_u.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  core_u.set_vault_peek_pub_key(Some(fn(key : String, user : Bool) -> Result[Option[String], String] {
+    if key == VAULT_BOX_KEY && user { Ok(Some(box_pub_env)) } else { Ok(None) }
+  }))
+  sh_must(core_u.put_box_reissue_pref(ws, k1_id, k2_id), "pre-persist vaultBoxReissuePending")
+  let unauth_res : Array[Result[Unit, String]] = []
+  core_u.self_heal_reissue_box_k(ws, k1_id, k2_id, fn(r) { unauth_res.push(r) })
+  let _ = rt.run_ready()
+  sh_must(unauth_res.length() == 1 && unauth_res[0].is_err() && st_u.seen.length() == 0 && core_u.read_box_reissue_pref(ws).is_some(),
+    "unauthorized K2 refuses to sign/publish/clear vaultBoxReissuePending")
+}
+
+test "fb246 R6: PersonWrite single-source recovery, disabled Some(ef) confirm, confirmSigner+concurrent heal, no-station box cert check" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let k1_seed = k.a1_sign
+  let k1_id = ed25519_key_id(k1_seed)
+  let k2_seed = lw_seed(411)
+  let k2_id = ed25519_key_id(k2_seed)
+  let pseed = lw_seed(412)
+  let p2_seed = lw_seed(413)
+  let ws = LW_WS
+  let lwk = LwKeys::{ a1_base: k.a1_base, a1_sign: k1_seed, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(414)) }
+  let g_p = pl_genesis(pseed, Some(k1_id))
+  let p_other = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g_p, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(p2_seed))), ("id", lw_s(lw_pub_hex(lw_seed(415)))), ("label", lw_s("Other")), ("sign_key", lw_s(k1_id)),
+  ]))
+  let p_k2 = lw_entry(pseed, "person:u-alice", 2, Some(lock_entry_hash(p_other, native_lock_crypto())), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
+  ]))
+
+  // (a) Real `on_person_lock_pinned` failure blocks promotion; same-head retry success restores `w.kept = true` and promotes K1 -> K2.
+  let st_a = LwStation::new(rt)
+  let core_a = lw_core(rt, "sh-r6-a", lwk, Some(k1_seed), st_a)
+  core_a.membership.set_role(ws, "owner")
+  core_a.workspace = ws
+  core_a.viewer_sub = "u-alice"
+  core_a.viewer_role = "owner"
+  core_a.device_kind = "app"
+  core_a.lock_state = None
+  core_a.lock_effective = None
+  core_a.lock_root = None
+  core_a.lock_kept_entries = []
+  core_a.lock_read_pending = false
+  core_a.lock_read_part(ws).known = true
+  let ph_a = PlHost::new(pseed)
+  ph_a.id = Some(ed25519_key_id(pseed))
+  core_a.set_personal_host(ph_a.host())
+  pl_pin(core_a, [g_p, p_other, p_k2])
+  core_a.lock_writes.personal.loaded = true
+  let act_a = [k1_seed]
+  let stg_a : Array[Option[Bytes]] = [Some(k2_seed)]
+  let act_id_a = [k1_id]
+  let stg_id_a : Array[Option[String]] = [Some(k2_id)]
+  let ens_a = [0]
+  let fp_a = [false]
+  sh_wire_dual_key(core_a, act_a, stg_a, act_id_a, stg_id_a, ens_a, fp_a, k2_seed, k2_id, fn() { [core_a] })
+  let pin_ok = [false]
+  let pin_res : Array[Bool] = []
+  core_a.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(pin_ok[0]) })
+  core_a.keep_person_lock_pinned_k("u-alice", fn(ok : Bool) -> Unit { pin_res.push(ok) })
+  let _ = core_a.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  core_a.self_heal_check_soon()
+  sh_must(pin_res.length() == 1 && !pin_res[0], "initial PersonWrite fails")
+  sh_must(core_a.slot_workspace_locks_key_use(k1_id) == KeyUse::ConfirmedUnused, "workspace lock known and does not use K1")
+  sh_must(core_a.slot_personal_key_use(k1_id) == KeyUse::Unknown && !core_a.self_heal_can_promote(k1_id, k2_id), "failed write blocks promote")
+  sh_must(act_id_a[0] == k1_id && stg_id_a[0] == Some(k2_id), "K1 stays active after failed PersonWrite")
+  pin_ok[0] = true
+  core_a.keep_person_lock_pinned_k("u-alice", fn(ok : Bool) -> Unit { pin_res.push(ok) })
+  let _ = rt.run_ready()
+  sh_must(pin_res.length() == 2 && pin_res[1], "same-head PersonWrite retry succeeds")
+  sh_must(act_id_a[0] == k2_id && stg_id_a[0].is_none(), "flush_person_write auto-triggers self_heal_check_soon and promotes K1 -> K2")
+
+  // (b) Disabled `Some(ef)` workspace chain (`locked == false`, `ef.safe_mode == false`) still exposes `confirm_text` + `sharedSignerUnsaid`.
+  let core_b = lw_core(rt, "sh-r6-b", lwk, Some(k1_seed), LwStation::new(rt))
+  core_b.membership.set_role(ws, "owner")
+  core_b.workspace = ws
+  core_b.viewer_sub = "u-alice"
+  core_b.viewer_role = "owner"
+  core_b.device_kind = "app"
+  let g_dis = lw_genesis(lwk, ws)
+  let dis_e = lw_entry(k1_seed, ws, 1, Some(lw_hash(g_dis)), 1.0, "disable", form::Json::Obj([]))
+  match core_b.apply_lock_chain([g_dis, dis_e], lw_hash(g_dis), now=Some(1.0), workspace=ws) { Ok(_) => (); Err(e) => panic(e) }
+  sh_must(match core_b.lock_effective { Some(ef) => !ef.safe_mode; None => false }, "disabled workspace keeps Some(ef) with safe_mode == false")
+  let ph_b = PlHost::new(pseed)
+  ph_b.id = Some(ed25519_key_id(pseed))
+  core_b.set_personal_host(ph_b.host())
+  pl_pin(core_b, [g_p, p_other])
+  core_b.lock_writes.personal.loaded = true
+  let _ = core_b.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(None))
+  let v_dis = core_b.safe_mode_view_for(ws)
+  sh_must(!v_dis.locked && v_dis.me.confirm_text.is_some(), "disabled Some(ef) workspace exposes confirm_text")
+  sh_must(v_dis.me.state_text == Some(i18n::tr(core_b.lang, "core-misc.lock.sharedSignerUnsaid")), "disabled Some(ef) workspace shows sharedSignerUnsaid")
+
+  // (c) Full `lock.confirmSigner` + concurrent `self_heal_check_soon()` promotes K1 -> K2 cleanly.
+  let st_c = LwStation::new(rt)
+  let core_c = lw_core(rt, "sh-r6-c", lwk, Some(k1_seed), st_c)
+  let ws_raw = "{\"id\":\"" + ws + "\",\"name\":\"W\",\"stations\":[]}"
+  let _ = core_c.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  let me_raw = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + ws + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core_c.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me_raw), base_codec::json_int64(1000L)])
+  core_c.membership.set_role(ws, "owner")
+  core_c.workspace = ws
+  core_c.viewer_sub = "u-alice"
+  core_c.viewer_role = "owner"
+  core_c.device_kind = "app"
+  core_c.lock_state = None
+  core_c.lock_effective = None
+  core_c.lock_root = None
+  core_c.lock_kept_entries = []
+  core_c.lock_read_pending = false
+  core_c.lock_read_part(ws).known = true
+  let cloud_c = LwCloud::new(rt)
+  cloud_c.wire(core_c)
+  let ph_c = PlHost::new(pseed)
+  ph_c.id = Some(ed25519_key_id(pseed))
+  core_c.set_personal_host(ph_c.host())
+  pl_pin(core_c, [g_p, p_other])
+  core_c.lock_writes.personal.loaded = true
+  let pin_c_cbs : Array[(Bool) -> Unit] = []
+  core_c.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { pin_c_cbs.push(done) })
+  let act_c = [k1_seed]
+  let stg_c : Array[Option[Bytes]] = [Some(k2_seed)]
+  let act_id_c = [k1_id]
+  let stg_id_c : Array[Option[String]] = [Some(k2_id)]
+  let ens_c = [0]
+  let fp_c = [false]
+  sh_wire_dual_key(core_c, act_c, stg_c, act_id_c, stg_id_c, ens_c, fp_c, k2_seed, k2_id, fn() { [core_c] })
+  let _ = core_c.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  let _ = lw_call(core_c, 61, "lock.confirmSigner", "{\"workspace\":\"" + ws + "\"}")
+  core_c.self_heal_check_soon()
+  sh_must(cloud_c.asked.length() == 1 && act_id_c[0] == k1_id && stg_id_c[0] == Some(k2_id), "concurrent heal before cloud commit keeps K1 active")
+  cloud_c.reply(200, base_codec::json_obj([]))
+  core_c.self_heal_check_soon()
+  sh_must(pin_c_cbs.length() == 1 && act_id_c[0] == k1_id && stg_id_c[0] == Some(k2_id), "concurrent heal while PersonWrite writing keeps K1 active")
+  pin_c_cbs[0](true)
+  let _ = rt.run_ready()
+  let c_frame = lw_frame(lw_frames(core_c), 61)
+  let c_resp = match c_frame { Some(j) => base_codec::json_stringify(j); None => "none" }
+  sh_must(match c_frame { Some(j) => base_codec::json_get(j, "ok").is_some() && base_codec::json_get(j, "error").is_none(); None => false },
+    "confirmSigner answers 61 with success: resp=" + c_resp)
+  sh_must(act_id_c[0] == k2_id && stg_id_c[0].is_none(),
+    "confirmSigner + concurrent self_heal_check_soon promotes K1 -> K2 cleanly: resp=" + c_resp)
+
+  // (d) No-station workspace with existing old K2 box cert (`at=1`, `box=old_box_pub`) retains `vaultBoxReissuePending` when new box cert write fails.
+  let ws_ns = "01ARZ3NDEKTSV4RRFFQ69G5FB5"
+  let sh_ns = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh_ns, "sh-r6-ns")
+  let db_ns = match store::open_account_db(sh_ns.sh, "sh-r6-ns") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open sh-r6-ns: " + e.message)
+  }
+  let core_ns = ClientCore::new(ws_ns, ws_ns + "/" + LW_ST, rt, db_ns, LwStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core_ns.set_db_account_sub("u-alice")
+  core_ns.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core_ns.membership.set_role(ws_ns, "owner")
+  core_ns.workspace = ws_ns
+  core_ns.viewer_sub = "u-alice"
+  core_ns.viewer_role = "owner"
+  core_ns.device_kind = "app"
+  core_ns.lock_state = None
+  core_ns.lock_effective = None
+  core_ns.lock_root = None
+  core_ns.lock_kept_entries = []
+  let _ = store::upsert_workspace(core_ns.db, ws_ns, "{\"id\":\"" + ws_ns + "\",\"name\":\"NS\",\"role\":\"owner\",\"stations\":[]}", confirmed=Some(1000L))
+  let ph_ns = PlHost::new(pseed)
+  ph_ns.id = Some(ed25519_key_id(pseed))
+  core_ns.set_personal_host(ph_ns.host())
+  pl_pin(core_ns, [g_p, p_other, p_k2])
+  core_ns.lock_writes.personal.loaded = true
+  let act_ns = [k1_seed]
+  let stg_ns : Array[Option[Bytes]] = [Some(k2_seed)]
+  let act_id_ns = [k1_id]
+  let stg_id_ns : Array[Option[String]] = [Some(k2_id)]
+  let ens_ns = [0]
+  let fp_ns = [false]
+  sh_wire_dual_key(core_ns, act_ns, stg_ns, act_id_ns, stg_id_ns, ens_ns, fp_ns, k2_seed, k2_id, fn() { [core_ns] })
+  let _ = core_ns.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(Some(k2_id)))
+  let old_box_pub = match vault_core::box_public(lw_seed(416)) { Ok(p) => p; Err(e) => panic(e) }
+  let new_box_pub = match vault_core::box_public(lw_seed(417)) { Ok(p) => p; Err(e) => panic(e) }
+  let vh_ns = VtHost::new()
+  vh_ns.storage.set(VAULT_BOX_PUB, new_box_pub.to_bytes())
+  core_ns.set_vault_peek_pub_key(Some(fn(key : String, user : Bool) -> Result[Option[String], String] {
+    if key == VAULT_BOX_KEY && user { Ok(Some(new_box_pub)) } else { Ok(None) }
+  }))
+  core_ns.set_vault_host(vh_ns.host())
+  let old_cert = match core_ns.vault_sign(vault_box_cert_body(ws_ns, core_ns.device_id, old_box_pub, None, 1L), vault_core::tag_box, key_override=Some(k2_id)) {
+    Ok(c) => c
+    Err(e) => panic(e.message)
+  }
+  let fit_ns = core_ns.vault_fits(ws_ns)
+  sh_must(core_ns.vault_change(ws_ns, fn(h : VaultHeldEdit) -> Unit { vault_merge_box(h, old_cert, fit_ns) }), "seed old K2 box cert")
+  sh_must(core_ns.box_cert_signed_by_k2(ws_ns, k2_id), "old K2 box cert exists")
+  sh_must(!core_ns.box_cert_signed_by_k2(ws_ns, k2_id, want_box=Some(new_box_pub), min_at=2L), "old cert does not satisfy new want_box/min_at")
+  sh_must(core_ns.put_box_reissue_pref(ws_ns, k1_id, k2_id), "persist vaultBoxReissuePending")
+  let row_before = match store::get_workspace_pref(core_ns.db, ws_ns, "vault") {
+    sql::SqlResult::Ok(Some(_)) => true
+    _ => false
+  }
+  sh_must(row_before, "old_cert persisted in workspace_pref before trigger")
+  let trig_i = core_ns.db.exec("CREATE TRIGGER block_vault_ins BEFORE INSERT ON workspace_pref WHEN NEW.workspace = '" + ws_ns + "' AND NEW.key = 'vault' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+  let trig_u = core_ns.db.exec("CREATE TRIGGER block_vault_upd BEFORE UPDATE ON workspace_pref WHEN NEW.workspace = '" + ws_ns + "' AND NEW.key = 'vault' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+  sh_must(trig_i is sql::SqlResult::Ok(_) && trig_u is sql::SqlResult::Ok(_), "create block_vault triggers")
+  let ns_fail_res : Array[Result[Unit, String]] = []
+  core_ns.self_heal_reissue_box_k(ws_ns, k1_id, k2_id, fn(r) { ns_fail_res.push(r) })
+  let _ = rt.run_ready()
+  let fail_msg = if ns_fail_res.length() == 1 {
+    match ns_fail_res[0] {
+      Ok(_) => "Ok"
+      Err(e) => "Err(" + e + ")"
+    }
+  } else {
+    "len=" + ns_fail_res.length().to_string()
+  }
+  sh_must(ns_fail_res.length() == 1 && ns_fail_res[0] == Err("vault box cert unconfirmed") && core_ns.read_box_reissue_pref(ws_ns).is_some(),
+    "no-station reissue retains vaultBoxReissuePending when new box cert write fails: res=" + fail_msg +
+    " pref=" + core_ns.read_box_reissue_pref(ws_ns).is_some().to_string() +
+    " has_new=" + core_ns.box_cert_signed_by_k2(ws_ns, k2_id, want_box=Some(new_box_pub), min_at=2L).to_string() +
+    " stations=" + core_ns.vault_station_ids(ws_ns).length().to_string())
+  let drop_i = core_ns.db.exec("DROP TRIGGER block_vault_ins")
+  let drop_u = core_ns.db.exec("DROP TRIGGER block_vault_upd")
+  sh_must(drop_i is sql::SqlResult::Ok(_) && drop_u is sql::SqlResult::Ok(_), "drop block_vault triggers")
+  let ns_ok_res : Array[Result[Unit, String]] = []
+  core_ns.self_heal_reissue_box_k(ws_ns, k1_id, k2_id, fn(r) { ns_ok_res.push(r) })
+  let _ = rt.run_ready()
+  sh_must(ns_ok_res.length() == 1 && ns_ok_res[0].is_ok() && core_ns.read_box_reissue_pref(ws_ns).is_none(),
+    "no-station reissue clears vaultBoxReissuePending once new box cert persists")
+  sh_ns.dispose()
+}
+
+test "fb246 vault box: a forced read again that fails keeps the box key in hand, one that succeeds replaces it" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let core = lw_core(rt, "sh-box-force", LwKeys::{ a1_base: k.a1_base, a1_sign: k.a1_sign, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(231)) }, Some(k.a1_sign), LwStation::new(rt))
+  let h = VtHost::new()
+  h.storage.set(VAULT_BOX_PUB, "box-a".to_bytes())
+  let peek : Array[Result[Option[String], String]] = [Ok(None)]
+  core.set_vault_peek_pub_key(Some(fn(_ : String, _ : Bool) -> Result[Option[String], String] { peek[0] }))
+  core.set_vault_host(h.host())
+  sh_must(core.vault.box == Some(Some("box-a")), "box key read")
+  h.fail_get = Some("disk full")
+  core.reload_vault_box_pub()
+  sh_must(core.vault.box == Some(Some("box-a")), "storage read failed: the key in hand stays")
+  peek[0] = Err("secure_io_retry")
+  core.reload_vault_box_pub()
+  sh_must(core.vault.box == Some(Some("box-a")), "envelope read failed: the key in hand stays")
+  peek[0] = Ok(Some("box-b"))
+  core.reload_vault_box_pub()
+  sh_must(core.vault.box == Some(Some("box-b")), "a read that succeeds replaces it")
+}

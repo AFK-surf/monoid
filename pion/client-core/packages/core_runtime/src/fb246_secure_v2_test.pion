@@ -1,0 +1,879 @@
+// Regression tests for FB-246/FB-251/FB-253 PR 2 `secure/v2` unified envelope store and startup bootstrap.
+
+struct Fb246Mem {
+  fs : Map[String, Bytes]
+  dirs : Map[String, Bool]
+  keks : Map[String, Bytes]
+  legacy : Map[String, Bytes]
+  legacy_writes : Array[String]
+  read_errors : Map[String, String]
+  symlinks : Map[String, String]
+  mut backend : String
+  mut kek_locked : Bool
+  mut kek_set_fail : Bool
+  mut write_fail_path : Option[String]
+  mut prompts : Int
+  mut seed_seq : Int
+  mut now : Int64
+  mut v2_mode : Int
+  mut win_real_fs : Bool
+  mut legacy_allow : Int
+  mut legacy_dir : String
+  mut kem : Option[vault_core::HostKem]
+}
+
+fn Fb246Mem::new(backend : String) -> Fb246Mem {
+  Fb246Mem::{
+    fs: Map::new(),
+    dirs: Map::new(),
+    keks: Map::new(),
+    legacy: Map::new(),
+    legacy_writes: [],
+    read_errors: Map::new(),
+    symlinks: Map::new(),
+    backend: backend,
+    kek_locked: false,
+    kek_set_fail: false,
+    write_fail_path: None,
+    prompts: 0,
+    seed_seq: 1,
+    now: 1798000000000L,
+    v2_mode: 1,
+    win_real_fs: true,
+    legacy_allow: 0,
+    legacy_dir: "",
+    kem: None,
+  }
+}
+
+fn fb246_rand(m : Fb246Mem, n : Int) -> Bytes {
+  let b = Bytes::new(n)
+  let s = m.seed_seq
+  m.seed_seq += 1
+  for i in 0..<n {
+    b[i] = ((s * 37 + i * 17 + 11) & 255).to_byte()
+  }
+  b
+}
+
+fn fb246_legacy_key(key : String, user : Bool) -> String {
+  key + (if user { "\nuser" } else { "\napp" })
+}
+
+fn fb246_resolve_link(m : Fb246Mem, path : String) -> String {
+  let ks = m.symlinks.keys()
+  for i in 0..<ks.length() {
+    let from = ks[i]
+    if path == from || path.starts_with(from + "/") {
+      match m.symlinks.get(from) {
+        Some(to) => return to + path.slice(from.length(), path.length())
+        None => ()
+      }
+    }
+  }
+  path
+}
+
+fn fb246_host(m : Fb246Mem) -> SecureV2Host {
+  SecureV2Host::{
+    v2_mode: fn() -> Int { m.v2_mode },
+    legacy_allow: fn(allow : Int) -> Unit { m.legacy_allow = allow },
+    legacy_dir: fn(dir : String) -> Unit { m.legacy_dir = dir },
+    kek_backend: fn() -> Result[String, String] {
+      if m.backend.length() == 0 { Err(SECURE_FAULT_BACKEND_MISMATCH) } else { Ok(m.backend) }
+    },
+    kek_get: fn(iid : String, backend : String) -> V2KekRead {
+      if m.kek_locked {
+        return V2KekRead::Locked
+      }
+      if backend == "secret-service" && m.backend != "secret-service" {
+        return V2KekRead::Locked
+      }
+      if backend == "keychain" && m.backend != "keychain" {
+        return V2KekRead::Err("backend mismatch")
+      }
+      match m.keks.get(backend + ":" + iid) {
+        Some(k) => V2KekRead::Found(k.slice(0, k.length()))
+        None => V2KekRead::Absent
+      }
+    },
+    kek_set: fn(iid : String, backend : String, bytes : Bytes) -> Result[Unit, String] {
+      if m.kek_set_fail || m.kek_locked {
+        return Err(SECURE_FAULT_KEK_LOCKED)
+      }
+      m.keks.set(backend + ":" + iid, bytes.slice(0, bytes.length()))
+      Ok(())
+    },
+    canon: fn(path : String) -> Result[String, String] {
+      if m.v2_mode == 2 && !m.win_real_fs {
+        return Err("no real fs")
+      }
+      let stripped = if path.ends_with("/") && path.length() > 1 {
+        path.slice(0, path.length() - 1)
+      } else {
+        path
+      }
+      Ok(fb246_resolve_link(m, stripped))
+    },
+    read: fn(path : String) -> V2FsRead {
+      match m.read_errors.get(path) {
+        Some(e) => return V2FsRead::Err(e)
+        None => ()
+      }
+      match m.fs.get(path) {
+        Some(b) => V2FsRead::Found(b.slice(0, b.length()))
+        None => V2FsRead::Absent
+      }
+    },
+    write: fn(path : String, bytes : Bytes) -> Result[Unit, String] {
+      match m.write_fail_path {
+        Some(bad) if bad == path => return Err("injected EIO")
+        _ => ()
+      }
+      m.fs.set(path, bytes.slice(0, bytes.length()))
+      Ok(())
+    },
+    remove: fn(path : String) -> Result[Unit, String] {
+      m.fs.remove(path)
+      Ok(())
+    },
+    dir_nonempty: fn(path : String) -> Result[Bool, String] {
+      match m.dirs.get(path) {
+        Some(true) => return Ok(true)
+        _ => ()
+      }
+      let prefix = if path.ends_with("/") { path } else { path + "/" }
+      let ks = m.fs.keys()
+      for i in 0..<ks.length() {
+        if ks[i].starts_with(prefix) {
+          return Ok(true)
+        }
+      }
+      Ok(false)
+    },
+    same_file: fn(a : String, b : String) -> Result[Int, String] {
+      let ra = fb246_resolve_link(m, a)
+      let rb = fb246_resolve_link(m, b)
+      if ra == rb && m.fs.contains(ra) { Ok(1) } else { Ok(0) }
+    },
+    secure_scan: fn(dir : String) -> Result[Int, String] {
+      let prefix = (if dir.ends_with("/") { dir } else { dir + "/" }) + "secure/"
+      let mut flags = 0
+      let ks = m.fs.keys()
+      for i in 0..<ks.length() {
+        if !ks[i].starts_with(prefix) {
+          continue
+        }
+        let rest = ks[i].slice(prefix.length(), ks[i].length())
+        if rest == ".no-legacy" || rest == "v2" || rest == "v2/install.new" {
+          if rest == "v2/install.new" { flags = flags | 16 }
+          continue
+        }
+        if rest == ".no-legacy.new" {
+          flags = flags | 4
+          continue
+        }
+        if rest.starts_with("v2/") {
+          flags = flags | 8
+          continue
+        }
+        flags = flags | 1
+        if rest.ends_with(".kr") {
+          flags = flags | 2
+        }
+      }
+      Ok(flags)
+    },
+    random: fn(n : Int) -> Bytes { fb246_rand(m, n) },
+    now_ms: fn() -> Int64 { m.now },
+    legacy_get_k: fn(key : String, user : Bool, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+      if m.legacy_allow == 0 {
+        k(Ok(None))
+        return
+      }
+      if m.kek_locked {
+        k(Err(SECURE_FAULT_KEK_LOCKED))
+        return
+      }
+      let pfx = if m.legacy_dir.length() > 0 { m.legacy_dir + "|" } else { "" }
+      let got = match m.legacy.get(pfx + fb246_legacy_key(key, user)) {
+        Some(v) => Some(v)
+        None => m.legacy.get(fb246_legacy_key(key, user))
+      }
+      k(Ok(got))
+    },
+    legacy_get_many_k: fn(keys : Array[String], user : Bool, k : (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit {
+      if m.legacy_allow == 0 {
+        k(Ok(Array::make(keys.length(), None)))
+        return
+      }
+      if m.kek_locked {
+        k(Err(SECURE_FAULT_KEK_LOCKED))
+        return
+      }
+      let pfx = if m.legacy_dir.length() > 0 { m.legacy_dir + "|" } else { "" }
+      let out : Array[Option[Bytes]] = []
+      for i in 0..<keys.length() {
+        let got = match m.legacy.get(pfx + fb246_legacy_key(keys[i], user)) {
+          Some(v) => Some(v)
+          None => m.legacy.get(fb246_legacy_key(keys[i], user))
+        }
+        out.push(got)
+      }
+      k(Ok(out))
+    },
+    ask_k: fn(_reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      m.prompts += 1
+      k(Ok(()))
+    },
+    check_user: fn() -> Result[Unit, String] { Ok(()) },
+    pub_key_of: fn(key : String, plain : Bytes) -> Result[Option[String], String] {
+      default_v2_pub_key_of_with_kem(key, plain, m.kem)
+    },
+  }
+}
+
+fn fb246_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("fb246_secure_v2_test: " + msg)
+  }
+}
+
+fn fb246_seed(tag : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 {
+    b[i] = ((tag * 13 + i * 7 + 5) & 255).to_byte()
+  }
+  b
+}
+
+test "fb246 secure/v2: create -> delete data dir -> reopen mints fresh isolated identity" {
+  let m = Fb246Mem::new("keychain")
+  let st = SecureV2State::new()
+  let h = fb246_host(m)
+  let dir = "/data/core"
+  let b1 = bootstrap_secure_v2(st, dir, h)
+  fb246_must(b1.fault.is_none() && b1.legacy_allow == 0, "fresh dir bootstraps ready with legacy disabled")
+  let iid1 = match st.manifest { Some(mf) => mf.install_id; None => "" }
+  let dev1 = b1.device_id
+  let s1 = fb246_seed(1)
+  let set1 : Array[Result[Unit, String]] = []
+  v2_set_k(st, "lock-signer", false, s1, fn(r) -> Unit { set1.push(r) })
+  fb246_must(set1.length() == 1 && set1[0].is_ok(), "set lock-signer succeeds")
+
+  // Simulate deleting `<data>` while old legacy items and old KEK remain in OS Keychain.
+  m.legacy.set(fb246_legacy_key("lock-signer", false), s1)
+  m.legacy.set(fb246_legacy_key("vault-box", true), fb246_seed(2))
+  let keys = m.fs.keys()
+  for i in 0..<keys.length() {
+    if keys[i].starts_with(dir + "/") {
+      m.fs.remove(keys[i])
+    }
+  }
+  let b2 = bootstrap_secure_v2(st, dir, h)
+  fb246_must(b2.fault.is_none() && b2.legacy_allow == 0, "reopened empty dir is ready with legacy disabled")
+  let iid2 = match st.manifest { Some(mf) => mf.install_id; None => "" }
+  fb246_must(iid2 != iid1 && b2.device_id != dev1, "reopened dir gets fresh install_id and device_id")
+  let got : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(st, "lock-signer", false, "", fn(r) -> Unit { got.push(r) })
+  fb246_must(got.length() == 1 && match got[0] { Ok(None) => true; _ => false }, "old lock-signer is NOT resurrected")
+  let got_user : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(st, "vault-box", true, "unlock", fn(r) -> Unit { got_user.push(r) })
+  fb246_must(m.prompts == 0 && match got_user[0] { Ok(None) => true; _ => false }, "missing user slot returns None with 0 prompts")
+}
+
+test "fb246 secure/v2: Install-First crash at every init_fresh step never enters migrating" {
+  // 1) Fail initial `install` write -> retryable IO fault, nothing written.
+  let m1 = Fb246Mem::new("files")
+  let d1 = "/fresh1/core"
+  m1.write_fail_path = Some(v2_install_path(d1))
+  let s1 = SecureV2State::new()
+  let b1 = bootstrap_secure_v2(s1, d1, fb246_host(m1))
+  fb246_must(b1.fault == Some(SECURE_FAULT_IO_RETRY), "failed install write is retryable")
+  fb246_must(!m1.fs.contains(d1 + "/device"), "no device file written before install")
+  m1.write_fail_path = None
+  let b1_ok = bootstrap_secure_v2(s1, d1, fb246_host(m1))
+  fb246_must(b1_ok.fault.is_none() && b1_ok.legacy_allow == 0, "retry finishes ready")
+
+  // 2) Fail `kek_set` AFTER `init_fresh` manifest is on disk -> resumes same install_id, stays ready.
+  let m2 = Fb246Mem::new("files")
+  let d2 = "/fresh2/core"
+  m2.kek_set_fail = true
+  let s2 = SecureV2State::new()
+  let b2 = bootstrap_secure_v2(s2, d2, fb246_host(m2))
+  fb246_must(b2.fault == Some(SECURE_FAULT_KEK_LOCKED), "failed kek_set faults")
+  let init2 = match s2.manifest { Some(mf) => mf; None => panic("init_fresh manifest persisted") }
+  fb246_must(init2.stage == "init_fresh", "manifest stayed init_fresh")
+  fb246_must(!m2.fs.contains(d2 + "/device"), "no device written before KEK")
+  m2.kek_set_fail = false
+  let b2_ok = retry_secure_bootstrap(s2)
+  fb246_must(b2_ok.fault.is_none() && b2_ok.legacy_allow == 0, "retry finishes ready, never migrating")
+  let done2 = match s2.manifest { Some(mf) => mf; None => panic("done manifest") }
+  fb246_must(done2.install_id == init2.install_id && done2.stage == "ready", "reused install_id and finalized ready")
+
+  // 3) Fail `<dir>/device` write AFTER `kek.file` is written -> restart sees `init_fresh` (ignores kek.file!), stays ready.
+  let m3 = Fb246Mem::new("files")
+  let d3 = "/fresh3/core"
+  m3.write_fail_path = Some(d3 + "/device")
+  let s3 = SecureV2State::new()
+  let b3 = bootstrap_secure_v2(s3, d3, fb246_host(m3))
+  fb246_must(b3.fault == Some(SECURE_FAULT_IO_RETRY), "failed device write is retryable")
+  // Plant stray file under `secure/v2/kek.file` to mirror real files backend.
+  m3.fs.set(d3 + "/secure/v2/kek.file", fb246_seed(99))
+  m3.write_fail_path = None
+  let b3_ok = bootstrap_secure_v2(s3, d3, fb246_host(m3))
+  fb246_must(b3_ok.fault.is_none() && b3_ok.legacy_allow == 0, "kek.file never flips init_fresh into migrating")
+  fb246_must(match s3.manifest { Some(mf) => mf.stage == "ready"; None => false }, "final stage is ready")
+
+  // 4) Orphan files in `secure/v2` without `install` fail closed as INSTALL_CORRUPT.
+  let m4 = Fb246Mem::new("files")
+  let d4 = "/orphan/core"
+  m4.fs.set(d4 + "/secure/v2/orphan.v2", fb246_seed(55))
+  let b4 = bootstrap_secure_v2(SecureV2State::new(), d4, fb246_host(m4))
+  fb246_must(b4.fault == Some(SECURE_FAULT_INSTALL_CORRUPT), "orphan secure/v2 without install fails closed")
+}
+
+test "fb246 secure/v2: legacy upgrade, post-move legacy_path migration, Linux .kr guard, and Windows .no-legacy" {
+  let m = Fb246Mem::new("keychain")
+  let dir = "/legacy/core"
+  let moved = "/moved/core"
+  m.dirs.set(dir + "/databases", true)
+  let s_lock = fb246_seed(11)
+  let s_pers = fb246_seed(12)
+  let s_box = fb246_seed(13)
+  let s_pre = fb246_seed(14)
+  let s_tofu = fb246_seed(15)
+  // Store legacy items keyed under original `dir` path to prove `legacy_path` survives move!
+  m.legacy.set(dir + "|" + fb246_legacy_key("lock-signer", false), s_lock)
+  m.legacy.set(dir + "|" + fb246_legacy_key("personal-signer", true), s_pers)
+  m.legacy.set(dir + "|" + fb246_legacy_key("vault-box", true), s_box)
+  m.legacy.set(dir + "|" + fb246_legacy_key("personal-prereg-alice", true), s_pre)
+  m.legacy.set(dir + "|" + fb246_legacy_key("personal-tofu-rec-ws1", false), s_tofu)
+
+  let st = SecureV2State::new()
+  let h = fb246_host(m)
+  let boot = bootstrap_secure_v2(st, dir, h)
+  fb246_must(boot.fault.is_none() && boot.legacy_allow == 1, "legacy dir enters migrating stage")
+  fb246_must(m.prompts == 0, "startup triggers 0 user prompts")
+  let r_nonuser : Array[Result[Array[Option[Bytes]], String]] = []
+  v2_get_many_k(st, ["lock-signer", "personal-tofu-rec-ws1"], false, "", fn(r) -> Unit { r_nonuser.push(r) })
+  fb246_must(m.prompts == 0 && match r_nonuser[0] { Ok(vs) => vs.length() == 2 && vs[0].is_some() && vs[1].is_some(); _ => false }, "non-user slots migrate lazily")
+
+  // Move the directory BEFORE migrating `user: true` slots: `legacy_path` must stay `dir`!
+  let keys = m.fs.keys()
+  for i in 0..<keys.length() {
+    if keys[i].starts_with(dir + "/") {
+      let rel = keys[i].slice(dir.length() + 1, keys[i].length())
+      match m.fs.get(keys[i]) {
+        Some(v) => m.fs.set(moved + "/" + rel, v)
+        None => ()
+      }
+      m.fs.remove(keys[i])
+    }
+  }
+  let boot_moved = bootstrap_secure_v2(st, moved, h)
+  fb246_must(boot_moved.fault.is_none() && m.legacy_dir == dir, "post-move preserves legacy_path and passes it to native host")
+  let r_user : Array[Result[Array[Option[Bytes]], String]] = []
+  v2_get_many_k(st, ["personal-signer", "vault-box", "personal-prereg-alice"], true, "unlock", fn(r) -> Unit { r_user.push(r) })
+  fb246_must(m.prompts == 1 && match r_user[0] { Ok(vs) => vs.length() == 3 && vs[0].is_some() && vs[1].is_some() && vs[2].is_some(); _ => false }, "post-move user batch prompts once and migrates all 3 slots from legacy_path")
+  fb246_must(m.legacy_writes.length() == 0, "zero dual-writes back to legacy store")
+
+  // Delete writes both tombstones and prevents resurrection even with legacy source still present.
+  v2_delete_k(st, "lock-signer", fn(r) -> Unit { fb246_must(r.is_ok(), "delete succeeds") })
+  fb246_must(m.fs.contains(v2_slot_path(moved, "lock-signer", false, ".deleted")), "app tombstone written")
+  fb246_must(m.fs.contains(v2_slot_path(moved, "lock-signer", true, ".deleted")), "user tombstone written")
+  let after_del : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(st, "lock-signer", false, "", fn(r) -> Unit { after_del.push(r) })
+  fb246_must(match after_del[0] { Ok(None) => true; _ => false }, "tombstone blocks resurrection")
+
+  // Linux `.kr` guard: Secret Service offline (`files`) on `.kr`-marked legacy dir fails closed WITHOUT writing `install`.
+  let mkr = Fb246Mem::new("files")
+  let dkr = "/linux-kr/core"
+  mkr.fs.set(dkr + "/secure/6c6f636b2d7369676e6572.kr", "dir\n".to_bytes())
+  let skr = SecureV2State::new()
+  let bkr = bootstrap_secure_v2(skr, dkr, fb246_host(mkr))
+  fb246_must(bkr.fault == Some(SECURE_FAULT_BACKEND_MISMATCH), "offline Secret Service with .kr pauses")
+  fb246_must(!mkr.fs.contains(v2_install_path(dkr)), ".kr guard writes NO install manifest")
+  mkr.backend = "secret-service"
+  let bkr2 = retry_secure_bootstrap(skr)
+  fb246_must(bkr2.fault.is_none() && bkr2.legacy_allow == 1, "recovers into migrating/secret-service once Secret Service returns")
+
+  // Windows `.no-legacy` write failure fails closed with `legacy_allow == 0` and retryable fault.
+  let mw = Fb246Mem::new("files")
+  mw.v2_mode = 2
+  mw.win_real_fs = true
+  let dw = "/win/core"
+  mw.write_fail_path = Some(dw + "/secure/.no-legacy")
+  let sw = SecureV2State::new()
+  let bw = bootstrap_secure_v2(sw, dw, fb246_host(mw))
+  fb246_must(bw.legacy_allow == 0 && bw.fault == Some(SECURE_FAULT_IO_RETRY), "Windows .no-legacy write failure fails closed")
+  mw.write_fail_path = None
+  let bw2 = retry_secure_bootstrap(sw)
+  fb246_must(bw2.fault.is_none() && bw2.legacy_allow == 0 && mw.fs.contains(dw + "/secure/.no-legacy"), "Windows retry writes .no-legacy")
+}
+
+test "fb246 secure/v2: symlink move, iOS container move, prompt-free v2_peek_pub_key, and slot_corrupt fault" {
+  let m = Fb246Mem::new("secret-service")
+  let st = SecureV2State::new()
+  let h = fb246_host(m)
+  let dir = "/ss/core"
+  fb246_must(bootstrap_secure_v2(st, dir, h).fault.is_none(), "secret-service bootstrap ok")
+  let s_pers = fb246_seed(31)
+  let s_box = fb246_seed(32)
+  v2_set_k(st, "personal-signer", true, s_pers, fn(r) -> Unit { fb246_must(r.is_ok(), "set personal-signer") })
+  v2_set_k(st, "vault-box", true, s_box, fn(r) -> Unit { fb246_must(r.is_ok(), "set vault-box") })
+
+  // Prompt-free peek recovers pub_keys for personal-signer and vault-box with ZERO prompts.
+  let want_pers = signer_id_of(s_pers)
+  let want_box = match vault_core::box_public(s_box) { Ok(p) => Some(p); Err(e) => panic(e) }
+  fb246_must(v2_peek_pub_key(st, "personal-signer", true) == Ok(want_pers), "peek personal-signer pub_key")
+  fb246_must(v2_peek_pub_key(st, "vault-box", true) == Ok(want_box), "peek vault-box pub_key")
+  fb246_must(m.prompts == 0, "v2_peek_pub_key triggers 0 prompts")
+
+  // 96-byte hybrid vault-box binds full `x25519-mlkem768:` public key under AAD when HostKem is present.
+  let hybrid_seed = Bytes::new(96)
+  for i in 0..<96 {
+    hybrid_seed[i] = ((i * 11 + 3) & 255).to_byte()
+  }
+  let fake_ek = Bytes::new(1184)
+  for i in 0..<1184 {
+    fake_ek[i] = ((i * 5 + 7) & 255).to_byte()
+  }
+  m.kem = Some(vault_core::HostKem::{
+    public_of: fn(_ : Bytes) -> Option[Bytes] { Some(fake_ek) },
+    encapsulate: fn(_ : Bytes, _ : Option[Bytes]) -> Option[(Bytes, Bytes)] { None },
+    decapsulate: fn(_ : Bytes, _ : Bytes) -> Option[Bytes] { None },
+  })
+  v2_set_k(st, "vault-box", true, hybrid_seed, fn(r) -> Unit { fb246_must(r.is_ok(), "set 96B hybrid vault-box") })
+  let want_hyb = match vault_core::box_public(hybrid_seed, kem=m.kem) { Ok(p) => Some(p); Err(e) => panic(e) }
+  fb246_must(v2_peek_pub_key(st, "vault-box", true) == Ok(want_hyb), "peek 96B hybrid vault-box pub_key")
+  fb246_must(m.prompts == 0, "96B hybrid peek triggers 0 prompts")
+
+  // Symlink / bind-mount move (`same_file == 1`) with differing canon path succeeds; real copy (`same_file == 0`) fails closed.
+  let link_dir = "/ss/core-link"
+  m.symlinks.set(link_dir, dir)
+  // Keep `manifest.path` as `link_dir` so canonicalization diverges while `same_file` resolves both to `/ss/core`.
+  match st.manifest {
+    Some(mf) => {
+      let bind_m = InstallManifest::{ v: mf.v, install_id: mf.install_id, backend: mf.backend, stage: mf.stage, path: link_dir, legacy_path: mf.legacy_path, created_at: mf.created_at }
+      m.fs.set(v2_install_path(dir), install_manifest_to_json(bind_m))
+    }
+    None => panic("missing manifest")
+  }
+  fb246_must(bootstrap_secure_v2(st, dir, h).fault.is_none(), "same_file==1 move accepted")
+  fb246_must(match st.manifest { Some(mf) => mf.path == dir; None => false }, "manifest.path updated to canonical dir")
+  let copy_dir = "/ss/core-copy"
+  let keys = m.fs.keys()
+  for i in 0..<keys.length() {
+    if keys[i].starts_with(dir + "/") {
+      let rel = keys[i].slice(dir.length() + 1, keys[i].length())
+      match m.fs.get(keys[i]) {
+        Some(v) => m.fs.set(copy_dir + "/" + rel, v)
+        None => ()
+      }
+    }
+  }
+  let st_copy = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(st_copy, copy_dir, h).fault == Some(SECURE_FAULT_DIR_COPIED), "real copy fails closed")
+
+  // Apple iOS container UUID move with EPERM on old path is accepted cleanly.
+  let mio = Fb246Mem::new("keychain")
+  let old_ios = "/private/var/mobile/Containers/Data/Application/11111111-1111-1111-1111-111111111111/Library/Application Support/core"
+  let new_ios = "/private/var/mobile/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Application Support/core"
+  let sio = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(sio, old_ios, fb246_host(mio)).fault.is_none(), "iOS initial boot ok")
+  let iks = mio.fs.keys()
+  for i in 0..<iks.length() {
+    if iks[i].starts_with(old_ios + "/") {
+      let rel = iks[i].slice(old_ios.length() + 1, iks[i].length())
+      match mio.fs.get(iks[i]) {
+        Some(v) => mio.fs.set(new_ios + "/" + rel, v)
+        None => ()
+      }
+    }
+  }
+  mio.read_errors.set(v2_install_path(old_ios), "EPERM")
+  fb246_must(bootstrap_secure_v2(sio, new_ios, fb246_host(mio)).fault.is_none(), "iOS container UUID move survives EPERM")
+
+  // Secondary-slot corruption (`personal-signer`, `vault-box`, `lock-signer-next`) MUST NOT poison global fault or block `lock-signer`.
+  let faults : Array[Option[String]] = []
+  st.on_fault_change = Some(fn(f : Option[String]) -> Unit { faults.push(f) })
+  let s_lock_ok = fb246_seed(33)
+  v2_set_k(st, "lock-signer", false, s_lock_ok, fn(r) -> Unit { fb246_must(r.is_ok(), "set lock-signer") })
+  v2_set_k(st, "lock-signer-next", false, fb246_seed(34), fn(r) -> Unit { fb246_must(r.is_ok(), "set lock-signer-next") })
+  let corrupt_slot = fn(name : String, is_user : Bool) -> Unit {
+    let p = v2_slot_path(dir, name, is_user, ".v2")
+    let raw = match m.fs.get(p) { Some(b) => b.slice(0, b.length()); None => panic("slot " + name) }
+    raw[raw.length() - 1] = ((raw[raw.length() - 1].to_int() ^ 1) & 255).to_byte()
+    m.fs.set(p, raw)
+  }
+  corrupt_slot("personal-signer", true)
+  corrupt_slot("vault-box", true)
+  corrupt_slot("lock-signer-next", false)
+  fb246_must(v2_peek_pub_key(st, "personal-signer", true).is_err(), "corrupt personal-signer returns Err")
+  fb246_must(v2_peek_pub_key(st, "vault-box", true).is_err(), "corrupt vault-box returns Err")
+  let next_r : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(st, "lock-signer-next", false, "", fn(r) -> Unit { next_r.push(r) })
+  fb246_must(next_r.length() == 1 && next_r[0].is_err(), "corrupt lock-signer-next returns Err")
+  fb246_must(st.fault.is_none() && faults.length() == 0, "secondary slot corruption must NOT set global fault")
+  let lock_r : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(st, "lock-signer", false, "", fn(r) -> Unit { lock_r.push(r) })
+  fb246_must(match lock_r[0] { Ok(Some(b)) => b == s_lock_ok; _ => false }, "healthy lock-signer stays readable")
+  // Corrupt primary `lock-signer` is told apart (`on_signer_damage`), the store's own fault left none: the others are read.
+  let damaged = [0]
+  st.on_signer_damage = Some(fn() -> Unit { damaged[0] += 1 })
+  corrupt_slot("lock-signer", false)
+  let bad_lock : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(st, "lock-signer", false, "", fn(r) -> Unit { bad_lock.push(r) })
+  fb246_must(bad_lock[0].is_err() && damaged[0] == 1, "corrupt primary lock-signer is told")
+  fb246_must(st.fault.is_none() && faults.length() == 0, "one damaged slot is never the whole store's fault")
+
+  // Secret Service offline fails closed; Linux `files` stays pinned; missing KEK fails closed.
+  m.backend = "files"
+  fb246_must(bootstrap_secure_v2(st, dir, h).fault == Some(SECURE_FAULT_BACKEND_MISMATCH), "offline secret-service fails closed")
+  let m2 = Fb246Mem::new("files")
+  let st2 = SecureV2State::new()
+  let h2 = fb246_host(m2)
+  fb246_must(bootstrap_secure_v2(st2, "/linux/files", h2).fault.is_none(), "linux files pinned")
+  m2.backend = "secret-service"
+  fb246_must(bootstrap_secure_v2(st2, "/linux/files", h2).fault.is_none(), "linux files remains pinned")
+  m2.keks.clear()
+  fb246_must(bootstrap_secure_v2(st2, "/linux/files", h2).fault == Some(SECURE_FAULT_KEK_MISSING), "missing KEK fails closed")
+}
+
+test "fb246 secure/v2 R3: late unlock ensure_ready, install.new vs orphan, Windows .no-legacy.new, personal envelope authority" {
+  // 1) Locked boot -> unlock -> direct set/get (WITHOUT calling retry first!) -> simulated restart reads back cleanly.
+  let ml = Fb246Mem::new("keychain")
+  let dl = "/locked/core"
+  ml.kek_locked = true
+  let sl = SecureV2State::new()
+  let bl = bootstrap_secure_v2(sl, dl, fb246_host(ml))
+  fb246_must(bl.fault == Some(SECURE_FAULT_KEK_LOCKED), "initial boot locked")
+  ml.kek_locked = false
+  let seed_l = fb246_seed(77)
+  let set_l : Array[Result[Unit, String]] = []
+  v2_set_k(sl, "lock-signer", false, seed_l, fn(r) -> Unit { set_l.push(r) })
+  fb246_must(set_l.length() == 1 && set_l[0].is_ok(), "direct set after unlock re-runs full bootstrap")
+  fb246_must(sl.device_id.length() > 0 && sl.fault.is_none(), "device_id populated and fault cleared")
+  fb246_must(match sl.manifest { Some(mf) => mf.stage == "ready"; None => false }, "init_fresh finalized to ready")
+  let sl_restart = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(sl_restart, dl, fb246_host(ml)).fault.is_none(), "restart opens cleanly")
+  let got_l : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(sl_restart, "lock-signer", false, "", fn(r) -> Unit { got_l.push(r) })
+  fb246_must(match got_l[0] { Ok(Some(b)) => b == seed_l; _ => false }, "restart reads back value sealed after late unlock")
+
+  // 2) `install.new` crash residue alone recovers cleanly into `ready`; real orphan `.v2` still fails closed.
+  let mi = Fb246Mem::new("files")
+  let di = "/inew/core"
+  mi.fs.set(di + "/secure/v2/install.new", "partial".to_bytes())
+  let si = SecureV2State::new()
+  let bi = bootstrap_secure_v2(si, di, fb246_host(mi))
+  fb246_must(bi.fault.is_none() && bi.legacy_allow == 0, "install.new alone recovers into fresh ready")
+  fb246_must(!mi.fs.contains(di + "/secure/v2/install.new"), "install.new residue removed")
+
+  // 3) Windows `.no-legacy.new` crash residue does NOT flip `legacy_allow` to `1`.
+  let mw = Fb246Mem::new("files")
+  mw.v2_mode = 2
+  mw.win_real_fs = true
+  let dw = "/win-new/core"
+  mw.fs.set(dw + "/secure/.no-legacy.new", "partial".to_bytes())
+  let sw = SecureV2State::new()
+  let bw = bootstrap_secure_v2(sw, dw, fb246_host(mw))
+  fb246_must(bw.fault.is_none() && bw.legacy_allow == 0, "Windows .no-legacy.new must NOT trigger legacy_allow=1")
+  fb246_must(mw.fs.contains(dw + "/secure/.no-legacy"), "Windows commits .no-legacy cleanly")
+
+  // 4) `device_identity_personal`: cache write failure after seal -> second create does NOT rotate (envelope wins).
+  let mp = Fb246Mem::new("files")
+  let dp = "/pers-env/core"
+  let sp = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(sp, dp, fb246_host(mp)).fault.is_none(), "pers bootstrap ok")
+  let plain_store : Map[String, Bytes] = Map::new()
+  let fail_plain_set = [true]
+  let id_keep = IdentityKeep::{
+    get_sealed: fn(k, cb) { v2_get_k(sp, k, false, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sp, k, false, v, cb) },
+    get_plain: fn(k, cb) { cb(Ok(plain_store.get(k))) },
+    delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { fb246_rand(mp, n) },
+    verified_id: fn() -> String { "" },
+  }
+  let id_dev = DeviceIdentity::new(id_keep)
+  id_dev.peek_pub_key = Some(fn(k : String, u : Bool) -> Result[Option[String], String] { v2_peek_pub_key(sp, k, u) })
+  id_dev.set_personal_keep(PersonalKeep::{
+    get_sealed: fn(k, _r, cb) { v2_get_k(sp, k, true, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sp, k, true, v, cb) },
+    get_plain: fn(k, cb) { cb(Ok(plain_store.get(k))) },
+    set_plain: fn(k, v, cb) {
+      if fail_plain_set[0] {
+        cb(Err("disk full"))
+      } else {
+        plain_store.set(k, v)
+        cb(Ok(()))
+      }
+    },
+    delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+    ask: fn(_r, cb) { cb(Ok(())) },
+    get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sp, ks, true, "", cb) },
+    delete_sealed: fn(k, cb) { v2_delete_k(sp, k, cb) },
+  })
+  let first_res : Array[Result[(String, Option[Int]), String]] = []
+  id_dev.make_personal_k(None, fn(r) { first_res.push(r) })
+  fb246_must(first_res.length() == 1 && first_res[0].is_err() && !plain_store.contains(PERSONAL_KEY_ID),
+    "cache write failure returned to caller and plain cache absent")
+  fb246_must(id_dev.personal_seeds.length() == 0, "failed set_plain must wipe seed and NOT leak handle in personal_seeds")
+  let first_id = match id_dev.personal_id() {
+    Ok(Some(pid)) => pid
+    _ => panic("memory personal_id MUST stay set after set_sealed succeeds even when cache write fails")
+  }
+  // Simulate restart: new DeviceIdentity sees missing cache, peeks SFV2 envelope, recovers SAME id and repairs cache.
+  fail_plain_set[0] = false
+  let id_dev2 = DeviceIdentity::new(id_keep)
+  id_dev2.peek_pub_key = Some(fn(k : String, u : Bool) -> Result[Option[String], String] { v2_peek_pub_key(sp, k, u) })
+  id_dev2.set_personal_keep(PersonalKeep::{
+    get_sealed: fn(k, _r, cb) { v2_get_k(sp, k, true, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sp, k, true, v, cb) },
+    get_plain: fn(k, cb) { cb(Ok(plain_store.get(k))) },
+    set_plain: fn(k, v, cb) { plain_store.set(k, v); cb(Ok(())) },
+    delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+    ask: fn(_r, cb) { cb(Ok(())) },
+    get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sp, ks, true, "", cb) },
+    delete_sealed: fn(k, cb) { v2_delete_k(sp, k, cb) },
+  })
+  let second_id : Array[String] = []
+  id_dev2.make_personal_k(None, fn(r) {
+    match r { Ok((pid, _)) => second_id.push(pid); Err(e) => panic("second make_personal_k: " + e) }
+  })
+  fb246_must(second_id.length() == 1 && second_id[0] == first_id, "envelope authority prevents key rotation after cache write failure")
+  fb246_must(plain_store.contains(PERSONAL_KEY_ID), "missing cache repaired asynchronously from SFV2 envelope")
+}
+
+test "fb246 secure/v2 R4: auto-recovery reloads full identity, retains retryable fault on critical failure, Linux files ignores timeout" {
+  // 1) Linux `files` pinned backend ignores Secret Service timeout (avail == ""), Apple switching to "keychain" still fails closed.
+  fb246_must(v2_backend_matches("files", ""), "pinned files allows Linux timeout empty avail")
+  fb246_must(!v2_backend_matches("files", "keychain"), "pinned files still rejects Apple keychain")
+  fb246_must(!v2_backend_matches("secret-service", ""), "pinned secret-service rejects timeout empty avail")
+
+  // 2) Locked boot -> unlock -> direct `v2_get_k` (no Retry click!) triggers `on_fault_change(None)` -> full identity reload.
+  let m = Fb246Mem::new("keychain")
+  let dir = "/r4-auto/core"
+  let h_boot = fb246_host(m)
+  let sv = ensure_worker_root().secure_v2
+  let saved_active = sv.active
+  let saved_dir = sv.dir
+  let saved_host = sv.host
+  let saved_manifest = sv.manifest
+  let saved_kek = sv.kek
+  let saved_dev = sv.device_id
+  let saved_run = sv.run_device_id
+  let saved_fault = sv.fault
+  let saved_cb = sv.on_fault_change
+
+  let sv_init = SecureV2State::new()
+  let b_init = bootstrap_secure_v2(sv_init, dir, h_boot)
+  fb246_must(b_init.fault.is_none(), "initial seed bootstrap ok")
+  let dev_seed = match b_init.device_seed { Some(s) => s; None => panic("missing dev seed") }
+  let dev_id = match device_id_of_base(dev_seed) { Some(i) => i; None => panic("dev id") }
+  let k1_seed = fb246_seed(81)
+  let k2_seed = fb246_seed(82)
+  let p_seed = fb246_seed(83)
+  let k1_id = match signer_id_of(k1_seed) { Some(i) => i; None => panic("k1 id") }
+  let k2_id = match signer_id_of(k2_seed) { Some(i) => i; None => panic("k2 id") }
+  let p_id = match signer_id_of(p_seed) { Some(i) => i; None => panic("p id") }
+  v2_set_k(sv_init, SIGNER_KEY, false, k1_seed, fn(r) { fb246_must(r.is_ok(), "seed K1") })
+  v2_set_k(sv_init, SIGNER_NEXT_KEY, false, k2_seed, fn(r) { fb246_must(r.is_ok(), "seed K2") })
+  v2_set_k(sv_init, PERSONAL_KEY, true, p_seed, fn(r) { fb246_must(r.is_ok(), "seed P") })
+
+  // Re-boot locked in global `ensure_worker_root().secure_v2`.
+  m.kek_locked = true
+  sv.active = false
+  sv.manifest = None
+  sv.kek = None
+  sv.device_id = ""
+  sv.fault = None
+  sv.on_fault_change = None
+  let b_locked = bootstrap_secure_v2(sv, dir, h_boot)
+  fb246_must(b_locked.fault == Some(SECURE_FAULT_KEK_LOCKED), "reboot locked")
+
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = sess.core.set_secure_fault(b_locked.fault)
+  // Wire vault box pub read while locked so `sess.core.vault.box` starts at `Some(None)` despite cached `VAULT_BOX_PUB`.
+  let box_pub_r5 = match vault_core::box_public(fb246_seed(84)) { Ok(p) => p; Err(e) => panic(e) }
+  let vh_r5 : Map[String, Bytes] = Map::new()
+  vh_r5.set("vault-box-pub", box_pub_r5.to_bytes())
+  sess.core.set_vault_peek_pub_key(Some(fn(k : String, u : Bool) -> Result[Option[String], String] { v2_peek_pub_key(sv, k, u) }))
+  sess.core.set_vault_host(sync::VaultHost::{
+    storage_get: fn(k, cb) { cb(Ok(vh_r5.get(k))) },
+    storage_set: fn(k, v, cb) { vh_r5.set(k, v); cb(Ok(())) },
+    storage_delete: fn(k, cb) { vh_r5.remove(k); cb(Ok(())) },
+    secure_get: fn(k, _r, cb) { v2_get_k(sv, k, true, "", cb) },
+    secure_set: fn(k, v, cb) { v2_set_k(sv, k, true, v, cb) },
+    secure_delete: fn(k, cb) { v2_delete_k(sv, k, cb) },
+    random: fn(n) { fb246_rand(m, n) },
+    fetch: fn(_m, _u, _h, _b, cb) { cb(Err("unused")) },
+  })
+  let _ = h.rt.run_ready()
+  fb246_must(sess.core.vault.box == Some(None), "vault.box stays Some(None) while locked")
+  let plain_store : Map[String, Bytes] = Map::new()
+  plain_store.set(DEVICE_BASE_KEY, dev_seed)
+  let drop_base = [false]
+  let id_keep = IdentityKeep::{
+    get_sealed: fn(k, cb) { v2_get_k(sv, k, false, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sv, k, false, v, cb) },
+    get_plain: fn(k, cb) {
+      if drop_base[0] && k == DEVICE_BASE_KEY {
+        cb(Ok(None))
+      } else {
+        cb(Ok(match plain_store.get(k) { Some(b) => Some(b.slice(0, b.length())); None => None }))
+      }
+    },
+    delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { fb246_rand(m, n) },
+    verified_id: fn() -> String { if sv.active { sv.run_device_id } else { "" } },
+  }
+  let id = DeviceIdentity::new(id_keep)
+  id.set_secure_fault(b_locked.fault)
+  id.set_v2_peek_pub_key(Some(fn(k : String, u : Bool) -> Result[Option[String], String] { v2_peek_pub_key(sv, k, u) }))
+  id.set_personal_keep(PersonalKeep::{
+    get_sealed: fn(k, _r, cb) { v2_get_k(sv, k, true, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sv, k, true, v, cb) },
+    get_plain: fn(k, cb) { cb(Ok(plain_store.get(k))) },
+    set_plain: fn(k, v, cb) { plain_store.set(k, v); cb(Ok(())) },
+    delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+    ask: fn(_r, cb) { cb(Ok(())) },
+    get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sv, ks, true, "", cb) },
+    delete_sealed: fn(k, cb) { v2_delete_k(sv, k, cb) },
+  })
+  sess.identity = Some(id)
+  sv.on_fault_change = Some(fn(f : Option[String]) -> Unit {
+    if !retry_suppress_auto_reload[0] {
+      bootstrap_ended(sess, f, fn(_ : Result[Unit, String]) -> Unit { () })
+    }
+  })
+
+  // Unlock and call `v2_get_k` directly (no Retry click!).
+  m.kek_locked = false
+  let direct_got : Array[Result[Option[Bytes], String]] = []
+  v2_get_k(sv, SIGNER_KEY, false, "", fn(r) { direct_got.push(r) })
+  let _ = h.rt.run_ready()
+  fb246_must(direct_got.length() == 1 && match direct_got[0] { Ok(Some(b)) => b == k1_seed; _ => false }, "direct get succeeds after unlock")
+  fb246_must(sv.fault.is_none() && sess.core.secure_fault().is_none(), "fault cleared after full reload")
+  fb246_must(id.base_id() == dev_id, "auto-recovery reloads device_id")
+  fb246_must(id.signer_id() == Some(k1_id), "auto-recovery reloads K1")
+  fb246_must(id.next_signer_id() == Some(k2_id) && id.next_signer_status() == "loaded", "auto-recovery reloads K2")
+  fb246_must(id.personal_id() == Ok(Some(p_id)), "auto-recovery reloads personal_id")
+  fb246_must(sess.core.vault.box == Some(Some(box_pub_r5)), "auto-recovery reloads vault.box from cached vault-box-pub")
+
+  // 3) Critical reload failure retains structured retryable fault instead of hiding Retry button.
+  let fail_id = DeviceIdentity::new(IdentityKeep::{
+    get_sealed: fn(_k, cb) { cb(Err("keyring locked")) },
+    set_sealed: fn(_k, _v, cb) { cb(Err("keyring locked")) },
+    get_plain: fn(k, cb) {
+      cb(Ok(match plain_store.get(k) { Some(b) => Some(b.slice(0, b.length())); None => None }))
+    },
+    delete_plain: fn(k, cb) { plain_store.remove(k); cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { fb246_rand(m, n) },
+    verified_id: fn() -> String { "" },
+  })
+  let reload_res : Array[Result[Unit, String]] = []
+  read_device_identity(sess, fail_id, fn(r) { reload_res.push(r) })
+  let _ = h.rt.run_ready()
+  fb246_must(reload_res.length() == 1 && reload_res[0] == Err(SECURE_FAULT_KEK_LOCKED), "critical reload failure returns SECURE_FAULT_KEK_LOCKED")
+  fb246_must(sv.fault == Some(SECURE_FAULT_KEK_LOCKED) && sess.core.secure_fault() == Some(SECURE_FAULT_KEK_LOCKED), "retryable fault retained")
+
+  // 3b) R6: cached `id.base_id()` must NOT mask empty `read_base_k` result during unlock reload.
+  fb246_must(id.base_id() == dev_id, "cached base_id still populated before empty-base reload")
+  drop_base[0] = true
+  let empty_base_res : Array[Result[Unit, String]] = []
+  read_device_identity(sess, id, fn(r) { empty_base_res.push(r) })
+  let _ = h.rt.run_ready()
+  drop_base[0] = false
+  fb246_must(empty_base_res.length() == 1 && empty_base_res[0] == Err(SECURE_FAULT_IO_RETRY),
+    "empty read_base_k rejects clearing fault despite cached base_id")
+  fb246_must(sv.fault == Some(SECURE_FAULT_IO_RETRY) && sess.core.secure_fault() == Some(SECURE_FAULT_IO_RETRY),
+    "SECURE_FAULT_IO_RETRY retained on empty read_base_k")
+  sv.fault = None
+  id.set_secure_fault(None)
+  let _ = sess.core.set_secure_fault(None)
+
+  // 4) R5: `make_personal_k(quietly=true)` with `set_plain` failure clears `personal_fresh` / `personal_fresh_seed`.
+  let mq = Fb246Mem::new("files")
+  let sq = SecureV2State::new()
+  fb246_must(bootstrap_secure_v2(sq, "/r5-quiet/core", fb246_host(mq)).fault.is_none(), "quiet bootstrap ok")
+  let id_q = DeviceIdentity::new(IdentityKeep::{
+    get_sealed: fn(k, cb) { v2_get_k(sq, k, false, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sq, k, false, v, cb) },
+    get_plain: fn(_k, cb) { cb(Ok(None)) },
+    delete_plain: fn(_k, cb) { cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { fb246_rand(mq, n) },
+    verified_id: fn() -> String { "" },
+  })
+  id_q.set_v2_peek_pub_key(Some(fn(k : String, u : Bool) -> Result[Option[String], String] { v2_peek_pub_key(sq, k, u) }))
+  id_q.set_personal_keep(PersonalKeep::{
+    get_sealed: fn(k, _r, cb) { v2_get_k(sq, k, true, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sq, k, true, v, cb) },
+    get_plain: fn(_k, cb) { cb(Ok(None)) },
+    set_plain: fn(_k, _v, cb) { cb(Err("disk full")) },
+    delete_plain: fn(_k, cb) { cb(Ok(())) },
+    ask: fn(_r, cb) { cb(Ok(())) },
+    get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sq, ks, true, "", cb) },
+    delete_sealed: fn(k, cb) { v2_delete_k(sq, k, cb) },
+  })
+  let q_res : Array[Result[(String, Option[Int]), String]] = []
+  id_q.make_personal_k(None, fn(r) { q_res.push(r) }, quietly=true)
+  fb246_must(q_res.length() == 1 && q_res[0].is_err(), "quiet make_personal_k reports set_plain error")
+  fb246_must(id_q.personal_fresh.is_none() && id_q.personal_fresh_seed.is_none() && id_q.personal_seeds.length() == 0,
+    "quiet set_plain failure clears personal_fresh, personal_fresh_seed, and personal_seeds")
+  fb246_must(match id_q.personal_id() { Ok(Some(_)) => true; _ => false }, "committed personal_id retained")
+
+  // 5) R5: `promote_next_signer_k` is idempotent when `lock-signer` already holds `expected_id` and `lock-signer-next` is gone.
+  v2_delete_k(sv, SIGNER_NEXT_KEY, fn(r) { fb246_must(r.is_ok(), "remove lock-signer-next to simulate completed promote") })
+  let del_calls = [0]
+  let idemp_res : Array[SignerRead] = []
+  id.promote_next_signer_k(k1_id, fn(_key) { true }, fn(_k, cb) { del_calls[0] += 1; cb(Ok(())) }, fn(sr) { idemp_res.push(sr) })
+  let _ = h.rt.run_ready()
+  fb246_must(idemp_res.length() == 1 && match idemp_res[0] { SignerRead::Kept(got) => got == k1_id; _ => false },
+    "promote_next_signer_k is idempotent when active signer already equals expected_id")
+
+  // 6) R5: cold-start `start_device_identity` turns retryable `load_k` I/O failure into `sv.fault` + slot `secure_fault`.
+  let slot_io = v2_slot_path(dir, SIGNER_KEY, false, ".v2")
+  m.read_errors.set(slot_io, "temporary io failure")
+  sv.fault = None
+  let h_io = Harness::new()
+  let sess_io = signed_in_session(h_io)
+  start_device_identity(sess_io)
+  let _ = h_io.rt.run_ready()
+  fb246_must(sess_io.core.secure_fault().is_none(), "nothing told before every key is answered")
+  reply_storage(h_io, DEVICE_BASE_KEY, Some(dev_seed.slice(0, 32)))
+  reply_storage(h_io, PERSONAL_KEY_ID, None)
+  let _ = h_io.rt.run_ready()
+  fb246_must(sv.fault == Some(SECURE_FAULT_IO_RETRY) && sess_io.core.secure_fault() == Some(SECURE_FAULT_IO_RETRY),
+    "cold-start retryable load_k failure populates retryable secure_fault")
+  m.read_errors.remove(slot_io)
+
+  // 7) Cold start, the signing key read but the base key gone since the bootstrap verified it: at fault, with its retry.
+  sv.fault = None
+  let h_gone = Harness::new()
+  let sess_gone = signed_in_session(h_gone)
+  start_device_identity(sess_gone)
+  let _ = h_gone.rt.run_ready()
+  fb246_must(sv.fault.is_none() && sess_gone.core.secure_fault().is_none(), "no fault before the base key is answered")
+  reply_storage(h_gone, SIGNER_KEY, None)
+  reply_storage(h_gone, PERSONAL_KEY_ID, None)
+  fb246_must(sess_gone.core.secure_fault().is_none(), "nor before the last one is")
+  reply_storage(h_gone, DEVICE_BASE_KEY, None)
+  let _ = h_gone.rt.run_ready()
+  fb246_must(sv.fault == Some(SECURE_FAULT_IO_RETRY) && sess_gone.core.secure_fault() == Some(SECURE_FAULT_IO_RETRY),
+    "cold-start base key gone populates retryable secure_fault")
+
+  // Restore global `secure_v2` state cleanly.
+  sv.active = saved_active
+  sv.dir = saved_dir
+  sv.host = saved_host
+  sv.manifest = saved_manifest
+  sv.kek = saved_kek
+  sv.device_id = saved_dev
+  sv.run_device_id = saved_run
+  sv.fault = saved_fault
+  sv.on_fault_change = saved_cb
+}

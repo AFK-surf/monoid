@@ -70,7 +70,25 @@ fn DeviceIdentity::personal_id_read_k(self : DeviceIdentity, k : (Result[Option[
       k(self.personal_id)
       return
     }
-    Ok(_) => {
+    Ok(Some(_)) => {
+      k(self.personal_id)
+      return
+    }
+    // Never stick `Ok(None)` when `peek_pub_key` can discover a newly committed SFV2 envelope synchronously
+    // (avoiding a redundant async `get_plain` read when no envelope exists).
+    Ok(None) => {
+      match self.peek_pub_key {
+        Some(peek) => match peek(PERSONAL_KEY, true) {
+          Ok(Some(id)) if is_personal_key_id(id) => {
+            self.personal_id = Ok(Some(id))
+            keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
+          }
+          Ok(Some(_)) => self.personal_id = Err("personal-signer envelope pub_key is invalid")
+          Ok(None) => ()
+          Err(pe) => self.personal_id = Err(self.read_fault("personal-signer not verified: " + pe))
+        }
+        None => ()
+      }
       k(self.personal_id)
       return
     }
@@ -81,21 +99,46 @@ fn DeviceIdentity::personal_id_read_k(self : DeviceIdentity, k : (Result[Option[
       return
     }
     // (another read, or a key made meanwhile, took it first: what it took stands)
-    match self.personal_id {
-      Err(e) => if e == "not read yet" {
-        self.personal_id = match r {
-          Err(e2) => Err("personal-signer-id not read: " + e2)
-          Ok(None) => Ok(None)
-          Ok(Some(b)) => {
-            let id = personal_bytes_text(b)
-            if is_personal_key_id(id) { Ok(Some(id)) } else { Err("personal-signer-id kept is no key's id") }
-          }
+    let may_update = match self.personal_id {
+      Err(e) => e == "not read yet"
+      Ok(None) => self.peek_pub_key.is_some()
+      Ok(Some(_)) => false
+    }
+    if may_update {
+      let cached = match r {
+        Ok(Some(b)) => {
+          let id = personal_bytes_text(b)
+          if is_personal_key_id(id) { Ok(Some(id)) } else { Err("personal-signer-id kept is no key's id") }
         }
+        Ok(None) => Ok(None)
+        Err(e2) => Err(self.read_fault("personal-signer-id not read: " + e2))
       }
-      Ok(_) => ()
+      self.personal_id = match self.peek_pub_key {
+        Some(peek) => match peek(PERSONAL_KEY, true) {
+          Ok(Some(id)) if is_personal_key_id(id) => {
+            // Authenticated SFV2 envelope is authoritative over missing or stale cache.
+            if cached != Ok(Some(id)) {
+              keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
+            }
+            Ok(Some(id))
+          }
+          Ok(Some(_)) => Err("personal-signer envelope pub_key is invalid")
+          Ok(None) => cached
+          Err(pe) => Err(self.read_fault("personal-signer not verified: " + pe))
+        }
+        None => cached
+      }
     }
     k(self.personal_id)
   })
+}
+
+/// Clear a cached personal-key-id failure or `Ok(None)` before retrying after unlock.
+pub fn DeviceIdentity::reset_personal_id_cache(self : DeviceIdentity) -> Unit {
+  match self.personal_id {
+    Ok(Some(_)) => ()
+    _ => self.personal_id = Err("not read yet")
+  }
 }
 
 /// This device's key on the person's own lock, made the first time (`#madeKey`): where an id is kept already, that
@@ -166,29 +209,39 @@ pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[St
               wipe(seed)
               finish(Err(e))
             }
-            Ok(_) =>
-            keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
-              if self.closed {
-                wipe(seed)
-                finish(Err("closed"))
-                return
-              }
-              match w {
-                Err(e) => {
+            Ok(_) => {
+              // Envelope is committed and authoritative even if cache persistence below fails.
+              self.personal_id = Ok(Some(id))
+              self.clear_fresh_personal()
+              let fresh_copy = if quietly { Some(self.hold(copy_seed(seed))) } else { None }
+              keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
+                if self.closed {
+                  match fresh_copy { Some(fc) => wipe(fc); None => () }
                   wipe(seed)
-                  finish(Err("personal-signer-id not kept: " + e))
+                  finish(Err("closed"))
+                  return
                 }
-                Ok(_) => {
-                  self.personal_id = Ok(Some(id))
-                  self.clear_fresh_personal()
-                  if quietly {
-                    self.personal_fresh = Some(id)
-                    self.personal_fresh_seed = Some((id, copy_seed(seed)))
+                match w {
+                  Err(e) => {
+                    match fresh_copy { Some(fc) => wipe(fc); None => () }
+                    self.clear_fresh_personal()
+                    wipe(seed)
+                    finish(Err("personal-signer-id not kept: " + e))
                   }
-                  finish(Ok((id, Some(self.keep_personal_seed(seed)))))
+                  Ok(_) => {
+                    match fresh_copy {
+                      Some(fc) => {
+                        self.personal_fresh = Some(id)
+                        self.personal_fresh_seed = Some((id, fc))
+                      }
+                      None => ()
+                    }
+                    let h = self.keep_personal_seed(seed)
+                    finish(Ok((id, Some(h))))
+                  }
                 }
-              }
-            })
+              })
+            }
           }
         })
       }

@@ -99,6 +99,7 @@ fn ClientCore::personal_pending_queue(self : ClientCore, mine : views::LockPendi
       act: str_of("act"),
       name: str_of("name"),
       role: str_of("role"),
+      names: [],
       at_ms: at,
       state: "failed",
       what: match base_codec::json_get(row, "what") { Some(base_codec::Json::Str(w)) => Some(w); _ => None },

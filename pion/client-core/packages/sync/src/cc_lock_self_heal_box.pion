@@ -1,0 +1,397 @@
+// Reliable `vault-box` certificate reissue and safe post-rotation promotion helpers (FB-246 / FB-251 / FB-253).
+
+import "base_codec"
+import "protocol"
+import "vault_core"
+
+fn ClientCore::box_cert_signed_by_k2(
+  self : ClientCore,
+  ws : String,
+  k2 : String,
+  want_box : Option[String] = None,
+  min_at : Int64 = -1L,
+) -> Bool {
+  if ws.length() == 0 || k2.length() == 0 {
+    return false
+  }
+  let sub = self.membership.effective_sub()
+  let device = self.device_id
+  if sub.length() == 0 || device.length() == 0 {
+    return false
+  }
+  match (self.vault_held(ws), self.vault_lock_of(ws)) {
+    (Ok(raw_h), Ok(lock)) => {
+      let h = VaultHeldEdit::of(raw_h)
+      let checks = self.vault_verify_crypto()
+      let mut best_at = -1L
+      let mut best_key = ""
+      let mut best_box = ""
+      for c in vault_all_boxes(h) {
+        let at = vj_num(c, "at")
+        if vj_field(c, "device") == Some(device) && at >= 0L && at < 9007199254740991L && at >= best_at && vault_cert_owners(lock, c, true, checks~).contains(sub) {
+          best_at = at
+          best_key = match base_codec::json_get(c, "sig") {
+            Some(s) => vj_text(s, "key")
+            None => ""
+          }
+          best_box = vj_text(c, "box")
+        }
+      }
+      best_at >= 0L && best_at >= min_at && best_key == k2 && match want_box {
+        Some(wb) => best_box == wb
+        None => true
+      }
+    }
+    _ => false
+  }
+}
+
+fn ClientCore::workspaces_needing_box_reissue(self : ClientCore, k2 : String) -> Array[String] {
+  let out : Array[String] = []
+  let wss = self.all_bound_workspace_ids()
+  for i in 0..<wss.length() {
+    let ws = wss[i]
+    if self.read_box_reissue_pref(ws).is_some() || !self.box_cert_signed_by_k2(ws, k2) {
+      out.push(ws)
+    }
+  }
+  out
+}
+
+fn ClientCore::self_heal_mark_bound_boxes_k(
+  self : ClientCore,
+  old_key : String,
+  next_key : String,
+  after : (Bool) -> Unit,
+) -> Unit {
+  let wss = self.workspaces_needing_box_reissue(next_key)
+  let targets : Array[(ClientCore, String)] = []
+  for i in 0..<wss.length() {
+    targets.push((self, wss[i]))
+  }
+  self_heal_mark_box_step_k(targets, 0, old_key, next_key, true, after)
+}
+
+/// Read local `vault-box-pub` always checking the authenticated `secure/v2` envelope first (before `self.vault.box`).
+/// Storage or peek read failures return `Err` so callers preserve `vaultBoxReissuePending`.
+fn ClientCore::local_vault_box_pub_k(self : ClientCore, k : (Result[Option[String], String]) -> Unit) -> Unit {
+  match self.vault_peek_box_pub() {
+    Ok(Some(p)) if p.length() > 0 => {
+      k(Ok(if !self.vault.dead_boxes.contains(p) { Some(p) } else { None }))
+      return
+    }
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match self.vault.box {
+    Some(Some(p)) if p.length() > 0 => {
+      k(Ok(if !self.vault.dead_boxes.contains(p) { Some(p) } else { None }))
+      return
+    }
+    _ => ()
+  }
+  let host = match self.vault.host {
+    Some(h) => h
+    None => {
+      k(Ok(None))
+      return
+    }
+  }
+  host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
+    match r {
+      Ok(Some(b)) => {
+        let p = bytes_to_str(b)
+        k(Ok(if p.length() > 0 && !self.vault.dead_boxes.contains(p) { Some(p) } else { None }))
+      }
+      Ok(None) => k(Ok(None))
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+fn ClientCore::lock_authorizes_signer(self : ClientCore, ws : String, signer_key : String) -> Result[vault::LockView, String] {
+  let lock = match self.vault_lock_of(ws) {
+    Ok(l) => l
+    Err(e) => return Err(e.message)
+  }
+  let sub = self.membership.effective_sub()
+  for e in vault_entries(lock) {
+    let (id, d, _) = e
+    if id == self.device_id && d.kind == "app" && d.own && d.sub == sub && lock.members.contains(sub) && d.sign_key == Some(signer_key) {
+      return Ok(lock)
+    }
+  }
+  Err("lock does not authorize signer key")
+}
+
+/// Re-issue and publish `vault-box` cert directly with `signer_key` (bypasses `vault_auto_box`'s existing-vault gate).
+/// Deduplicates per workspace via `box_reissue_busy`, checks `vault_lock_of(ws)` actually authorizes `(device_id,
+/// signer_key)` before signing, retains `vaultBoxReissuePending` on read errors, failures, or unconfirmed certs,
+/// and clears it only on confirmed `Ok(None)`, station-confirmed `PUT /vault/boxes`, or locally stored K2 cert (no stations).
+fn ClientCore::self_heal_reissue_box_k(
+  self : ClientCore,
+  ws : String,
+  old_key : String,
+  signer_key : String,
+  k : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  if ws.length() == 0 || self.lock_writes.box_reissue_busy.contains(ws) {
+    k(Ok(()))
+    return
+  }
+  self.lock_writes.box_reissue_busy.set(ws, true)
+  let done = fn(res : Result[Unit, String]) -> Unit {
+    self.lock_writes.box_reissue_busy.remove(ws)
+    k(res)
+  }
+  let sub = self.membership.effective_sub()
+  let device = self.device_id
+  let epoch = self.account_epoch
+  let may = fn() -> Bool { self.account_epoch == epoch && self.can_read_workspace(ws) }
+  let record_notice = fn() -> Unit {
+    if old_key.length() > 0 {
+      match self.other_device_still_uses_key_state(ws, old_key) {
+        OldKeyUse::Present | OldKeyUse::Unknown => self.put_rotated_shared_pref(ws, old_key, false)
+        OldKeyUse::ConfirmedGone => ()
+      }
+    }
+  }
+  self.local_vault_box_pub_k(fn(box_res : Result[Option[String], String]) -> Unit {
+    let pub_key = match box_res {
+      Err(e) => {
+        done(Err(e))
+        return
+      }
+      Ok(Some(p)) => p
+      Ok(None) => {
+        self.clear_box_reissue_pref(ws)
+        record_notice()
+        done(Ok(()))
+        return
+      }
+    }
+    let lock = match self.lock_authorizes_signer(ws, signer_key) {
+      Ok(l) => l
+      Err(e) => {
+        done(Err(e))
+        return
+      }
+    }
+    let mut recovery : Option[(Int64, String)] = None
+    let mut prev = -1L
+    let raw_h = match self.vault_held(ws) {
+      Ok(r) => r
+      Err(e) => {
+        done(Err(e.message))
+        return
+      }
+    }
+    let h = VaultHeldEdit::of(raw_h)
+    let all = self.vault_certs(h, lock)
+    for c in all {
+      if c.1 == sub {
+        match vj_field(c.0, "recovery") {
+          Some(r) => match recovery {
+            Some((at, _)) => if vj_num(c.0, "at") > at { recovery = Some((vj_num(c.0, "at"), r)) }
+            None => recovery = Some((vj_num(c.0, "at"), r))
+          }
+          None => ()
+        }
+      }
+    }
+    prev = vault_verified_box_at(h, lock, device, sub, checks=self.vault_verify_crypto())
+    self.vault_next_box_at_k(ws, device, sub, prev, fn(at_r : Result[Int64, protocol::CoreError]) -> Unit {
+      let at = match at_r {
+        Ok(a) => a
+        Err(e) => {
+          done(Err(e.message))
+          return
+        }
+      }
+      let rec_opt = match recovery { Some((_, r)) => Some(r); None => None }
+      let body = vault_box_cert_body(ws, device, pub_key, rec_opt, at)
+      match self.vault_sign(body, vault_core::tag_box, key_override=Some(signer_key)) {
+        Err(e) => done(Err(e.message))
+        Ok(cert) => self.vault_publish_box_k(ws, cert, may, fn(pub_r : Result[Array[String], protocol::CoreError]) -> Unit {
+          match pub_r {
+            Ok(took) => {
+              let has_stations = self.vault_station_ids(ws).length() > 0
+              if (has_stations && took.length() > 0) || (!has_stations && self.box_cert_signed_by_k2(ws, signer_key, want_box=Some(pub_key), min_at=at)) {
+                self.clear_box_reissue_pref(ws)
+                record_notice()
+                done(Ok(()))
+              } else {
+                done(Err("vault box cert unconfirmed"))
+              }
+            }
+            Err(e) => done(Err(e.message))
+          }
+        })
+      }
+    })
+  })
+}
+
+fn reissue_pending_box_step_k(
+  jobs : Array[(ClientCore, String, String, String)],
+  idx : Int,
+  done : () -> Unit,
+) -> Unit {
+  if idx >= jobs.length() {
+    done()
+    return
+  }
+  let (c, ws, old_k, next_k) = jobs[idx]
+  c.self_heal_reissue_box_k(ws, old_k, next_k, fn(_ : Result[Unit, String]) -> Unit {
+    reissue_pending_box_step_k(jobs, idx + 1, done)
+  })
+}
+
+fn ClientCore::self_heal_reissue_pending_boxes_k(
+  self : ClientCore,
+  done : () -> Unit,
+) -> Unit {
+  let jobs : Array[(ClientCore, String, String, String)] = []
+  for c in self.heal_peer_cores() {
+    let wss = c.all_bound_workspace_ids()
+    for i in 0..<wss.length() {
+      let ws = wss[i]
+      match c.read_box_reissue_pref(ws) {
+        Some((old_k, next_k)) => jobs.push((c, ws, old_k, next_k))
+        None => ()
+      }
+    }
+  }
+  reissue_pending_box_step_k(jobs, 0, done)
+}
+
+fn self_heal_mark_box_step_k(
+  affected : Array[(ClientCore, String)],
+  idx : Int,
+  old_key : String,
+  next_key : String,
+  all_marked : Bool,
+  after : (Bool) -> Unit,
+) -> Unit {
+  if idx >= affected.length() {
+    after(all_marked)
+    return
+  }
+  let (c, ws) = affected[idx]
+  c.local_vault_box_pub_k(fn(box_res : Result[Option[String], String]) -> Unit {
+    let ok = match box_res {
+      Ok(Some(_)) | Err(_) => c.put_box_reissue_pref(ws, old_key, next_key)
+      Ok(None) => true
+    }
+    self_heal_mark_box_step_k(affected, idx + 1, old_key, next_key, all_marked && ok, after)
+  })
+}
+
+fn self_heal_after_promote_step_k(
+  affected : Array[(ClientCore, String)],
+  idx : Int,
+  old_key : String,
+  next_key : String,
+  after : () -> Unit,
+) -> Unit {
+  if idx >= affected.length() {
+    after()
+    return
+  }
+  let (c, ws) = affected[idx]
+  if c.read_box_reissue_pref(ws).is_some() {
+    c.self_heal_reissue_box_k(ws, old_key, next_key, fn(_ : Result[Unit, String]) -> Unit {
+      self_heal_after_promote_step_k(affected, idx + 1, old_key, next_key, after)
+    })
+  } else {
+    if old_key.length() > 0 {
+      match c.other_device_still_uses_key_state(ws, old_key) {
+        OldKeyUse::Present | OldKeyUse::Unknown => c.put_rotated_shared_pref(ws, old_key, false)
+        OldKeyUse::ConfirmedGone => ()
+      }
+    }
+    self_heal_after_promote_step_k(affected, idx + 1, old_key, next_key, after)
+  }
+}
+
+fn ClientCore::self_heal_mark_then_promote_k(
+  self : ClientCore,
+  old_key : String,
+  next_key : String,
+  affected : Array[(ClientCore, String)],
+  k : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  if !self.self_heal_can_promote(old_key, next_key) {
+    k(Ok(()))
+    return
+  }
+  let (promote, ensure_next) = match (self.lock_writes.promote_next_signer, self.lock_writes.ensure_next_signer) {
+    (Some(p), Some(e)) => (p, e)
+    _ => {
+      k(Err("no self-heal promote hook"))
+      return
+    }
+  }
+  self_heal_mark_box_step_k(affected, 0, old_key, next_key, true, fn(all_marked : Bool) -> Unit {
+    if !all_marked {
+      k(Err("vault_box_reissue_pref_failed"))
+      return
+    }
+    // (the store still keeps this very key, sealed again where it lost it, before the old one is let go of)
+    ensure_next(fn(kept : Result[String, String]) -> Unit {
+      match kept {
+        Ok(id) if id == next_key => ()
+        Ok(_) => {
+          k(Err("another next key is kept"))
+          return
+        }
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+      }
+      if !self.self_heal_can_promote(old_key, next_key) {
+        k(Ok(()))
+        return
+      }
+      promote(next_key, fn(r : Result[String, String]) -> Unit {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => self_heal_after_promote_step_k(affected, 0, old_key, next_key, fn() -> Unit {
+            for c in self.heal_peer_cores() {
+              c.pair_told(false, true)
+            }
+            k(Ok(()))
+          })
+        }
+      })
+    })
+  })
+}
+
+fn self_heal_reissue_for_list_k(
+  targets : Array[(ClientCore, String)],
+  idx : Int,
+  old_key : String,
+  next_key : String,
+  all_marked : Bool,
+  after : (Bool) -> Unit,
+) -> Unit {
+  if idx >= targets.length() {
+    after(all_marked)
+    return
+  }
+  let (c, ws) = targets[idx]
+  let marked = c.put_box_reissue_pref(ws, old_key, next_key)
+  c.self_heal_reissue_box_k(ws, old_key, next_key, fn(_ : Result[Unit, String]) -> Unit {
+    self_heal_reissue_for_list_k(targets, idx + 1, old_key, next_key, all_marked && marked, after)
+  })
+}
+
+/// After `lock.confirmSigner` (or `personal_restate_k`) commits `next_key` on the personal lock:
+/// immediately persist `vaultBoxReissuePending` and reissue `vault-box` certs for all workspaces bound
+/// to this personal lock (without waiting for whole-device promotion), then promote ONLY if
+/// `self_heal_can_promote` passes across the whole device.

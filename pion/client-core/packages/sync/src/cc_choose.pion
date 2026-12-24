@@ -1320,9 +1320,12 @@ fn ClientCore::station_safe_mode_block(
   let scope_ws = choose_scope_of(addr)
   let too_old = self.station_outdated_for_lock(scope_ws, id, version)
   let sub = self.membership.effective_sub()
-  let can = match (owner, self.device_sign_key, self.choose_effective_lock(scope_ws)) {
-    (true, Some(k), Some(ef)) => match self.lock_device_signer(ef.state, k, (self.choose_now() / 1000L).to_double(), prefer_sub=sub) {
-      Some(by) => by.sub == sub && by.own && by.role == "owner"
+  let can = match (owner, self.choose_effective_lock(scope_ws)) {
+    (true, Some(ef)) => match self.lock_sign_key_for_state(ef.state) {
+      Some(k) => match self.lock_device_signer(ef.state, k, (self.choose_now() / 1000L).to_double(), prefer_sub=sub) {
+        Some(by) => by.sub == sub && by.own && by.role == "owner"
+        None => false
+      }
       None => false
     }
     _ => false
