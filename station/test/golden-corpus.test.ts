@@ -390,8 +390,9 @@ test("golden-corpus pi: production piSetup/piProvider contract", () => {
   const cases = loadCorpusJsonl(join(CORPUS_DIR, "pi.jsonl")).filter((c) => c.kind === "pi-setup");
   for (const c of cases) {
     const provider = piProvider(c.input.route, c.input.model, c.input.effort, c.input.sessionRoute);
-    assert.equal(provider.compat?.supportsDeveloperRole, c.expected.supportsDeveloperRole, c.id);
-    assert.equal(provider.compat?.supportsStore, c.expected.supportsStore, c.id);
+    assert.equal(provider.compat, undefined, c.id);
+    assert.equal(provider.models[0]?.compat?.supportsDeveloperRole, c.expected.supportsDeveloperRole, c.id);
+    assert.equal(provider.models[0]?.compat?.supportsStore, c.expected.supportsStore, c.id);
     const setup = piSetup(
       c.input.route,
       c.input.model,

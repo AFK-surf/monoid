@@ -1205,6 +1205,14 @@ fn is_openai_own(base_url : String) -> Bool {
   station_common::str_has_prefix(base_url, "https://api.openai.com/") || base_url == "https://api.openai.com"
 }
 
+fn is_anthropic_model(model : String) -> Bool {
+  let m = station_common::ascii_lower(model)
+  station_common::str_has_prefix(m, "anthropic/") ||
+  station_common::str_has_prefix(m, "claude-") ||
+  station_common::str_contains(m, "/claude-") ||
+  station_common::str_contains(m, ".claude-")
+}
+
 pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   // (Pi has no text-only run: its own shell and file tools would be there: runtime.ts `textOnly`)
   if opts.text_only {
@@ -1330,6 +1338,17 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         }
         None => ()
       }
+      let compat_entries : Array[(String, base_codec::Json)] = []
+      if route.api != "anthropic-messages" && !is_openai_own(route.base_url) {
+        compat_entries.push(("supportsDeveloperRole", base_codec::json_bool(false)))
+        compat_entries.push(("supportsStore", base_codec::json_bool(false)))
+      }
+      if route.api == "openai-completions" && is_anthropic_model(m) {
+        compat_entries.push(("cacheControlFormat", base_codec::json_str("anthropic")))
+      }
+      if compat_entries.length() > 0 {
+        pi_model_fields.push(("compat", base_codec::json_obj(compat_entries)))
+      }
       let prov_entries : Array[(String, base_codec::Json)] = [
         ("name", base_codec::json_str(route.name)),
         ("baseUrl", base_codec::json_str(route.base_url)),
@@ -1344,9 +1363,6 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
           hdr_entries.push((exp[i].0, base_codec::json_str(exp[i].1)))
         }
         prov_entries.push(("headers", base_codec::json_obj(hdr_entries)))
-      }
-      if route.api != "anthropic-messages" && !is_openai_own(route.base_url) {
-        prov_entries.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))])))
       }
       setup_entries.push(("provider", base_codec::json_obj(prov_entries)))
       args.push("--model")
