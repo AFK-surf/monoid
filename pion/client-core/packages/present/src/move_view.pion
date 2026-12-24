@@ -396,6 +396,24 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
   ])
 }
 
+/// What `GET /move/size` said (`raw`, None: nothing yet, or `failed` for good) in words: null where the station says none.
+pub fn move_size_shown(raw : Option[base_codec::Json], failed : Bool, lang : String) -> base_codec::Json {
+  if raw.is_none() && failed {
+    return base_codec::Json::Null
+  }
+  let said = raw.unwrap_or(base_codec::Json::Null)
+  let light = match cj_num(said, "light") { Some(n) => js_bytes(n); None => "" }
+  let full = match cj_num(said, "full") {
+    Some(n) => if cj_true(said, "atLeast") { i18n::tr(lang, "core-views.move.atLeast", [("size", js_bytes(n))]) } else { js_bytes(n) }
+    None => ""
+  }
+  base_codec::json_obj([
+    ("light", base_codec::json_str(light)),
+    ("full", base_codec::json_str(full)),
+    ("measuring", base_codec::json_bool(light == "" && full == "" && (raw.is_none() || cj_true(said, "measuring")))),
+  ])
+}
+
 /// `moveWhy`: why another station of the workspace cannot be moved to now ("" it can).
 pub fn move_why(online : Bool, overview : base_codec::Json, lang : String) -> String {
   if !online {

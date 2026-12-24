@@ -583,7 +583,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       audience,
       sub,
       name: profile?.name || claims.name || "",
-      picture: profile?.picture ?? "",
       nonce,
     });
     return reply({

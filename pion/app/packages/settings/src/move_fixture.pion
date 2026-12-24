@@ -17,6 +17,8 @@ struct MoveFixture {
   mut off : Bool
   mut refused : Option[(codec::Json, String)]
   mut stopping : Bool
+  // What moving a chat takes: "" measured, "measuring", "none" (a station from before).
+  mut size : String
 }
 
 ///|
@@ -37,6 +39,7 @@ fn move_fixture_reset() -> Unit {
   fx_move.off = false
   fx_move.refused = Option::None
   fx_move.stopping = false
+  fx_move.size = ""
   fixture_move_asked.clear()
 }
 
@@ -52,6 +55,13 @@ pub fn fixture_move(offered? : Bool, stage? : String, off? : Bool, targets? : Bo
   fx_move.stage = stage
   fx_move.off = off
   fx_move.targets = targets
+  fx_changed()
+}
+
+///|
+/// A test's switch: what moving a chat takes, "" measured, "measuring", "none" for a station that does not say.
+pub fn fixture_move_size(size : String) -> Unit {
+  fx_move.size = size
   fx_changed()
 }
 
@@ -235,7 +245,13 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
   }
   let left = collections::arr_fold(modules, 0, fn(n, m) { n + number(Some(m), "total").to_int() - number(Some(m), "done").to_int() })
   let there = collections::arr_fold(modules, 0, fn(n, m) { n + number(Some(m), "done").to_int() })
-  obj([("to", str(to)), ("toName", str(name)), ("targets", codec::Json::Array(targets)), ("canMove", codec::Json::True), ("moving", if mid {
+  // (what moving the chat named takes: fixture_move_size's)
+  let size = if text(p, "item") == "" || fx_move.size == "none" { codec::Json::Null } else if fx_move.size == "measuring" {
+    obj([("light", str("")), ("full", str("")), ("measuring", codec::Json::True)])
+  } else {
+    obj([("light", str("1.8 MB")), ("full", str("3.4 GB")), ("measuring", codec::Json::False)])
+  }
+  obj([("size", size), ("to", str(to)), ("toName", str(name)), ("targets", codec::Json::Array(targets)), ("canMove", codec::Json::True), ("moving", if mid {
     obj([("module", str("chats")), ("item", str("k3")), ("line", str(tr("core-views.move.module.chats") + " · 修复登录后首页闪白 · 12 MB / 40 MB")), ("progress", moving), ("paused", if fx_move.stage == "paused" { codec::Json::True } else { codec::Json::False }), ("held", if fx_move.stage == "held" { codec::Json::True } else { codec::Json::False }), ("stopping", (if fx_move.stopping { codec::Json::True } else { codec::Json::False }))])
   } else {
     codec::Json::Null

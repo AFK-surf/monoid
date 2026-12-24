@@ -417,6 +417,29 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
   }
 });
 
+// (what they read is held to static_guards by station/test/static-guards-reads.mjs, as they run)
+test("a pull request alone runs the station's static guards beside check-base, where their sources changed", { skip: process.platform === "win32" }, () => {
+  const start = check.indexOf("  static_guards='");
+  const script = `
+    ${check.match(/^touches_but\(\).*$/m)![0]}
+    ${check.match(/^part\(\).*$/m)![0]}
+    step() { echo "$2"; }
+    changed=$1
+    ${check.slice(start, check.indexOf("\n  fi\n", start) + 6)}`;
+  const run = (path: string, event = "pull_request", part = "station core cloud-tests") => execFileSync("sh", ["-ec", script, "sh", path], {
+    encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event, STILLFAIL_CHECK_PART: part },
+  }).trim();
+  const host = "pion/station-host/host_sessions/src/a.pion";
+  for (const path of ["station/src/mesh/a.ts", "pion/station/packages/front/src/a.pion", "pion/station-main/packages/station_store/src/a.pion", host, "station/test/platform-apart.test.ts"]) {
+    assert.equal(run(path), "station: static guards", path);
+  }
+  for (const path of ["station/test/a.test.ts", "pion/station-host/host_sessions/src/a_test.pion", "pion/station-host/tests/e2e/a.pion", "pion/app/packages/a/src/a.pion"]) {
+    assert.equal(run(path), "", path);
+  }
+  assert.equal(run(host, "merge_group"), "", "the queue's check-station runs them");
+  assert.equal(run(host, "pull_request", "station-tests"), "");
+});
+
 test("the Linux probe rejects unmarked steps and each independent parser gate", () => {
   const probe = (path: string, base: boolean, source = check) => execFileSync("sh",
     ["-c", source, "scripts/check.sh", "plan-linux"], {

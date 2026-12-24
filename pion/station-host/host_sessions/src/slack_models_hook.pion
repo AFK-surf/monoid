@@ -760,6 +760,12 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
     let (latest_gen, latest_working_start_gen) = slack_thread_serial_gens(key)
     match cur.action {
       Working(status_text, mts) => {
+        // It works again: where it stood is no longer so, whatever came since (Node surface.ts `working`). A stop that
+        // supersedes this status takes no line back itself, and a newer standsAt waits behind this job in the thread's
+        // queue, so the line taken back is always an older turn's.
+        if status_text != "" && stands_get(cur.stands, slack_stands_key(cur.local, cur.ch, cur.tts)) != "" {
+          let _ = slack_call_stands_at(w, cur.data, cur.local, cur.workspace, home_str, cur.stands, cur.ch, cur.tts, base_codec::json_null())
+        }
         // Only Working("working") may be superseded by any newer action (clear/standsAt/next turn).
         // Working("") (clear to active) may ONLY be superseded by a newer Working("working"), NEVER by StandsAt!
         let skip = if status_text != "" {
@@ -787,11 +793,6 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
               on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
             ),
           )
-          // Re-check generation after the HTTP call: never clear a standsAt produced while we were in flight.
-          let (after_gen, _) = slack_thread_serial_gens(key)
-          if status_text != "" && cur.gen == after_gen && stands_get(cur.stands, slack_stands_key(cur.local, cur.ch, cur.tts)) != "" {
-            let _ = slack_call_stands_at(w, cur.data, cur.local, cur.workspace, home_str, cur.stands, cur.ch, cur.tts, base_codec::json_null())
-          }
         }
       }
       StandsAt(kind, words) => {

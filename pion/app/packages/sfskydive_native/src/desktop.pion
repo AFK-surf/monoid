@@ -1300,6 +1300,7 @@ pub fn install(w : World) -> Unit {
           auth_error: "",
           auth_logout_failed: false,
           last_error: if clear_last_error { "" } else { s.last_error },
+          phase: if clear_last_error && s.phase == "error" { "idle" } else { s.phase },
         }
       })
       let after_cur = settings::skydive_state_untracked()
@@ -1409,6 +1410,11 @@ pub fn install(w : World) -> Unit {
       let cur = settings::skydive_state_untracked()
       let logout_blocked = cur.auth_source != "profile" && (cur.auth_logout_failed || cur.standalone_logout_failed)
       if !standalone_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), logout_blocked, on) {
+        if mic_press_waits_for_lease(on, cur.auth_source, cur.capsule_open, settings::skydive_capsule_is_running(cur), has_matching_profile_lease(cur)) {
+          // (asks for the account's token, then listens: the person asked for the microphone, and need not press again)
+          start_voice_session_now()
+          return false
+        }
         let _ = refuse_unleased_profile_start(cur)
         return false
       }

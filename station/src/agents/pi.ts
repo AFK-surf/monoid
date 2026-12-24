@@ -32,7 +32,7 @@ import { seesImages } from "../accounts/models.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, type PiRoute } from "./profiles.ts";
+import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, thinksAdaptively, type PiRoute } from "./profiles.ts";
 import { ultraModel, ultraOf } from "../accounts/ultra.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
@@ -91,7 +91,9 @@ export function piProvider(route: PiRoute, model: string, effort: string | undef
   const window = known?.context;
   const output = known?.output;
   const compat: Json = {};
-  if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) {
+  if (route.api === "anthropic-messages") {
+    if (thinksAdaptively(model)) compat.forceAdaptiveThinking = true;
+  } else if (!openaiOwn(route.baseURL)) {
     compat.supportsDeveloperRole = false;
     compat.supportsStore = false;
   }

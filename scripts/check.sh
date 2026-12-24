@@ -555,6 +555,13 @@ if part ts; then
     step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
+  # The root's tests of the web's host read its sources (test/web-boot.test.ts slices core.ts): a change there alone
+  # runs them, or one it broke turns red at the next change that runs the whole root suite, another's.
+  if [ $full = 1 ] && [ $tests_ran = 0 ] && touches '^web/src/app/'; then
+    # shellcheck disable=SC2046 # test files' names, split on purpose
+    step "tests: web host" after root node --test $(grep -l 'web/src/app/' test/web-*.test.ts)
+  fi
+
   # The clients' types are made from the shared contract (shared/shapes/schema.ts): checked in, and never other than
   # what it makes.
   if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then
@@ -1334,6 +1341,14 @@ EOF
     step "typecheck: station" after station sh -c 'cd station && pnpm exec tsgo --noEmit'
     # The station's time is its Clock's (写法): the machine's only through ops/fibers.ts' wall.
     step "station: time through its clock" sh -c '! git grep -nE "Date\.now\(|new Date\(\)|setTimeout\(|setInterval\(" -- station/src ":!station/src/ops/fibers.ts"'
+  fi
+  # A PR runs none of station-tests (the queue's check-station does): of them, these two read sources alone, in seconds
+  # and with nothing installed, so a PR hears of them here. station/test/static-guards-reads.mjs holds static_guards to
+  # what they read.
+  static_guards='^station/src/.*\.ts$|^pion/(station|station-main)/packages/.*\.pion$|^pion/station-host/.*\.pion$|^station/test/(pion-static-guards\.test\.ts|platform-apart\.test\.ts|pion-sqlite-tx-scanner\.ts|static-guards-reads\.mjs)$'
+  static_guards_but='_test\.pion$|^pion/station-(main|host)/(.*/)?tests?/'
+  if part station && ! part station-tests && [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && touches_but "$static_guards" "$static_guards_but"; then
+    step --inline "station: static guards" env STILLFAIL_GUARD_READS="$static_guards" STILLFAIL_GUARD_READS_BUT="$static_guards_but" node --import ./station/test/static-guards-reads.mjs --test --test-timeout=60000 station/test/pion-static-guards.test.ts station/test/platform-apart.test.ts
   fi
   # (not where check-linux, in the same run, reads it for the change's other paths: STILLFAIL_CHECK_LINUX_RUNS)
   if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/' && ! { [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" = 1 ] && touches "$ts_plan_covers_paths"; }; then

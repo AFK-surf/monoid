@@ -209,14 +209,8 @@ void stillfail_core_runtime_init_consts(void) {
   }
   atomic_fetch_add(&g_init_consts_calls, 1);
 }
-void *pion_world_init(int argc, char **argv) {
-  (void)argc;
-  (void)argv;
-  return NULL;
-}
 /* `sql_native`'s: after the core's constants, before its driver is bound, under the same lock */
-void pion_sql_native_install(void *world) {
-  (void)world;
+void pion_sql_native_install(void) {
   if (atomic_load(&g_init_consts_calls) == 0 || atomic_load(&g_attach_runtime_calls) != 0) atomic_store(&g_order_bad, 1);
   if (pthread_mutex_trylock(&g_host_pion_lock) == 0) {
     pthread_mutex_unlock(&g_host_pion_lock);

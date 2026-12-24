@@ -312,7 +312,7 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
   let full : Array[String] = []
   for ws in wss { if full_member(cloud, Some(ws)) { full.push(ws) } }
   let here = field(cloud, "station")
-  if self.reads is None { self.reads = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => Some(d); Err(_) => None } }
+  if self.reads is None { self.reads = match keeper_reads_attach(self.data, stop=Some(self.stop)) { Ok(d) => Some(d); Err(_) => None } }
   // (no workspace to tell is said too: the worker lets go of what the workspaces left were owed)
   let batch : Array[(String, PeerNotifyPending, Option[String])] = []
   for ws in full {

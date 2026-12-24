@@ -42,13 +42,28 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
   let host : signals::Signal[String] = signals::signal(if managed { hostapi::app_said("local_station") } else { "" }, same=fn(a, b) {
     a == b
   })
+  // (this machine's station told the core as what this page is about while it shows, so that it is linked though it is in
+  // a workspace the device does not follow: its version and its update are read here alone)
+  let wid = ui::reactive_window_id()
+  let about_station = signals::ref_new("")
+  let station_told = signals::ref_new("")
+  let tell_station = fn(address : String) {
+    if station_told.v != address {
+      station_told.v = address
+      sfbase::focus_station_said(core.call, wid, address)
+    }
+  }
   v.when_active(while_covered=true, fn() {
     page_active.v = true
     active_gen.v += 1
     if managed {
       host.set(hostapi::app_said("local_station"))
     }
-    fn() { page_active.v = false }
+    tell_station(about_station.v)
+    fn() {
+      page_active.v = false
+      tell_station("")
+    }
   })
   |> ignore
   v.owns(fn() { page_disposed.v = true }) |> ignore
@@ -66,6 +81,14 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
     |> ignore
   }
   let station = fn() { Some(match codec::parse_json(host.get()) { Ok(x) => x, Err(_) => codec::Json::Null }) }
+  if managed {
+    v.reacts(fn() { station_address_in_reach(core, host_station_address(station())) }, fn(address) {
+      about_station.v = address
+      if page_active.v {
+        tell_station(address)
+      }
+    })
+  }
   // (what is said of what the pointer rests on, its station's row's: drawn over the page in its own node, station_node's)
   let tips = sf::TipLayer::new(fn() { Some(v) })
   // (its blocks: the version's; this machine's station's where there is one (its data); the statistics' where the
@@ -305,7 +328,7 @@ fn station_address_in_reach(core : settings::Core, address : String) -> String {
 /// to it, how an update goes or why it failed, its 自动更新 for its workspace's managers), out of its software alone
 /// (`stationPart`'s `updates`, its `station`), and why an update asked here failed under it. Otherwise (in no workspace
 /// of this account's, away, its software not read yet) its version as its host says it, and while it is away, that its
-/// update is seen once it is up.
+/// update is seen once it is up, or, where its host says it runs, once the app reaches it.
 fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[codec::Json], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
   // (its address in its workspace as it stands now from live host JSON, or in another it is in with this account)
   let cur_address = fn() {
@@ -374,7 +397,11 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
         }
       }, note=fn() {
         if row(address) is Some(_) && !settings::flag(row(address), "online") {
-          sf::t("web-pages.stations.softwareOffline")
+          // (its host says it runs: only the app's link to it is not up, never said offline beside 本机 Station's 运行中)
+          match settings::text(host(), "runner") {
+            "" | "none" => sf::t("web-pages.stations.softwareOffline")
+            _ => sf::t("web-pages.stations.softwareUnlinked")
+          }
         } else {
           ""
         }

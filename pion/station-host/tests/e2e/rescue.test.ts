@@ -152,6 +152,8 @@ test("createMeshPortScanner captures all bind addresses across split and interle
     [`mesh listening station=a sockets=["0.0.0.0:42001","[::]:42002"]\n`, 42001],
     [`mesh listening station=a sockets=["[::]:42002","0.0.0.0:42001"]\n`, 42001],
     [`mesh listening station=a sockets=["[::]:43002","[::1]:43001"]\n`, 43001],
+    // Written before another thread's line had its own end.
+    [`agents' door open url=http://127.0.0.1:39707/mcpmesh listening station=a sockets=["127.0.0.1:41003","[::]:41004"]\n\n`, 41003],
   ];
   for (const [line, expected] of cases) {
     const s = createMeshPortScanner();

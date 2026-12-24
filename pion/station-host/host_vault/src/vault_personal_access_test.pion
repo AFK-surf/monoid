@@ -160,7 +160,7 @@ test "secret_cancel withdraws its request in the store and in its body, as its c
   let w = vm_world("pa_cancel")
   vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
   let asked = vm_asked(w, "s1", "GitHub")
-  match cancel_request_in_db(w.db, vm_caller("s1"), VM_WS, asked.request) { Ok(m) => debug_assert(m.starts_with("Withdrew request"), m); Err(e) => panic(e) }
+  match cancel_request_in_db(w.db, vm_caller("s1"), VM_WS, asked.request, 1000L) { Ok(m) => debug_assert(m.starts_with("Withdrew request"), m); Err(e) => panic(e) }
   let row = match w.db.first("SELECT status, json_extract(body,'$.status') AS said FROM vault_requests WHERE ws=? AND id=?", [text(VM_WS), text(asked.request)]) { Ok(Some(r)) => r; _ => panic("row") }
   debug_assert(row_text(row, "status") == "withdrawn" && row_text(row, "said") == "withdrawn", "status and body: " + row_text(row, "said"))
   match w.door.decided(VM_WS, asked.request) {

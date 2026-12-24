@@ -895,20 +895,28 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   }
 }
 
-/// The `usageRecap` topic: personal full-year recap aggregated across stations.
-fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  // The scope selects the account. Each of its confirmed workspaces supplies personal station reports.
-  let anchor = topic_scope(self, topic)
-  let year = recap_year(topic)
-  let tz = self.utc_offset_min
-  let ready = self.recap_workspace_ready(anchor)
+/// Read each account through its own membership, cache and station links. Even the
+/// same station can have a different personal report in another account.
+fn ClientCore::append_recap_sources(self : ClientCore, anchor : String, year : Int, tz : Int, fetch : Bool, sources : Array[present::UsageRecapSource]) -> (Bool, Bool) {
   let briefs : Array[views::StationBrief] = []
-  if ready {
+  let mut missing_stations = false
+  if self.can_read_workspace("") {
+    // The account can list stations before this device has read the workspace.
+    // Without a roster, no station can report its own missing data.
+    let listed : Map[String, Int] = Map::new()
+    if self.me_doc() is Some(me) {
+      for entry in present::cj_arr(me, "workspaces") {
+        if present::cj_string(entry, "id") is Some(ws) {
+          listed.set(ws, present::cj_num(entry, "stations").unwrap_or(0.0).to_int())
+        }
+      }
+    }
     let scopes = self.membership.known_workspaces()
-    if !scopes.contains(anchor) { scopes.push(anchor) }
+    if anchor != "" && !scopes.contains(anchor) { scopes.push(anchor) }
     for ws in scopes {
       if !self.recap_workspace_ready(ws) { continue }
       let stations = self.briefs_or_overview_fallback(ws, true)
+      if stations.length() < listed.get(ws).unwrap_or(0) { missing_stations = true }
       if stations.length() > 0 {
         self.preload_station_recaps_from_db(ws, year, tz)
         for station in stations { briefs.push(station) }
@@ -916,13 +924,16 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
     }
   }
   let stations_pending = self.live && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() &&
-  (!ready || (briefs.length() == 0 && !present::cj_is_obj(self.workspace_doc_json(anchor))))
-  let sources : Array[present::UsageRecapSource] = []
+  anchor != "" && briefs.length() == 0 && !present::cj_is_obj(self.workspace_doc_json(anchor))
   for b in briefs {
     let k = recap_cache_key_cc(b.address, year, tz)
     // A background workspace can have a cached online flag but no active transport.
-    let online = b.online && self.station_sync_of(b.address).is_some()
-    if self.live && online {
+    let linked = self.station_sync_of(b.address).is_some()
+    let online = if linked { b.online } else { self.recap_target(b.address).is_some() }
+    let available = online && (!linked || self.live)
+    // Each slot starts requests only from its own subscription. A peer can
+    // evaluate this view before the runtime has subscribed this slot.
+    if fetch && available {
       if self.station_recaps_live.get(k) != Some(true) && self.station_recaps_refused.get(k) != Some(404) {
         self.want_station_recap(b.address, year, tz, false)
       }
@@ -941,7 +952,7 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
     let is_live = self.station_recaps_live.get(k) == Some(true)
     // Keep ready cached data visible while revalidating (usage event, reconnect, or reopen);
     // only report `loading` when no non-reading snapshot is available yet.
-    let loading = self.live && online && !is_live && !refused_404 && !failed && !has_ready_doc
+    let loading = available && !is_live && !refused_404 && !failed && !has_ready_doc
     sources.push(present::UsageRecapSource::{
       station: b.address,
       online,
@@ -951,9 +962,36 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
       loading,
     })
   }
+  (stations_pending, missing_stations)
+}
+
+/// The opening workspace authorizes the view. Combine raw reports before
+/// computing active days, streaks, prompt times and the top models and chats.
+fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let anchor = topic_scope(self, topic)
+  let year = recap_year(topic)
+  let tz = self.utc_offset_min
+  let sources : Array[present::UsageRecapSource] = []
+  let mut stations_pending = false
+  let mut missing_stations = false
+  let shadow = id < 0L && topic.param("scope").is_none()
+  if shadow || self.recap_workspace_ready(anchor) {
+    let peers = match self.slot_peers { Some(p) => (p.cores)(); None => [] }
+    let accounts = if !shadow && peers.length() > 1 { peers } else { [self] }
+    for core in accounts {
+      let ws = if !shadow && physical_equal(core, self) { anchor } else { "" }
+      let (pending, missing) = core.append_recap_sources(ws, year, tz, physical_equal(core, self), sources)
+      if pending { stations_pending = true }
+      if missing { missing_stations = true }
+    }
+  } else {
+    stations_pending = self.live && self.can_read_workspace("")
+  }
   let raw_view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
   let view = if stations_pending {
     present::as_shaped("UsageRecapView", present::cj_with(raw_view, "reading", base_codec::json_bool(true)))
+  } else if missing_stations {
+    present::as_shaped("UsageRecapView", present::cj_with(raw_view, "partial", base_codec::json_bool(true)))
   } else {
     raw_view
   }
@@ -1203,6 +1241,74 @@ fn ClientCore::answer_collected_chat_jobs(
   preloaded_target : Option[(String, Option[String], Array[String])] = None,
 ) -> protocol::CoreEvent {
   let agents : Array[String] = []
+  if summary {
+    let split_agents : Array[String] = []
+    return match views::collect_chat_jobs_summary(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, preloaded_target~, agents_out=agents, split_agents_out=split_agents) {
+      sql::SqlResult::Ok(items) => {
+        if !self.db.is_read_only() && !self.membership.is_unauthenticated() && store::session_job_meta_repair_pending(self.db) {
+          self.maint_add(maint_task(store::SESSION_JOB_COLS_TASK, MaintJob::SessionJobCols))
+        }
+        let clock = self.station_clock()
+        if !authoritative && !agents.is_empty() && self.has_remote_jobs_for_chat(station, agents) {
+          let ws = choose_scope_of(station)
+          let briefs = self.confirmed_station_briefs(ws, key_prefix="jobs:", is_online=self.choose.online)
+          let remote_items : Array[base_codec::Json] = []
+          let seen_remote : Map[String, Bool] = Map::new()
+          for item in items {
+            let jid = match item {
+              store::SessionJobSummaryItem::Native(jid, _, _, _) => jid
+              store::SessionJobSummaryItem::Legacy(j) => j_str(j, "id")
+            }
+            if jid != "" { seen_remote.set(jk_key(station, jid), true) }
+          }
+          if !split_agents.is_empty() && store::session_job_meta_ready(self.db) {
+            let local_cands = self.remote_job_ids_on_station(station, agents, seen_remote, briefs)
+            if !local_cands.is_empty() {
+              match store::session_job_owners_many(self.db, station, split_agents, local_cands) {
+                sql::SqlResult::Ok(owners) => {
+                  for jid in owners.keys() {
+                    seen_remote.set(jk_key(station, jid), true)
+                  }
+                }
+                sql::SqlResult::Err(_) => {
+                  let leg_agents : Array[String] = []
+                  return match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=true, preloaded_target~, agents_out=leg_agents) {
+                    sql::SqlResult::Ok(jobs) => {
+                      let fallback_clock = self.station_clock()
+                      self.append_remote_jobs(station, leg_agents, jobs, briefs)
+                      let (value, next) = present::chat_jobs_of(jobs, fallback_clock, summary=true)
+                      match next {
+                        Some(ms) => self.chat_jobs_again_in(ms, fallback_clock.now)
+                        None => ()
+                      }
+                      protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, fallback_clock)), None)
+                    }
+                    sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+                  }
+                }
+              }
+            }
+          }
+          self.append_remote_jobs_seen(station, agents, remote_items, seen_remote, briefs)
+          for j in remote_items { items.push(store::SessionJobSummaryItem::Legacy(j)) }
+        }
+        let summary_items : Array[present::JobSummaryItem] = []
+        for item in items {
+          match item {
+            store::SessionJobSummaryItem::Native(_, svc, tone, ended_at) => summary_items.push(present::JobSummaryItem::Native(svc, tone, ended_at))
+            store::SessionJobSummaryItem::Legacy(j) => summary_items.push(present::JobSummaryItem::Full(j))
+          }
+        }
+        let (value, next) = present::chat_jobs_summary_of(summary_items, clock)
+        match next {
+          Some(ms) => self.chat_jobs_again_in(ms, clock.now)
+          None => ()
+        }
+        protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
+      }
+      sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    }
+  }
   match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~, agents_out=agents) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()

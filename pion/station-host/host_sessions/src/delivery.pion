@@ -332,8 +332,13 @@ fn letter_from_peer_local(w : World, data : String, home : String, req : host_me
   match peer_delivery_workspace(request,req.workspace,req.outside) { Ok(_) => (); Err(e) => return AnsweredRejected(e) }
   let files = prop(request,"files")
   if (text == "" && values(files).length() == 0) || target == "" || from == "" { return AnsweredRejected("a message needs to, session and text or files") }
-  let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
-  let link = field(prop(request,"from"),"link")
+  let (title, link) = if req.inbound_controller {
+    let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+    (inbound_controller_origin_from_cloud(cloud, req.peer), "")
+  } else {
+    let t = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
+    (t, field(prop(request,"from"),"link"))
+  }
   let lang = host_upkeep::config_lang(w,data)
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Answered(Err(e.message)) }
   let hub_key = req.hub_inbox_key()

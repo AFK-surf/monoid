@@ -110,35 +110,23 @@ test "opened session is rewritten only for a sole candidate" {
   s.dispose()
 }
 
-// Verify via EXPLAIN QUERY PLAN and hit-vs-miss execution that a kept chat_row
-// hit uses indexed seeks, returns null c.json, and does not exceed miss steps.
-// (Calibrated for pure-Pion SQLite: avoids coupling to C SQLite VDBE opcodes/registers.)
-fn listed_seek_guard(db : sql::Sql, s : sqlite_shell::SqliteShell, q : String) -> Unit {
-  let hit_params = [base_codec::json_str("[[\"ws/a\",0,\"c-1\"]]"), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX)]
-  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, hit_params)
-  let mut has_r_search = false
-  let mut has_c_search = false
-  let mut has_c_scan = false
-  for row in plan {
-    let detail = sql::col_text(row, 3)
-    if detail.contains("SEARCH r USING") { has_r_search = true }
-    if detail.contains("SEARCH c USING") { has_c_search = true }
-    if detail.contains("SCAN c") { has_c_scan = true }
+// Look for the branch that nulls the first search key on a hit and jumps past
+// both the three-column chat index seek and its table lookup.
+fn listed_seek_guard(db : sql::Sql, q : String) -> Unit {
+  let plan = mt_rows_p(db, "EXPLAIN " + q, [base_codec::json_str("[[\"ws/a\",0,\"c-1\"]]"), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX)])
+  for i in 0..<plan.length() {
+    let op = plan[i]
+    if sql::col_text(op, 1) != "SeekGE" || sql::col_text(op, 5) != "3" { continue }
+    let reg = sql::col_int(op, 4)
+    for j in 0..<i {
+      if sql::col_text(plan[j], 1) != "NotNull" { continue }
+      let k = sql::col_int(plan[j], 3)
+      if k <= j || k + 1 >= i || sql::col_text(plan[k], 1) != "Null" || sql::col_int(plan[k], 3) != reg { continue }
+      let jump = plan[k + 1]
+      if sql::col_text(jump, 1) == "IsNull" && sql::col_int(jump, 2) == reg && sql::col_int(jump, 3) > i + 2 && sql::col_text(plan[i + 2], 1) == "DeferredSeek" { return }
+    }
   }
-  om_must(has_r_search && has_c_search && !has_c_scan, "a kept row must use indexed seeks for chat_row and chat")
-  let hit_rows = mt_rows_p(db, q, hit_params)
-  let hit_steps = s.ran_steps[s.ran.length() - 1]
-  om_must(
-    hit_rows.length() == 1 && sql::col_text(hit_rows[0], 3) != "" && sql::col_text(hit_rows[0], 1) == "",
-    "a kept row hit must skip chat payload",
-  )
-  let miss_params = [base_codec::json_str("[[\"ws/a\",0,\"c-1\"]]"), base_codec::json_str("nomatch:")]
-  let miss_rows = mt_rows_p(db, q, miss_params)
-  let miss_steps = s.ran_steps[s.ran.length() - 1]
-  om_must(
-    miss_rows.length() == 1 && sql::col_text(miss_rows[0], 1) != "" && hit_steps <= miss_steps,
-    "a kept row must skip the chat index seek: hit=" + hit_steps.to_string() + " miss=" + miss_steps.to_string(),
-  )
+  panic("a kept row must skip the chat index seek")
 }
 
 test "listed payloads skip chat on a hit, upgrade old rows and read changing rows once" {
@@ -162,7 +150,7 @@ test "listed payloads skip chat on a hit, upgrade old rows and read changing row
   for i in at..<s.ran.length() {
     if s.ran[i].contains("LEFT JOIN chat_row r") { query = s.ran[i] }
   }
-  listed_seek_guard(db, s, query)
+  listed_seek_guard(db, query)
   om_run(db, "UPDATE chat_row SET whole=json_remove(whole,'$.dbUnread')")
   let start = s.ran.length()
   let old = views::RowsMemo::new()

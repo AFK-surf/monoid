@@ -97,10 +97,7 @@ pub fn icon_parts_node(parent : view::View, name : String, parts : Array[Int], s
     v
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
-    .shapes(.Is(match icon_numbers(name) {
-      Some(d) => icon_shapes(icon_data_parts(d, parts), size / 24.0, 0x000000FFL)
-      Option::None => []
-    }), loc="src/controls/marks_node.pion@ui")
+    .shapes(.Is(icon_parts_shapes(name, parts, size, 0x000000FFL)), loc="src/controls/marks_node.pion@ui")
     .tint(tint, loc="src/controls/marks_node.pion@ui")
     |> ignore
   }, loc="src/controls/marks_node.pion@ui")
@@ -202,10 +199,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
     }, fn(w) {
       let (id, ink, scale) = w
       if id == "" {
-        let shapes = match icon_numbers(unknown_maker_icon) {
-          Some(d) => icon_shapes(d, size / 24.0, 0x000000FFL)
-          Option::None => []
-        }
+        let shapes = icon_drawn(unknown_maker_icon, size, 0x000000FFL)
         v
         .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
         .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")

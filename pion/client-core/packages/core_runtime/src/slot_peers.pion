@@ -44,6 +44,10 @@ fn shadow_frame(j : String) -> Option[String] {
   if !j.starts_with("{\"id\":-") {
     return None
   }
+  // The wire writes integer ids in decimal. The recap owns -2000 through -2100.
+  if (j.starts_with("{\"id\":-20") && j.index_of(",") == 11) || j.starts_with("{\"id\":-2100,") {
+    return Some("usageRecap")
+  }
   for i in 0..<AGGREGATE_TOPICS.length() {
     if j.starts_with("{\"id\":" + shadow_id(i).to_string() + ",") {
       return Some(AGGREGATE_TOPICS[i])
@@ -63,7 +67,7 @@ fn shadow_release(dev : RuntimeSession) -> Unit {
   root.shadow_held.clear()
   for name in names {
     if !dev.stopped {
-      emit_topic_refresh(dev, name)
+      refresh_shadow_readers(dev, name)
     }
   }
 }
@@ -81,7 +85,7 @@ fn shadow_said(name : String) -> Unit {
   match root.session {
     Some(dev) => if !dev.stopped {
       root.shadow_saying = true
-      emit_topic_refresh(dev, name)
+      refresh_shadow_readers(dev, name)
       root.shadow_saying = false
     }
     None => ()
@@ -133,6 +137,7 @@ fn wire_slot_peers(dev : RuntimeSession) -> Unit {
 /// Each other slot holding a shadow of every aggregate topic the app holds of the primary now, and no other.
 fn sync_shadow_subs(sess : RuntimeSession) -> Unit {
   let dev = slot_dev(sess)
+  sync_recap_shadows(dev)
   let wanted : Array[Bool] = []
   for _ in AGGREGATE_TOPICS {
     wanted.push(false)
@@ -188,6 +193,51 @@ fn sync_shadow_subs(sess : RuntimeSession) -> Unit {
         }
       } else if current.is_some() {
         release_sub_id(s, sid)
+      }
+    }
+  }
+}
+
+/// A recap stays on the account that owns its opening workspace. Its updates
+/// reach every window, without feeding an internal subscription back into itself.
+fn refresh_shadow_readers(dev : RuntimeSession, name : String) -> Unit {
+  if name == "usageRecap" {
+    for s in all_slots(dev) {
+      emit_topic_refresh(s, name, only=fn(t) { t.param("scope").is_some() })
+    }
+  } else {
+    emit_topic_refresh(dev, name)
+  }
+}
+
+/// One internal subscription per open year in each other account. Unlike the
+/// device topics above, two windows can be reading from different slots.
+fn sync_recap_shadows(dev : RuntimeSession) -> Unit {
+  let slots = all_slots(dev)
+  let readers : Array[(RuntimeSession, Int)] = []
+  if !dev.stopped && slots_multi(dev) {
+    for s in slots {
+      if s.stopped { continue }
+      for pair in s.core.router.active_subs_named("usageRecap") {
+        if pair.0 >= 0L { readers.push((s, sync::recap_year(pair.1))) }
+      }
+    }
+  }
+  for s in slots {
+    if s.stopped { continue }
+    let wanted : Map[Int64, Bool] = Map::new()
+    for reader in readers {
+      if !physical_equal(reader.0, s) && s.core.db_account_sub.is_some() {
+        wanted.set(0L - reader.1.to_int64(), true)
+      }
+    }
+    for pair in s.core.router.active_subs_named("usageRecap") {
+      if pair.0 < 0L && !wanted.contains(pair.0) { release_sub_id(s, pair.0) }
+    }
+    for sid in wanted.keys() {
+      if s.core.router.active_sub_topic(sid).is_none() {
+        let params = [("year", base_codec::json_int((0L - sid).to_int()))]
+        deliver_subscribe(s, sid, protocol::Topic::{ name: "usageRecap", params }, false, None, None)
       }
     }
   }

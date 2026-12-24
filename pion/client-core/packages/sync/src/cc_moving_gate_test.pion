@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "store"
 
@@ -339,5 +340,30 @@ test "chat move: job.stop checks the origin even when the task is running on a d
   for pair in [(runner, "same"), (source, "away"), (source, "free"), (source, "unknown")] {
     let args = base_codec::json_obj([("station", base_codec::json_str(pair.0)), ("id", base_codec::json_str(pair.1))])
     ch_must(core.moving_gate(3L, "job.stop", args).is_none(), pair.1)
+  }
+}
+
+fn lmg_params(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(j) => j; _ => panic(s) }
+}
+
+test "chat move: a light one goes only to a station that says it knows one, and is refused with what to do elsewhere" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let addr = ch_st("st1")
+  let light = b6b_params(addr, fields=",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"without\"")
+  let full = b6b_params(addr, fields=",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"with\"")
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  let (code, words) = ch_refused(core, 1, "move.start", light)
+  ch_must(code == "light_move_unknown" && words == i18n::tr(core.lang, "core-logic.looks.moving.lightUnknown", []), "an older station: " + code + " " + words)
+  ch_must(core.light_move_gate(2L, "move.start", lmg_params(full)).is_none(), "a full move goes on")
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"lightMove\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  ch_must(core.light_move_gate(3L, "move.start", lmg_params(light)).is_none(), "one that knows it")
+  match ops_request("move.start", lmg_params(light)) {
+    OpResult::Ok(op) => ch_must(base_codec::json_stringify(op.body.unwrap_or(base_codec::Json::Null)).contains("\"files\":\"without\""), "files goes to the station")
+    _ => panic("move.start is a station write")
   }
 }

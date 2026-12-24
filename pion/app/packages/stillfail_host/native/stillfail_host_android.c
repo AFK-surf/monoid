@@ -417,8 +417,7 @@ extern void pion_enter_mt(void);
 extern void stillfail_core_runtime_init_consts(void);
 /* `sql_native`'s (`pion/client-core/packages/sql_native`): the core's SQLite answered in the process, set before any
  * core thread starts, its own package constants set as it is first called. */
-extern void *pion_world_init(int argc, char **argv);
-extern void pion_sql_native_install(void *world);
+extern void pion_sql_native_install(void);
 /* `core_runtime_bridge.c`: binds `core_pion.c`'s driver to the Pion core. */
 extern void mb_core_attach_pion_runtime(void);
 /* pionc's entry of this program (`--entry-symbol stillfail_pion_main`). */
@@ -446,7 +445,7 @@ static void host_android_pion_core_ready(void) {
     stillfail_core_runtime_init_consts();
     /* (a push's process starts its core with no `main`: its databases go to the same SQLite as the app's, and `main`'s
      * own `sql_native::install()` after it changes nothing a running core reads) */
-    pion_sql_native_install(pion_world_init(0, NULL));
+    pion_sql_native_install();
     mb_core_attach_pion_runtime();
     g_host_pion_ready = 1;
   }

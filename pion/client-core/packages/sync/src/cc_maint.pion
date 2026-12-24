@@ -34,6 +34,7 @@ pub enum MaintJob {
   SharedReword
   ChatOpened
   SessionDetailMeta
+  SessionJobCols
   MdCopy
   MdSwap
   LogRecount
@@ -284,6 +285,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_session_detail_meta_pending(db) {
     self.maint_add(maint_task("session.detailMeta", MaintJob::SessionDetailMeta))
+  }
+  if store::maint_session_job_cols_pending(db) {
+    self.maint_add(maint_task(store::SESSION_JOB_COLS_TASK, MaintJob::SessionJobCols))
   }
   if store::maint_shared_reword_pending(db, self.lang) {
     self.maint_add(maint_task("shared.reword", MaintJob::SharedReword))
@@ -902,6 +906,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     }
     MaintJob::ChatOpened => opened_split_step(self.db, b, n)
     MaintJob::SessionDetailMeta => store::maint_session_detail_meta(db, b, n)
+    MaintJob::SessionJobCols => store::maint_session_job_cols(db, b, n)
     MaintJob::SharedReword => self.shared_reword_step(b, n)
     MaintJob::LogRecount => {
       let s = store::maint_log_recount(db, b)

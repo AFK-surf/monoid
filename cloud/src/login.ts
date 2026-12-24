@@ -265,12 +265,10 @@ export class LoginAttempt extends DurableObject<Env> {
     ]);
     if (accountStatus?.blocked || dirProfile?.blocked) return reply({ error: "account_blocked" }, 403);
     const name = dirProfile?.name || accountStatus?.name || attempt.identity.name || "";
-    const picture = dirProfile?.picture || accountStatus?.picture || attempt.identity.picture || "";
     const signed = await signIdentityToken(this.env, {
       audience: client.audience,
       sub,
       name,
-      picture,
       nonce: attempt.identityNonce,
     });
     return reply({
@@ -280,7 +278,6 @@ export class LoginAttempt extends DurableObject<Env> {
       expires_at: signed.expires_at,
       subject: sub,
       name,
-      picture,
     });
   }
 

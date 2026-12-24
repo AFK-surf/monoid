@@ -78,7 +78,7 @@ fn chat_peek_last_from_lm(lm : base_codec::Json, fallback_author : String) -> ba
     ("author", match base_codec::json_get(lm, "author") { Some(v) => v; None => base_codec::json_str(fallback_author) }),
     ("authorName", match base_codec::json_get(lm, "authorName") { Some(v) => v; None => base_codec::json_str("") }),
     ("text", match j_opt_str(lm, "text") {
-      Some(_) => base_codec::json_str(if text0.length() > 200 { text0.slice(0, 200) } else { text0 })
+      Some(_) => base_codec::json_str(cap_utf8_bytes(text0, 200))
       None => base_codec::json_null()
     }),
     ("createdAt", base_codec::json_int64(j_int64(lm, "createdAt", fallback=0L))),

@@ -43,8 +43,8 @@ export const pageUrl = (cfg, loc) => cfg.origin + loc.prefix;
 export const SITES = {
   "monoid.build": { name: "monoid", app: "https://app.monoid.build", cloud: "https://app.monoid.build", beta: false, style: "monoid" },
   "monoid.zone": { name: "monoid", app: "https://app.monoid.zone", cloud: "https://app.monoid.build", beta: true, style: "monoid" },
-  "still.fail": { name: "still.fail", app: "https://app.still.fail", cloud: "https://app.still.fail", beta: false, style: "classic", head: "still", tail: ".fail" },
-  "youdid.wtf": { name: "youdid.wtf", app: "https://app.youdid.wtf", cloud: "https://app.still.fail", beta: true, style: "classic", head: "youdid", tail: ".wtf" },
+  "still.fail": { name: "still.fail", app: "https://app.still.fail", cloud: "https://app.still.fail", beta: false, next: "monoid.build", style: "classic", head: "still", tail: ".fail" },
+  "youdid.wtf": { name: "youdid.wtf", app: "https://app.youdid.wtf", cloud: "https://app.still.fail", beta: true, next: "monoid.zone", style: "classic", head: "youdid", tail: ".wtf" },
 };
 export const TEMPLATE_SITE = "monoid.build";
 
@@ -62,6 +62,16 @@ export function rebrand(html, site) {
     .replaceAll("/assets/android-qr.svg", `/assets/android-qr-${site}.svg`)
     .replace(/(?<![\w.-])monoid\.build(?![\w-])/g, site)
     .replace(/(?<![\w./-])monoid(?![\w-]|\.\w)/g, name);
+}
+
+/** A test channel's page with "Beta" beside the name in its bar, for the page is otherwise the stable site's: the one word
+ *  in every language, as the apps' channel. The stable sites' pages as they are. */
+export function withBeta(html, site) {
+  const { name, beta } = SITES[site];
+  if (!beta) return html;
+  const brand = `aria-label="${name}"><img src="/assets/mark.svg" alt="" width="24" height="24"><span class="wordmark">${name}</span>`;
+  if (!html.includes(brand)) throw new Error("index.html: the bar's brand not found");
+  return html.replace(brand, () => `${brand.replace(`"${name}"`, `"${name} Beta"`)}<span class="beta">Beta</span>`);
 }
 
 /** Who runs monoid, as its legal pages say it where still.fail's say its operator (web/public's `data-operator`):
@@ -477,6 +487,9 @@ const SECURITY_HEADERS = [
   "  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
   "  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 ];
+/** … and a test channel's, that no search engine lists it: it is the stable site's page again and would compete with it.
+ * robots.txt still lets crawlers in, or they would never read this. */
+const siteHeaders = (site) => [...SECURITY_HEADERS, ...(SITES[site].beta ? ["  X-Robots-Tag: noindex"] : [])];
 
 function buildClassic(site, outDir, out) {
   const s = SITES[site];
@@ -497,6 +510,12 @@ function buildClassic(site, outDir, out) {
     "{{MAC_URL}}": `${s.cloud}/releases/latest/mac${suf}`,
     "{{WIN_URL}}": `${s.cloud}/releases/latest/win${suf}`,
     "{{ANDROID_URL}}": `${s.cloud}/releases/latest/android${suf}`,
+    // (where someone new goes instead, stillfail/main.js: monoid's site of the same channel)
+    "{{NEXT_SITE}}": `https://${s.next}/`,
+    "{{NEXT_APP}}": SITES[s.next].app,
+    "{{NEXT_MAC}}": `${SITES[s.next].cloud}/releases/latest/mac${suf}`,
+    "{{NEXT_WIN}}": `${SITES[s.next].cloud}/releases/latest/win${suf}`,
+    "{{NEXT_ANDROID}}": `${SITES[s.next].cloud}/releases/latest/android${suf}`,
     "{{ANDROID_QR}}": `/assets/android-qr-${site}.svg`,
     "{{OG_IMAGE}}": `https://${site}/assets/og/${site}/og.png`,
     "{{CANONICAL}}": `https://${site}/`,
@@ -563,7 +582,7 @@ function buildClassic(site, outDir, out) {
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     "/assets/shots/*", "  Cache-Control: public, max-age=86400",
     ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", ...SECURITY_HEADERS, "",
+    "/*", ...siteHeaders(site), "",
   ].join("\n"));
 }
 
@@ -666,7 +685,7 @@ function main(argv) {
     }
     const dir = out + loc.prefix.slice(1);
     mkdirSync(dir, { recursive: true });
-    const page = rebrand(finish(html, css, js, cfg), site);
+    const page = withBeta(rebrand(finish(html, css, js, cfg), site), site);
     writeFileSync(dir + "index.html", page);
     console.log(`${outDir}${loc.prefix}index.html`.padEnd(36) + `${kb(bytes(page))}  (gzip ${kb(gzipSync(page).length)})`);
   }
@@ -703,7 +722,7 @@ function main(argv) {
   writeFileSync(out + "_headers", [
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", ...SECURITY_HEADERS, "",
+    "/*", ...siteHeaders(site), "",
   ].join("\n"));
   for (const f of faces) console.log(`${f.padEnd(36)}${kb(statSync(out + `assets/fonts/${f}.woff2`).size)}`);
 }

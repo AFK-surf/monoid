@@ -729,6 +729,15 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
   }
 }
 
+// How long a wake still waits for the account it would run on: for its circuit where the turn before failed there, and
+// for a Gemini Team account's limit whatever the wake is (a wait that is over is no person's word either).
+fn waiting_wake_held(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], refill : Bool, retrying : Bool, now_ms : Int64) -> Int64 {
+  let profile = text_column(srow, "profile")
+  let runtime = text_column(srow, "runtime")
+  let held = if refill || retrying { circuit_resume_wait(w_opt, db, owner, profile, runtime, now_ms, refill) } else { 0L }
+  if held > 0L { held } else { team_held(w_opt, db, owner, profile, runtime, text_column(srow, "model"), now_ms) }
+}
+
 // True only while this wake still needs admission or launch preparation.
 fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json], secs : Int64, now_mono_ms : Int64) -> Bool {
   let k = base_codec::json_str(key)
@@ -757,8 +766,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if retrying && text_column(last, "detail").starts_with("network:") && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { return true }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-  let held = if refill || (retrying && !borrowing) { circuit_resume_wait(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), owner.wall_ms(w), refill) } else { 0L }
-  let held = if held > 0L || !(refill || retrying) { held } else { team_held(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "model"), owner.wall_ms(w)) }
+  let held = waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w))
   if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); return true }
   let rt = text_column(srow, "runtime")
   if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return false }

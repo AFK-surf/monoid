@@ -183,10 +183,7 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
         .height(.Is(Some(icon_side)), loc="src/controls/float_button_node.pion@ui")
         .shapes(.By(fn() {
           if u() <= 0.5 {
-            match icon_numbers(icon) {
-              Some(d) => icon_shapes(d, icon_side / 24.0, 0x000000FFL)
-              Option::None => []
-            }
+            icon_drawn(icon, icon_side, 0x000000FFL)
           } else {
             []
           }

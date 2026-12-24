@@ -11,7 +11,7 @@ import { retryBoot } from "../web/src/app/boot-fetch.ts";
 
 const source = readFileSync(new URL("../web/src/core/sqlite.ts", import.meta.url), "utf8");
 const adapter = stripTypeScriptTypes(source.slice(source.indexOf("export async function loadSqlite"))
-  .replace(/^export /, "")
+  .replace(/^export /gm, "")
   .replace('import("@sqlite.org/sqlite-wasm")', "module"));
 
 type Kept = { bytes: Uint8Array | null };

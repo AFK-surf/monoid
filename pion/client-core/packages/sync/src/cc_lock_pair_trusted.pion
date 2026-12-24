@@ -683,7 +683,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   let kind = if pair_jstr(hello, "kind") == Some("app") { "app" } else { "web" }
   let cut = fn(k : String, most : Int) -> String {
     match pair_jstr(hello, k) {
-      Some(v) => if v.length() > most { v.slice(0, most) } else { v }
+      Some(v) => cap_utf8_bytes(v, most)
       None => ""
     }
   }

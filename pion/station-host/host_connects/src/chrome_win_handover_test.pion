@@ -2,8 +2,6 @@ import "base_codec"
 import "host_runtime"
 import "station_sys"
 
-extern "C" fn host_proc_self_pid() -> Int
-
 fn win_cmdline_matches(cmdline : String, wanted : String) -> Bool {
   let ok = host_win_cmdline_has_arg(cmdline.as_cstr(), wanted.as_cstr()) == 1
   let _ = cmdline.length()

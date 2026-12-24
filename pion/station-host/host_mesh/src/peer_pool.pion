@@ -71,7 +71,7 @@ struct DialState {
 struct InboundConn {
   conn : Int64
   peer : String
-  outsider : Bool
+  mut outsider : Bool
   mut accept_call_id : Int64
   mut in_flight : Int
   mut idle_since : Int64

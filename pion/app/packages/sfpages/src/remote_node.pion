@@ -152,7 +152,11 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
   let me_low = sf::lower(me.unwrap_or(""))
   let rows : Array[RemoteRow] = []
   // (a screen one of the person's own views watches or drives, from this device or another: theirs too)
-  let viewed_by_me = fn(sv : Option[codec::Json]) { collections::arr_any(settings::items(sv, "views"), fn(v) { settings::flag(Some(v), "mine") }) }
+  let viewed_by_me = fn(sv : Option[codec::Json]) {
+    collections::arr_any(settings::items(sv, "views"), fn(v) {
+      !settings::flag(Some(v), "agent") && (settings::flag(Some(v), "mine") || settings::flag(Some(v), "here"))
+    })
+  }
   let screens = settings::items(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value, "screens")
   let agent_said = sf::t("web-pages.remote.agentDriving")
   for sc in screens {

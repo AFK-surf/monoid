@@ -358,7 +358,10 @@ fn ClientCore::wire_station_hooks(
     self.refresh_station_workloads_shown(station)
   })
   events.set_on_memory_event(fn(name : String, data : base_codec::Json) -> Unit {
-    self.station_memory_told(station, name, data)
+    // Stream letters were saved with the cursor. Only notify the page here.
+    if name == "letters" {
+      self.page_thread_changed(station, j_int(data, "id"))
+    } else { self.station_memory_told(station, name, data) }
   })
   let staged_row_threads : Map[Int, Bool] = Map::new()
   let staged_row_sessions : Map[String, Bool] = Map::new()

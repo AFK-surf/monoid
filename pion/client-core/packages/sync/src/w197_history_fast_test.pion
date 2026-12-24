@@ -296,10 +296,10 @@ fn w197_build_200_entries() -> Array[(Int, base_codec::Json)] {
   out
 }
 
-fn w197_seed_at_path(world : World, name : String, path : String, key : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, sql::Sql) {
+fn w197_seed_at_path(name : String, path : String, key : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, sql::Sql) {
   let rt = effect::Runtime::new_at(None, 1_790_000_500_000L)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, name, path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
   let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
   w197_setup_viewer(core)
   let _ = store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L))
@@ -338,9 +338,9 @@ fn w197_seed_at_path(world : World, name : String, path : String, key : String) 
   (rt, sh, db, cold)
 }
 
-fn w197_seed_disk_core(world : World, name : String, key : String) -> (effect::Runtime, sqlite_shell::SqliteShell, String, sql::Sql, sql::Sql) {
+fn w197_seed_disk_core(name : String, key : String) -> (effect::Runtime, sqlite_shell::SqliteShell, String, sql::Sql, sql::Sql) {
   let path = wci_tmpdir() + "/w197-" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (rt, sh, db, cold) = w197_seed_at_path(world, name, path, key)
+  let (rt, sh, db, cold) = w197_seed_at_path(name, path, key)
   (rt, sh, path, db, cold)
 }
 
@@ -353,9 +353,9 @@ fn w197_new_cold_core(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
 
 // ── Tests ──
 
-test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, byte-exact raw/json/callbacks" (world : World) {
+test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, byte-exact raw/json/callbacks" {
   let key = "sess-w197-par"
-  let (rt, sh, path, db, cold) = w197_seed_disk_core(world, "par", key)
+  let (rt, sh, path, db, cold) = w197_seed_disk_core("par", key)
 
   // Cold open through real production evaluate_history_topic (raw_md_bus=true)
   let c_fast = w197_new_cold_core(rt, db)
@@ -641,11 +641,11 @@ test "w197 words & steps parity: duplicate-key hs_hint, mentions, CRLF thought, 
   w197_must(found_esc, "escaped MCP ToolName must still resolve in agents_of")
 }
 
-test "w197 R16-1: 10,000-round cache churn bound & fixed_markdown=false preload without reparse" (world : World) {
+test "w197 R16-1: 10,000-round cache churn bound & fixed_markdown=false preload without reparse" {
   let rt = effect::Runtime::new_at(None, 1_790_000_600_000L)
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w197-r16-1-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, "w197-r16-1", path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w197-r16-1", path)
   let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
   w197_setup_viewer(core)
   let _ = store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L))
@@ -704,9 +704,9 @@ test "w197 R16-1: 10,000-round cache churn bound & fixed_markdown=false preload 
   sto_cleanup_disk_db(path)
 }
 
-test "w197 R16-2: outer SAVEPOINT + ROLLBACK TO SAVEPOINT consistency on same ClientCore" (world : World) {
+test "w197 R16-2: outer SAVEPOINT + ROLLBACK TO SAVEPOINT consistency on same ClientCore" {
   let key = "sess-w197-sp"
-  let (rt, sh, path, db, cold) = w197_seed_disk_core(world, "sp", key)
+  let (rt, sh, path, db, cold) = w197_seed_disk_core("sp", key)
   let c = w197_new_cold_core(rt, db)
   let before = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
   // `sql_target_table_lower("ROLLBACK TO SAVEPOINT ...")` returns None, so ClientCore's
@@ -728,9 +728,9 @@ test "w197 R16-2: outer SAVEPOINT + ROLLBACK TO SAVEPOINT consistency on same Cl
   sto_cleanup_disk_db(path)
 }
 
-test "w197 R16-3: missing fields, malformed JSON, and mode toggling fail open with exact parity" (world : World) {
+test "w197 R16-3: missing fields, malformed JSON, and mode toggling fail open with exact parity" {
   let key = "sess-w197-bad"
-  let (rt, sh, path, db, cold) = w197_seed_disk_core(world, "bad", key)
+  let (rt, sh, path, db, cold) = w197_seed_disk_core("bad", key)
   let _ = w197_ok(store::transcript_put(db, CO_ST, key, [
     (200, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("chat_post")), ("text", base_codec::json_str("{truncated"))])),
     (201, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("session_send")), ("text", base_codec::json_str("not json at all"))])),
@@ -754,12 +754,12 @@ test "w197 R16-3: missing fields, malformed JSON, and mode toggling fail open wi
 
 // ── W197_SHARED_BENCH_START ──
 // Pure-94dcb23e-compatible dual-binary AB/BA benchmark entry (uses only evaluate_history_topic).
-test "w197 bin bench (W197_BENCH_BIN=1)" (world : World) {
+test "w197 bin bench (W197_BENCH_BIN=1)" {
   if !w197_env_on("W197_BENCH_BIN") { return }
   let key = "sess-w197-bin"
   match w197_env_get("W197_BENCH_SEED") {
     Some(seed_path) => {
-      let (_, sh, db, cold) = w197_seed_at_path(world, "w197-seed", seed_path, key)
+      let (_, sh, db, cold) = w197_seed_at_path("w197-seed", seed_path, key)
       cw_say("W197_SQLITE_VERSION=" + sql::col_text(mt_rows(db, "SELECT sqlite_version()")[0], 0))
       cold.close()
       db.close()
