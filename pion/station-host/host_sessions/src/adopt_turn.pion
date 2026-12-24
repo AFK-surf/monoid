@@ -170,7 +170,7 @@ fn adopt_owed_reopens(owner : TurnOwner, runners : String, reopen : Map[String, 
 // A failed attach does not prove the runner stopped. Keep an unconfirmed runner for the reaper.
 fn retire_for_recovery(w : World, owner : TurnOwner, runners : String, id : String) -> Bool {
   match end_left_runner_hard(runners, id) {
-    Ok(()) => { let _ = owner.left.remove(id); true }
+    Ok(()) => { owner.left_drop(id); true }
     Err(why) => {
       io_eprintln(w, "handover: cannot confirm runner exit before recovery (" + why + ")")
       false
@@ -512,10 +512,10 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     host_runtime::cancel(if turn_cancels(kind) { turn_stop } else { slot.stop })
   }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{ compact: compact, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
-  let _ = owner.left.remove(id)
+  let input = RunnerInput::{ compact: compact, data: owner.data, data_slot: owner.data_slot, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+  owner.left_drop(id)
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
-  owner.warm.set(key, slot)
+  owner.warm_put(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
   let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
@@ -531,7 +531,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => ()
   }
   if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
-  owner.active.set(key, adopted_run)
+  owner.active_put(key, adopted_run)
   sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
@@ -601,7 +601,7 @@ fn followed_taken(owner : TurnOwner, req : Option[Request]) -> Option[Request] {
 fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
-      let _ = owner.warm.remove(key)
+      owner.warm_drop(key)
       sync_owner_read_procs(owner)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
       owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)

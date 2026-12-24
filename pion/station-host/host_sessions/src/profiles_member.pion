@@ -911,7 +911,7 @@ fn profile_login_changed(db : sql_db::Db, owner : TurnOwner, id : String) -> Uni
     if codex_account_profile(key) == id {
       let a = owner.accounts[key]
       if a.draining.load() == 0 {
-        drain_codex_account(owner.accounts, key, a)
+        owner.drain_codex(key, a)
       }
     }
   }

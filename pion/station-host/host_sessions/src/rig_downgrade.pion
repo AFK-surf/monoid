@@ -539,11 +539,11 @@ fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel
   for pair in wait_chs {
     let (key, ch) = pair
     match ch.recv_timeout(timeout_ms) {
-      Ok(Some(true)) => { let _ = owner.warm.remove(key) }
+      Ok(Some(true)) => { owner.warm_drop(key) }
       Ok(Some(false)) => {
         // Worker thread exited without confirming real runner exit: hand off atomically to `owner.left`.
         match owner.warm.get(key) { Some(r) => owner.leave_runner(r.id, key, owner.mono_ms()); None => () }
-        let _ = owner.warm.remove(key)
+        owner.warm_drop(key)
         unconfirmed = true
       }
       _ => { unconfirmed = true }
@@ -596,7 +596,7 @@ fn apply_rig_downgrade_in_actor(
     }
     for id in all_left {
       end_left_runner_hard(runners, id)?
-      let _ = owner.left.remove(id)
+      owner.left_drop(id)
     }
     let _ = stop_all_live_jobs(db, jobs, "this station only runs tasks now")?
     let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -618,7 +618,7 @@ fn apply_rig_downgrade_in_actor(
         for kind in warm_kinds() {
           let rid = station_drivers::runner_id(kind, k)
           end_left_runner_hard(runners, rid)?
-          let _ = owner.left.remove(rid)
+          owner.left_drop(rid)
         }
       }
     }

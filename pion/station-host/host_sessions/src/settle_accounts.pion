@@ -93,7 +93,7 @@ fn settle_runner_reports(owner : TurnOwner, box : host_runtime::Mailbox[Request]
   // An end sent before the last worker reported belongs to this process.
   for _ in 0..<box.capacity { match box.receive() { Some(req) => receive(req); None => break } }
   for key in waiting.keys() { if !stopping_warm.contains(key) { left.set(key, true) } }
-  for key in stopping_warm.keys() { let _ = owner.warm.remove(key) }
+  for key in stopping_warm.keys() { owner.warm_drop(key) }
   sync_owner_read_procs(owner)
   for key in owner.warm.keys() {
     match owner.warm[key].told.try_recv() { Ok(Some(said)) => told.set(key, said); _ => () }
