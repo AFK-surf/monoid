@@ -387,3 +387,27 @@ test "archive at once: a key on its way out naming two rows of a station: read a
   let (page, _) = ao_page(db, briefs, 1, restoring)
   ao_must(page.contains("\"id\":\"b1\"") && !page.contains("\"id\":\"a3\""), "the window's page: " + page)
 }
+
+test "archive window: a cached heading follows local midnight and a change of offset" {
+  let db = ao_db("archive-window-day")
+  let midnight = 1704067200000L
+  ao_put(db, ao_station(0), "late", Some(midnight - 3600000L), 1.0, 1, "late")
+  let cache = views::ArchiveFiltersCache::new()
+  let heading = fn(now : Int64, offset : Int, warm : Bool) -> String {
+    let seen : Array[String] = []
+    let page = db.with_read_trace(fn(s : String) -> Unit { seen.push(s) }, fn() -> base_codec::Json {
+      match views::project_archive(db, "ws-a", ao_briefs(1), now, filters_cache=Some(cache), window_topic="archive", limit=1, lang="en", offset_at=fn(_) { offset }) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    })
+    ao_must((ao_count(seen, AO_AT_ONCE) + ao_count(seen, AO_AT_ONCE_LEGACY) + ao_count(seen, AO_ONE) == 0) == warm, "reuse only within the same day and offset")
+    present::cj_text(present::cj_arr(page, "days")[0], "label").unwrap_or("")
+  }
+  ao_must(heading(midnight - 1800000L, 0, false) == "Today", "initial heading")
+  ao_must(heading(midnight - 1L, 0, true) == "Today", "before midnight")
+  ao_must(heading(midnight, 0, false) == "Yesterday", "after midnight")
+  ao_must(heading(midnight + 1L, 0, true) == "Yesterday", "new day cached")
+  // The local date of now stays the same, but the chat moves across midnight.
+  ao_must(heading(midnight + 1L, 120, false) == "Today", "after offset change")
+}
