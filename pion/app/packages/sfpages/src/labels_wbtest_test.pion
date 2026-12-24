@@ -80,3 +80,39 @@ test "profiles_manage labels group missing keys, filter sections and compose inc
   let prov = PmFilter::{ field: "provider", value: "claude", title: "Claude", exclude: false }
   if pm_filter_parts(prov) != (sf::t("web-pages.profiles.manage.provider"), sf::t("web-pages.profiles.manage.is"), "Claude") { panic("pill provider") }
 }
+
+test "pm_filter_parts slices ASCII, CJK, emoji, and no-colon label titles cleanly" {
+  let is_op = sf::t("web-pages.profiles.manage.is")
+  let is_not_op = sf::t("web-pages.profiles.manage.isNot")
+  let labels_title = sf::t("web-pages.labels.title")
+
+  let ascii = PmFilter::{ field: "labels", value: "3:envprod", title: "env: prod", exclude: false }
+  if pm_filter_parts(ascii) != ("env", is_op, "prod") { panic("ascii filter parts") }
+  if pm_label_dot_key(ascii.title) != "env" { panic("ascii dot key") }
+
+  let cjk = PmFilter::{ field: "labels", value: "6:团队前端", title: "团队: 前端", exclude: false }
+  if pm_filter_parts(cjk) != ("团队", is_op, "前端") { panic("cjk filter parts") }
+  if pm_label_dot_key(cjk.title) != "团队" { panic("cjk dot key") }
+
+  let cjk_excluded = PmFilter::{ field: "labels", value: "6:团队前端", title: "团队: 前端", exclude: true }
+  if pm_filter_parts(cjk_excluded) != ("团队", is_not_op, "前端") { panic("cjk excluded filter parts") }
+
+  let emoji = PmFilter::{ field: "labels", value: "7:🚀组测试", title: "🚀组: 测试", exclude: false }
+  if pm_filter_parts(emoji) != ("🚀组", is_op, "测试") { panic("emoji filter parts") }
+  if pm_label_dot_key(emoji.title) != "🚀组" { panic("emoji dot key") }
+
+  let nested_colon = PmFilter::{ field: "labels", value: "6:团队a: b", title: "团队: a: b", exclude: false }
+  if pm_filter_parts(nested_colon) != ("团队", is_op, "a: b") { panic("nested colon filter parts") }
+
+  let no_colon_ascii = PmFilter::{ field: "labels", value: "3:viptrue", title: "vip", exclude: false }
+  if pm_filter_parts(no_colon_ascii) != (labels_title, is_op, "vip") { panic("no-colon ascii parts") }
+  if pm_label_dot_key(no_colon_ascii.title) != "vip" { panic("no-colon ascii dot key") }
+
+  let no_colon_cjk = PmFilter::{ field: "labels", value: "6:重要true", title: "重要", exclude: false }
+  if pm_filter_parts(no_colon_cjk) != (labels_title, is_op, "重要") { panic("no-colon cjk parts") }
+  if pm_label_dot_key(no_colon_cjk.title) != "重要" { panic("no-colon cjk dot key") }
+
+  let no_colon_emoji = PmFilter::{ field: "labels", value: "10:🚀紧急true", title: "🚀紧急", exclude: true }
+  if pm_filter_parts(no_colon_emoji) != (labels_title, is_not_op, "🚀紧急") { panic("no-colon emoji parts") }
+  if pm_label_dot_key(no_colon_emoji.title) != "🚀紧急" { panic("no-colon emoji dot key") }
+}
