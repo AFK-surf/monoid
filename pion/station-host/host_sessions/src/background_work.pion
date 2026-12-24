@@ -1,0 +1,264 @@
+// What an agent has running in the background of its process (Claude Code's background commands and subagents,
+// Antigravity CLI's), as hub.ts and actor.ts keep it: what is going, by its process; and what was stopped with one, told
+// to the agent with its next prompt (instructions.ts `backgroundStopped`), or it would wait for what never comes back.
+
+import "base_codec"
+import "host_runtime"
+import "js_json"
+import "parse_claude"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+/// What goes on in the background of the process `stamp` of a session: the list as its agent's driver says it. `left`: its
+/// runner was left (by the station before, or a turn followed to its end) and is to be taken up; `tried`: that was asked.
+struct GoingTasks {
+  stamp : String
+  tasks : String
+  left : Bool
+  mut tried : Bool
+}
+
+/// The one entry an Antigravity CLI process is known by while its `Stop` hook says it is not idle (agy.ts `background`).
+let AGY_BACKGROUND : String = "[{\"id\":\"agy-background\",\"kind\":\"command\",\"description\":\"Antigravity background work\"}]"
+
+fn agy_background(holding : Bool) -> String { if holding { AGY_BACKGROUND } else { "[]" } }
+
+// The process `stamp` of `key` said what it has in the background; one no longer the session's says nothing more.
+fn background_said(owner : TurnOwner, key : String, stamp : String, tasks : String) -> Bool {
+  match owner.warm.get(key) { Some(r) if r.stamp == stamp => (); _ => return false }
+  tell_tasks(owner, key, tasks)
+  if tasks == "[]" { let _ = owner.failover.going_tasks.remove(key) } else { owner.failover.going_tasks.set(key, GoingTasks::{ stamp, tasks, left: false, tried: false }) }
+  true
+}
+
+// The process of `key` ended (`stamp`; none: whichever it was): what it had in the background was stopped with it.
+fn background_ended(owner : TurnOwner, key : String, stamp : Option[String]) -> Bool {
+  match (owner.failover.going_tasks.get(key), stamp) {
+    (Some(g), Some(s)) if g.stamp != s => return false
+    (Some(g), _) => {
+      let _ = owner.failover.going_tasks.remove(key)
+      background_stopped(owner, key, g.tasks)
+      tell_tasks(owner, key, "[]")
+      true
+    }
+    (None, _) => false
+  }
+}
+
+// The process of `key` was taken up as `stamp`: what it has goes on there, said by it from here on.
+fn background_taken_up(owner : TurnOwner, key : String, stamp : String) -> Unit {
+  match owner.failover.going_tasks.get(key) {
+    Some(g) => owner.failover.going_tasks.set(key, GoingTasks::{ stamp, tasks: g.tasks, left: false, tried: false })
+    None => ()
+  }
+}
+
+// The runner of `key` was left with `tasks` in its background, to be taken up at once (`settle_background`): an idle one
+// is let go in time, and what it has with it.
+fn background_left(owner : TurnOwner, key : String, tasks : String) -> Unit {
+  if key != "" && tasks != "[]" { owner.failover.going_tasks.set(key, GoingTasks::{ stamp: "", tasks, left: true, tried: false }) }
+}
+
+// The runners left with work in their background taken up now, no turn waited for (hub.ts `adoptOne`: an idle process
+// is the session's as any), once their login is read; one gone meanwhile had its work stopped with it.
+fn settle_background(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  for key in owner.failover.going_tasks.keys() {
+    let g = owner.failover.going_tasks[key]
+    if !g.left || owner.active.contains(key) || owner.warm.contains(key) { continue }
+    if !g.tried && runner_left(owner, key) {
+      let waiting = [false]
+      match warm_now(w, s, db, owner, key, left_only=true, waiting~) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+      g.tried = !waiting[0]
+      if owner.warm.contains(key) { continue }
+    }
+    if !runner_left(owner, key) && background_ended(owner, key, None) { wake_wait(db, owner, key, owner.mono_ms()) }
+  }
+}
+
+fn runner_left(owner : TurnOwner, key : String) -> Bool {
+  for id in owner.left.keys() { if owner.left[id].key == key { return true } }
+  false
+}
+
+// What runs in the background of `key`, told those looking at it (`#live`'s `work`, as Node's agents tell it `tasks`).
+fn tell_tasks(owner : TurnOwner, key : String, tasks : String) -> Unit {
+  match (owner.failover.tell_work, base_codec::json_parse(tasks)) {
+    (Some(tell), Ok(list)) => tell(key, base_codec::json_obj([("kind", base_codec::json_str("tasks")), ("tasks", list)]))
+    _ => ()
+  }
+}
+
+// A step that is the agent's checklist as its runtime says it whole (ACP's and MAR's `plan`): `#live` tells it as `work`,
+// never as a step.
+fn checklist_of(payload : String) -> Option[base_codec::Json] {
+  if !payload.contains("\"plan\"") { return None }
+  match base_codec::json_parse(payload) {
+    Ok(j) if field(prop(j, "event"), "kind") == "plan" => Some(prop(j, "event"))
+    _ => None
+  }
+}
+
+// `tasks` of `key` were stopped: kept, each once, until a prompt that says so was written.
+fn background_stopped(owner : TurnOwner, key : String, tasks : String) -> Unit {
+  let kept = owner.failover.stopped_tasks.get(key).unwrap_or([]).copy()
+  for t in decode_bg_tasks(tasks) {
+    let mut known = false
+    for k in kept { if k.id == t.id { known = true; break } }
+    if !known { kept.push(t) }
+  }
+  if kept.length() > 0 { owner.failover.stopped_tasks.set(key, kept) }
+  let _ = owner.failover.stopped_told.remove(key)
+}
+
+// `turn` as it is given to `key`'s process: told what was stopped, where something was. Claude Code's subagents are in
+// the conversation it goes on with (`resumes`), so a message to one goes on from where it stopped.
+fn background_noted(owner : TurnOwner, key : String, turn : WarmTurn, resumes : Bool) -> WarmTurn {
+  if turn.warm_only || turn.input.compact || turn.prompt == "" { return turn }
+  let stopped = match owner.failover.stopped_tasks.get(key) { Some(ts) if ts.length() > 0 => ts; _ => return turn }
+  let resumable : Array[String] = []
+  if resumes { for t in stopped { if t.kind == "agent" { resumable.push(t.id) } } }
+  owner.failover.stopped_told.set(key, turn.input.turn)
+  WarmTurn::{ ..turn, prompt: noted_prompt(turn.prompt, background_stopped_note(stopped, resumable)) }
+}
+
+// The prompt of `turn` was written: what it said was stopped is not said again.
+fn background_told(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if owner.failover.stopped_told.get(key) != Some(turn) { return }
+  let _ = owner.failover.stopped_told.remove(key)
+  let _ = owner.failover.stopped_tasks.remove(key)
+}
+
+// Whether what a turn of `key` ended waiting on was stopped with its process.
+fn waited_on_stopped(owner : TurnOwner, key : String) -> Bool {
+  match owner.failover.stopped_tasks.get(key) { Some(ts) => ts.length() > 0; None => false }
+}
+
+// What the process of `input`'s session has is said from here on, as process `stamp`'s: what it was taken up with at once.
+fn tell_background(agent : WarmAgent, input : RunnerInput, stamp : String) -> Unit {
+  let key = input.key
+  match agent.idle {
+    Some(i) => {
+      i.tasks.tell = fn(tasks : String) -> Unit { let _ = input.report(Request::BackgroundTasks(key, stamp, tasks)) }
+      i.tasks.say()
+      match i.tasks.turned() { Some(h) => { let _ = input.report(Request::WarmBackground(key, stamp, h)) }; None => () }
+    }
+    None => ()
+  }
+  match agent.bg {
+    Some(bg) if (bg.holding)() => {
+      let _ = input.report(Request::BackgroundTasks(key, stamp, agy_background(true)))
+      let _ = input.report(Request::WarmBackground(key, stamp, true))
+    }
+    _ => ()
+  }
+}
+
+// ── A Claude Code process set another model (claude.ts `retune`) ──
+
+// The model the process started for `was` is set to go on for `now`: nothing else it was started for is asked otherwise,
+// and one is named (`spec`). Another effort needs a new process.
+fn claude_retuned(spec : station_drivers::DriverLaunchSpec, tui : Bool, was : String, now : String) -> Option[String] {
+  if !(spec.runtime is Claude) || tui || was == now || but_model(was) != but_model(now) { return None }
+  let args = spec.args.to_array()
+  for i in 0..<args.length() { if args[i] == "--model" && i + 1 < args.length() { return Some(args[i + 1]) } }
+  None
+}
+
+// A Claude `warm_signature` with no model said.
+fn but_model(signature : String) -> String {
+  match base_codec::json_parse(signature) {
+    Ok(Arr(fields)) if fields.length() > CLAUDE_SIGNED_MODEL => {
+      let out = fields.copy()
+      out[CLAUDE_SIGNED_MODEL] = base_codec::json_null()
+      base_codec::json_stringify(base_codec::json_arr(out))
+    }
+    _ => signature
+  }
+}
+
+fn set_model_request(turn : String, model : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("control_request")),
+    ("request_id", base_codec::json_str("model-" + turn)),
+    ("request", base_codec::json_obj([("subtype", base_codec::json_str("set_model")), ("model", base_codec::json_str(model))])),
+  ])) + "\n"
+}
+
+// ── What a Claude Code process has, handed from one station to the next (claude.ts `ClaudeSnapshot`) ──
+
+// What is said of a Claude Code process left running: Node's snapshot, its tasks by id.
+// `expires`: when the login it holds is taken to run out, where it holds one (the next station's next turn starts it
+// again on a current one), else none.
+fn claude_snapshot(id : String, runner : String, turn : parse_claude::Turn, expires : Option[Int64]) -> String {
+  let tasks : Array[(String, base_codec::Json)] = []
+  for item in turn.tasks.unwrap_or([]) {
+    let (_, t) = item
+    let id = js_json::text(t.id)
+    let of = [("id", base_codec::json_str(id)), ("kind", base_codec::json_str(t.kind)), ("description", base_codec::json_str(js_json::text(t.description))), ("background", base_codec::json_bool(t.background))]
+    match t.started_at { Some(at) => of.push(("startedAt", base_codec::json_num(at))); None => () }
+    tasks.push((id, base_codec::json_obj(of)))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")),
+    ("id", base_codec::json_str(id)),
+    ("runner", base_codec::json_str(runner)),
+    ("turn", base_codec::json_obj([
+      ("busy", base_codec::json_bool(turn.busy)),
+      ("aborting", base_codec::json_bool(turn.aborting)),
+      ("authFailure", base_codec::json_null()),
+      ("tasks", base_codec::json_obj(tasks)),
+      ("compacting", base_codec::json_bool(turn.compacting == Some(true))),
+    ])),
+    ("machineExpires", match expires { Some(at) => base_codec::json_int64(at); None => base_codec::json_null() }),
+    ("live", base_codec::json_null()),
+  ]))
+}
+
+// The tasks a snapshot of a Claude Code process says it runs.
+fn snapshot_tasks(snap : String) -> Array[(Array[Int], parse_claude::Task)] {
+  let out : Array[(Array[Int], parse_claude::Task)] = []
+  let said = match base_codec::json_parse(snap) { Ok(j) => j; Err(_) => return out }
+  match prop(prop(said, "turn"), "tasks") {
+    Obj(fs) => { for item in fs {
+      let (id, t) = item
+      let units = js_json::utf16_units(id)
+      out.push((units, parse_claude::Task::{
+        id: units,
+        kind: field(t, "kind"),
+        description: js_json::utf16_units(field(t, "description")),
+        background: prop(t, "background") is Bool(true),
+        started_at: match prop(t, "startedAt") { Num(n, _) => Some(n); _ => None },
+      }))
+    } }
+    _ => ()
+  }
+  out
+}
+
+// What a left Claude Code process's snapshot says it has in the background, as its driver would say it ("[]": nothing).
+fn snapshot_background(snap : String) -> String {
+  if !snap.contains("\"background\":true") { return "[]" }
+  let turn = parse_claude::Turn::new()
+  turn.tasks = Some(snapshot_tasks(snap))
+  js_json::stringify(parse_claude::background_of(turn))
+}
+
+// What a runner the station before left has in its background, as its snapshot `snap` says it; an Antigravity CLI's as
+// its `Stop` hook last recorded it in the directory the snapshot names.
+fn left_background(data : String, key : String, runtime : String, snap : String, now : Int64) -> String {
+  if runtime == "claude" { return snapshot_background(snap) }
+  if runtime != "agy" { return "[]" }
+  let said = match base_codec::json_parse(snap) { Ok(j) => j; Err(_) => return "[]" }
+  let dir = field(said, "stateDir")
+  let session = field(said, "id")
+  if dir == "" || session == "" { return "[]" }
+  match agy_state_parts(dir, data, key, path_sep(station_sys::os_name())) {
+    Ok((root, leaf)) => {
+      let state = AgyState::{ tracker: station_drivers::AgyStateTracker::new(session, Some(root + path_sep(station_sys::os_name()) + leaf)), root, leaf, fd: -1 }
+      state.sync(now)
+      agy_background(state.tracker.holding)
+    }
+    Err(_) => "[]"
+  }
+}

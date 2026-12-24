@@ -172,18 +172,19 @@ fn pi_exchange_on(
           if !p.opened {
             match parse_direct_open_reply(station_drivers::RuntimeKind::Pi, line) {
               Some(Ok(_)) => {
+                let words = bridge_first_words(input, session_id, initial_text)?
                 p.session = session_id
                 if session_id != "" {
                   if !input.report(Request::RuntimeId(input.key, input.turn, session_id)) {
                     return Err("station stopped")
                   }
                 }
-                pi_prompt_on(p, session, initial_text, input, redact)?
+                pi_prompt_on(p, session, words, input, redact)?
                 // (open once its first prompt is written: a next process takes it up open only then)
                 p.opened = true
                 continue
               }
-              Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
+              Some(Err(emsg)) => return Err(bridge_open_failed(spec, input, bridge_redact_str(emsg, redact)))
               None => ()
             }
           }
@@ -216,7 +217,7 @@ fn pi_exchange_on(
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(stderr_tail.format("Pi disconnected before get_state reply", redact))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format("Pi disconnected before get_state reply", redact)))
         }
         return Err(stderr_tail.format("Pi disconnected before the turn ended", redact))
       }

@@ -141,15 +141,16 @@ fn dsh_exchange(
           if !p.opened {
             match parse_direct_open_reply(station_drivers::RuntimeKind::Dsh, line) {
               Some(Ok(sid)) => {
+                let words = bridge_first_words(input, sid, initial_text)?
                 if !input.report(Request::RuntimeId(input.key, input.turn, sid)) {
                   return Err("station stopped")
                 }
-                p.dsh_prompt(session, initial_text, input, redact)?
+                p.dsh_prompt(session, words, input, redact)?
                 // (open once its first prompt is written: a next process takes it up open only then)
                 p.opened = true
                 continue
               }
-              Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
+              Some(Err(emsg)) => return Err(bridge_open_failed(spec, input, bridge_redact_str(emsg, redact)))
               None => continue
             }
           }
@@ -173,7 +174,7 @@ fn dsh_exchange(
       BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(stderr_tail.format("dsh disconnected before opening session", redact))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format("dsh disconnected before opening session", redact)))
         }
         return Err(stderr_tail.format("dsh disconnected before the turn ended", redact))
       }

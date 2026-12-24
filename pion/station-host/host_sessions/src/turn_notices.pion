@@ -112,6 +112,12 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
+  // (`Said`: the station's own words whole, dsh.ts `station.dsh.noTools`)
+  if trimmed.starts_with(DSH_NO_TOOLS) {
+    let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr("station.dsh.noTools", []))])
+    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.dsh.noTools"))], failed=true)
+    return (text, station_store::EntryNotice::coded(code))
+  }
   let is_other_kind = match kind { TurnFailKind::Other => true; _ => false }
   let is_model_kind = match kind { TurnFailKind::Model => true; _ => false }
   let no_explicit_model_or_other = !trimmed.starts_with("other:") && !trimmed.starts_with("model:") && !trimmed.starts_with("model_unsupported:")

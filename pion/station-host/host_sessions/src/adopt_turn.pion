@@ -514,11 +514,11 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{ compact: compact, data: owner.data, data_slot: owner.data_slot, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
   owner.left_drop(id)
-  if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
+  if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }) }
   owner.warm_put(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
-  let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
+  let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && !(kind is Claude && claude_tui_runner(runners, id)) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
   let (adopted_pending, adopted_direct_ack, adopted_unread, adopted_unread_marks) = if kind is Vibe {
     restore_vibe_handover_refs(said_json, turn)
   } else {
@@ -560,8 +560,9 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
       Some(spec) => {
         warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, profile_id=profile)
       }
-      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile))
+      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said))
     }
+    match agent { Ok(a) => tell_background(a, input, turn); Err(_) => () }
     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
     let result = match agent { Ok(a) => (a.turn)(followed, fail_kind); Err(why) => Err(why) }
     input.inbox.stop()
@@ -605,6 +606,7 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
       sync_owner_read_procs(owner)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
       owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
+      match owner.failover.going_tasks.get(key) { Some(g) if g.stamp == stamp => background_left(owner, key, g.tasks); _ => () }
       // (a CMFT session reopened while this followed turn ran: its process ended now its turn ended, never taken up by
       // the next turn; one left as this process hands over is the next's, the reopen owed with it)
       if !host_runtime::cancelled(r.leave) && owner.cmft.reopen_on_end.contains(key) {

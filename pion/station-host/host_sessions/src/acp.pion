@@ -189,7 +189,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     if p.warm.generic_instructions_hash == run.fx_hash { run.fx_due = p.warm.generic_instructions_due }
     else { run.fx_named(kept.sid,false) }
   }
-  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:""}
+  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:"",written:false}
   if prompt != "" { p.opening = true }
   if p.session == "" {
     o.send(p.io,o.waiting)?
@@ -515,7 +515,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             continue
           }
         }
-        if !(spec.runtime is Acp) && o.stage == 2 && o.loading && !o.retried {
+        // (one that failed for a cause of its own, a sign-in or the network, is kept: the turn fails and the next loads it)
+        if !(spec.runtime is Acp) && o.stage == 2 && o.loading && !o.retried && !station_drivers::is_non_session_open_error(acp_refusal(run,o.waiting.method,prop(frame,"error"))) {
           o.retried = true
           o.session = ""
           o.loading = false
@@ -523,6 +524,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           continue
         }
         let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
+        // (a conversation its CLI loads and yet has no trajectory of, agy.ts `noteLost`: the same words again in a new one)
+        if spec.runtime is Agy && o.stage == 4 && said != "" && !o.retried && agy_queued_steers.length() == 0 && station_common::ascii_lower(refused).contains("trajectory not found") {
+          p.session = ""
+          p.owner = ""
+          p.opening = true
+          o.retried = true
+          o.stage = 2
+          o.loading = false
+          o.session = ""
+          o.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))?
+          continue
+        }
         if o.waiting.sets_model && acp_is_model_unsupported(refused) {
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
           finish_chunk(idx,acked)

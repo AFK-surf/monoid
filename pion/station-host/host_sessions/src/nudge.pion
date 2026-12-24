@@ -13,6 +13,9 @@ struct Nudging {
   // after the door moved): what it said reached nobody, so it goes on in a process of its own with the TOOLS_LOST
   // words, once, as sessions_actors' `continue_undeclared_end_k` does for a turn that reached nobody.
   mut lost : Bool
+  // How often its agent had reached the station's tools as the call failed: one that reached them since goes on in its
+  // own process (`toolsLostHeard`). -1: not known.
+  mut lost_heard : Int
 }
 
 // A turn's result, said by its runner before its end (runner.pion).
@@ -20,17 +23,18 @@ fn heard_answer(owner : TurnOwner, key : String, turn : String, text : String) -
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return }
   match owner.nudging.get(key) {
     Some(n) => { if n.answer == "" { n.answer = text } }
-    None => owner.nudging.set(key,Nudging::{count:0,answer:text,since:base_codec::json_null(),lost:false})
+    None => owner.nudging.set(key,Nudging::{count:0,answer:text,since:base_codec::json_null(),lost:false,lost_heard:-1})
   }
 }
 
-// An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): mark lost so an undeclared end
+// An agent's call of a station's tool failed as unreachable (its parser's `toolsLost`): mark lost so an undeclared end
 // resumes with `TOOLS_LOST` instead of counting against `maxNudges`.
 fn heard_tools_lost(owner : TurnOwner, key : String, turn : String, _why : String) -> Unit {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return }
+  let heard = owner.failover.tools.heard_of(key)
   match owner.nudging.get(key) {
-    Some(n) => { n.lost = true }
-    None => owner.nudging.set(key,Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:true})
+    Some(n) => { n.lost = true; n.lost_heard = heard }
+    None => owner.nudging.set(key,Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:true,lost_heard:heard})
   }
 }
 
@@ -95,8 +99,9 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   let n = match owner.nudging.get(key) {
     Some(n) => n
-    None => { let fresh = Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:false}; owner.nudging.set(key,fresh); fresh }
+    None => { let fresh = Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:false,lost_heard:-1}; owner.nudging.set(key,fresh); fresh }
   }
+  if n.lost && n.lost_heard >= 0 && owner.failover.tools.heard_of(key) > n.lost_heard { n.lost = false }
   if unposted_all_done && n.answer == "" { n.answer = unposted_said }
   if matches_null(n.since) { n.since = sql_db::row_val(row,"started_at") }
   let session = if (n.lost || n.count < max_nudges(w,owner.data)) && !owner.rooms.held(key) {

@@ -129,6 +129,7 @@ fn cursor_exchange_on(
     parse_cursor::Turn::{ busy: followed, aborting: false },
     parse_cursor::Live::new(),
   )
+  let steers = BridgeSteers::new()
   if !followed { p.opening = true } else { p.busy = true }
   if !p.opened {
     (p.io.write)(station_drivers::encode_cursor_open(spec.setup_json.unwrap_or("{}")))?
@@ -149,11 +150,9 @@ fn cursor_exchange_on(
             Err(_) => raw_steer
           }
           p.seq = p.seq + 1
-          (p.io.write)(station_drivers::encode_cursor_steer(p.seq, steer_text))?
-          if !input.receipt(seq, BatchReceipt::Wrote) {
-            return Err("station stopped")
-          }
-          let _ = input.receipt(seq, BatchReceipt::Through)
+          let frame = station_drivers::encode_cursor_steer(p.seq, steer_text)
+          (p.io.write)(frame)?
+          steers.wrote(frame, seq)
         }
         None => ()
       }
@@ -181,19 +180,21 @@ fn cursor_exchange_on(
           if !p.opened {
             match parse_direct_open_reply(kind, line) {
               Some(Ok(sid)) => {
+                let words = bridge_first_words(input, sid, initial_text)?
                 p.session = sid
                 if !input.report(Request::RuntimeId(input.key, input.turn, sid)) {
                   return Err("station stopped")
                 }
-                cursor_prompt_on(p, session, spec, initial_text, input, redact)?
+                cursor_prompt_on(p, session, spec, words, input, redact)?
                 // (open once its first prompt is written: a next process takes it up open only then)
                 p.opened = true
                 continue
               }
-              Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
+              Some(Err(emsg)) => return Err(bridge_open_failed(spec, input, bridge_redact_str(emsg, redact)))
               None => continue
             }
           }
+          if steers.answered(line, input)? { continue }
           if is_copilot {
             match base_codec::json_parse(line) {
               Ok(j) if field(j, "note") == "compacted" => {
@@ -221,7 +222,7 @@ fn cursor_exchange_on(
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(stderr_tail.format(label + " disconnected before opening session", redact))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format(label + " disconnected before opening session", redact)))
         }
         return Err(stderr_tail.format(label + " disconnected before the turn ended", redact))
       }

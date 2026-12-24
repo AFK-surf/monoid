@@ -167,24 +167,27 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
     }
     _ => {
       let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { spec.env_var("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
-      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id))
+      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" }))
     }
   }
 }
 
 // Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`); its
 // prompt is written as its turn starts, so it may be left at any time except until its `resume_lost` note has been written.
-fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false) -> WarmAgent {
+fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false, runner~ : String = "", snap~ : String = "") -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   let pending_resume_lost : Array[Bool] = [resume_lost]
-  let tasks = ClaudeTasks::new()
+  let tasks = ClaudeTasks::new(clock=fn() -> Double { clock_now_ms(w).to_double() }, snap=snap)
   WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, tasks, credential, io }),
     bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
       if pending_resume_lost[0] && t.input.compact {
         return Err(CLAUDE_COMPACT_NO_TRANSCRIPT_ERR)
       }
+      match t.mar { Some(model) => (io.write)(set_model_request(t.input.turn,model))?; None => () }
+      tasks.turn.busy = true
+      if t.input.compact { tasks.turn.compacting = Some(true) }
       let injecting = pending_resume_lost[0] && !t.input.compact && t.prompt != ""
       let prompt = if injecting {
         claude_prompt_with_resume_lost(t.prompt, t.input, true)
@@ -204,10 +207,12 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
       } else {
         io.write
       }
-      stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) })
+      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) })
+      if result.is_ok() { tasks.turn.busy = false; tasks.turn.compacting = None }
+      result
     },
     leavable: fn() -> Bool { !pending_resume_lost[0] },
-    close: fn(_ : Bool) -> String { "" },
+    close: fn(left : Bool) -> String { if left { claude_snapshot(launched_id,runner,tasks.turn,if credential.token.is_some() { Some(clock_now_ms(w)) } else { None }) } else { "" } },
     outlived: None,
     sign_in_expired: None,
     credential_lease: None,
