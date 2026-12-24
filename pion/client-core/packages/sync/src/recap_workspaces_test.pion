@@ -67,3 +67,31 @@ test "cc_station_recap: one account shares a year across workspaces and drops un
   let _ = rt.run_ready()
   csr_must(calls_b.length() == 3, "do not refresh unconfirmed usage")
 }
+
+test "cc_station_recap: a workspace with stations but no local roster makes the year partial" {
+  let rt = effect::Runtime::new_at(None, 1797940800000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "recap-roster")
+  let h = match store::open_account_db(sh.sh, "recap-roster") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let tr = csr_make_transport([], fn(_, _) { panic("a cached recap must not dial a station") })
+  let core = ClientCore::new("one", "one/box", rt, h.db, tr, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.membership.bind_station("one", "one/box")
+  core.membership.set_role("two", "member")
+  core.membership.set_role("empty", "member")
+  let _ = store::put_account_doc(core.db, "me", "{\"sub\":\"u-lin\",\"workspaces\":[{\"id\":\"one\",\"stations\":1},{\"id\":\"two\",\"stations\":1},{\"id\":\"empty\",\"stations\":0}]}")
+  core.put_station_recap("one/box", 2026, core.utc_offset_min, cctu_parse_or_null(csr_recap_body(42.0, 10.0)))
+  let first = csr_eval_recap(core, "one")
+  csr_must(present::cj_string(first, "costText") == Some("$42.00"), "keep the available total")
+  csr_must(present::cj_true(first, "partial") && !present::cj_true(first, "reading"), "the second roster is missing")
+
+  let _ = core.membership.bind_station("two", "two/box")
+  let _ = store::upsert_workspace(core.db, "two", "{\"id\":\"two\",\"stations\":[{\"id\":\"box\",\"name\":\"Box\"}]}")
+  core.put_station_recap("two/box", 2026, core.utc_offset_min, cctu_parse_or_null(csr_recap_body(8.0, 2.0)))
+  let full = csr_eval_recap(core, "one")
+  csr_must(present::cj_string(full, "costText") == Some("$50.00"), "include the second station")
+  csr_must(!present::cj_true(full, "partial"), "an empty workspace needs no reports")
+}
