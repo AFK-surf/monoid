@@ -97,7 +97,7 @@ fn tgtr_overview(h : host_connects::ConnectsHandle, id : String) -> (String, Str
   ("", "")
 }
 
-fn tgtr_cases(w : World, ctx : TgRefusedCtx, h : host_connects::ConnectsHandle, on_change : Channel[Bool]) -> Result[Unit, String] {
+fn tgtr_cases(w : World, ctx : TgRefusedCtx, h : host_connects::ConnectsHandle, on_change : host_runtime::BoundedChan[Bool]) -> Result[Unit, String] {
   tgtr_both_polling(ctx)?
   // a webhook conflict whose webhook lookup is refused says the bad token's words, not the webhook's
   let mut seen3 = tgtr_overview(h, "tg3")
@@ -176,7 +176,7 @@ fn test_telegram_token_refused_e2e(w : World, base : String) -> Result[Unit, Str
     })
     let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
-      let on_change : Channel[Bool] = Channel::new(64)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(64)
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctx.ctl)
       result = tgtr_cases(w, ctx, h, on_change)
       host_runtime::cancel(stop)

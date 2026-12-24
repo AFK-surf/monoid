@@ -1,4 +1,5 @@
 import "host_http"
+import "host_runtime"
 
 // What each device's streams were told of their overview by number, and when a background change tells it next
 // (events.ts `overviewToldSeq`, `overviewSoon`).
@@ -6,6 +7,9 @@ import "host_http"
 // A burst of background changes (a session's state, one removed) tells the overview at once when quiet, else once
 // after this (events.ts `OVERVIEW_SOON_MS`).
 let OVERVIEW_SOON_MS : Int64 = 10000L
+
+// How long changes a person waits for are put together.
+let OVERVIEW_PERSON_MS : Int64 = 250L
 
 let OVERVIEW_DISCONNECTED_MAX_KEYS : Int = 64
 let OVERVIEW_DISCONNECTED_MAX_BYTES : Int = 8 * 1024 * 1024
@@ -18,15 +22,21 @@ struct OverviewsTold {
   patch_rings : Map[String, OverviewPatchRing]
   seqs : Map[String,Int64]
   mut emails : Map[String, ProfileEmail]
-  // When the member overviews were last made.
+  // When the member overviews were last made (0: never). This and the two below are on `overview_now`'s clock, in memory
+  // alone: a monotonic clock means nothing to another process, and a hand-over carries none of them (`hand_over`).
   mut told_at : Int64
   // When they are to be made again for a background change (-1: not asked).
   mut due : Int64
+  // Until when a change anyone asked to be told (`asked`) waits, so that telling takes a part of the actor's time.
+  mut rest_until : Int64
   // The bytes of what `told_overviews` keeps, kept as it changes (`set_told_overview` and the two beside it alone).
   mut told_bytes : Int
 }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, told_bytes: 0 } }
+// The clock the overviews are paced by: the wall's can be set back, and a deadline kept on it then waits for hours.
+fn overview_now() -> Int64 { clock_monotonic_us() / 1000L }
+
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0 } }
 
 // What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
 fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : String) -> Unit {
@@ -60,19 +70,50 @@ fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
 // `OVERVIEW_SOON_MS`.
 fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
   if self.clients.length() == 0 { return }
-  self.overviews.soon(events_now())
+  self.overviews.soon(overview_now())
 }
 
 fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
-  let at = if paced > now { paced } else { now }
+  let rested = self.rest_end(now)
+  let at = if paced > rested { paced } else { rested }
   if self.due < 0L || at < self.due { self.due = at }
+}
+
+// Making the overviews takes the sessions actor, on which every chat of the station waits: after each it rests this many
+// times as long as that took, so sources that never stop asking get at most a tenth of the actor's time (more only where
+// making them takes over a ninth of `OVERVIEW_SOON_MS`, the longest rest).
+let OVERVIEW_REST_TIMES : Int64 = 9L
+
+// When the rest is over: now where it is.
+fn OverviewsTold::rest_end(self : OverviewsTold, now : Int64) -> Int64 { if self.rest_until <= now { now } else { self.rest_until } }
+
+// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what no person did asks
+// here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
+// what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
+fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
+  let at = self.rest_end(now)
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+// What a person did changed it (`Request::PersonChangedOverview`): told at once when quiet, and never held by the rest
+// longer than a burst of such changes is put together for. The rest is counted anew after it (`made`).
+fn OverviewsTold::person_asked(self : OverviewsTold, now : Int64) -> Unit {
+  let rested = self.rest_end(now)
+  let at = if rested - now > OVERVIEW_PERSON_MS { now + OVERVIEW_PERSON_MS } else { rested }
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+// The overviews were made and told: by `now`, in `took_ms`.
+fn OverviewsTold::made(self : OverviewsTold, now : Int64, took_ms : Int64) -> Unit {
+  let rest = took_ms * OVERVIEW_REST_TIMES
+  self.rest_until = now + (if rest > OVERVIEW_SOON_MS { OVERVIEW_SOON_MS } else { rest })
 }
 
 // A round can finish dozens of account checks together. Each answer goes back at once,
 // but all streams (including local ones) share one publication deadline. Never postpone it.
 fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
-  let at = now + 250L
+  let at = now + OVERVIEW_PERSON_MS
   if self.due < 0L || at < self.due { self.due = at }
 }
 
@@ -80,7 +121,9 @@ fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
 let OVERVIEW_ACCOUNTS_BG_MS : Int64 = 5000L
 
 fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64) -> Unit {
-  let min_at = now + OVERVIEW_ACCOUNTS_BG_MS
+  let soonest = now + OVERVIEW_ACCOUNTS_BG_MS
+  let rested = self.rest_end(now)
+  let min_at = if rested > soonest { rested } else { soonest }
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
   let at = if paced > min_at { paced } else { min_at }
   if self.due < 0L || at < self.due { self.due = at }
@@ -88,6 +131,22 @@ fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64)
 
 fn OverviewsTold::accounts_changed_or_bg(self : OverviewsTold, now : Int64, urgent : Bool) -> Unit {
   if urgent { self.accounts_changed(now) } else { self.accounts_changed_background(now) }
+}
+
+// How long until the overviews are to be made again (-1: not asked).
+fn OverviewsTold::delay(self : OverviewsTold, now : Int64) -> Int64 {
+  if self.due < 0L { -1L } else if self.due <= now { 0L } else { self.due - now }
+}
+
+// Tells the sessions actor of each mark a source put (`tell`), until the marks are closed. A mark is taken before it is
+// told, so a change made meanwhile puts another.
+fn forward_overview_marks(marks : host_runtime::BoundedChan[Bool], tell : () -> Bool) -> Unit {
+  while marks.recv().is_some() { if tell() { wake() } }
+}
+
+// `overview_changed` (member_settings.pion) from a thread that is not the actor's, which may wait for room.
+pub fn overview_changed_by_person(box : host_runtime::Mailbox[Request]) -> Unit {
+  if box.send(Request::PersonChangedOverview) { wake() }
 }
 
 // Whether the member overviews are due to be made again (`overview_soon`), taken as asked.

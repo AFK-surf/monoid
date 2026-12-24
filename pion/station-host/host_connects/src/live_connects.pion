@@ -72,7 +72,7 @@ fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) ->
   }
 }
 
-fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : Channel[Bool], stop : host_runtime::CancelToken) -> Unit {
+fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : host_runtime::BoundedChan[Bool], stop : host_runtime::CancelToken) -> Unit {
   let base = slack_base_url(w)
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
@@ -154,7 +154,7 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
             if mtype == "hello" {
               let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(bot_uid))
               slack_on_connect_opened(w, s, data, cfg.id, bot_uid, stop)
-              let _ = on_change.send(true)
+              let _ = on_change.try_send(true)
             } else if mtype == "disconnect" {
               break
             } else if mtype == "slash_commands" {
@@ -174,7 +174,7 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       sleep_cancellable(w, stop, backoff)
     }
   }
@@ -210,7 +210,7 @@ pub fn start_live_connects(
   data : String,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
   ctl : ConnectsCtlQueue,
   comma_bridge : Option[CommaBridge] = None,
@@ -296,7 +296,7 @@ pub fn start_live_connects(
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
       slack_reconcile_upgrades(w, s, data, handle, stop)
       match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       all_stopped
     }
     while !host_runtime::cancelled(stop) {
@@ -590,7 +590,7 @@ fn run_connects(
   data : String,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   running : Map[String, Worker],
   paused : Map[String, Bool],
   comma : Option[CommaRun],

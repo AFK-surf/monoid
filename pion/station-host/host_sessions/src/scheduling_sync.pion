@@ -7,12 +7,12 @@ import "sql_db"
 // What stands here for `ws` now, said to the plane (never read by it from the store, which this actor alone writes),
 // which puts it on the hub under this station's key and lets go what the hub says no newer (host_mesh
 // hub_sched.pion). Said as it changes and once as the station starts (`sched_stands_all`), never asked for.
-fn Remoting::sched_stands(self : Remoting, ws : String, p : SchedPolicy) -> Unit {
+fn Remoting::sched_stands(self : Remoting, ws : String, p : SchedPolicy, by_person~ : Bool = false) -> Unit {
   if ws == "" || p.epoch < 1L { return }
   // (its account policies are folded into what the station says of its accounts: account_summary.pion)
   account_summary_due()
   // (members' overviews say whether it is in force: overview_admin.pion `schedulingEnforced`)
-  if self.box.try_send(Request::PublishOverview) { wake() }
+  if self.box.try_send(if by_person { Request::PersonChangedOverview } else { Request::PublishOverview }) { wake() }
   match self.plane { Some(plane) => { let _ = plane.set_sched_policy(ws,p.epoch,p.hash,p.record()) }; None => () }
 }
 

@@ -1,6 +1,7 @@
 import "station_sys"
 import "base_codec"
 import "connects_proto"
+import "host_runtime"
 
 fn slack_test_http_post_head(
   url : String,
@@ -84,7 +85,7 @@ test "parity(slack-routes): slack_apply_auth_failure updates ChannelRecord and s
     "xoxb-broken",
     "http://127.0.0.1",
   )
-  let on_change : Channel[Bool] = Channel::new(4)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let mut stopped = 0
   let fatal = slack_apply_auth_failure(
     fn(ev : SocketEvent) -> Bool { rec.on_socket_event(ev, fn() -> Unit { stopped = stopped + 1 }) },
@@ -165,7 +166,7 @@ test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 inval
 
   let base = "http://127.0.0.1:" + port
   let rec = ChannelRecord::new("broken", connects_proto::ConnectKind::Slack, true, "xoxb-broken", base)
-  let on_change : Channel[Bool] = Channel::new(4)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let stop = host_runtime::CancelToken::new()
   let mut stopped = 0
   let mut slept = 0
@@ -220,7 +221,7 @@ test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 inval
 
 test "parity(slack-routes): slack_auth_test_loop preserves escalated backoff across transient auth retries for outer reconnect loop" {
   let rec = ChannelRecord::new("retry-c", connects_proto::ConnectKind::Slack, true, "xoxb-r", "http://127.0.0.1")
-  let on_change : Channel[Bool] = Channel::new(8)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
   let stop = host_runtime::CancelToken::new()
   let slept1 : Array[Int64] = []
   let mut call1 = 0

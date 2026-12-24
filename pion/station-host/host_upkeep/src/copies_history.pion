@@ -181,18 +181,34 @@ pub fn CopyHistory::list(self : CopyHistory, ws : String, limit : Int, name : (B
   base_codec::json_arr(shown)
 }
 
-// What `ws` calls station `id` (`<data>/mesh/cloud.json`), its id's first `short` where none (copies.ts `#peerName`:
-// 8; handover.ts `#show`: 12).
-pub fn peer_name_in(w : World, data : String, ws : String, id : String, short : Int = 8) -> String {
-  let text = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return id.slice(0,if id.length() < short { id.length() } else { short }) }
-  let peers : Array[base_codec::Json] = []
+// What `ws` calls each of its other stations, by id, from one read of `<data>/mesh/cloud.json`: a station told more than
+// once keeps its first name, one with none is left out.
+fn peer_names_in(w : World, data : String, ws : String) -> Map[String, String] {
+  let names : Map[String, String] = Map::new()
+  let text = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return names }
+  let add = fn(peers : Array[base_codec::Json]) -> Unit {
+    for p in peers {
+      let (id, name) = (str_at(p,"id"), str_at(p,"name"))
+      if name != "" && !names.contains(id) { names.set(id, name) }
+    }
+  }
   match station_cloud::parse_cloud_state(text) {
     Ok(st) => {
-      if st.workspace == ws { match base_codec::json_parse(text) { Ok(j) => match base_codec::json_get(j,"peers") { Some(Arr(ps)) => { for p in ps { peers.push(p) } }; _ => () }; Err(_) => () } }
-      for j in st.joined { if j.workspace == ws { for p in j.peers { peers.push(p) } } }
+      if st.workspace == ws { match base_codec::json_parse(text) { Ok(j) => match base_codec::json_get(j,"peers") { Some(Arr(ps)) => add(ps); _ => () }; Err(_) => () } }
+      for j in st.joined { if j.workspace == ws { add(j.peers) } }
     }
     Err(_) => ()
   }
-  for p in peers { if str_at(p,"id") == id && str_at(p,"name") != "" { return str_at(p,"name") } }
-  id.slice(0,if id.length() < short { id.length() } else { short })
+  names
+}
+
+// A station's name among `names`, its id's first `short` where none.
+fn peer_name_of(names : Map[String, String], id : String, short : Int = 8) -> String {
+  names.get(id).unwrap_or(id.slice(0,if id.length() < short { id.length() } else { short }))
+}
+
+// What `ws` calls station `id` (`<data>/mesh/cloud.json`), its id's first `short` where none (copies.ts `#peerName`:
+// 8; handover.ts `#show`: 12). It reads the file: for several stations, `peer_names_in` once.
+pub fn peer_name_in(w : World, data : String, ws : String, id : String, short : Int = 8) -> String {
+  peer_name_of(peer_names_in(w, data, ws), id, short=short)
 }
