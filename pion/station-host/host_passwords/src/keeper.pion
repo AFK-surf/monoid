@@ -158,10 +158,15 @@ fn lock_view_of(l : lock::LockState) -> vault::LockView {
 }
 
 /// Whether `expected_sub` has an own app device in `state` signing with `key_id` via `vault::signers_of`.
-fn signer_matches_sub(state : lock::LockState, key_id : String, expected_sub : String) -> Bool {
+fn signer_matches_sub(state : lock::LockState, key_id : String, expected_sub : String, expected_device : Option[String] = None) -> Bool {
+  match expected_device {
+    Some(d) if d == "" => return false
+    _ => ()
+  }
   let signers = vault::signers_of(lock_view_of(state), key_id)
   for i in 0..<signers.length() {
-    if signers[i].0 == expected_sub {
+    let dev_ok = match expected_device { Some(d) => signers[i].1 == d; None => true }
+    if signers[i].0 == expected_sub && dev_ok {
       return true
     }
   }
@@ -194,6 +199,7 @@ pub fn PasswordKeeper::prepare_accept(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
   request_json : String = "",
   grant_json : String = "",
+  expected_device : Option[String] = None,
 ) -> Result[(HeldPasswordGrant, String), String] {
   match field_int64(grant, "v") {
     Some(v) if v == 1L => ()
@@ -284,7 +290,7 @@ pub fn PasswordKeeper::prepare_accept(
     Some(sig_obj) => match field_str(sig_obj, "key") { Some(k) => k; None => "" }
     None => ""
   }
-  if !signer_matches_sub(state, sig_key, expected_sub) {
+  if !signer_matches_sub(state, sig_key, expected_sub, expected_device=expected_device) {
     return Err("a password grant must be signed by a device of the owner currently on their lock")
   }
   if !password_record_signed_ok(grant, TAG_PASSWORD_GRANT, verify_fn=verify_fn) {
@@ -402,6 +408,7 @@ pub fn PasswordKeeper::check_deny(
   deny : form::Json,
   expected_sub : String,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  expected_device : Option[String] = None,
 ) -> Option[String] {
   match field_int64(deny, "v") {
     Some(v) if v == 1L => ()
@@ -419,7 +426,7 @@ pub fn PasswordKeeper::check_deny(
     Some(sig_obj) => match field_str(sig_obj, "key") { Some(k) => k; None => "" }
     None => ""
   }
-  if !signer_matches_sub(state, sig_key, expected_sub) {
+  if !signer_matches_sub(state, sig_key, expected_sub, expected_device=expected_device) {
     return Some("a password denial must be signed by a device of the owner currently on their lock")
   }
   if !password_record_signed_ok(deny, TAG_PASSWORD_DENY, verify_fn=verify_fn) {
@@ -436,8 +443,9 @@ pub fn PasswordKeeper::verify_deny(
   deny : form::Json,
   expected_sub : String,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  expected_device : Option[String] = None,
 ) -> Option[String] {
-  match self.check_deny(state, req, deny, expected_sub, verify_fn=verify_fn) {
+  match self.check_deny(state, req, deny, expected_sub, verify_fn=verify_fn, expected_device=expected_device) {
     Some(e) => Some(e)
     None => {
       self.drop_box(req.id)

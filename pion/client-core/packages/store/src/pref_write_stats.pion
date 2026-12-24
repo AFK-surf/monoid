@@ -15,7 +15,7 @@ pub fn pref_write_bucket(key : String) -> String {
     | "boardDrafts" | "noticesHistory" | "stationMarks" | "stationOs" | "station_memberships"
     | "links" | "opened" | "frecency" | "searchHistory" | "ways" | "workspaceSettings" | "wsRecords"
     | "gitIdentityPrefs" | "progressPrefs" | "feedback" | "feedbackDismissed"
-    | "lock" | "lockLogs" | "lockBodies" | "lockPending" | "lockSafe" | "lockServes" | "lockAsked" | "lockAdded"
+    | "lock" | "lockLogs" | "lockBodies" | "lockPending" | "lockSafe" | "lockServes" | "lockAsked" | "lockSignedHere" | "lockAdded"
     | "vault" | "vaultTook" | "xshareOwed" | "sidebarOrder" => key
     _ => "other"
   }

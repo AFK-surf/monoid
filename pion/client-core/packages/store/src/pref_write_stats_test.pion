@@ -11,7 +11,7 @@ fn pws_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "pref_write_bucket normalizes five prefixes, preserves 38 allowlisted keys, and folds unknown keys to other" {
+test "pref_write_bucket normalizes five prefixes, preserves 39 allowlisted keys, and folds unknown keys to other" {
   pws_must(pref_write_bucket("heard:ws/st1") == "heard:*", "heard prefix")
   pws_must(pref_write_bucket("memberships:st1") == "memberships:*", "memberships prefix")
   pws_must(pref_write_bucket("vaultItems:v123") == "vaultItems:*", "vaultItems prefix")
@@ -23,10 +23,10 @@ test "pref_write_bucket normalizes five prefixes, preserves 38 allowlisted keys,
     "boardDrafts", "noticesHistory", "stationMarks", "stationOs", "station_memberships",
     "links", "opened", "frecency", "searchHistory", "ways", "workspaceSettings", "wsRecords",
     "gitIdentityPrefs", "progressPrefs", "feedback", "feedbackDismissed",
-    "lock", "lockLogs", "lockBodies", "lockPending", "lockSafe", "lockServes", "lockAsked", "lockAdded",
+    "lock", "lockLogs", "lockBodies", "lockPending", "lockSafe", "lockServes", "lockAsked", "lockSignedHere", "lockAdded",
     "vault", "vaultTook", "xshareOwed", "sidebarOrder",
   ]
-  pws_must(allowlisted.length() == 38, "allowlist count")
+  pws_must(allowlisted.length() == 39, "allowlist count")
   for k in allowlisted {
     pws_must(pref_write_bucket(k) == k, "allowlisted key " + k)
   }

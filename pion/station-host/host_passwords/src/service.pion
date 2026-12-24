@@ -370,6 +370,7 @@ pub fn PasswordsService::grant_with_lock(
   grant_json : base_codec::Json,
   now_ms : Int64,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  caller_device : Option[String] = None,
 ) -> Option[String] {
   let id = jstr(grant_json, "request")
   let _ = self.decision_mu.lock()
@@ -433,6 +434,7 @@ pub fn PasswordsService::grant_with_lock(
     verify_fn=verify_fn,
     request_json=base_codec::json_stringify(req),
     grant_json=base_codec::json_stringify(grant_json),
+    expected_device=caller_device,
   ) {
     Ok(pair) => pair
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
@@ -495,6 +497,7 @@ pub fn PasswordsService::deny_with_lock(
   deny_json : base_codec::Json,
   now_ms : Int64,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  caller_device : Option[String] = None,
 ) -> Option[String] {
   let id = jstr(deny_json, "request")
   let _ = self.decision_mu.lock()
@@ -523,7 +526,7 @@ pub fn PasswordsService::deny_with_lock(
   }
   let req_model = request_model_of(req)
   let form_deny = station_rules_bridge::base_to_form(deny_json)
-  match self.keeper.check_deny(state, req_model, form_deny, viewer_sub, verify_fn=verify_fn) {
+  match self.keeper.check_deny(state, req_model, form_deny, viewer_sub, verify_fn=verify_fn, expected_device=caller_device) {
     Some(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
     None => ()
   }

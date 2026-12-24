@@ -54,6 +54,7 @@ pub struct GrantViewer {
   pub sub : String
   pub email : String
   pub lock : Option[lock::LockState]
+  pub device : Option[String]
 }
 
 fn request_body(db : sql_db::Db, ws : String, id : String) -> base_codec::Json {
@@ -367,9 +368,16 @@ fn timeout_shape(t : base_codec::Json) -> Bool {
 }
 
 // The signer of a change: the viewer's own device in the lock (secrets.ts `#signedBy`).
-fn signed_by_viewer(state : lock::LockState, sub : String, body : base_codec::Json) -> Bool {
+fn signed_by_viewer(state : lock::LockState, sub : String, body : base_codec::Json, device : Option[String] = None) -> Bool {
+  match device {
+    Some(d) if d == "" => return false
+    _ => ()
+  }
   let key = field(base_codec::json_get(body, "sig").unwrap_or(base_codec::json_null()), "key")
-  for s in vault::signers_of(station_vault::lock_view_of(state), key) { if s.0 == sub { return true } }
+  for s in vault::signers_of(station_vault::lock_view_of(state), key) {
+    let dev_ok = match device { Some(d) => s.1 == d; None => true }
+    if s.0 == sub && dev_ok { return true }
+  }
   false
 }
 
@@ -421,7 +429,7 @@ fn js_length_of(s : String) -> Int { js_json::utf16_len(s) }
 pub fn VaultActor::revoke_grant(self : VaultActor, db : sql_db::Db, ws : String, station : String, v : GrantViewer, body : base_codec::Json, now : Int64) -> Result[Array[String], GrantRefusal] {
   let state = match v.lock { Some(s) => s; None => return Err(refusal(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")) }
   match revoke_shape(body, state.ws, station) { Some(why) => return Err(refusal(400, "vault_invalid", why)); None => () }
-  if !signed_by_viewer(state, v.sub, body) { return Err(refusal(403, "vault_refused", "a change of a grant is signed by one of your own devices in the workspace's security mode")) }
+  if !signed_by_viewer(state, v.sub, body, device=v.device) { return Err(refusal(403, "vault_refused", "a change of a grant is signed by one of your own devices in the workspace's security mode")) }
   if ws != state.ws { return Err(grant_gone()) }
   let kind = field(body, "kind")
   let (l, all) = self.changed_grant(db, ws, v, field(body, "request"), kind == "pool", false, now)?
@@ -437,7 +445,7 @@ pub fn VaultActor::revoke_grant(self : VaultActor, db : sql_db::Db, ws : String,
 pub fn VaultActor::revoke_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64) -> Result[Array[String], GrantRefusal] {
   let kind = field(body, "kind")
   if !(base_codec::json_get(body, "request") is Some(Str(_))) || (kind != "grant" && kind != "session") { return Err(refusal(400, "vault_invalid", "{request, kind: grant or session}")) }
-  let v = GrantViewer::{ sub: "", email, lock: None }
+  let v = GrantViewer::{ sub: "", email, lock: None, device: None }
   let (l, all) = self.changed_grant_any(db, ws, v, field(body, "request"), now)?
   Ok(self.revoke_kind(db, l, all, kind, false, v, now))
 }
@@ -565,7 +573,7 @@ fn timeout_of(body : base_codec::Json) -> Option[(String, Int64)] {
 pub fn VaultActor::amend_grant(self : VaultActor, db : sql_db::Db, ws : String, station : String, v : GrantViewer, body : base_codec::Json, now : Int64) -> Option[GrantRefusal] {
   let state = match v.lock { Some(s) => s; None => return Some(refusal(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")) }
   match amend_shape(body, state.ws, station) { Some(why) => return Some(refusal(400, "vault_invalid", why)); None => () }
-  if !signed_by_viewer(state, v.sub, body) { return Some(refusal(403, "vault_refused", "a change of a grant is signed by one of your own devices in the workspace's security mode")) }
+  if !signed_by_viewer(state, v.sub, body, device=v.device) { return Some(refusal(403, "vault_refused", "a change of a grant is signed by one of your own devices in the workspace's security mode")) }
   if ws != state.ws { return Some(grant_gone()) }
   let (l, _) = match self.changed_grant(db, ws, v, field(body, "request"), field(body, "kind") == "pool", false, now) { Ok(x) => x; Err(e) => return Some(e) }
   self.amend_listed(db, l, field(body, "scope"), integer(body, "exp").unwrap_or(0L), timeout_of(body), integer(body, "at").unwrap_or(0L), v.sub, now)
@@ -577,7 +585,7 @@ pub fn VaultActor::amend_grant_plain(self : VaultActor, db : sql_db::Db, ws : St
   let shape_ok = base_codec::json_get(body, "request") is Some(Str(_)) && field(body, "kind") == "grant" && scope_rank(field(body, "scope")) > 0 &&
   (match base_codec::json_get(body, "timeout") { None => true; Some(t) => timeout_shape(t) })
   if !shape_ok { return Some(refusal(400, "vault_invalid", "{request, kind: grant, scope, timeout?}")) }
-  let v = GrantViewer::{ sub: "", email, lock: None }
+  let v = GrantViewer::{ sub: "", email, lock: None, device: None }
   let (l, _) = match self.changed_grant_any(db, ws, v, field(body, "request"), now) { Ok(x) => x; Err(e) => return Some(e) }
   let floor = if l.lease.amend_at > 0L { l.lease.amend_at + 1L } else { now }
   let at = if now >= l.lease.at && now >= floor { now } else if l.lease.at >= floor { l.lease.at } else { floor }

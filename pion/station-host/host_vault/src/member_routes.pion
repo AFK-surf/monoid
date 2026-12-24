@@ -195,12 +195,20 @@ fn VaultDoor::route_with(
       return self.actor.handle_put_reset(db, self.data, self.station, fs, m, body, now_ms, told=told, grants_told=Some(grants_told))
     }
     ("GET", "/grants") => {
-      let v = GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }
+      let v = GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace), device: None }
       return (200, self.actor.grants_page(db, m.workspace, v, now_ms / 1000L))
     }
     ("POST", "/grants/revoke") | ("POST", "/plain/grants/revoke") => {
       let res = if rest == "/grants/revoke" {
-        self.actor.revoke_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }, body, now_ms / 1000L)
+        let lock_opt = lock_fn(m.workspace)
+        let dev = match lock_opt {
+          Some(l) => match lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+            Ok((d, _)) => Some(d.id)
+            Err(_) => Some("")
+          }
+          None => Some("")
+        }
+        self.actor.revoke_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_opt, device: dev }, body, now_ms / 1000L)
       } else {
         self.actor.revoke_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
       }
@@ -214,7 +222,15 @@ fn VaultDoor::route_with(
     }
     ("POST", "/grants/amend") | ("POST", "/plain/grants/amend") => {
       let res = if rest == "/grants/amend" {
-        self.actor.amend_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }, body, now_ms / 1000L)
+        let lock_opt = lock_fn(m.workspace)
+        let dev = match lock_opt {
+          Some(l) => match lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+            Ok((d, _)) => Some(d.id)
+            Err(_) => Some("")
+          }
+          None => Some("")
+        }
+        self.actor.amend_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_opt, device: dev }, body, now_ms / 1000L)
       } else {
         self.actor.amend_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
       }
@@ -249,7 +265,11 @@ fn VaultDoor::route_with(
       let rid = field(body, "request")
       // (its chat ended: the request let go as it was answered)
       let expired = fn() -> Unit { self.actor.expired_told(db, m.workspace, rid) }
-      return match browse_answer(db, l, m.sub, body, now_ms / 1000L, on_expired=Some(expired)) {
+      let caller_dev = match lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+        Ok((d, _)) => Some(d.id)
+        Err(_) => Some("")
+      }
+      return match browse_answer(db, l, m.sub, body, now_ms / 1000L, on_expired=Some(expired), caller_device=caller_dev) {
         None => { request_told(rid); (200, "{\"ok\":true}") }
         Some(why) => said(409, "vault_refused", why, personal=l.genesis == "")
       }
@@ -309,10 +329,14 @@ fn VaultDoor::route_with(
         Some(mm) => jscase::lower(mm.email)
         None => ""
       }
+      let caller_dev = match lock::admit(lock_state, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+        Ok((d, _)) => Some(d.id)
+        Err(_) => Some("")
+      }
       let done = if rest == "/grants" {
-        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, viewer_email=lock_email)
+        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, viewer_email=lock_email, caller_device=caller_dev)
       } else {
-        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "")
+        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "", caller_device=caller_dev)
       }
       return match done {
         Ok(_) => { request_told(field(body, "request")); if rest == "/grants" { grants_told() }; (200, "{\"ok\":true}") }
@@ -320,12 +344,17 @@ fn VaultDoor::route_with(
       }
     }
     ("POST", "/saves") | ("POST", "/described") | ("POST", "/removed") => {
-      let lock = match lock_fn(m.workspace) {
-        Some(l) => station_vault::lock_view_of(l)
+      let lock_state = match lock_fn(m.workspace) {
+        Some(l) => l
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
+      let lock = station_vault::lock_view_of(lock_state)
       let res = if rest == "/saves" {
-        self.actor.settle_locked_save(m.workspace, home, m.sub, m.email, lock, body, now_ms / 1000L)
+        let caller_dev = match lock::admit(lock_state, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+          Ok((d, _)) => Some(d.id)
+          Err(_) => Some("")
+        }
+        self.actor.settle_locked_save(m.workspace, home, m.sub, m.email, lock, body, now_ms / 1000L, caller_device=caller_dev)
       } else if rest == "/described" {
         self.actor.settle_locked_describe(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
       } else {

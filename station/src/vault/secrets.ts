@@ -2326,7 +2326,7 @@ export class Secrets {
   }
 
   /// POST vault/browses: signed BrowseAnswer from the owner's app device.
-  browsed(lock: LockState, sub: string, answer: BrowseAnswer): string | null {
+  browsed(lock: LockState, sub: string, answer: BrowseAnswer, expectedDevice?: string): string | null {
     const a = answer as any;
     if (a === null || typeof a !== "object" || a.v !== 1 || typeof a.request !== "string" || typeof a.ws !== "string") {
       return "a browse answer is {v: 1, ws, request, items, at, sig}";
@@ -2337,7 +2337,8 @@ export class Secrets {
     if (!Array.isArray(a.items) || a.items.length < 1 || a.items.length > 500) return "items must contain 1 to 500 cross-workspace listings";
     if (!Number.isSafeInteger(a.at)) return "at is unix seconds";
     const by = typeof a.sig?.key === "string" ? signersOf(lock, a.sig.key) : [];
-    if (!by.some((s) => s.sub === sub) || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
+    const devOk = (s: { device: string }) => expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice);
+    if (!by.some((s) => s.sub === sub && devOk(s)) || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
       return "only the owner's device in the lock may answer a browse request";
     }
     if (!signedOk(a, TAG.browse)) return "the browse answer's signature is invalid";
@@ -2809,7 +2810,7 @@ export class Secrets {
 
   /// POST vault/saves: a secret asked to be kept, written by `sub`'s app into their vault `vault` (under the request's
   /// item id; its copy brought here first); why it is refused, or null.
-  saved(lock: LockState, sub: string, d: { request?: unknown; vault?: unknown; grant?: unknown }): string | null {
+  saved(lock: LockState, sub: string, d: { request?: unknown; vault?: unknown; grant?: unknown }, expectedDevice?: string): string | null {
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
     if (k === null || !k.request.save || k.request.vault === PLAIN) return "no such request to keep a secret in a vault";
     if (lock.members.get(sub)?.email.toLowerCase() !== k.request.owner) return "only the person it is kept for decides it";
@@ -2824,7 +2825,7 @@ export class Secrets {
     if (item === null || item.deleted || item.listing?.name !== k.request.save.name) return "the item is not in that vault here: bring its copy first";
     // Keeping it lets the chat that asked use it (its app's grant, sealed to this request's box): kept all the same if
     // that grant does not hold.
-    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant, sub);
+    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant, sub, expectedDevice);
     let why: string | null = null;
     try {
       const settled = this.#settle(k.request, "granted", undefined, vault.id, (current) => {
@@ -3155,7 +3156,7 @@ export class Secrets {
   }
 
   /// POST vault/grants: `grant`, sent by `sub`'s app; why it is refused, or null.
-  grant(lock: LockState, sub: string, grant: Grant): string | null {
+  grant(lock: LockState, sub: string, grant: Grant, expectedDevice?: string): string | null {
     const k = typeof grant?.request === "string" ? this.#kept(lock.ws, grant.request) : null;
     if (k === null) return "no such request";
     if (k.request.save) return "a secret to keep is approved by POST vault/saves";
@@ -3171,7 +3172,7 @@ export class Secrets {
       if (entry === null || entry.sourceWs !== k.request.cross.workspace || entry.vault !== k.request.vault) {
         return "the cross-workspace secret is no longer listed for this chat";
       }
-      const prepared = this.keeper.prepareAcceptCross(lock, entry, k.request, grant, sub);
+      const prepared = this.keeper.prepareAcceptCross(lock, entry, k.request, grant, sub, expectedDevice);
       if (typeof prepared === "string") return prepared;
       try {
         const settled = this.#settle(k.request, "granted", grant.scope, undefined, () => {
@@ -3193,7 +3194,7 @@ export class Secrets {
     if (!vault.members.includes(sub)) return "only the vault's members decide its requests";
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
-    const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant, sub);
+    const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant, sub, expectedDevice);
     if (typeof prepared === "string") return prepared;
     try {
       const settled = this.#settle(k.request, "granted", grant.scope, undefined, () => {
@@ -3247,12 +3248,13 @@ export class Secrets {
   }
 
   /// POST vault/denials: `deny`, sent by `sub`'s app; why it is refused, or null.
-  deny(lock: LockState, sub: string, deny: Deny, email?: string): string | null {
+  deny(lock: LockState, sub: string, deny: Deny, email?: string, expectedDevice?: string): string | null {
     const d = deny as any;
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
     if (k === null) return "no such request";
     if (d.v !== 1 || d.ws !== lock.ws) return "a refusal is {v: 1, ws, request, at, sig} of this workspace";
     const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
+    const devOk = (s: { device: string }) => expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice);
     const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined;
     const reqOwner = typeof k.request.owner === "string" ? k.request.owner.toLowerCase() : "";
     const callerEmail = (email ?? lock.members.get(sub)?.email)?.toLowerCase() ?? "";
@@ -3261,15 +3263,15 @@ export class Secrets {
       // any of their signed-in app devices, even before this device joins their personal lock. Refusing never reads
       // or writes secrets or alters locks; the refusal signature is still verified and may never use another member's key.
       if (reqOwner === "" || callerEmail !== reqOwner) return "only the person it is kept for decides it";
-      if (by.length > 0 && !by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
+      if (by.length > 0 && !by.some((s) => s.sub === sub && devOk(s))) return "a refusal is signed by one of their devices in the lock";
     } else if (ownerOnly) {
       // Security mode on: its owner's to turn down, from one of their devices in the lock.
       if (reqOwner === "" || lock.members.get(sub)?.email.toLowerCase() !== reqOwner) return "only the person it is kept for decides it";
-      if (!by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
+      if (!by.some((s) => s.sub === sub && devOk(s))) return "a refusal is signed by one of their devices in the lock";
     } else {
       const vault = this.#d.vaults.vault(lock.ws, k.request.vault);
       if (vault === null || !vault.members.includes(sub)) return "only the vault's members decide its requests";
-      if (by.length > 0 ? !by.some((s) => vault.members.includes(s.sub)) : lock.genesis !== "") {
+      if (by.length > 0 ? !by.some((s) => s.sub === sub && devOk(s)) : lock.genesis !== "") {
         return "a refusal is signed by a vault member's device in the lock";
       }
     }
@@ -3545,8 +3547,9 @@ export class Secrets {
   }
 
   /// The signer of a change, `viewer`'s own device in the lock; else a refusal.
-  #signedBy(lock: LockState, viewer: { sub: string }, key: string): { sub: string; device: string } | GrantRefusal {
-    const s = signersOf(lock, key).find((x) => x.sub === viewer.sub);
+  #signedBy(lock: LockState, viewer: { sub: string }, key: string, expectedDevice?: string): { sub: string; device: string } | GrantRefusal {
+    const devOk = (x: { device: string }) => expectedDevice === undefined || (expectedDevice !== "" && x.device === expectedDevice);
+    const s = signersOf(lock, key).find((x) => x.sub === viewer.sub && devOk(x));
     return s ?? { status: 403, code: "vault_refused", error: "a change of a grant is signed by one of your own devices in the workspace's security mode" };
   }
 
@@ -3569,11 +3572,11 @@ export class Secrets {
 
   /// POST vault/grants/revoke: a grant held here taken back, as `viewer`'s device signed it (`GrantRevoke`): the chats'
   /// grants taken back, or why not.
-  revokeGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown): GrantRefusal | { revoked: string[] } {
+  revokeGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown, expectedDevice?: string): GrantRefusal | { revoked: string[] } {
     const why = grantRevokeShapeOk(raw, lock.ws, this.#d.station?.() ?? "");
     if (why !== null) return { status: 400, code: "vault_invalid", error: why };
     const r = raw as GrantRevoke;
-    const signer = this.#signedBy(lock, viewer, r.sig.key);
+    const signer = this.#signedBy(lock, viewer, r.sig.key, expectedDevice);
     if ("status" in signer) return signer;
     const h = this.#changed(lock, viewer, r.request, r.kind === "pool", false);
     if ("status" in h) return h;
@@ -3586,11 +3589,11 @@ export class Secrets {
   }
 
   /// POST vault/grants/amend: a grant held here given another end, as `viewer`'s device signed it (`GrantAmend`).
-  amendGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown): GrantRefusal | null {
+  amendGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown, expectedDevice?: string): GrantRefusal | null {
     const why = grantAmendShapeOk(raw, lock.ws, this.#d.station?.() ?? "");
     if (why !== null) return { status: 400, code: "vault_invalid", error: why };
     const a = raw as GrantAmend;
-    const signer = this.#signedBy(lock, viewer, a.sig.key);
+    const signer = this.#signedBy(lock, viewer, a.sig.key, expectedDevice);
     if ("status" in signer) return signer;
     const h = this.#changed(lock, viewer, a.request, a.kind === "pool", false);
     if ("status" in h) return h;

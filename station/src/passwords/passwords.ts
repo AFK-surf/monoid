@@ -518,7 +518,7 @@ export class Passwords {
   }
 
   /// Accept a signed grant from the owner's device on `lock`.
-  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant): string | null {
+  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant, expectedDevice?: string): string | null {
     const id = typeof grant?.request === "string" ? grant.request : "";
     const req = this.#get(id);
     if (req === null || req.ws !== viewerWorkspace) return "no such password request";
@@ -529,7 +529,7 @@ export class Passwords {
       this.#arm();
       return "the request is expired";
     }
-    const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub);
+    const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub, expectedDevice);
     if (typeof prepared === "string") return prepared;
     let committed!: { error: string | null; held?: HeldPassword };
     let updated!: PasswordRequest;
@@ -558,12 +558,12 @@ export class Passwords {
   }
 
   /// Record a signed denial from the owner's device on `lock`.
-  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny): string | null {
+  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny, expectedDevice?: string): string | null {
     const id = typeof deny?.request === "string" ? deny.request : "";
     const req = this.#get(id);
     if (req === null || req.ws !== viewerWorkspace) return "no such password request";
     if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can deny this password request";
-    const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
+    const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub, expectedDevice);
     if (err !== null) return err;
     const updated: PasswordRequest = { ...req, status: "denied", decidedAt: Math.floor(this.#d.now() / 1000) };
     this.#closeCard(updated, true, () => this.#save(updated));

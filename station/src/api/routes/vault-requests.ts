@@ -83,6 +83,13 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
   /// A change of a grant answered: done (`revoked`: the chats' grants taken back), or why not.
   const changed = (why: { status: number; code: string; error: string } | { revoked: string[] } | null): Answer =>
     why === null ? json(200, JSON.stringify({ ok: true })) : "revoked" in why ? json(200, JSON.stringify({ ok: true, revoked: why.revoked })) : refuse(why.status, why.code, why.error);
+  const callerDeviceOf = (l: LockState, v: Viewer): string => {
+    try {
+      return admit(l, { sub: v.sub, endpoint: v.device, base: v.lockDevice?.base, proof: v.lockDevice?.proof }, Math.floor(wall.now() / 1000)).device.id;
+    } catch {
+      return "";
+    }
+  };
   return [
     {
       method: "GET",
@@ -94,7 +101,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/grants\/revoke$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : changed(secrets.revokeGrant(l, r.viewer, body(r)));
+        return l === null ? NEEDS_LOCK() : changed(secrets.revokeGrant(l, r.viewer, body(r), callerDeviceOf(l, r.viewer)));
       },
     },
     {
@@ -102,7 +109,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/grants\/amend$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : changed(secrets.amendGrant(l, r.viewer, body(r)));
+        return l === null ? NEEDS_LOCK() : changed(secrets.amendGrant(l, r.viewer, body(r), callerDeviceOf(l, r.viewer)));
       },
     },
     {
@@ -144,7 +151,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/grants$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.grant(l, r.viewer.sub, o as Grant), l.genesis === "");
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.grant(l, r.viewer.sub, o as Grant, callerDeviceOf(l, r.viewer)), l.genesis === "");
       },
     },
     {
@@ -152,7 +159,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/denials$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.deny(l, r.viewer.sub, o as Deny, r.viewer.email));
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.deny(l, r.viewer.sub, o as Deny, r.viewer.email, callerDeviceOf(l, r.viewer)));
       },
     },
     {
@@ -161,7 +168,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/saves$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.saved(l, r.viewer.sub, o));
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.saved(l, r.viewer.sub, o, callerDeviceOf(l, r.viewer)));
       },
     },
     {
@@ -188,7 +195,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/browses$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.browsed(l, r.viewer.sub, o as BrowseAnswer), l.genesis === "");
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.browsed(l, r.viewer.sub, o as BrowseAnswer, callerDeviceOf(l, r.viewer)), l.genesis === "");
       },
     },
     {

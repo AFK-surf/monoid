@@ -245,10 +245,11 @@ fn signer_allowed(
   g : base_codec::Json,
   tag : String,
   viewer : Option[String] = None,
+  device : Option[String] = None,
 ) -> Bool {
   if lock.ws != field(g, "ws") { return false }
   let sig = base_codec::json_get(g, "sig").unwrap_or(base_codec::Json::Null)
-  match member_signer_of(lock, members, field(sig, "key"), viewer=viewer) {
+  match member_signer_of(lock, members, field(sig, "key"), viewer=viewer, device=device) {
     Some(_) => station_vault::record_signed_ok(station_rules_bridge::base_to_form(g), tag)
     None => false
   }
@@ -259,13 +260,19 @@ fn member_signer_of(
   members : Array[String],
   key : String,
   viewer : Option[String] = None,
+  device : Option[String] = None,
 ) -> Option[(String, String)] {
+  match device {
+    Some(d) if d == "" => return None
+    _ => ()
+  }
   let signers = vault::signers_of(lock, key)
   match viewer {
     Some(v) => {
       if !members.contains(v) { return None }
       for i in 0..<signers.length() {
-        if signers[i].0 == v {
+        let dev_ok = match device { Some(d) => signers[i].1 == d; None => true }
+        if signers[i].0 == v && dev_ok {
           return Some(signers[i])
         }
       }
@@ -273,7 +280,8 @@ fn member_signer_of(
     }
     None => {
       for i in 0..<signers.length() {
-        if members.contains(signers[i].0) {
+        let dev_ok = match device { Some(d) => signers[i].1 == d; None => true }
+        if members.contains(signers[i].0) && dev_ok {
           return Some(signers[i])
         }
       }

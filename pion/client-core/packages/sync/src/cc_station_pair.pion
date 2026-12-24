@@ -245,8 +245,12 @@ fn ClientCore::station_pair_signs(self : ClientCore, p : StationPairing) -> Bool
   }
   match self.held_lock_state(p.ws) {
     Some(st) if st.moved.is_some() => self.moved_says_here()
-    Some(_) => match (self.device_sign_key, self.choose_guard(p.ws)) {
-      (Some(k), Some((_, keys))) => present::ch_has(keys, k)
+    Some(st) => match (self.device_sign_key, self.choose_guard(p.ws)) {
+      (Some(k), Some(_)) =>
+      match self.lock_device_signer(st, k, (self.choose_now() / 1000L).to_double(), prefer_sub=self.membership.effective_sub()) {
+        Some(by) => by.sub == self.membership.effective_sub() && by.own && by.role == "owner"
+        None => false
+      }
       _ => false
     }
     None => false

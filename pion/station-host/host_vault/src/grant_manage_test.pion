@@ -6,7 +6,7 @@ import "station_vault"
 // Parity tests for station/test/vault-grants-manage.test.ts: the grants held here as people see and change them
 // (grant_manage.pion). The world is vault_mine_test.pion's (`vm_world`: alice's personal vault, bob a member of it).
 
-fn gm_viewer(w : VmWorld, sub : String) -> GrantViewer { GrantViewer::{ sub, email: sub + "@x.com", lock: Some(w.lock_st) } }
+fn gm_viewer(w : VmWorld, sub : String) -> GrantViewer { GrantViewer::{ sub, email: sub + "@x.com", lock: Some(w.lock_st), device: None } }
 
 fn gm_grants(w : VmWorld, sub : String) -> Array[base_codec::Json] {
   match base_codec::json_parse(w.actor.grants_page(w.db, VM_WS, gm_viewer(w, sub), w.now)) {
@@ -136,7 +136,7 @@ test "parity(vault-grants-manage): another workspace's lock on this station neit
   let id = vm_approved(w)
   // (alice owns workspace B too: a lock of B, her devices signing for B, naming A's grants by their ids)
   let b = lock::LockState::{ ..w.lock_st, ws: "ws-b" }
-  let in_b = GrantViewer::{ sub: "alice", email: "alice@x.com", lock: Some(b) }
+  let in_b = GrantViewer::{ sub: "alice", email: "alice@x.com", lock: Some(b), device: None }
   let revoke_b = fn(kind : String) -> base_codec::Json {
     let fields : Array[(String, form::Json)] = [
       ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-b")), ("station", form::Json::Str("st1")), ("request", form::Json::Str(id)),
@@ -169,7 +169,7 @@ test "parity(vault-grants-manage): a cross-workspace grant is its signer's alone
     w.actor.store_held_grant(entries, held_key(VM_WS, cross), Lease::{ ..l, cross_ws: "ws-home", cross_owner: "alice@x.com" }, until, 0)
   })
   // bob, with a credential saying alice's email, signing with his own device
-  let forged = GrantViewer::{ sub: "bob", email: "alice@x.com", lock: Some(w.lock_st) }
+  let forged = GrantViewer::{ sub: "bob", email: "alice@x.com", lock: Some(w.lock_st), device: None }
   match base_codec::json_parse(w.actor.grants_page(w.db, VM_WS, forged, w.now)) {
     Ok(page) => debug_assert(!base_codec::json_stringify(page).contains(cross), "not shown to bob")
     Err(e) => panic(e)

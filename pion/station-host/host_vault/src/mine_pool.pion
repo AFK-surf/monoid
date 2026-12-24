@@ -78,7 +78,7 @@ fn VaultActor::pool_expire_told(self : VaultActor, pool : Map[String, Pooled], n
 // Whether `g`'s signer's device is still on the workspace's lock as `lock` has it.
 fn device_on_view(lock : vault::LockView) -> (Lease) -> Bool {
   fn(g : Lease) -> Bool {
-    match member_signer_of(lock, [g.signer], g.sign_key, viewer=Some(g.signer)) {
+    match member_signer_of(lock, [g.signer], g.sign_key, viewer=Some(g.signer), device=Some(g.device)) {
       Some((sub, device)) => sub == g.signer && device == g.device
       None => false
     }

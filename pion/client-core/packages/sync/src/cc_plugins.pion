@@ -237,7 +237,7 @@ fn ClientCore::plugins_owner_signer(self : ClientCore, ws : String) -> Option[(S
   if f.disabled || sub.length() == 0 {
     return None
   }
-  match lock::signer(f, key, Some((self.rt.now() / 1000L).to_double())) {
+  match self.lock_device_signer(f, key, (self.rt.now() / 1000L).to_double(), prefer_sub=sub) {
     Some(by) => if by.sub == sub && by.role == "owner" && by.own && !by.passkey { Some((sub, key)) } else { None }
     None => None
   }

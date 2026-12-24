@@ -110,7 +110,7 @@ fn safe_int(v : Option[base_codec::Json]) -> Bool { safe_integer(v) }
 
 // `browsed`: a signed BrowseAnswer of the request's owner's device; why not, or None once its listings are kept.
 // `on_expired`: the request let go here as its chat had ended (its status, card and outcome written), to be told.
-pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : base_codec::Json, now : Int64, on_expired : Option[() -> Unit] = None) -> Option[String] {
+pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : base_codec::Json, now : Int64, on_expired : Option[() -> Unit] = None, caller_device : Option[String] = None) -> Option[String] {
   let shape = "a browse answer is {v: 1, ws, request, items, at, sig}"
   match a { Obj(_) => (); _ => return Some(shape) }
   match base_codec::json_get(a, "v") { Some(Num(d, _)) if d == 1.0 => (); _ => return Some(shape) }
@@ -134,8 +134,7 @@ pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : bas
   if !safe_int(base_codec::json_get(a, "at")) { return Some("at is unix seconds") }
   let form_a = station_rules_bridge::base_to_form(a)
   let sig_key = field(base_codec::json_get(a, "sig").unwrap_or(base_codec::json_null()), "key")
-  let mut by_owner = false
-  for s in vault::signers_of(station_vault::lock_view_of(l), sig_key) { let (who, _) = s; if who == sub { by_owner = true } }
+  let by_owner = member_signer_of(station_vault::lock_view_of(l), [sub], sig_key, viewer=Some(sub), device=caller_device).is_some()
   let email = match l.members.get(sub) { Some(m) => jscase::lower(m.email); None => "" }
   if !by_owner || email != field(r, "owner") { return Some("only the owner's device in the lock may answer a browse request") }
   if !station_vault::record_signed_ok(form_a, TAG_BROWSE) { return Some("the browse answer's signature is invalid") }

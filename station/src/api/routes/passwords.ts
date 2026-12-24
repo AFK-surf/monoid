@@ -1,6 +1,7 @@
 // Station HTTP routes for third-party password-manager approval requests and signed decisions.
 // Kept separate from `station/src/api/routes/vault-requests.ts`.
-import type { LockState } from "../../../../shared/lock.ts";
+import { type LockState, admit } from "../../../../shared/lock.ts";
+import { wall } from "../../ops/fibers.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { PasswordDeny, PasswordGrant } from "../../passwords/crypto.ts";
 import type { Passwords } from "../../passwords/passwords.ts";
@@ -28,6 +29,13 @@ function body(r: Request): unknown {
 export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
   const locked = (r: Request) => lock(r.viewer.workspace, r.viewer);
   const NEEDS_LOCK = () => refuse(409, "password_needs_lock", "password grants require a lock pinned on this station; enable safe mode or set up your personal lock in Settings > Security");
+  const callerDeviceOf = (l: LockState, v: Viewer): string => {
+    try {
+      return admit(l, { sub: v.sub, endpoint: v.device, base: v.lockDevice?.base, proof: v.lockDevice?.proof }, Math.floor(wall.now() / 1000)).device.id;
+    } catch {
+      return "";
+    }
+  };
   const decide = (r: Request, f: (o: any) => string | null): Answer => {
     const o = body(r);
     if (o === null || typeof o !== "object") return refuse(400, "password_invalid", "a decision, as JSON");
@@ -52,7 +60,7 @@ export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
       pattern: /^\/passwords\/grants$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.grant(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordGrant));
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.grant(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordGrant, callerDeviceOf(l, r.viewer)));
       },
     },
     {
@@ -60,7 +68,7 @@ export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
       pattern: /^\/passwords\/denials$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.deny(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordDeny));
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.deny(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordDeny, callerDeviceOf(l, r.viewer)));
       },
     },
   ];
