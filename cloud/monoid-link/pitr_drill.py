@@ -2,21 +2,27 @@
 """Disposable Cloudflare Worker PITR bookmark restore drill (`monoid-link-pitr-drill`).
 
 Security & isolation invariants (all fail-closed):
-  1. Hardcoded disposable Worker name `monoid-link-pitr-drill` (no CLI flag or input override).
-  2. No `routes` / no Custom Domain binding; uses only temporary `https://monoid-link-pitr-drill.*.workers.dev`.
-  3. Collision scan reuses `deploy.py` and also forbids overlap with `monoid-link-server` / `link.monoid.build`.
+  1. Hardcoded disposable Worker name `monoid-link-pitr-drill` and hostname `link-drill.monoid.build`
+     (no CLI flag or input override); `workers_dev: false`, `preview_urls: false`, zero `ratelimits`.
+  2. Pre-deploy collision scan checks local `cloud/` configs plus live Cloudflare API confirming
+     `link-drill.monoid.build` has no existing Workers custom domain binding and no zone DNS record.
+  3. Thin outer wrapper `drill_entry.js` enforces constant-time `X-PITR-Drill-Gate` == `env.DRILL_GATE_TOKEN`
+     for every route except `GET /healthz` (zero edits to `monoid-link-server` source).
   4. Non-production isolated vars (`MONOID_LINK_ENV=development`, `MONOID_LINK_ALLOW_PASSWORD_AUTH=true`,
      `ALLOW_TEST_HOOKS=false`); uses only fictional `drill-<rand>@example.com` test accounts.
-  5. Ephemeral high-entropy `PITR_ADMIN_TOKEN` is passed solely via stdin to `wrangler secret put` on the
-     disposable Worker — never written to disk, logs, `GITHUB_ENV`, step summary, or argv.
-  6. Always deletes `monoid-link-pitr-drill` (`--force`) and verifies it is absent from Cloudflare's
-     Worker script list, then confirms `app.monoid.build` and `link.monoid.build` `/healthz` stay 200.
+  5. Ephemeral high-entropy `PITR_ADMIN_TOKEN` and `DRILL_GATE_TOKEN` are passed solely via stdin to
+     `wrangler secret put` on the disposable Worker — never written to disk, logs, `GITHUB_ENV`, step summary, or argv.
+  6. Refuses all 3xx redirects and summarizes 3xx/non-JSON responses concisely (status, redirect host, HTML `<title>` only).
+  7. Always deletes `monoid-link-pitr-drill` (`--force`), removes any residual `link-drill.monoid.build`
+     binding/DNS record belonging to the drill, verifies all 3 (Worker, custom domain, DNS) are absent,
+     and confirms `app.monoid.build` and `link.monoid.build` `/healthz` stay 200.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import hashlib
+import html
 import http.client
 import importlib.util
 import json
@@ -27,7 +33,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
@@ -41,6 +49,11 @@ deploy = importlib.util.module_from_spec(_DEPLOY_SPEC)
 _DEPLOY_SPEC.loader.exec_module(deploy)
 
 DRILL_WORKER_NAME = "monoid-link-pitr-drill"
+DRILL_DOMAIN = "link-drill.monoid.build"
+DRILL_ZONE_NAME = "monoid.build"
+DRILL_URL = f"https://{DRILL_DOMAIN}"
+DRILL_GATE_HEADER = "x-pitr-drill-gate"
+ALLOWED_DRILL_SECRETS = frozenset({"PITR_ADMIN_TOKEN", "DRILL_GATE_TOKEN"})
 PROD_LINK_WORKER_NAME = deploy.WORKER_NAME  # "monoid-link-server"
 PROD_LINK_HOST = deploy.CUSTOM_DOMAIN  # "link.monoid.build"
 
@@ -55,14 +68,19 @@ DRILL_VARS = {
     "ALLOW_TEST_HOOKS": "false",
 }
 
+DRILL_ROUTES = [{"pattern": DRILL_DOMAIN, "custom_domain": True}]
+DRILL_RULES = [{"type": "ESModule", "globs": ["dist/index.js"]}]
+
 DRILL_TEMPLATE_BASE_CONFIG: dict[str, Any] = {
     "name": DRILL_WORKER_NAME,
-    "main": "dist/index.js",
+    "main": "drill_entry.js",
     "compatibility_date": deploy.COMPATIBILITY_DATE,
     "compatibility_flags": deploy.COMPATIBILITY_FLAGS,
-    "workers_dev": True,
+    "workers_dev": False,
     "preview_urls": False,
     "no_bundle": True,
+    "rules": DRILL_RULES,
+    "routes": DRILL_ROUTES,
     "durable_objects": {"bindings": deploy.EXPECTED_DO_BINDINGS},
     "migrations": deploy.EXPECTED_MIGRATIONS,
     "assets": {
@@ -73,10 +91,39 @@ DRILL_TEMPLATE_BASE_CONFIG: dict[str, Any] = {
     "vars": DRILL_VARS,
 }
 
-WORKERS_DEV_URL_RE = re.compile(
-    r"https://monoid-link-pitr-drill\.[a-z0-9-]+\.workers\.dev(?=$|[\s/])",
-    re.I,
-)
+DRILL_ENTRY_JS = """\
+import inner, { UserDO, ChannelDO, DirectoryDO, WsConnDO, RelayRoomDO } from "./dist/index.js";
+
+export { UserDO, ChannelDO, DirectoryDO, WsConnDO, RelayRoomDO };
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length === 0 || b.length === 0) {
+    return false;
+  }
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (i < a.length ? a.charCodeAt(i) : 0) ^ (i < b.length ? b.charCodeAt(i) : 0);
+  }
+  return diff === 0;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/healthz") {
+      return inner.fetch(request, env, ctx);
+    }
+    const expected = typeof env?.DRILL_GATE_TOKEN === "string" ? env.DRILL_GATE_TOKEN.trim() : "";
+    const provided = (request.headers.get("x-pitr-drill-gate") || "").trim();
+    if (!constantTimeEqual(provided, expected)) {
+      return Response.json({ code: "drill_gate_denied" }, { status: 403 });
+    }
+    return inner.fetch(request, env, ctx);
+  },
+};
+"""
+
 SCRIPT_NOT_FOUND_RE = re.compile(r"not found|does not exist|code:\s*10007", re.I)
 
 
@@ -163,16 +210,24 @@ def sign_pop_headers(
     }
 
 
+def write_drill_entry(staging_dir: Path) -> Path:
+    entry_path = staging_dir / "drill_entry.js"
+    entry_path.write_text(DRILL_ENTRY_JS, encoding="utf-8")
+    return entry_path
+
+
 def assert_exact_drill_template_config(config: dict[str, Any]) -> None:
     if "build" in config:
         fail("drill config template must not contain 'build'")
-    if "routes" in config or "route" in config:
-        fail("drill config template must not define 'routes' or 'route'")
+    if "route" in config:
+        fail("drill config template must not define singular 'route'")
     if "ratelimits" in config:
         fail("drill config template must not define 'ratelimits' (namespace_id is account-global)")
     vars_obj = config.get("vars")
-    if isinstance(vars_obj, dict) and "PITR_ADMIN_TOKEN" in vars_obj:
-        fail("drill config template must not place PITR_ADMIN_TOKEN in 'vars'")
+    if isinstance(vars_obj, dict):
+        for secret_key in sorted(ALLOWED_DRILL_SECRETS):
+            if secret_key in vars_obj:
+                fail(f"drill config template must not place {secret_key} in 'vars'")
     if not deploy.strict_equal(config, DRILL_TEMPLATE_BASE_CONFIG):
         fail(
             f"drill config template failed strict allowlist check: "
@@ -189,8 +244,8 @@ def assert_exact_drill_rendered_config(
 ) -> None:
     if "build" in config:
         fail("rendered drill config must not contain 'build'")
-    if "routes" in config or "route" in config:
-        fail("rendered drill config must not define 'routes' or 'route'")
+    if "route" in config:
+        fail("rendered drill config must not define singular 'route'")
     if "ratelimits" in config:
         fail("rendered drill config must not define 'ratelimits' (namespace_id is account-global)")
     expected: dict[str, Any] = {
@@ -226,12 +281,20 @@ def assert_no_collision(config: dict[str, Any], cloud_dir: Path = deploy.CLOUD_D
         fail(f"drill Worker name collides with existing Worker: {name}")
     if any(lower_name.startswith(prefix) for prefix in deploy.PROTECTED_WORKER_PREFIXES):
         fail(f"drill Worker name uses reserved Monoid Cloud prefix: {name}")
-    if "routes" in config or "route" in config:
-        fail("drill Worker config must not declare routes or custom domains")
+    if "route" in config:
+        fail("drill Worker config must not declare singular 'route'")
     if "ratelimits" in config:
         fail("drill Worker config must not declare ratelimits (namespace_id is account-global)")
-    if config.get("workers_dev") is not True:
-        fail("drill Worker config must set workers_dev: true")
+    if config.get("workers_dev") is not False:
+        fail("drill Worker config must set workers_dev: false")
+    if config.get("preview_urls") is not False:
+        fail("drill Worker config must set preview_urls: false")
+    if not deploy.strict_equal(config.get("routes"), DRILL_ROUTES):
+        fail(f"drill Worker routes must be strictly {DRILL_ROUTES!r}, got {config.get('routes')!r}")
+    if not deploy.strict_equal(config.get("rules"), DRILL_RULES):
+        fail(f"drill Worker rules must be strictly {DRILL_RULES!r}, got {config.get('rules')!r}")
+    if DRILL_DOMAIN.lower() in existing_hosts:
+        fail(f"drill hostname {DRILL_DOMAIN!r} collides with existing Monoid Cloud host")
 
 
 def build_rendered_drill_config(
@@ -267,43 +330,34 @@ def build_rendered_drill_config(
     return rendered
 
 
-def parse_workers_dev_url(wrangler_output: str) -> str:
-    match = WORKERS_DEV_URL_RE.search(wrangler_output)
-    if not match:
-        fail("could not locate https://monoid-link-pitr-drill.*.workers.dev URL in wrangler deploy output")
-    url = match.group(0).rstrip("/")
-    parsed = urllib.parse.urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if (
-        parsed.scheme != "https"
-        or not host.startswith(f"{DRILL_WORKER_NAME}.")
-        or not host.endswith(".workers.dev")
-        or host == PROD_LINK_HOST
-    ):
-        fail(f"refusing non-drill URL: {url!r}")
-    return url
-
-
-def _scrub(text: str, secret: str) -> str:
-    return text.replace(secret, "[REDACTED]") if secret else text
+def _scrub(text: str, secrets_to_scrub: tuple[str, ...] | str) -> str:
+    items = (secrets_to_scrub,) if isinstance(secrets_to_scrub, str) else secrets_to_scrub
+    out = text
+    for s in items:
+        if s:
+            out = out.replace(s, "[REDACTED]")
+    return out
 
 
 def set_drill_secret(
+    secret_name: str,
     secret_value: str,
     *,
     cfg_path: Path,
     cwd: Path,
     env: dict[str, str],
 ) -> None:
+    if secret_name not in ALLOWED_DRILL_SECRETS:
+        fail(f"refusing disallowed drill secret name: {secret_name!r}")
     if not secret_value or len(secret_value) < 32:
-        fail("refusing weak or empty ephemeral PITR_ADMIN_TOKEN")
+        fail(f"refusing weak or empty ephemeral {secret_name}")
     if not deploy.WRANGLER_BIN.is_file() or not os.access(deploy.WRANGLER_BIN, os.X_OK):
         fail(f"pinned wrangler binary not found or not executable: {deploy.WRANGLER_BIN}")
     cmd = [
         str(deploy.WRANGLER_BIN),
         "secret",
         "put",
-        "PITR_ADMIN_TOKEN",
+        secret_name,
         "--config",
         str(cfg_path),
     ]
@@ -318,21 +372,56 @@ def set_drill_secret(
     if done.returncode != 0:
         combined = _scrub(done.stdout + done.stderr, secret_value)
         print(combined, file=sys.stderr, flush=True)
-        fail(f"wrangler secret put PITR_ADMIN_TOKEN failed with status {done.returncode}")
+        fail(f"wrangler secret put {secret_name} failed with status {done.returncode}")
 
 
-def list_cloudflare_worker_names(account_id: str, token: str) -> list[str]:
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/scripts"
-    status, _, raw = deploy._http_request(
+def _cf_api_json(
+    url: str,
+    token: str,
+    *,
+    method: str = "GET",
+    label: str,
+) -> dict[str, Any]:
+    status, content_type, raw, location = _drill_http_request(
         url,
+        method=method,
         headers={"authorization": f"Bearer {token}"},
         timeout=30,
     )
     if not (200 <= status < 300):
-        fail(f"Cloudflare GET workers/scripts failed with HTTP {status}")
-    payload = deploy.parse_json_strict(raw.decode("utf-8"), "Cloudflare workers/scripts")
+        detail = summarize_unexpected_response(status, content_type, raw, location)
+        fail(f"Cloudflare {method} {label} failed: {detail}")
+    try:
+        payload = deploy.parse_json_strict(raw.decode("utf-8"), label)
+    except SystemExit:
+        raise
     if not isinstance(payload, dict) or payload.get("success") is not True:
-        fail("Cloudflare workers/scripts returned success != true")
+        fail(f"Cloudflare {label} returned success != true")
+    return payload
+
+
+def cf_zone_id(token: str, zone_name: str = DRILL_ZONE_NAME) -> str:
+    q = urllib.parse.urlencode({"name": zone_name})
+    payload = _cf_api_json(
+        f"https://api.cloudflare.com/client/v4/zones?{q}",
+        token,
+        label=f"zones?name={zone_name}",
+    )
+    result = payload.get("result")
+    if not isinstance(result, list):
+        fail(f"Cloudflare zones?name={zone_name} returned non-list result")
+    matches = [z for z in result if isinstance(z, dict) and str(z.get("name", "")).lower() == zone_name.lower()]
+    if len(matches) != 1 or not isinstance(matches[0].get("id"), str) or not matches[0]["id"]:
+        fail(f"expected exactly 1 Cloudflare zone for {zone_name!r}, found {len(matches)}")
+    return matches[0]["id"]
+
+
+def list_cloudflare_worker_names(account_id: str, token: str) -> list[str]:
+    payload = _cf_api_json(
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/scripts",
+        token,
+        label="workers/scripts",
+    )
     result = payload.get("result")
     if not isinstance(result, list):
         fail("Cloudflare workers/scripts returned non-list result")
@@ -343,9 +432,64 @@ def list_cloudflare_worker_names(account_id: str, token: str) -> list[str]:
     return names
 
 
+def list_cloudflare_custom_domains(account_id: str, token: str, hostname: str = DRILL_DOMAIN) -> list[dict[str, Any]]:
+    payload = _cf_api_json(
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/domains",
+        token,
+        label="workers/domains",
+    )
+    result = payload.get("result")
+    if not isinstance(result, list):
+        fail("Cloudflare workers/domains returned non-list result")
+    target = hostname.lower()
+    return [
+        item for item in result
+        if isinstance(item, dict) and str(item.get("hostname", "")).lower() == target
+    ]
+
+
+def list_cloudflare_dns_records(zone_id: str, token: str, hostname: str = DRILL_DOMAIN) -> list[dict[str, Any]]:
+    q = urllib.parse.urlencode({"name": hostname, "per_page": 100})
+    payload = _cf_api_json(
+        f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?{q}",
+        token,
+        label=f"dns_records?name={hostname}",
+    )
+    result = payload.get("result")
+    if not isinstance(result, list):
+        fail(f"Cloudflare dns_records?name={hostname} returned non-list result")
+    target = hostname.lower()
+    return [
+        item for item in result
+        if isinstance(item, dict) and str(item.get("name", "")).lower() == target
+    ]
+
+
+def assert_drill_domain_unclaimed(account_id: str, zone_id: str, token: str) -> None:
+    domains = list_cloudflare_custom_domains(account_id, token, DRILL_DOMAIN)
+    if domains:
+        services = sorted({str(d.get("service", "unknown")) for d in domains})
+        fail(
+            f"refusing deploy: custom domain {DRILL_DOMAIN!r} is already bound "
+            f"to Worker(s): {', '.join(services)}"
+        )
+    records = list_cloudflare_dns_records(zone_id, token, DRILL_DOMAIN)
+    if records:
+        rtypes = sorted({str(r.get("type", "unknown")) for r in records})
+        fail(
+            f"refusing deploy: DNS record(s) already exist for {DRILL_DOMAIN!r} "
+            f"in zone {DRILL_ZONE_NAME!r} (types: {', '.join(rtypes)})"
+        )
+    print(
+        f"Pre-deploy check OK: {DRILL_DOMAIN} has no existing custom domain binding or DNS record in {DRILL_ZONE_NAME}.",
+        flush=True,
+    )
+
+
 def delete_drill_worker(
     *,
     account_id: str,
+    zone_id: str,
     token: str,
     env: dict[str, str],
     cwd: Path,
@@ -367,21 +511,132 @@ def delete_drill_worker(
     if combined.strip():
         print(_scrub(combined, token), end="" if combined.endswith("\n") else "\n", flush=True)
 
-    names = list_cloudflare_worker_names(account_id, token)
-    if DRILL_WORKER_NAME in names:
-        fail(f"disposable Worker {DRILL_WORKER_NAME!r} still exists in Cloudflare after delete!")
-    print(f"Verified deletion: {DRILL_WORKER_NAME} is absent from Cloudflare account workers list.", flush=True)
+    # Remove any residual custom domain binding strictly for DRILL_DOMAIN owned by DRILL_WORKER_NAME.
+    domains = list_cloudflare_custom_domains(account_id, token, DRILL_DOMAIN)
+    for dom in domains:
+        svc = str(dom.get("service", ""))
+        dom_id = str(dom.get("id", ""))
+        if svc != DRILL_WORKER_NAME:
+            fail(f"refusing to delete custom domain {DRILL_DOMAIN!r} owned by unexpected Worker {svc!r}")
+        if dom_id:
+            _cf_api_json(
+                f"https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/domains/{dom_id}",
+                token,
+                method="DELETE",
+                label=f"DELETE workers/domains/{dom_id}",
+            )
+            print(f"Removed residual custom domain binding {dom_id} for {DRILL_DOMAIN}.", flush=True)
+
+    # Re-check custom domains before touching DNS so we never remove a record owned by another Worker.
+    domains_after = list_cloudflare_custom_domains(account_id, token, DRILL_DOMAIN)
+    records = list_cloudflare_dns_records(zone_id, token, DRILL_DOMAIN)
+    if records and not domains_after:
+        for rec in records:
+            rec_id = str(rec.get("id", ""))
+            if rec_id:
+                _cf_api_json(
+                    f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{rec_id}",
+                    token,
+                    method="DELETE",
+                    label=f"DELETE dns_records/{rec_id}",
+                )
+                print(f"Removed residual DNS record {rec_id} for {DRILL_DOMAIN}.", flush=True)
+
+    names_after = list_cloudflare_worker_names(account_id, token)
+    records_after = list_cloudflare_dns_records(zone_id, token, DRILL_DOMAIN)
+    errors: list[str] = []
+    if DRILL_WORKER_NAME in names_after:
+        errors.append(f"Worker {DRILL_WORKER_NAME!r} still exists in workers/scripts")
+    else:
+        print(f"Verified cleanup [1/3]: Worker {DRILL_WORKER_NAME} absent from Cloudflare workers/scripts.", flush=True)
+    if domains_after:
+        errors.append(f"custom domain {DRILL_DOMAIN!r} still exists in workers/domains ({len(domains_after)})")
+    else:
+        print(f"Verified cleanup [2/3]: custom domain {DRILL_DOMAIN} absent from Cloudflare workers/domains.", flush=True)
+    if records_after:
+        errors.append(f"DNS record {DRILL_DOMAIN!r} still exists in zone {DRILL_ZONE_NAME!r} ({len(records_after)})")
+    else:
+        print(f"Verified cleanup [3/3]: DNS record {DRILL_DOMAIN} absent from Cloudflare zone {DRILL_ZONE_NAME}.", flush=True)
+    if errors:
+        fail("disposable PITR drill cleanup incomplete: " + "; ".join(errors))
 
 
 def check_prod_healthz() -> None:
     for url in (deploy.APP_HEALTHZ_URL, f"{deploy.LINK_BASE_URL}/healthz"):
         try:
-            status, _, _ = deploy._http_request(url, timeout=30)
+            status, content_type, raw, location = _drill_http_request(url, timeout=30)
         except (OSError, http.client.HTTPException) as err:
             fail(f"production health check failed for {url}: {err}")
         if status != 200:
-            fail(f"production health check {url} returned HTTP {status}, expected 200")
+            fail(
+                f"production health check {url} failed: "
+                f"{summarize_unexpected_response(status, content_type, raw, location)}"
+            )
     print(f"Production healthz OK: {deploy.APP_HEALTHZ_URL}=200, {deploy.LINK_BASE_URL}/healthz=200", flush=True)
+
+
+HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow 3xx redirects (e.g. Cloudflare Access login redirects)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _ = (req, fp, code, msg, headers, newurl)
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _drill_http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    timeout: int = 30,
+) -> tuple[int, str, bytes, str]:
+    req_headers = {"user-agent": deploy.USER_AGENT}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    try:
+        resp = _NO_REDIRECT_OPENER.open(req, timeout=timeout)
+    except urllib.error.HTTPError as err:
+        resp = err
+    with resp:
+        content_type = resp.headers.get("content-type", "") if resp.headers else ""
+        location = resp.headers.get("location", "") if resp.headers else ""
+        return resp.status, content_type, resp.read(), location
+
+
+def summarize_unexpected_response(
+    status: int,
+    content_type: str,
+    raw: bytes,
+    location: str = "",
+) -> str:
+    """Summarize 3xx or non-JSON responses without dumping HTML bodies or redirect query strings."""
+    if 300 <= status < 400:
+        host = ""
+        if location:
+            try:
+                host = urllib.parse.urlsplit(location).hostname or ""
+            except ValueError:
+                host = ""
+        if host:
+            return f"HTTP {status} unexpected redirect to host={host}"
+        return f"HTTP {status} unexpected redirect"
+
+    short_ct = content_type.split(";", 1)[0].strip() or "unknown"
+    text = raw.decode("utf-8", errors="replace")
+    m = HTML_TITLE_RE.search(text)
+    if m:
+        title = re.sub(r"\s+", " ", html.unescape(m.group(1))).strip()[:120]
+        if title:
+            return f"HTTP {status} non-JSON response (content-type={short_ct}, title={title!r})"
+    return f"HTTP {status} non-JSON response (content-type={short_ct})"
 
 
 def _api_json(
@@ -390,10 +645,13 @@ def _api_json(
     path_and_query: str,
     *,
     bearer: str | None = None,
+    gate_token: str | None = None,
     body_obj: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     headers: dict[str, str] = {}
+    if gate_token:
+        headers[DRILL_GATE_HEADER] = gate_token
     if bearer:
         headers["authorization"] = f"Bearer {bearer}"
     raw_body: bytes | None = None
@@ -402,19 +660,23 @@ def _api_json(
         raw_body = json.dumps(body_obj).encode("utf-8")
     if extra_headers:
         headers.update(extra_headers)
-    status, _, raw = deploy._http_request(
+    status, content_type, raw, location = _drill_http_request(
         f"{base_url}{path_and_query}",
         method=method,
         headers=headers,
         body=raw_body,
         timeout=30,
     )
+    if 300 <= status < 400:
+        fail(f"{method} {path_and_query} refused: {summarize_unexpected_response(status, content_type, raw, location)}")
+    if not raw:
+        return status, {}
     try:
-        parsed = json.loads(raw.decode("utf-8")) if raw else {}
+        parsed = json.loads(raw.decode("utf-8"))
     except ValueError:
-        parsed = {"_raw": raw.decode("utf-8", errors="replace")}
+        fail(f"{method} {path_and_query} refused: {summarize_unexpected_response(status, content_type, raw, location)}")
     if not isinstance(parsed, dict):
-        parsed = {"_raw": parsed}
+        fail(f"{method} {path_and_query} refused: {summarize_unexpected_response(status, content_type, raw, location)}")
     return status, parsed
 
 
@@ -427,6 +689,7 @@ def _wait_ready(
     last_err = ""
     for attempt in range(max_attempts):
         try:
+            # 3xx or non-JSON raises SystemExit immediately (not caught here).
             status, body = _api_json(base_url, "GET", "/healthz")
             if status == 200 and body.get("ok") is True:
                 return
@@ -439,31 +702,63 @@ def _wait_ready(
     fail(f"drill Worker {base_url}/healthz did not become ready: {last_err}")
 
 
+def _wait_gate_enforced(
+    base_url: str,
+    *,
+    max_attempts: int = 12,
+    interval_seconds: float = 5.0,
+) -> None:
+    """Confirm unauthenticated requests without X-PITR-Drill-Gate are rejected 403 drill_gate_denied."""
+    last_err = ""
+    for attempt in range(max_attempts):
+        status, body = _api_json(base_url, "GET", "/api/v1/me")
+        if status == 403 and body.get("code") == "drill_gate_denied":
+            return
+        last_err = f"HTTP {status}: {body.get('code', 'unexpected')}"
+        if attempt + 1 < max_attempts:
+            # timer: wait for DRILL_GATE_TOKEN secret propagation before sending drill traffic
+            time.sleep(interval_seconds)
+    fail(f"drill gate check failed on {base_url}: expected 403 drill_gate_denied without header, got {last_err}")
+
+
 def _wait_bookmark(
     base_url: str,
     cid: str,
     pitr_token: str,
     *,
-    max_attempts: int = 12,
+    gate_token: str = "",
+    max_attempts: int = 15,
     interval_seconds: float = 5.0,
+    required_consecutive_ok: int = 3,
 ) -> str:
     last_err = ""
+    consecutive_ok = 0
     for attempt in range(max_attempts):
+        # 3xx or non-JSON raises SystemExit immediately (never retried).
         status, body = _api_json(
             base_url,
             "POST",
             f"/internal/pitr/channels/{cid}/bookmark",
             bearer=pitr_token,
+            gate_token=gate_token or None,
         )
         if status == 200 and isinstance(body.get("bookmark"), str) and body["bookmark"]:
-            return body["bookmark"]
-        last_err = f"HTTP {status}: {body.get('code', body)}"
-        if status != 404 and not (500 <= status < 600):
-            break
+            consecutive_ok += 1
+            if consecutive_ok >= required_consecutive_ok:
+                return body["bookmark"]
+            last_err = f"stabilizing {consecutive_ok}/{required_consecutive_ok}"
+        else:
+            consecutive_ok = 0
+            last_err = f"HTTP {status}: {body.get('code', 'error')}"
+            if status != 404 and not (500 <= status < 600):
+                break
         if attempt + 1 < max_attempts:
-            # timer: wait for ephemeral PITR_ADMIN_TOKEN secret version propagation on workers.dev
+            # timer: wait for ephemeral PITR_ADMIN_TOKEN secret version propagation across edge isolates
             time.sleep(interval_seconds)
-    fail(f"PITR bookmark failed on drill channel {cid}: {last_err}")
+    fail(
+        f"PITR bookmark failed to stabilize ({consecutive_ok}/{required_consecutive_ok} consecutive OK) "
+        f"on drill channel {cid}: {last_err}"
+    )
 
 
 def _post_envelope_body(
@@ -488,16 +783,37 @@ def run_pitr_drill(
     base_url: str,
     pitr_token: str,
     *,
+    gate_token: str = "",
     wait_interval: float = 5.0,
 ) -> dict[str, Any]:
+    if not gate_token or len(gate_token) < 32:
+        fail("DRILL_GATE_TOKEN (>=32 chars) is required for PITR drill requests")
     _wait_ready(base_url, interval_seconds=wait_interval)
+    _wait_gate_enforced(base_url, interval_seconds=wait_interval)
+
+    def api(
+        method: str,
+        path_and_query: str,
+        *,
+        bearer: str | None = None,
+        body_obj: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        return _api_json(
+            base_url,
+            method,
+            path_and_query,
+            bearer=bearer,
+            gate_token=gate_token,
+            body_obj=body_obj,
+            extra_headers=extra_headers,
+        )
 
     # 1. Register fictional password-auth test account and initialize Ed25519 device keychain.
     suffix = secrets.token_hex(6)
     email = f"drill-{suffix}@example.com"
     password = f"DrillPass_{secrets.token_hex(12)}!"
-    st, reg = _api_json(
-        base_url,
+    st, reg = api(
         "POST",
         "/api/v1/auth/register",
         body_obj={"email": email, "password": password, "display_name": f"PITR Drill {suffix}"},
@@ -510,8 +826,7 @@ def run_pitr_drill(
     dev_priv, dev_pub = ed25519_keygen()
     device_id = str(uuid.uuid4())
     root_id = str(uuid.uuid4())
-    st, kc = _api_json(
-        base_url,
+    st, kc = api(
         "POST",
         "/api/v1/me/keychain/entries",
         bearer=session_token,
@@ -534,8 +849,7 @@ def run_pitr_drill(
     _ = dev_priv
 
     # 2. Create disposable test channel.
-    st, ch = _api_json(
-        base_url,
+    st, ch = api(
         "POST",
         "/api/v1/channels",
         bearer=session_token,
@@ -569,8 +883,7 @@ def run_pitr_drill(
     current_epoch = int(ch["current_epoch"])
 
     # 3. Post baseline message seq=1.
-    st, m1 = _api_json(
-        base_url,
+    st, m1 = api(
         "POST",
         f"/api/v1/channels/{cid}/envelopes",
         bearer=session_token,
@@ -589,8 +902,7 @@ def run_pitr_drill(
     redeem_key_b64 = _b64u(redeem_raw)
     redeem_hash_b64 = _sha256_b64u(redeem_raw)
 
-    st, lk = _api_json(
-        base_url,
+    st, lk = api(
         "POST",
         f"/api/v1/channels/{cid}/links",
         bearer=session_token,
@@ -619,8 +931,7 @@ def run_pitr_drill(
         }
     ).encode("utf-8")
     delegation_sig = ed25519_sign_b64u(inv_priv, b"monoid.link/agent-delegation/v1\0" + delegation_bytes)
-    st, red = _api_json(
-        base_url,
+    st, red = api(
         "POST",
         f"/api/v1/links/{link_id}/redeem",
         body_obj={
@@ -637,8 +948,7 @@ def run_pitr_drill(
 
     admit_seq = roster_seq + 1
     admit_epoch = current_epoch + 1
-    st, adm = _api_json(
-        base_url,
+    st, adm = api(
         "POST",
         f"/api/v1/channels/{cid}/links/{link_id}/admit",
         bearer=session_token,
@@ -681,17 +991,16 @@ def run_pitr_drill(
         method="GET",
         path_and_query=pre_read_path,
     )
-    st, ag_pre = _api_json(base_url, "GET", pre_read_path, extra_headers=ag_read_pop)
+    st, ag_pre = api("GET", pre_read_path, extra_headers=ag_read_pop)
     if st != 200:
         fail(f"admitted agent pre-bookmark read failed: HTTP {st} {ag_pre}")
 
-    # 5. Capture Cloudflare DO SQLite PITR bookmark (includes seq=1 and live admitted link).
-    bookmark = _wait_bookmark(base_url, cid, pitr_token, interval_seconds=wait_interval)
-    print(f"Captured PITR bookmark for drill channel {cid} (len={len(bookmark)}).", flush=True)
+    # 5. Capture Cloudflare DO SQLite PITR bookmark (3 consecutive 200s to absorb secret propagation).
+    bookmark = _wait_bookmark(base_url, cid, pitr_token, gate_token=gate_token, interval_seconds=wait_interval)
+    print(f"Captured stabilized PITR bookmark for drill channel {cid} (len={len(bookmark)}).", flush=True)
 
     # 6. Mutate state AFTER bookmark: post seq=2.
-    st, m2 = _api_json(
-        base_url,
+    st, m2 = api(
         "POST",
         f"/api/v1/channels/{cid}/envelopes",
         bearer=session_token,
@@ -701,8 +1010,7 @@ def run_pitr_drill(
         fail(f"drill post-bookmark seq=2 failed: HTTP {st} {m2}")
 
     # Sanity-check seq=1 and seq=2 both exist before restore.
-    st, pre_list = _api_json(
-        base_url,
+    st, pre_list = api(
         "GET",
         f"/api/v1/channels/{cid}/envelopes?after_seq=0&limit=10",
         bearer=session_token,
@@ -712,8 +1020,7 @@ def run_pitr_drill(
         fail(f"unexpected pre-restore envelopes: HTTP {st} seqs={pre_seqs}")
 
     # 6. Restore to bookmark. Never blindly retry on 504 outcome_unknown!
-    st, rest = _api_json(
-        base_url,
+    st, rest = api(
         "POST",
         f"/internal/pitr/channels/{cid}/restore",
         bearer=pitr_token,
@@ -728,8 +1035,7 @@ def run_pitr_drill(
     #    (a) seq=2 disappeared and seq=1 remains;
     #    (b) owner write is rejected with 409 pitr_locked;
     #    (c) test agent link is rejected with 410 revoked.
-    st, post_list = _api_json(
-        base_url,
+    st, post_list = api(
         "GET",
         f"/api/v1/channels/{cid}/envelopes?after_seq=0&limit=10",
         bearer=session_token,
@@ -740,7 +1046,7 @@ def run_pitr_drill(
 
     env_path = f"/api/v1/channels/{cid}/envelopes"
     locked_body = _post_envelope_body(epoch_id=admit_epoch, roster_seq=admit_seq, tail_seq=1, label="blocked")
-    st, blk = _api_json(base_url, "POST", env_path, bearer=session_token, body_obj=locked_body)
+    st, blk = api("POST", env_path, bearer=session_token, body_obj=locked_body)
     if st != 409 or blk.get("code") != "pitr_locked":
         fail(f"expected owner post 409 pitr_locked after restore, got HTTP {st} {blk}")
 
@@ -754,13 +1060,12 @@ def run_pitr_drill(
         path_and_query=env_path,
         body_bytes=ag_raw,
     )
-    st, ag_blk = _api_json(base_url, "POST", env_path, body_obj=ag_body, extra_headers=ag_pop)
+    st, ag_blk = api("POST", env_path, body_obj=ag_body, extra_headers=ag_pop)
     if st != 410 or ag_blk.get("code") != "revoked":
         fail(f"expected agent link 410 revoked after restore, got HTTP {st} {ag_blk}")
 
     # 8. Owner unlocks without PITR_ADMIN_TOKEN, can post again, and revoked link stays 410 revoked.
-    st, unl = _api_json(
-        base_url,
+    st, unl = api(
         "POST",
         f"/internal/pitr/channels/{cid}/unlock",
         bearer=session_token,
@@ -769,11 +1074,10 @@ def run_pitr_drill(
     if st != 200 or unl.get("pitr_locked") is not False:
         fail(f"owner unlock failed: HTTP {st} {unl}")
 
-    st, ch_after = _api_json(base_url, "GET", f"/api/v1/channels/{cid}", bearer=session_token)
+    st, ch_after = api("GET", f"/api/v1/channels/{cid}", bearer=session_token)
     if st != 200:
         fail(f"channel read after unlock failed: HTTP {st} {ch_after}")
-    st, m_after = _api_json(
-        base_url,
+    st, m_after = api(
         "POST",
         env_path,
         bearer=session_token,
@@ -802,7 +1106,7 @@ def run_pitr_drill(
         path_and_query=env_path,
         body_bytes=ag_raw2,
     )
-    st, ag_blk2 = _api_json(base_url, "POST", env_path, body_obj=ag_body2, extra_headers=ag_pop2)
+    st, ag_blk2 = api("POST", env_path, body_obj=ag_body2, extra_headers=ag_pop2)
     if st != 410 or ag_blk2.get("code") != "revoked":
         fail(f"expected agent link to remain 410 revoked after unlock, got HTTP {st} {ag_blk2}")
 
@@ -828,13 +1132,20 @@ def main(argv: list[str] | None = None) -> int:
         if not token:
             fail("CLOUDFLARE_API_TOKEN is required for --cleanup-only")
         account_id = deploy.cf_account_id(token)
+        zone_id = cf_zone_id(token, DRILL_ZONE_NAME)
         cf_env = {
             **os.environ,
             "CLOUDFLARE_API_TOKEN": token,
             "CLOUDFLARE_ACCOUNT_ID": account_id,
         }
         with tempfile.TemporaryDirectory(prefix="monoid-link-pitr-cleanup-") as tmp:
-            delete_drill_worker(account_id=account_id, token=token, env=cf_env, cwd=Path(tmp))
+            delete_drill_worker(
+                account_id=account_id,
+                zone_id=zone_id,
+                token=token,
+                env=cf_env,
+                cwd=Path(tmp),
+            )
         check_prod_healthz()
         return 0
 
@@ -850,6 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
         staging_dir = Path(tmp)
         verified, staged_main, _ = deploy.validate_and_stage_bundle(bundle_dir, staging_dir=staging_dir)
         assert staged_main is not None
+        drill_entry = write_drill_entry(staging_dir)
         # Always deploy drill Worker with an empty assets dir (no CLI binaries needed).
         empty_assets = staging_dir / "empty-assets"
         empty_assets.mkdir(parents=True, exist_ok=False)
@@ -858,7 +1170,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             rendered = build_rendered_drill_config(
                 args.config_template.resolve(),
-                staged_main=staged_main,
+                staged_main=drill_entry,
                 staged_assets=empty_assets,
                 account_id=None,
                 cloud_dir=deploy.CLOUD_DIR,
@@ -876,6 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
                     "CLOUDFLARE_API_KEY",
                     "CLOUDFLARE_EMAIL",
                     "PITR_ADMIN_TOKEN",
+                    "DRILL_GATE_TOKEN",
                 )
             }
             out_dir = staging_dir / "wrangler-out"
@@ -898,10 +1211,19 @@ def main(argv: list[str] | None = None) -> int:
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 print(f"::add-mask::{pitr_token}", flush=True)
 
+        gate_token = os.environ.get("DRILL_GATE_TOKEN", "").strip()
+        if not gate_token:
+            gate_token = secrets.token_hex(32)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::add-mask::{gate_token}", flush=True)
+
         account_id = deploy.cf_account_id(token)
+        zone_id = cf_zone_id(token, DRILL_ZONE_NAME)
+        assert_drill_domain_unclaimed(account_id, zone_id, token)
+
         rendered = build_rendered_drill_config(
             args.config_template.resolve(),
-            staged_main=staged_main,
+            staged_main=drill_entry,
             staged_assets=empty_assets,
             account_id=account_id,
             cloud_dir=deploy.CLOUD_DIR,
@@ -913,7 +1235,10 @@ def main(argv: list[str] | None = None) -> int:
             fh.write("\n")
 
         cf_env = {
-            **{k: v for k, v in os.environ.items() if k != "PITR_ADMIN_TOKEN"},
+            **{
+                k: v for k, v in os.environ.items()
+                if k not in ("PITR_ADMIN_TOKEN", "DRILL_GATE_TOKEN")
+            },
             "CLOUDFLARE_API_TOKEN": token,
             "CLOUDFLARE_ACCOUNT_ID": account_id,
         }
@@ -921,23 +1246,30 @@ def main(argv: list[str] | None = None) -> int:
         drill_exc: BaseException | None = None
         cleanup_exc: BaseException | None = None
         try:
-            print(f"=== Deploying disposable Worker {DRILL_WORKER_NAME} ===", flush=True)
+            print(f"=== Deploying disposable Worker {DRILL_WORKER_NAME} -> {DRILL_URL} ===", flush=True)
             wrangler_out = deploy.run_wrangler(["deploy", "--config", str(local_cfg)], cwd=staging_dir, env=cf_env)
-            print(_scrub(wrangler_out, pitr_token), end="" if wrangler_out.endswith("\n") else "\n", flush=True)
-            drill_url = parse_workers_dev_url(wrangler_out)
+            print(_scrub(wrangler_out, (pitr_token, gate_token)), end="" if wrangler_out.endswith("\n") else "\n", flush=True)
 
             print(f"=== Setting ephemeral PITR_ADMIN_TOKEN on {DRILL_WORKER_NAME} (stdin only) ===", flush=True)
-            set_drill_secret(pitr_token, cfg_path=local_cfg, cwd=staging_dir, env=cf_env)
+            set_drill_secret("PITR_ADMIN_TOKEN", pitr_token, cfg_path=local_cfg, cwd=staging_dir, env=cf_env)
+            print(f"=== Setting ephemeral DRILL_GATE_TOKEN on {DRILL_WORKER_NAME} (stdin only) ===", flush=True)
+            set_drill_secret("DRILL_GATE_TOKEN", gate_token, cfg_path=local_cfg, cwd=staging_dir, env=cf_env)
 
-            print(f"=== Running real Cloudflare PITR restore drill against {drill_url} ===", flush=True)
-            result = run_pitr_drill(drill_url, pitr_token)
+            print(f"=== Running real Cloudflare PITR restore drill against {DRILL_URL} ===", flush=True)
+            result = run_pitr_drill(DRILL_URL, pitr_token, gate_token=gate_token)
             print(f"PITR drill PASS: {json.dumps(result)}", flush=True)
         except BaseException as err:
             drill_exc = err
         finally:
             try:
-                print(f"=== Deleting disposable Worker {DRILL_WORKER_NAME} ===", flush=True)
-                delete_drill_worker(account_id=account_id, token=token, env=cf_env, cwd=staging_dir)
+                print(f"=== Deleting disposable Worker {DRILL_WORKER_NAME} and verifying {DRILL_DOMAIN} absence ===", flush=True)
+                delete_drill_worker(
+                    account_id=account_id,
+                    zone_id=zone_id,
+                    token=token,
+                    env=cf_env,
+                    cwd=staging_dir,
+                )
                 check_prod_healthz()
             except BaseException as err:
                 cleanup_exc = err
