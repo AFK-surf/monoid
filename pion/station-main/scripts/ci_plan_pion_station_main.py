@@ -1341,7 +1341,6 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/l4es-image.sh",
     "scripts/lex.ts",
     "scripts/mac-feeds.sh",
-    "scripts/mac-natives-matrix.sh",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",
     "scripts/mq-mac-station-pion.sh",
