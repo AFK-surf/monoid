@@ -26,6 +26,9 @@ pub struct FocusWindow {
   mut chat_ws : Option[String]
   /// The workspace it says it shows; none where it said none or `""`.
   mut workspace : Option[String]
+  /// The one station its page is about, by address, in whichever workspace (`station`; 关于's, this machine's): linked
+  /// while shown though the device follows only the workspace in view (`links_workspace`). It puts no workspace in view.
+  mut station : Option[String]
 }
 
 fn FocusWindow::new() -> FocusWindow {
@@ -40,6 +43,7 @@ fn FocusWindow::new() -> FocusWindow {
     chat_seen: None,
     chat_ws: None,
     workspace: None,
+    station: None,
   }
 }
 
@@ -60,6 +64,7 @@ pub fn focus_params_check(lang : String, params : base_codec::Json) -> Result[Un
     param("chat", ParamKind::Value, ParamMode::Opt),
     param("left", ParamKind::Value, ParamMode::Opt),
     param("workspace", ParamKind::Str, ParamMode::Opt),
+    param("station", ParamKind::Str, ParamMode::Opt),
     param("newChat", ParamKind::Str, ParamMode::Opt),
     param("window", ParamKind::U32, ParamMode::Opt),
     param("closed", ParamKind::Bool, ParamMode::Opt),
@@ -421,6 +426,10 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     Some(base_codec::Json::Str(w)) => f.workspace = if w.length() > 0 { Some(w) } else { None }
     _ => ()
   }
+  match base_codec::json_get(params, "station") {
+    Some(base_codec::Json::Str(st)) => f.station = if st.length() > 0 { Some(st) } else { None }
+    _ => ()
+  }
   self.focus_windows_summed()
   if f.visible == was_visible && same_attend_chat(was_chat, f.chat) {
     return []
@@ -552,6 +561,26 @@ pub fn ClientCore::focus_workspaces(self : ClientCore) -> Array[String] {
     return shown
   }
   self.focus_workspaces_of(false)
+}
+
+/// The stations the pages of the windows in view are about (`FocusWindow.station`), else of every window, as
+/// `focus_workspaces` reads them; sorted.
+pub fn ClientCore::focus_stations(self : ClientCore) -> Array[String] {
+  let windows = self.focus_windows_all()
+  let mut looking = false
+  for f in windows {
+    if f.visible { looking = true }
+  }
+  let out : Array[String] = []
+  for f in windows {
+    if looking && !f.visible { continue }
+    match f.station {
+      Some(st) => if !out.contains(st) { out.push(st) }
+      None => ()
+    }
+  }
+  out.sort()
+  out
 }
 
 fn ClientCore::focus_workspaces_of(self : ClientCore, looking : Bool) -> Array[String] {

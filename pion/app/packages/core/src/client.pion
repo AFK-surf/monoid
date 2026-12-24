@@ -441,6 +441,7 @@ pub struct Client {
   // again: Client::restarted; a window's `closed` lets go of its own alone)
   priv focus_by_window : collections::OrderedMap[String, codec::Json]
   priv focus_chat_by_window : collections::OrderedMap[String, codec::Json]
+  priv focus_station_by_window : collections::OrderedMap[String, codec::Json]
   priv mut reports : Option[codec::Json]
   priv perf_calls : collections::OrderedMap[Int, String]
   priv mut keeps : (String, codec::Json) -> Int
@@ -519,6 +520,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     end_wait: fn(_) { },
     focus_by_window: collections::ordered_map_new(),
     focus_chat_by_window: collections::ordered_map_new(),
+    focus_station_by_window: collections::ordered_map_new(),
     reports: Option::None,
     call_waits: collections::ordered_map_new(),
     sub_waits: collections::ordered_map_new(),
@@ -2072,7 +2074,7 @@ fn focus_window_of(o : collections::OrderedMap[String, codec::Json]) -> String {
 
 ///|
 /// What a `client.focus` told is kept as, to tell a core started anew (Client::restarted), by the window it is said of
-/// (focus_window_of): the chat it shows (`chat`) apart from its attention (the rest); `left` lets go only of the chat
+/// (focus_window_of): the chat it shows (`chat`) and the station its page is about (`station`) apart from its attention (the rest); `left` lets go only of the chat
 /// it names, as the core lets go only of that one (another may have been told since); `closed` lets go of all that
 /// window told, the core letting go of it whole.
 fn Client::focus_kept(self : Client, params : codec::Json) -> Unit {
@@ -2081,9 +2083,13 @@ fn Client::focus_kept(self : Client, params : codec::Json) -> Unit {
   if collections::ordered_map_get_mapkey(o, "closed") == Some(codec::Json::True) {
     self.focus_by_window.remove(w)
     self.focus_chat_by_window.remove(w)
+    self.focus_station_by_window.remove(w)
     return
   }
-  if collections::ordered_map_contains_mapkey(o, "chat") {
+  if collections::ordered_map_get_mapkey(o, "station") is Some(.String(station)) {
+    // (the station its page is about, said alone: sfbase's focus_station_said)
+    if station == "" { self.focus_station_by_window.remove(w) } else { self.focus_station_by_window.set(w, params) }
+  } else if collections::ordered_map_contains_mapkey(o, "chat") {
     self.focus_chat_by_window.set(w, params)
   } else if collections::ordered_map_get_mapkey(o, "left") is Some(.Object(left)) {
     match collections::ordered_map_get_mapkey(self.focus_chat_by_window, w) {
@@ -3915,8 +3921,9 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
   // (each window's attention, then the chat it shows: the first window first, the others as they first told)
   let windows : Array[String] = collections::ordered_map_keys_iter(self.focus_by_window).collect()
   { let __w_it = collections::ordered_map_keys_iter(self.focus_chat_by_window); while true { match (__w_it.next)() { Some(w) => if !windows.contains(w) { windows.push(w) }, None => break } } }
+  { let __s_it = collections::ordered_map_keys_iter(self.focus_station_by_window); while true { match (__s_it.next)() { Some(w) => if !windows.contains(w) { windows.push(w) }, None => break } } }
   for w in windows {
-    for focus in [collections::ordered_map_get_mapkey(self.focus_by_window, w), collections::ordered_map_get_mapkey(self.focus_chat_by_window, w)] {
+    for focus in [collections::ordered_map_get_mapkey(self.focus_by_window, w), collections::ordered_map_get_mapkey(self.focus_chat_by_window, w), collections::ordered_map_get_mapkey(self.focus_station_by_window, w)] {
       match focus {
         Some(p) => self.call("client.focus", params=p) |> ignore
         Option::None => ()
@@ -3982,6 +3989,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.sub_waits.clear()
   self.focus_by_window.clear()
   self.focus_chat_by_window.clear()
+  self.focus_station_by_window.clear()
   self.reports = Option::None
   self.kept.clear()
   self.conn_id = 0L
