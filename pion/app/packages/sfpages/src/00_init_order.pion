@@ -6754,6 +6754,12 @@ let init_pages : Unit = {
   sfbase::on_account_revoked(screen_revoke_account)
   // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
   sfbase::on_account_revoked(fn(_) { side_chat_reset() })
+  sfbase::on_account_revoked(fn(old) {
+    if old != "" {
+      clear_vault_ui_secrets("", "")
+      clear_account_ui_secrets()
+    }
+  })
   sfbase::on_workspace_owner_change(screen_revoke_workspace_owner)
   sfbase::on_workspace_switched.v = screen_workspace_switched
   ui::on_reset(screen_leases_reset)
@@ -18863,6 +18869,7 @@ let recovery_ids : collections::OrderedMap[String, String] = collections::ordere
 // origin-probes: mbt_val_set_probe=41:31
 let init_vault : Unit = {
   sfbase::clear_vault_secrets.v = clear_vault_ui_secrets
+  sfbase::clear_account_ui_secrets.v = clear_account_ui_secrets
 }
 
 // origin: vault.mbt:1463:1:25:25
