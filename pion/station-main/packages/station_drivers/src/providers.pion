@@ -125,6 +125,7 @@ pub fn provider_sources() -> Array[Source] {
     make_source("huggingface", "Hugging Face", Some("https://router.huggingface.co/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
     make_source("nvidia", "NVIDIA", Some("https://integrate.api.nvidia.com/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
     make_source("baseten", "Baseten", Some("https://inference.baseten.co/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
+    make_source("featherless", "Featherless", Some("https://api.featherless.ai/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
     make_source("cloudflare-workers-ai", "Cloudflare Workers AI", None, None, None, None, true, [Protocol::ChatCompletions], false, ClaudeAuth::Bearer, false),
     // Local
     make_source("ollama", "Ollama", None, None, None, None, true, [Protocol::ChatCompletions], true, ClaudeAuth::Bearer, false),

@@ -111,6 +111,7 @@ export const SOURCES: Source[] = [
   source("huggingface", "Hugging Face", { chat: "https://router.huggingface.co/v1" }),
   source("nvidia", "NVIDIA", { chat: "https://integrate.api.nvidia.com/v1" }),
   source("baseten", "Baseten", { chat: "https://inference.baseten.co/v1" }),
+  source("featherless", "Featherless", { chat: "https://api.featherless.ai/v1" }),
   source("cloudflare-workers-ai", "Cloudflare Workers AI", { endpointRequired: true, protocols: ["chat_completions"] }),
   // Local: at the reader's own address, which the station must be able to reach.
   source("ollama", "Ollama", { endpointRequired: true, protocols: ["chat_completions"], keyOptional: true }),
@@ -142,7 +143,7 @@ export const LEGACY: Record<string, "anthropic-api" | "opencode-go"> = { anthrop
 /// How the picker groups them (shapes `Group`): labs, gateways, hosted, local.
 export function groupOf(id: string): "labs" | "gateways" | "hosted" | "local" {
   if (["openrouter", "vercel-ai-gateway", "opencode", "opencode-go", "command-code", "open-design", "cloudflare-ai-gateway"].includes(id)) return "gateways";
-  if (["azure-openai", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "cloudflare-workers-ai"].includes(id)) return "hosted";
+  if (["azure-openai", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "featherless", "cloudflare-workers-ai"].includes(id)) return "hosted";
   if (id === "ollama" || id === "custom" || find(id)?.served === true) return "local";
   return "labs";
 }

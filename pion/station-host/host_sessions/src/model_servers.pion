@@ -344,7 +344,7 @@ fn provider_group_of(id : String, served : Bool) -> String {
   }
   if id == "azure-openai" || id == "groq" || id == "together" || id == "fireworks" ||
   id == "cerebras" || id == "huggingface" || id == "nvidia" || id == "baseten" ||
-  id == "cloudflare-workers-ai" {
+  id == "featherless" || id == "cloudflare-workers-ai" {
     return "hosted"
   }
   if id == "ollama" || id == "custom" || served {

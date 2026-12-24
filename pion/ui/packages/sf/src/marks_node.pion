@@ -443,6 +443,39 @@ fn provider_maker(runtime : String, kind : String, mark : String) -> String {
 /// is none. The node.
 
 pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, size : Double, mark : String, loc~ : String = "") -> view::View {
+  if mark.starts_with("data:image/") {
+    let key = data_image(mark)
+    if key != "" {
+      let corner = look_corner(size * 0.25)
+      return parent.box(made_for=loc, fn(d) {
+        let decoded = fn() {
+          d.image_ask(key, size * d.pixel_scale())
+          d.image_ready(key, size * d.pixel_scale())
+        }
+        d
+        .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .radius(.Is(corner), loc="src/controls/marks_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/marks_node.pion@ui")
+        .lies_along(.Is(.Middle), loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        d.show(decoded, at_once=true, fn(p) {
+          p
+          .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+          .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+          .radius(.Is(corner), loc="src/controls/marks_node.pion@ui")
+          .image(.By(fn() { Some((key, "", 8192)) }), loc="src/controls/marks_node.pion@ui")
+          .image_covers(.Is(true), loc="src/controls/marks_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        d.show(fn() { !decoded() }, at_once=true, fn(f) {
+          icon_node(f, "plug", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui") |> ignore
+        }, loc="src/controls/marks_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/marks_node.pion@ui")
+    }
+  }
   if kind == "opencode-go" || mark == "opencode" {
     // (OpenCodeMark: a frame half as wide as its size and two thirds as high)
     return parent.box(made_for=loc, fn(b) {

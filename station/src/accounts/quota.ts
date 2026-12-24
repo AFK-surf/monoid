@@ -436,6 +436,9 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "openrouter") {
         return await openrouterQuota(urls.openrouter, key, lang);
       }
+      if (provider === "featherless") {
+        return await featherlessQuota(urls.featherless, key, lang);
+      }
       if (provider === "mistral" && vibeKeyProfile(profile)) return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
@@ -726,6 +729,49 @@ async function openrouterQuota(override: string | undefined, key: string, lang: 
     }
   }
   return openrouterQuotaOf(keyBody, creditsBody, lang);
+}
+
+/// Featherless API base (`https://api.featherless.ai/v1` by default).
+export function featherlessApiBase(override: string | undefined): string {
+  return (override?.trim() || "https://api.featherless.ai/v1").replace(/\/+$/, "");
+}
+
+/// Parses Featherless `GET /v1/plan` response into a ProfileQuota.
+export function featherlessQuotaOf(body: Json, lang: Lang = stationLang()): ProfileQuota {
+  if (!isObject(body)) return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  const planType = typeof body.plan_type === "string" ? body.plan_type.trim() : typeof body.plan === "string" ? body.plan.trim() : "";
+  const concurrency = finiteNum(body.concurrency_units) ?? finiteNum(body.concurrency);
+  const rawCredits = body.credit_balance;
+  const creditAmount = isObject(rawCredits) ? finiteNum(rawCredits.balance) : finiteNum(rawCredits);
+  const detail = concurrency !== null && concurrency > 0 ? `${Math.round(concurrency)} concurrency` : null;
+  if (creditAmount !== null) {
+    const bal = Math.max(0, creditAmount);
+    const q = quota("ok", [], detail);
+    if (planType !== "") q.plan = planType;
+    q.credits = { hasCredits: bal > 0, unlimited: false, balance: `$${bal.toFixed(2)}` };
+    return q;
+  }
+  if (planType !== "" || (concurrency !== null && concurrency > 0)) {
+    const q = quota("ok", [], detail);
+    if (planType !== "") q.plan = planType;
+    q.credits = { hasCredits: true, unlimited: true, balance: null };
+    return q;
+  }
+  return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+}
+
+/// Featherless plan and credit balance via `GET /v1/plan`.
+async function featherlessQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = featherlessApiBase(override);
+  const response = await get(`${base}/plan`, { authorization: `Bearer ${key}`, accept: "application/json" });
+  if (!response.ok) return refused("Featherless ", response, lang);
+  let body: Json;
+  try {
+    body = await response.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  return featherlessQuotaOf(body, lang);
 }
 
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a

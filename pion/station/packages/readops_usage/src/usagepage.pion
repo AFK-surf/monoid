@@ -205,6 +205,7 @@ pub fn provider_sources() -> Array[Source] {
     mk_source("huggingface", true, false, false, false, []),
     mk_source("nvidia", true, false, false, false, []),
     mk_source("baseten", true, false, false, false, []),
+    mk_source("featherless", true, false, false, false, []),
     mk_source("cloudflare-workers-ai", false, false, false, true, ["chat_completions"]),
     mk_source("ollama", false, false, false, true, ["chat_completions"]),
     mk_source("custom", false, false, false, true, ["chat_completions", "responses", "anthropic"]),

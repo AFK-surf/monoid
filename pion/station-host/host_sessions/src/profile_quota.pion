@@ -674,6 +674,15 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         }
       })
     }
+    if provider == "featherless" {
+      let base = featherless_api_base(env_get(w, "STILLFAIL_FEATHERLESS_API"))
+      return check_featherless_quota_core(now, raw_key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+        match profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid) {
+          Ok((st, body, _)) => Ok((st, body))
+          Err(e) => Err(e)
+        }
+      })
+    }
     if provider == "mistral" && vibe_key_profile(profile) { return vibe_quota_probe(w, stop, data, home, profile, words, now) }
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
