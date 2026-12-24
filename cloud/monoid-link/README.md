@@ -5,8 +5,8 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
 ## Security Model
 
 1. **Two-job isolation (`.github/workflows/deploy-link.yml`)**:
-   - `build` runs outside `environment: production` (no access to `MONOID_CLOUDFLARE_API_TOKEN`), checks out `AFK-surf/monoid-link` with a read-only deploy key (`MONOID_LINK_DEPLOY_KEY`), enforces that `commit_sha` is already an ancestor of `origin/main`, runs `pnpm install --frozen-lockfile && pnpm run check && pnpm run build:bundle` in `workers/server/`, verifies the bundle allowlist, and uploads only `dist-bundle/`.
-   - `deploy` runs inside `environment: production` with `concurrency: monoid-link-production`, installs the pinned `wrangler` from `cloud/`, downloads the artifact, and runs `cloud/monoid-link/deploy.py`. It never executes any script from `monoid-link`.
+   - `build` runs outside `environment: production` (no access to `MONOID_CLOUDFLARE_API_TOKEN`), checks out `AFK-surf/monoid-link` with a read-only deploy key (`MONOID_LINK_DEPLOY_KEY`), enforces that `commit_sha` is already an ancestor of `origin/main`, runs `pnpm install --frozen-lockfile && pnpm run check && pnpm run build:bundle` in `workers/server/`, verifies the bundle allowlist, encrypts the tarred bundle with `MONOID_LINK_BUNDLE_KEY` (`bundle_crypto.py`), and uploads only the ciphertext file.
+   - `deploy` runs inside `environment: production` with `concurrency: monoid-link-production`, installs the pinned `wrangler` from `cloud/`, downloads and decrypts the ciphertext into a fresh `$RUNNER_TEMP` directory, re-verifies the allowlist, and runs `cloud/monoid-link/deploy.py` (including for `dry_run`). It never executes any script from `monoid-link`.
 2. **Repository-owned config + strict allowlist (`deploy.py`)**:
    - Validates `manifest.json`, rejects symlinks/path traversal/extra files (including `wrangler.*` and `package.json`), verifies SHA-256 and byte counts, and stages verified files into a fresh temporary directory.
    - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 5 DO bindings, `monoid-link-v1` SQLite migration, `CLI_ASSETS` binding, 2 `ratelimits` bindings, and 8 `vars` (no `build` key).
@@ -19,6 +19,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
 ## Required GitHub Secrets
 
 - **`MONOID_LINK_DEPLOY_KEY`** (repository-level secret on `AFK-surf/monoid`, **not** inside `environment: production`): read-only SSH deploy key for `AFK-surf/monoid-link`.
+- **`MONOID_LINK_BUNDLE_KEY`** (repository-level secret on `AFK-surf/monoid`, **not** inside `environment: production`): symmetric passphrase used by `cloud/monoid-link/bundle_crypto.py` only in the encrypt and decrypt steps so Actions artifacts never carry plaintext code.
 - **`MONOID_CLOUDFLARE_API_TOKEN`** (existing `production` environment secret on `AFK-surf/monoid`): kept in place, never copied elsewhere.
 
 ## Bundle Contract (`workers/server/dist-bundle/`)

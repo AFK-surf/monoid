@@ -3,9 +3,11 @@
 # Security boundaries:
 # - Job `build` NEVER enters `environment: production`, so it never receives `MONOID_CLOUDFLARE_API_TOKEN`.
 #   It verifies `inputs.commit_sha` is a 40-hex commit already reachable from `AFK-surf/monoid-link` `origin/main`,
-#   builds and checks `workers/server`, and uploads only allowlisted static bundle files.
+#   builds and checks `workers/server`, verifies allowlisted files, encrypts the tar with `MONOID_LINK_BUNDLE_KEY`,
+#   and uploads only the ciphertext file.
 # - Job `deploy` enters `environment: production`, installs the pinned `wrangler` from this repository (`cloud/`),
-#   downloads the artifact, and runs `cloud/monoid-link/deploy.py`. It never executes any script from `monoid-link`.
+#   downloads and decrypts the ciphertext into a fresh `$RUNNER_TEMP` directory, re-verifies the allowlist, and runs
+#   `cloud/monoid-link/deploy.py` (including for `dry_run`). It never executes any script from `monoid-link`.
 name: deploy-link
 
 on:
@@ -57,6 +59,7 @@ jobs:
           set -euo pipefail
           pnpm --dir cloud install --frozen-lockfile --prefer-offline
           python3 -m unittest -v cloud/monoid-link/deploy_test.py
+          python3 -m unittest -v cloud/monoid-link/bundle_crypto_test.py
 
       - name: Checkout AFK-surf/monoid-link (read-only deploy key)
         uses: actions/checkout@v7
@@ -110,11 +113,21 @@ jobs:
             --bundle-dir "$GITHUB_WORKSPACE/monoid-link/workers/server/dist-bundle" \
             --verify-bundle-only
 
-      - name: Upload verified dist-bundle artifact
+      - name: Encrypt verified bundle artifact
+        shell: bash
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/bundle_crypto.py encrypt \
+            --bundle-dir "$GITHUB_WORKSPACE/monoid-link/workers/server/dist-bundle" \
+            --out "$RUNNER_TEMP/monoid-link-bundle.tar.gpg"
+
+      - name: Upload encrypted bundle artifact
         uses: actions/upload-artifact@v7
         with:
-          name: monoid-link-bundle
-          path: monoid-link/workers/server/dist-bundle
+          name: monoid-link-bundle-encrypted
+          path: ${{ runner.temp }}/monoid-link-bundle.tar.gpg
           retention-days: 1
           if-no-files-found: error
           include-hidden-files: false
@@ -143,21 +156,45 @@ jobs:
         shell: bash
         run: pnpm --dir cloud install --frozen-lockfile --prefer-offline
 
-      - name: Download verified dist-bundle artifact
+      - name: Download encrypted bundle artifact
         uses: actions/download-artifact@v8
         with:
-          name: monoid-link-bundle
-          path: ${{ runner.temp }}/monoid-link-bundle
+          name: monoid-link-bundle-encrypted
+          path: ${{ runner.temp }}/monoid-link-bundle-encrypted
+
+      - name: Decrypt bundle artifact
+        id: decrypt
+        shell: bash
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$(mktemp -d "$RUNNER_TEMP/monoid-link-decrypted.XXXXXX")"
+          python3 cloud/monoid-link/bundle_crypto.py decrypt \
+            --in "$RUNNER_TEMP/monoid-link-bundle-encrypted/monoid-link-bundle.tar.gpg" \
+            --out-dir "$BUNDLE_DIR"
+          echo "bundle_dir=${BUNDLE_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify decrypted bundle allowlist
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ steps.decrypt.outputs.bundle_dir }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/deploy.py \
+            --bundle-dir "$BUNDLE_DIR" \
+            --verify-bundle-only
 
       - name: Deploy monoid-link-server with guarded script
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ !inputs.dry_run && secrets.MONOID_CLOUDFLARE_API_TOKEN || '' }}
           DRY_RUN: ${{ inputs.dry_run }}
+          BUNDLE_DIR: ${{ steps.decrypt.outputs.bundle_dir }}
         run: |
           set -euo pipefail
           if [ "$DRY_RUN" = "true" ]; then
-            python3 cloud/monoid-link/deploy.py --bundle-dir "$RUNNER_TEMP/monoid-link-bundle" --dry-run
+            python3 cloud/monoid-link/deploy.py --bundle-dir "$BUNDLE_DIR" --dry-run
           else
-            python3 cloud/monoid-link/deploy.py --bundle-dir "$RUNNER_TEMP/monoid-link-bundle"
+            python3 cloud/monoid-link/deploy.py --bundle-dir "$BUNDLE_DIR"
           fi
