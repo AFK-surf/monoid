@@ -143,6 +143,7 @@ fn ClientCore::station_presets_forget(self : ClientCore, ws : Option[String]) ->
 /// One request of station `st` with a body (`requests.call`), sent only where the station may be read and written now (read, `reads`)
 /// and its transport mounted (false returned, nothing sent, otherwise); `k` called only while what it was asked under
 /// stands, `on_drop` where it moved on before the answer came or before it went (`may` false as its task runs).
+/// `within`: given up unanswered at a deadline (`request_within_k`), what the station did with it unknown.
 fn ClientCore::station_send_k(
   self : ClientCore,
   st : String,
@@ -157,9 +158,10 @@ fn ClientCore::station_send_k(
   reads : Bool = false,
   require_json : Bool = false,
   seed_get : Bool = false,
+  within : Bool = false,
 ) -> Bool {
   self.station_send_reply_k(st, method, path, body, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
-    on_drop=on_drop, may=may, bare=bare, reads=reads, require_json=require_json, seed_get=seed_get)
+    on_drop=on_drop, may=may, bare=bare, reads=reads, require_json=require_json, seed_get=seed_get, within=within)
 }
 
 /// As `station_send_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
@@ -177,6 +179,7 @@ fn ClientCore::station_send_reply_k(
   reads : Bool = false,
   require_json : Bool = false,
   seed_get : Bool = false,
+  within : Bool = false,
 ) -> Bool {
   // (`reads`: a request that changes nothing there, a read-only member's too, as `requests.call` sends it)
   if !self.station_read_open(st) || (!reads && self.write_refused(st).is_some()) {
@@ -205,7 +208,7 @@ fn ClientCore::station_send_reply_k(
       fk(effect::Exit::Succeeded(()))
       return
     }
-    (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let answer = fn(ex : effect::Exit[HttpReply]) -> Unit {
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
         match station_http_outcome(ex) {
@@ -256,7 +259,12 @@ fn ClientCore::station_send_reply_k(
         on_drop()
       }
       fk(effect::Exit::Succeeded(()))
-    })
+    }
+    if within {
+      tr.request_within_k(method, path, headers, bytes, answer)
+    } else {
+      (tr.request_k)(method, path, headers, bytes, answer)
+    }
   })
   true
 }

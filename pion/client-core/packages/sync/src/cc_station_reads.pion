@@ -132,7 +132,8 @@ fn ClientCore::station_read_open(self : ClientCore, st : String) -> Bool {
 /// transport mounted (false returned, nothing sent, `k` never called, otherwise). `k` is
 /// called only while the account, the station's readability and its workspace's `authGen` are what they were as it
 /// was asked: an answer arriving after any of them changed is dropped (`on_drop` called then), and nothing is asked
-/// where `may` says no as its task runs (`on_drop` then too).
+/// where `may` says no as its task runs (`on_drop` then too). `within`: given up unanswered at a deadline, its way as
+/// without one (`request_within_k`).
 fn ClientCore::station_get_k(
   self : ClientCore,
   st : String,
@@ -143,6 +144,7 @@ fn ClientCore::station_get_k(
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
   bounded : Bool = false,
+  within : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
   dial : Bool = false,
@@ -154,7 +156,7 @@ fn ClientCore::station_get_k(
   headers : Array[(String, String)] = [],
 ) -> Bool {
   self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
-    bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    bounded=bounded, within=within, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
     on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers)
 }
 
@@ -196,6 +198,7 @@ fn ClientCore::station_read_k(
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
   bounded : Bool = false,
+  within : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
   dial : Bool = false,
@@ -209,7 +212,7 @@ fn ClientCore::station_read_k(
 ) -> Bool {
   self.station_read_reply_k(st, path, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
     held=held, on_lost_post=on_lost_post, on_drop=on_drop, may=may, require_json=require_json,
-    bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    bounded=bounded, within=within, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
     on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers, parse_reply=parse_reply)
 }
 
@@ -226,6 +229,7 @@ fn ClientCore::station_read_reply_k(
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
   bounded : Bool = false,
+  within : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
   dial : Bool = false,
@@ -405,6 +409,7 @@ fn ClientCore::station_read_reply_k(
     } else {
       match on_request {
         Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", method, path, headers, payload, answer, before=may))
+        None if within => tr.request_within_k(method, path, headers, payload, answer)
         None => (tr.request_k)(method, path, headers, payload, answer)
       }
     }

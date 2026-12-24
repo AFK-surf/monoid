@@ -7,7 +7,10 @@ import "present"
 // station tells it holds now (`inboxState`'s `digest`) is read only where it is neither that nor what is held here. A
 // station from before says no digest: it is read, and sent whole, as it always was. One carry a station at a time: one
 // asked meanwhile runs once after it. States sent or read whole share a few places (`read_slots.pion`), so what the
-// person asks is never behind every station's.
+// person asks is never behind every station's. Each request is given up at a deadline (`request_within_k`), so a station
+// that never answers holds neither its carry nor a place past it.
+// One given up is owed, never tried again by itself: the next edit, a state taken from another station, its own event or
+// its stream opening carries it. With its stream up and nothing changed anywhere after, it lacks the last change till then.
 
 /// The bytes of whole inbox states out at once across stations, and the most stations at once.
 let INBOX_CARRY_BUDGET : Int = 96 * 1024
@@ -213,6 +216,13 @@ fn ClientCore::inbox_run_end(self : ClientCore, run : InboxRun, settled : Bool, 
   self.inbox_carry_pump()
 }
 
+/// `run`'s write left with no answer that says what the station holds (none by the deadline, its link gone): it may have
+/// been taken or not, so what it holds is read before anything more is sent it.
+fn ClientCore::inbox_run_unknown(self : ClientCore, run : InboxRun) -> Unit {
+  if self.inbox_run_peer(run) is Some(peer) { peer.unread = true }
+  self.inbox_run_end(run, false)
+}
+
 /// The stations whose turn came go on, in the order they asked.
 fn ClientCore::inbox_carry_pump(self : ClientCore) -> Unit {
   let mut turn = self.inbox_carries.slots.turns()
@@ -247,7 +257,7 @@ fn ClientCore::inbox_carry_read(self : ClientCore, run : InboxRun, peer : InboxP
   if known is Some(k) { have.push(k.digest) }
   if own is Some(o) && !have.contains(o.digest) { have.push(o.digest) }
   let fail = fn() -> Unit { self.inbox_run_end(run, false) }
-  let sent = self.station_get_k(run.address, "/inbox-state", "inboxState", on_drop=fail, headers=[("stillfail-inbox-have", have.join(","))], fn(got : StationGot) -> Unit {
+  let sent = self.station_get_k(run.address, "/inbox-state", "inboxState", on_drop=fail, within=true, headers=[("stillfail-inbox-have", have.join(","))], fn(got : StationGot) -> Unit {
     let peer = match self.inbox_run_peer(run) {
       Some(p) => p
       None => return
@@ -364,8 +374,8 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
     ("patch", self.inbox_carries.patch_of(base, want)),
     ("want", base_codec::json_str(want.digest)),
   ])
-  let fail = fn() -> Unit { self.inbox_run_end(run, false) }
-  let sent = self.station_send_k(run.address, "PUT", "/inbox-state", body, "inboxState-put", on_drop=fail, fn(got : StationGot) -> Unit {
+  let fail = fn() -> Unit { self.inbox_run_unknown(run) }
+  let sent = self.station_send_k(run.address, "PUT", "/inbox-state", body, "inboxState-put", on_drop=fail, within=true, fn(got : StationGot) -> Unit {
     let peer = match self.inbox_run_peer(run) {
       Some(p) => p
       None => return
@@ -405,8 +415,8 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
 
 /// `now` sent whole: to a station from before, one holding none, or one that moved each time a change was made of it.
 fn ClientCore::inbox_carry_whole(self : ClientCore, run : InboxRun, now : InboxState) -> Unit {
-  let fail = fn() -> Unit { self.inbox_run_end(run, false) }
-  let sent = self.station_send_k(run.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, fn(got : StationGot) -> Unit {
+  let fail = fn() -> Unit { self.inbox_run_unknown(run) }
+  let sent = self.station_send_k(run.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, within=true, fn(got : StationGot) -> Unit {
     let peer = match self.inbox_run_peer(run) {
       Some(p) => p
       None => return
