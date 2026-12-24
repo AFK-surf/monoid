@@ -1,0 +1,157 @@
+// The real plugin on the app's phone page, over its offline fixture view: one top bar (the plugin's), clear of the
+// status bar once and not twice, its colours following the app's, and the system's back going from its room to its list
+// before it leaves the page.
+
+import "codec"
+import "collections"
+import "link_ui"
+import "sf"
+import "sf_assets_native"
+import "sfapp"
+import "sfapp_assets_native"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+fn spp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("monoid.link phone page test failed: " + msg)
+  }
+}
+
+/// The app with the plugin's page open over the chats, under a status bar 59 high and over a home indicator 34 high.
+fn spp_open(platform : Int) -> (ui::Tester, sfbase::Source) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  install_fixture(fn(_) { link_ui::demo_mobile_snapshot() })
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
+  ui::set_system_bars(59.0, 34.0, 0.0, 0.0)
+  sfbase::monoid_link_feature.set(true)
+  sfbase::open_page(.Place("monoid-link"))
+  t.run_for(ui::move_most_ms)
+  // (the fixture opens in a room: its list first)
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  spp_must(spp_on() && t.find("monoid.link") is Some(_), "the plugin's list shows, platform \{platform}")
+  (t, src)
+}
+
+/// 外观 set to `to`, as its page sets it.
+fn spp_appearance(src : sfbase::Source, to : String) -> Unit {
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String(to))])), sfbase::answer_unread)
+}
+
+fn spp_done() -> Unit {
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  sfbase::monoid_link_clear_hooks()
+  sfbase::monoid_link_feature.set(false)
+}
+
+fn spp_on() -> Bool {
+  sfbase::app.nav.top() == .Place("monoid-link")
+}
+
+fn spp_open_room(t : ui::Tester) -> Unit {
+  match t.find("苏明") {
+    Some((x, y)) => t.tap(x, y)
+    None => panic("a room in the plugin's list")
+  }
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find("发送") is Some(_) && t.find("monoid.link") is None, "the room is open")
+}
+
+test "monoid.link phone page: the plugin's bar is the only one, under the status bar once" {
+  let (t, src) = spp_open(1)
+  let bars = t.locate("monoid.link")
+  spp_must(bars.length() == 1, "one bar names it, not \{bars.length()}")
+  let (_, y, _, h) = match t.rect_of("monoid.link") {
+    Some(r) => r
+    None => panic("the bar shows")
+  }
+  // (a bar 44 to 56 high right under the status bar: twice the room would put its middle past 118)
+  let middle = y + h / 2.0
+  spp_must(middle > 59.0 && middle < 59.0 + 56.0, "the bar's middle is \{middle}")
+  spp_done()
+}
+
+test "monoid.link phone page: back closes the plugin's room, then leaves the page" {
+  for platform in [1, 2] {
+    let (t, src) = spp_open(platform)
+    spp_open_room(t)
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(spp_on() && t.find("发送") is None && t.find("monoid.link") is Some(_), "the first back shows the list, platform \{platform}")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1, "the second leaves the page, platform \{platform}")
+    spp_done()
+  }
+}
+
+test "monoid.link phone page: the swipe from the edge closes the plugin's room, then leaves the page" {
+  let (t, src) = spp_open(1)
+  let swipe = fn() {
+    t.touch(0, 5.0, 400.0)
+    t.advance(ui::input_step_ms)
+    for i in 1..=8 {
+      t.touch(1, 5.0 + 25.0 * i.to_double(), 400.0)
+      t.advance(ui::input_step_ms)
+    }
+    t.touch(2, 205.0, 400.0)
+    t.run_for(ui::move_most_ms)
+  }
+  spp_open_room(t)
+  swipe()
+  spp_must(spp_on() && t.find("发送") is None && t.find("monoid.link") is Some(_), "the first swipe shows the list")
+  swipe()
+  spp_must(sfbase::app.nav.top() == .Home, "the second leaves the page")
+  spp_done()
+}
+
+test "monoid.link phone page: a sheet of the plugin's takes back first" {
+  for platform in [1, 2] {
+    let (t, src) = spp_open(platform)
+    t.click(.Button, label="我的账号")
+    t.run_for(ui::move_most_ms)
+    spp_must(t.find("重新生成恢复码") is Some(_), "the account sheet is up")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    spp_must(spp_on() && t.find("重新生成恢复码") is None, "back closes the sheet alone, platform \{platform}")
+    spp_done()
+  }
+}
+
+test "monoid.link phone page: the plugin's bar leaves the page" {
+  let (t, src) = spp_open(1)
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  spp_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1, "left for the chats")
+  spp_done()
+}
+
+test "monoid.link phone page: the plugin's colours follow the app's in place, its room kept" {
+  let (t, src) = spp_open(1)
+  spp_open_room(t)
+  // (what covers the page last: the plugin's own ground, over the app's)
+  let ground = fn() {
+    let mut last = 0L
+    for r in t.drawn_rects() {
+      if r.2 >= 389.0 && r.3 >= 700.0 {
+        last = r.4
+      }
+    }
+    last
+  }
+  let light = ground()
+  spp_appearance(src, "dark")
+  t.run_for(ui::move_most_ms)
+  let dark = ground()
+  spp_must(sf::theme().dark && dark != light, "the plugin's ground in the dark: \{dark}, was \{light}")
+  spp_must(t.find("发送") is Some(_), "the room stays open through it")
+  spp_appearance(src, "light")
+  t.run_for(ui::move_most_ms)
+  spp_must(ground() == light, "and light again")
+  spp_done()
+}

@@ -13,7 +13,7 @@ import "view"
 /// Native host callbacks registered by `sflink_native::install`.
 /// Every callback must be a cheap no-op when no `monoid.link` runtime is currently active.
 pub struct MonoidLinkHostHooks {
-  pub mount : (view::View, Source, Bool) -> Unit
+  pub mount : (view::View, Source, MonoidLinkFrame) -> Unit
   pub account_changed : (String, String, String) -> Unit
   pub shutdown : () -> Unit
   pub system_wake : () -> Unit
@@ -43,18 +43,90 @@ pub fn monoid_link_has_hooks() -> Bool {
   monoid_link_hooks.v is Some(_)
 }
 
-/// Mount the embedded `monoid.link` view into `parent` (`is_mobile`: phone/narrow layout).
-pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool) -> Unit {
+/// What the page holding the plugin gives it. On a phone the plugin has the whole page: it draws the only top bar and
+/// keeps clear of the status bar and the home indicator itself, so the page adds neither a bar nor room of its own.
+pub struct MonoidLinkFrame {
+  /// The phone's layout.
+  pub is_mobile : Bool
+  /// The status bar's height, for what stands in until the plugin is up.
+  pub top : () -> Double
+  /// Leaves the plugin's page (its own bar's back at its first page).
+  pub on_exit : () -> Unit
+  /// One registration of the plugin's back, for one mount of it: called with what takes back as the plugin comes up,
+  /// with none as it goes. A mount gone never clears the one that took its place.
+  pub back_hook : () -> ((Option[() -> Bool]) -> Unit)
+}
+
+/// Mount the embedded `monoid.link` view into `parent` (`is_mobile`: phone/narrow layout, under a status bar `top`
+/// high). While the plugin says what takes back, the system's back and the swipe from the edge ask it first, and the
+/// page is left only where it says it did nothing with it.
+pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double) -> Unit {
+  let frame = monoid_link_frame(parent, is_mobile, match top { Some(f) => f, None => fn() { 0.0 } })
   match monoid_link_hooks.v {
-    Some(h) => (h.mount)(parent, src, is_mobile)
+    Some(h) => (h.mount)(parent, src, frame)
     Option::None => {
       parent.grow(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
-      let _ = parent.box(fn(box) {
-        box.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
-        sf::words_node(box, fn() { sf::t("web-pages.plugins.monoidLink.summary") }, fn() { ui::text_style(size=.Body, color=.Subtle, leading=.L5, wrap=true) }, loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
-      }, loc="src/sfbase/monoid_link.pion@stillfail")
+      monoid_link_waiting_node(parent, frame)
     }
   }
+}
+
+/// The page's frame in `parent`, its back held (hold_back) for as long as a mount of the plugin says what takes it.
+fn monoid_link_frame(parent : view::View, is_mobile : Bool, top : () -> Double) -> MonoidLinkFrame {
+  let taker : signals::Ref[Option[(Int, () -> Bool)]] = signals::ref_new(Option::None)
+  let turns = signals::ref_new(0)
+  let taking = signals::signal(false, same=fn(a, b) { a == b })
+  if is_mobile {
+    let on_top = fn() { app.nav.top() == Page::Place("monoid-link") }
+    hold_back(parent, fn() { taking.get() && on_top() }, fn(_go) {
+      match taker.v {
+        Some((_, takes)) if signals::untracked(on_top) => takes()
+        _ => false
+      }
+    })
+  }
+  MonoidLinkFrame::{
+    is_mobile: is_mobile,
+    top: top,
+    on_exit: monoid_link_leave,
+    back_hook: fn() {
+      turns.v += 1
+      let turn = turns.v
+      fn(said : Option[() -> Bool]) {
+        match said {
+          Some(takes) => {
+            taker.v = Some((turn, takes))
+            taking.set(true)
+          }
+          Option::None =>
+          if taker.v is Some((t, _)) && t == turn {
+            taker.v = Option::None
+            taking.set(false)
+          }
+        }
+      }
+    },
+  }
+}
+
+/// The plugin's page left, not asking the plugin (it asked for this itself): the page under it, or the chats.
+fn monoid_link_leave() -> Unit {
+  match (shell.v.back)() {
+    Some(f) => f()
+    Option::None => go_place("chats", kept=true) |> ignore
+  }
+}
+
+/// What the page says until the plugin is up; on a phone under a bar to leave by, as the plugin's own is not there yet.
+pub fn monoid_link_waiting_node(parent : view::View, frame : MonoidLinkFrame) -> Unit {
+  if frame.is_mobile {
+    sf::nav_bar_node(parent, fn() { sf::t("common.back") }, fn() { sf::t("web-pages.plugins.monoidLink.name") }, frame.on_exit, top=frame.top, loc="src/sfbase/monoid_link.pion@stillfail")
+  }
+  parent.box(fn(box) {
+    box.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
+    sf::words_node(box, fn() { sf::t("web-pages.plugins.monoidLink.summary") }, fn() { ui::text_style(size=.Body, color=.Subtle, leading=.L5, wrap=true) }, loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
+  }, loc="src/sfbase/monoid_link.pion@stillfail")
+  |> ignore
 }
 
 /// Forward a Monoid account change or sign-out (`sub == ""`) to the native plugin runtime if active.

@@ -18,6 +18,12 @@ signals = { workspace = true }
 ui = { workspace = true }
 view = { workspace = true }
 
+[dev-dependencies]
+sf_assets_native = { workspace = true }
+sfapp = { path = "../sfapp" }
+sfapp_assets_native = { path = "../sfapp_assets_native" }
+sffixture = { path = "../sffixture" }
+
 [targets]
 "src/native.pion" = ["macos", "linux", "windows", "ios", "android"]
 "src/stub.pion" = ["wasm"]

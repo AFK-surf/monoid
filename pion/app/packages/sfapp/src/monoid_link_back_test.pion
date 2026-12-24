@@ -1,0 +1,201 @@
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// The built-in monoid.link page on a phone, over a made-up plugin that keeps a list and a room as the real one does:
+// the page is the plugin's from the window's top with no bar of the app's; back (the phone's key, its gesture, the
+// swipe from the edge) goes to the plugin first, and leaves the page only where the plugin did nothing with it.
+
+///|
+struct MadePlugin {
+  room : signals::Signal[Bool]
+  asked : signals::Ref[Int]
+  exit : signals::Ref[Option[() -> Unit]]
+}
+
+///|
+fn mlb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("monoid.link back test failed: " + msg)
+  }
+}
+
+///|
+/// The app on `platform` with the page open over the chats (`pushed`) or as the stack's root, the made-up plugin in its
+/// room; `ready` false: the page as it is until the plugin is up.
+fn mlb_open(platform : Int, pushed : Bool, ready : Bool) -> (ui::Tester, MadePlugin) {
+  new_run()
+  let made = MadePlugin::{ room: signals::signal(true), asked: signals::ref_new(0), exit: signals::ref_new(Option::None) }
+  sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
+    mount: fn(v, _src, frame) {
+      if !ready {
+        sfbase::monoid_link_waiting_node(v, frame)
+        return
+      }
+      made.exit.v = Some(frame.on_exit)
+      let tell = (frame.back_hook)()
+      tell(Some(fn() {
+        made.asked.v += 1
+        if made.room.untracked() {
+          made.room.set(false)
+          true
+        } else {
+          false
+        }
+      }))
+      v.owns(fn() { tell(Option::None) }) |> ignore
+      sf::words_node(v, fn() { if made.room.get() { "made room" } else { "made list" } }, fn() { ui::text_style(size=.Body) }) |> ignore
+    },
+    account_changed: fn(_, _, _) { },
+    shutdown: fn() { },
+    system_wake: fn() { },
+    active_runtimes: fn() { 0 },
+  })
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/monoid_link_back_test.pion:57:11@stillfail")
+  sfbase::monoid_link_feature.set(true)
+  if pushed {
+    sfbase::open_page(.Place("monoid-link"))
+  } else {
+    sfbase::go_place("monoid-link") |> ignore
+  }
+  t.run_for(ui::move_most_ms)
+  mlb_must(mlb_on(t) && sfbase::app.nav.depth() == (if pushed { 2 } else { 1 }), "the page is open, pushed=\{pushed}")
+  (t, made)
+}
+
+///|
+fn mlb_on(_t : ui::Tester) -> Bool {
+  sfbase::app.nav.top() == .Place("monoid-link")
+}
+
+///|
+fn mlb_done() -> Unit {
+  sfbase::monoid_link_clear_hooks()
+  sfbase::monoid_link_feature.set(false)
+}
+
+///|
+/// A finger from the page's left edge `far` across, then let go.
+fn mlb_swipe(t : ui::Tester, far : Double) -> Unit {
+  t.touch(0, 5.0, 400.0)
+  t.advance(ui::input_step_ms)
+  for i in 1..=8 {
+    t.touch(1, 5.0 + far * i.to_double() / 8.0, 400.0)
+    t.advance(ui::input_step_ms)
+  }
+  t.advance(ui::input_step_ms * 20.0)
+  t.touch(2, 5.0 + far, 400.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// `back` done twice: the first the plugin's (its room left, the page kept), the second leaving the page.
+fn mlb_twice(platform : Int, pushed : Bool, how : String, back : (ui::Tester) -> Unit) -> Unit {
+  let at = "\{how}, platform \{platform}, pushed=\{pushed}"
+  let (t, made) = mlb_open(platform, pushed, true)
+  mlb_must(t.takes_back(), at + ": the system is told the app takes back in the room")
+  back(t)
+  t.run_for(ui::move_most_ms)
+  mlb_must(mlb_on(t) && !made.room.untracked() && made.asked.v == 1, at + ": the first goes to the plugin's list, the page kept (asked \{made.asked.v})")
+  mlb_must(t.find("made list") is Some(_), at + ": the plugin's list shows")
+  mlb_must(t.takes_back(), at + ": the system is told the app takes back at the list")
+  back(t)
+  t.run_for(ui::move_most_ms)
+  mlb_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1 && made.asked.v == 2, at + ": the second leaves the page for the chats (asked \{made.asked.v})")
+  mlb_must(!sfbase::back_held_now(), at + ": nothing holds back once the page is left")
+  mlb_done()
+}
+
+///|
+test "monoid.link on a phone: the back key goes to the plugin first, and leaves the page only when the plugin did nothing with it" {
+  for pushed in [true, false] {
+    for platform in [1, 2] {
+      mlb_twice(platform, pushed, "back key", fn(t) { t.back() })
+    }
+  }
+}
+
+///|
+test "monoid.link on Android: the system's back gesture goes to the plugin first; called off, nothing is asked" {
+  for pushed in [true, false] {
+    mlb_twice(2, pushed, "back gesture", fn(t) { t.back_gesture(150.0, true) })
+    let (t, made) = mlb_open(2, pushed, true)
+    t.back_gesture(150.0, false)
+    t.run_for(ui::move_most_ms)
+    mlb_must(mlb_on(t) && made.room.untracked() && made.asked.v == 0, "a gesture called off asks nothing, pushed=\{pushed}")
+    mlb_done()
+  }
+}
+
+///|
+test "monoid.link on iOS: the swipe from the edge goes to the plugin first; let go short, nothing is asked" {
+  for pushed in [true, false] {
+    mlb_twice(1, pushed, "edge swipe", fn(t) { mlb_swipe(t, 200.0) })
+    let (t, made) = mlb_open(1, pushed, true)
+    mlb_swipe(t, 25.0)
+    mlb_must(mlb_on(t) && made.room.untracked() && made.asked.v == 0, "a swipe let go short asks nothing, pushed=\{pushed}")
+    mlb_done()
+  }
+}
+
+///|
+test "monoid.link on a phone: a page opened over it takes its own back, then the plugin is asked again" {
+  let (t, made) = mlb_open(2, true, true)
+  sfbase::open_page(.Archived)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  mlb_must(mlb_on(t) && made.asked.v == 0 && made.room.untracked(), "the page over it goes, the plugin not asked")
+  t.back()
+  t.run_for(ui::move_most_ms)
+  mlb_must(mlb_on(t) && made.asked.v == 1 && !made.room.untracked(), "back is the plugin's again")
+  mlb_done()
+}
+
+///|
+test "monoid.link on a phone: the plugin's own bar leaves the page at once, not asking the plugin" {
+  for pushed in [true, false] {
+    let (t, made) = mlb_open(1, pushed, true)
+    match made.exit.v {
+      Some(f) => f()
+      Option::None => panic("the page gives a way out")
+    }
+    t.run_for(ui::move_most_ms)
+    mlb_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1 && made.asked.v == 0, "left for the chats, pushed=\{pushed}")
+    mlb_done()
+  }
+}
+
+///|
+test "monoid.link on a phone: the plugin has the page from the window's top, with no bar of the app's" {
+  let (t, _) = mlb_open(1, true, true)
+  let (_, y, _, _) = match t.rect_of("made room") {
+    Some(r) => r
+    Option::None => panic("the plugin shows")
+  }
+  mlb_must(y < 24.0, "the plugin starts at the window's top, not under a bar: y=\{y}")
+  mlb_must(t.find(sf::t("web-pages.plugins.monoidLink.name")) is Option::None, "no bar of the app's over it")
+  mlb_done()
+}
+
+///|
+test "monoid.link on a phone: until the plugin is up the page has a bar to leave by, and back is the stack's" {
+  for platform in [1, 2] {
+    let (t, _) = mlb_open(platform, true, false)
+    mlb_must(t.find(sf::t("web-pages.plugins.monoidLink.name")) is Some(_), "its name in the bar")
+    mlb_must(!sfbase::back_held_now(), "nothing holds back")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    mlb_must(sfbase::app.nav.top() == .Home, "back leaves the page")
+    mlb_done()
+  }
+  let (t, _) = mlb_open(1, true, false)
+  t.click(.Link, label=sf::t("common.back"))
+  t.run_for(ui::move_most_ms)
+  mlb_must(sfbase::app.nav.top() == .Home, "the bar's back leaves the page")
+  mlb_done()
+}

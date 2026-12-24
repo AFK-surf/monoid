@@ -162,6 +162,21 @@ fn make_embedded_host() -> link_ui::LinkPluginHost {
     on_open_url: fn(url : String) -> Unit {
       let _ = hostapi::open_url(url)
     },
+    // (the worker's too, on its own thread: what only the page has is given as it is mounted, hosted_in)
+    on_exit_plugin: None,
+    back_hook: None,
+    dark_mode: None,
+  }
+}
+
+/// `host` as the page `frame` mounts it (the UI thread alone): the appearance followed as it changes; on a phone its bar
+/// leaving the page, and back asked of it first.
+fn hosted_in(host : link_ui::LinkPluginHost, frame : sfbase::MonoidLinkFrame) -> link_ui::LinkPluginHost {
+  link_ui::LinkPluginHost::{
+    ..host,
+    on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },
+    back_hook: if frame.is_mobile { Some((frame.back_hook)()) } else { None },
+    dark_mode: Some(fn() { sf::theme().dark }),
   }
 }
 
@@ -470,7 +485,8 @@ fn sflink_active_runtimes() -> Int {
   n
 }
 
-fn sflink_mount(parent : view::View, src : sfbase::Source, is_mobile : Bool) -> Unit {
+fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::MonoidLinkFrame) -> Unit {
+  let is_mobile = frame.is_mobile
   parent
   .grow(.Is(1.0), loc="src/sflink_native/native.pion@stillfail")
   .shrink(.Is(1.0), loc="src/sflink_native/native.pion@stillfail")
@@ -491,11 +507,14 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, is_mobile : Bool) -> 
         on_request_monoid_login: fn() { () },
         on_copy_text: fn(_t) { () },
         on_open_url: fn(_u) { () },
+        on_exit_plugin: None,
+        back_hook: None,
+        dark_mode: None,
       }
       let snap = mk_snap(is_mobile)
       link_ui::mount_link_plugin(
         parent,
-        host,
+        hosted_in(host, frame),
         worker,
         is_mobile=is_mobile,
         initial_dark=sf::theme().dark,
@@ -540,7 +559,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, is_mobile : Bool) -> 
     }
     match worker_opt {
       Some(worker) => {
-        let host = make_embedded_host()
+        let host = hosted_in(make_embedded_host(), frame)
         let init_snap = link_ui::empty_live_snapshot(
           link_ui::DEFAULT_SERVER_URL,
           caps.platform.wire_name(),
@@ -557,11 +576,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, is_mobile : Bool) -> 
         )
       }
       None => {
-        slot.box(fn(box) {
-          box.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sflink_native/native.pion@stillfail") |> ignore
-          sf::words_node(box, fn() { sf::t("web-pages.plugins.monoidLink.summary") }, fn() { ui::text_style(size=.Body, color=.Subtle, leading=.L5, wrap=true) }, loc="src/sflink_native/native.pion@stillfail") |> ignore
-        }, loc="src/sflink_native/native.pion@stillfail")
-        |> ignore
+        sfbase::monoid_link_waiting_node(slot, frame)
       }
     }
   }, loc="src/sflink_native/native.pion@stillfail")
