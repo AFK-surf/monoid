@@ -305,3 +305,51 @@ test "monoid.link on iOS: the plugin's room gone while a swipe is down, letting 
     mlb_done()
   }
 }
+
+///|
+test "monoid.link on a phone: a page over the plugin's room is dragged off or let back by itself, the plugin not asked" {
+  for pushed in [true, false] {
+    let over = fn(platform : Int) -> (ui::Tester, MadePlugin) {
+      let (t, made) = mlb_open(platform, pushed, true)
+      sfbase::open_page(.Archived)
+      t.run_for(ui::move_most_ms)
+      mlb_must(sfbase::app.nav.top() == .Archived && !sfbase::back_held_now(), "the page over it has its own back")
+      (t, made)
+    }
+    let depth = if pushed { 2 } else { 1 }
+    let moves = fn() {
+      mlb_must(sfbase::app.nav.in_gesture() && !mlb_hint(), "the page over it follows, no hint")
+    }
+    let left = fn(t : ui::Tester, made : MadePlugin, back : (ui::Tester) -> Unit, at : String) {
+      mlb_must(mlb_on(t) && sfbase::app.nav.depth() == depth, "\{at}: the page over it is left, pushed=\{pushed}")
+      mlb_must(made.asked.v == 0 && made.room.untracked() && t.find("made room") is Some(_), "\{at}: the plugin still in its room, not asked, pushed=\{pushed}")
+      back(t)
+      t.run_for(ui::move_most_ms)
+      mlb_must(mlb_on(t) && made.asked.v == 1 && !made.room.untracked(), "\{at}: the next is the plugin's, pushed=\{pushed}")
+      mlb_done()
+    }
+    let kept = fn(t : ui::Tester, made : MadePlugin, at : String) {
+      mlb_must(sfbase::app.nav.top() == .Archived && sfbase::app.nav.depth() == depth + 1 && !sfbase::app.nav.in_gesture(), "\{at}: the page over it is back in its place, pushed=\{pushed}")
+      mlb_must(made.asked.v == 0 && made.room.untracked(), "\{at}: the plugin not asked, pushed=\{pushed}")
+      mlb_done()
+    }
+    // iOS: let go all the way across, far enough, and short
+    for far in [380.0, 250.0] {
+      let (t, made) = over(1)
+      mlb_swipe(t, far, midway=moves)
+      left(t, made, fn(t) { mlb_swipe(t, 200.0) }, "iOS, \{far} across")
+    }
+    let (t, made) = over(1)
+    mlb_swipe(t, 25.0, midway=moves)
+    kept(t, made, "iOS, let go short")
+    // Android: the system's gesture gone through, and called off
+    let (t, made) = over(2)
+    t.back_gesture(150.0, true)
+    t.run_for(ui::move_most_ms)
+    left(t, made, fn(t) { t.back_gesture(150.0, true) }, "Android, gone through")
+    let (t, made) = over(2)
+    t.back_gesture(150.0, false)
+    t.run_for(ui::move_most_ms)
+    kept(t, made, "Android, called off")
+  }
+}
