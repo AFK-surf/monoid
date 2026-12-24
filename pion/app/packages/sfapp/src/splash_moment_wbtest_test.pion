@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core"
 import "dmath"
+import "hostapi"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -596,4 +597,86 @@ test "LaunchIntroPhase transitions are monotonic and Spent is irreversible until
   if launch_intro_begin_leave() { panic("begin_leave must return false after mid-leave spend") }
   launch_intro_reset()
   if launch_intro_phase.get() != LaunchIntroPhase::Pending { panic("expected Pending after final reset") }
+}
+
+///|
+test "Android system splash hold defers 170ms timer until Splash(false) arrives and preserves hot-DB skip" {
+  // 1. Cold start with system splash held past splash_min_ms: hold motionless until Splash(false), then hold full splash_min_ms before exit.
+  new_run()
+  let accounts = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "accounts" && !accounts.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, begun=fn() {
+    ui::outside_post(hostapi::system_channel, "{\"splash\":true}")
+  }, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  if !sfbase::system_splash_held.get() { panic("expected system_splash_held true from pre-frame-0 Splash(true)") }
+  if !launch_intro_is_active() { panic("expected launch_intro Active on cold Starting frame 0") }
+
+  t.run_for(40.0)
+  accounts.set(true)
+  t.frame()
+  if !first_shown.get() { panic("expected first_shown after accounts ready") }
+  if !launch_intro_is_active() || sfbase::first_splash_leaving.get() { panic("must keep holding while system splash covers window") }
+
+  // Well past splash_min_ms (170ms) while system splash is still reported held.
+  t.run_for(250.0)
+  if !launch_intro_is_active() || sfbase::first_splash_leaving.get() { panic("must not burn splash_min_ms or exit while system splash is held") }
+
+  // System splash lifts: full splash_min_ms starts from now.
+  t.post(hostapi::system_channel, "{\"splash\":false}")
+  t.frame()
+  if sfbase::system_splash_held.get() { panic("expected system_splash_held false after Splash(false)") }
+  if !launch_intro_is_active() || sfbase::first_splash_leaving.get() { panic("must hold immediately after system splash lifts") }
+
+  t.run_for(splash_min_ms - 40.0)
+  if !launch_intro_is_active() || sfbase::first_splash_leaving.get() { panic("must still hold before splash_min_ms elapses after system splash lifts") }
+
+  t.run_for(60.0)
+  if !sfbase::first_splash_leaving.get() { panic("expected hollow-eye exit to start once splash_min_ms elapses after system splash lifts") }
+
+  t.run_for(splash_leave_ms + 40.0)
+  if !launch_intro_is_spent() || sfbase::first_splash_leaving.get() { panic("expected Spent after exit completes") }
+
+  // 2. Late Splash(true) arriving mid-hold cancels the premature timer and waits for Splash(false).
+  new_run()
+  let accounts2 = signals::signal(false, same=fn(a, b) { a == b })
+  let base2 = sffixture::fixture("home")
+  let src2 = sfbase::Source::{ ..base2, topic_read: fn(name, params) {
+    if name == "accounts" && !accounts2.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      base2.topic(name, params).get().snapshot()
+    }
+  } }
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  t2.frame()
+  t2.run_for(50.0)
+  t2.post(hostapi::system_channel, "{\"splash\":true}")
+  accounts2.set(true)
+  t2.frame()
+  t2.run_for(splash_min_ms + 50.0)
+  if !launch_intro_is_active() || sfbase::first_splash_leaving.get() { panic("late Splash(true) must cancel premature min-hold timer") }
+  t2.post(hostapi::system_channel, "{\"splash\":false}")
+  t2.frame()
+  t2.run_for(splash_min_ms - 40.0)
+  if !launch_intro_is_active() || sfbase::first_splash_leaving.get() { panic("must hold full splash_min_ms after late Splash(false)") }
+  t2.run_for(60.0)
+  if !sfbase::first_splash_leaving.get() { panic("expected exit after late Splash(false) + splash_min_ms") }
+
+  // 3. Hot-DB direct-to-Home start skips splash even if Splash(true) is queued before frame 0.
+  new_run()
+  let hot_src = sffixture::fixture("home")
+  let _t3 = ui::Tester::new(fn(c) { view(c, hot_src) }, tree=app_tree(hot_src), w=390.0, h=844.0, platform=2, begun=fn() {
+    ui::outside_post(hostapi::system_channel, "{\"splash\":true}")
+  }, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  if !sfbase::system_splash_held.get() { panic("expected system_splash_held true from pre-frame-0 Splash(true) on hot-DB start") }
+  if !launch_intro_is_spent() || launch_intro_is_active() || sfbase::first_splash_leaving.get() {
+    panic("hot-DB direct-to-Home must still skip splash even when Splash(true) arrived before frame 0")
+  }
 }
