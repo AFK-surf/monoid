@@ -79,8 +79,9 @@ fn MemberSearchJob::run(
   self : MemberSearchJob,
   w : World,
   read_conn~ : Option[host_upkeep::SearchReadConn] = None,
+  reads~ : Option[IndexStop] = None,
 ) -> Unit {
-  if host_runtime::cancelled(self.stop) {
+  if host_runtime::cancelled(self.stop) || index_stop_said(reads) {
     match read_conn { Some(rc) => rc.close(); None => () }
     self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
@@ -176,6 +177,8 @@ fn MemberSearchJob::run(
     None => db.close()
   }
   match res {
+    // (a statement refused may pass for no hits)
+    _ if index_stop_said(reads) => self.ask.answer(503, "application/json", READ_STOPPED_BODY)
     Ok(body) => self.ask.answer(200, "application/json", body)
     Err(e) => self.ask.answer(if e == "search requires a query" { 400 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }

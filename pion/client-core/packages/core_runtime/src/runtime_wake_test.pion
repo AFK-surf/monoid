@@ -107,9 +107,17 @@ test "runtime wake: station-scoped wake only wakes the target station" {
   let st2 = IT_WS2 + "/" + IT_ST3
   sess.core.attach_station_transport(st1, offline_transport(), workspace=IT_WS1)
   sess.core.attach_station_transport(st2, offline_transport(), workspace=IT_WS2)
+  let resets_before = pr_held(h, "reset", "")
   send(h, sess, "{\"id\":45,\"call\":\"client.wake\",\"params\":{\"away\":60000,\"station\":\"" + st1 + "\"}}")
   rw_must(rw_wake_gen(sess, st1) == 1, "target station noted the wake")
   rw_must(rw_wake_gen(sess, st2) == 0, "other station ignored the scoped wake")
+  rw_must(pr_held(h, "reset", "") == resets_before + 1, "away station-scoped wake still emits reset")
+
+  let resets_after_away = pr_held(h, "reset", "")
+  send(h, sess, "{\"id\":46,\"call\":\"client.wake\",\"params\":{\"away\":0,\"retry\":true,\"station\":\"" + st1 + "\"}}")
+  rw_must(rw_wake_gen(sess, st1) == 2, "target station noted the retry wake")
+  rw_must(rw_wake_gen(sess, st2) == 0, "other station ignored the scoped retry wake")
+  rw_must(pr_held(h, "reset", "") == resets_after_away, "single-station retry without long absence does not emit global reset")
 }
 
 test "runtime wake: a contact cadence schedules its own commit wake" {

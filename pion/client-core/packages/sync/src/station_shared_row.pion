@@ -514,13 +514,13 @@ fn shared_row_place(row : base_codec::Json) -> Option[Double] {
   }
 }
 
-/// `hot`: a live burst's, its row read through those held across bursts (`HotChatRows`).
-fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None, hot : Bool = false) -> sql::SqlResult[ChatPut] {
+/// `hot`: a live burst's, its row read through those held across bursts (`HotChatRows`). `source`: who told the row.
+fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, source : ChatWriteSource, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None, hot : Bool = false) -> sql::SqlResult[ChatPut] {
   let hot = if hot { Some(self.rd.hot_chats) } else { None }
   if self.woke.shared_slice_touched.is_some() { self.touch_shared_slice(j_str(payload, "id")) }
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts))
+    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts), diffs=Some(self.rd.hot_chats), source~)
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -572,7 +572,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     None => None
   }
   let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
-  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts))
+  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts), diffs=Some(self.rd.hot_chats), source~)
 }
 
 /// A station's viewer, its aliases and what it knows of hidden and muted chats (`shared_meta`), read together.
@@ -1294,7 +1294,7 @@ fn StationEvents::apply_retold_shared_rows(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(m) => m
         }
-        match self.upsert_chat_shared_in_burst(b, row, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
+        match self.upsert_chat_shared_in_burst(b, row, ChatWriteSource::Live, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             self.note_chat_put(put)

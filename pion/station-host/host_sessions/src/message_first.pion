@@ -1,0 +1,104 @@
+import "base_codec"
+import "host_http"
+
+// A message that comes while an agent waits on something is read at once (a profile's `backgroundOnMessage`, on unless
+// turned off): Claude Code is asked to move its own commands and subagents to the background (runner.pion), and the
+// station answers early the calls of its own tools it can. Why the second: Claude Code moves no MCP call, so a message
+// waited out a minute of `station_task log` to a slow station.
+
+// Whether a new message goes before what the agent of `id` waits on (hub.ts `backgroundOnMessage`). Read as each message
+// comes, so a switch turned meanwhile holds for the turn under way. A copy of a pool's subscription has a choice of its
+// own here, which goes first (config.ts `poolLocal`); left on any other profile it says nothing.
+fn message_first(w : World, data : String, id : String) -> Bool {
+  let entry = profile_entry_json(w, data, id)
+  let share = prop(entry, "share")
+  let pooled = prop(share, "borrowed") is Bool(true) && field(share, "origin") == "pool" && !(prop(share, "policyUpgrade") is Bool(true)) && field(prop(entry, "access"), "kind") == "subscription"
+  match prop(prop(share, "poolLocal"), "backgroundOnMessage") {
+    Bool(own) if pooled => own
+    _ => !(prop(entry, "backgroundOnMessage") is Bool(false))
+  }
+}
+
+// Claude Code asked to move what its turn waits on to the background (claude.ts `backgroundTools`, its ctrl+b): each such
+// call returns at once, and a message written after it is read then. A CLI without it answers an error, and the message
+// waits as before.
+fn background_request(turn : String, n : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("type",base_codec::json_str("control_request")),("request_id",base_codec::json_str("background-" + turn + "-" + n.to_string())),("request",base_codec::json_obj([("subtype",base_codec::json_str("background_tasks"))]))])) + "\n"
+}
+
+// A command or subagent the turn itself now waits on. Claude Code knows one as a task only some seconds after it began
+// and answers a background_tasks before that as done, moving nothing: a message that came by then asks again here. One
+// that says nothing of the background is the turn's (as parse_claude reads it).
+fn claude_holds_turn(frame : base_codec::Json) -> Bool {
+  field(frame,"type") == "system" && field(frame,"subtype") == "task_started" && !(prop(frame,"is_backgrounded") is Bool(true)) && !(prop(frame,"owned_by_subagent") is Bool(true))
+}
+
+struct HeldCall {
+  id : String
+  // It goes on without its caller, under the key it was given; else a read, nothing of it is lost by asking again.
+  keyed : Bool
+  done : host_http::Pending
+  // The actor's clock as it began.
+  since : Int64
+}
+
+// How long a call may keep a new message waiting: most end well within it, and are left to give their own answer.
+let HOLDS_MESSAGE_MS : Int64 = 5000L
+
+// The tools whose wait a message may end: those that only read, and station_task's steps, each kept by its task's key.
+// None else: an agent told nothing of how a post, a file or a secret's command went would do it twice, and one told
+// nothing of the station a task was placed on ("auto", or none named) could not ask after it.
+fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
+  match name {
+    "station_task" => match field(args, "action").trim() {
+      "get" | "log" | "list" | "mirrors" => Some(false)
+      "run" | "prepare" | "start" if field(args, "key").trim() != "" && field(args, "station").trim() != "" && !sched_task_auto(args) => Some(true)
+      _ => None
+    }
+    // (one that asks for files brings them here: more than a read)
+    "chat_read" | "chat_history" if !(prop(args, "fetch") is Null) => None
+    "station_list" | "chat_read" | "chat_history" | "chat_list" | "session_history" | "session_usage" | "search" => Some(false)
+    _ => None
+  }
+}
+
+// Claude Code's alone: the setting is its own.
+fn hold_call(owner : TurnOwner, session : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
+  let q = match owner.active.get(session) { Some(r) if r.queue.exact => r.queue; _ => return }
+  let keyed = match yields_to_message(name, args) { Some(k) => k; None => return }
+  let left : Array[HeldCall] = []
+  for c in q.calls { if !c.done.answered() { left.push(c) } }
+  left.push(HeldCall::{ id: base_codec::json_stringify(id), keyed, done, since })
+  q.calls = left
+}
+
+// Answers the calls that keep a message from being read: one given to the turn's agent and not read yet, whichever
+// came first. The work itself goes on. Says how long until the next is due, -1 for none.
+fn answer_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
+  let mut next = -1L
+  for key in owner.active.keys() {
+    let r = owner.active[key]
+    let q = r.queue
+    if q.calls.length() == 0 || q.written.length() == 0 { continue }
+    let on = message_first(w, owner.data, r.profile)
+    let left : Array[HeldCall] = []
+    for c in q.calls {
+      if !on || c.done.answered() { continue }
+      let due = c.since + HOLDS_MESSAGE_MS - now
+      if due > 0L {
+        left.push(c)
+        if next < 0L || due < next { next = due }
+        continue
+      }
+      let said = if c.keyed {
+        "Not finished: a new message came while you waited, and you are answered early to read it. This goes on by itself: ask station_task get with the same key how it went before starting anything again."
+      } else {
+        "Not finished: a new message came while you waited, and you are answered early to read it. Nothing was changed: call again if you still need this."
+      }
+      let id = match base_codec::json_parse(c.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let _ = c.done.send(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json()))
+    }
+    q.calls = left
+  }
+  next
+}

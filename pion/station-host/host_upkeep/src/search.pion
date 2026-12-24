@@ -452,7 +452,7 @@ fn scan_index_val(
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
 ) -> Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
-  let client = builders_core::ShellClient::new()
+  let client = builders_core::ShellClient::new(stopped=fn() -> Bool { host_runtime::cancelled(t) })
   let finder = locate::Finder::new(client,"/")
   let query = builders_search::ActiveQuery::new(
     base_codec::json_int(1),

@@ -658,7 +658,7 @@ fn StationEvents::apply_one_sse_event_untimed(
     return self.apply_sse_thread_removed(b, payload, changed_chats)
   }
   if ev_name == "chat-shared" {
-    return self.apply_shared_row(b, payload, changed_chats, held_marks, true)
+    return self.apply_shared_row(b, payload, changed_chats, held_marks, true, ChatWriteSource::Live)
   }
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
@@ -874,12 +874,15 @@ fn StationEvents::write_overview(
         sql::SqlResult::Ok(_) => ()
       }
       let mode = if edited.is_some() { "P" } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }
-      if !(skip_primary && split >= 0) {
+      self.rd.held.sync_db(b.db.id)
+      if !b.db.write_stats {
+        ()
+      } else if !(skip_primary && split >= 0) {
         self.rd.held.note_write(b.db.id, mode + (if !self.rd.profiles_split_proven { "!S" } else { "" }) + (if n == 0 { "=" } else { "" }), moved_edits)
       } else if n > 0 {
         self.rd.held.note_write(b.db.id, "S" + mode, moved_edits)
       }
-      if n > 0 {
+      if n > 0 && b.db.write_stats {
         let prof_n = if profile_writes.length() > 0 { profile_writes[0] } else { 0 }
         self.rd.held.note_write_build(b.db.id, self.woke.station_build, prof_n, prev_profiles.is_none())
         if prof_n > 0 { self.rd.held.note_profile_diff(b.db.id, prior_fields, value, prof_n) }
@@ -1442,6 +1445,7 @@ fn StationEvents::apply_shared_row(
   changed_chats : Array[String],
   held_marks : Option[HeldMarksCache],
   hot : Bool,
+  source : ChatWriteSource,
 ) -> sql::SqlResult[Int] {
   let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let marks = if is_shared_chat_row(payload) {
@@ -1453,7 +1457,7 @@ fn StationEvents::apply_shared_row(
       None => None
     }
   } else { None }
-  match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks, hot~) {
+  match self.upsert_chat_shared_in_burst(b, payload, source, held_marks=marks, hot~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(put) => {
       self.note_chat_put(put)

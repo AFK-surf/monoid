@@ -296,7 +296,7 @@ fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bo
     model: "gemini-4-neon",
     effort: "",
     instructions: "", skills_dir: None, ws: "", share: None,
-    data: data,
+    data: data, data_slot: data_slot_of(data),
     key: key,
     turn: turn,
     inbox: inbox,
@@ -670,7 +670,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let make_turn = fn(key : String, turn : String, warm_only : Bool) -> WarmTurn {
     let input = RunnerInput::{
       compact: false,
-      data: data,
+      data: data, data_slot: data_slot_of(data),
       profile_home: data,
       mcp_url: "http://127.0.0.1:0/mcp",
       credential: "tok",

@@ -229,7 +229,7 @@ fn oct_failed_b(data : String) -> (ClientCore) -> String {
   fn(core : ClientCore) -> String {
     let events = oct_b(core)
     match events.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      match events.upsert_chat_shared_in_burst(b, cue_json(data), hot=true) {
+      match events.upsert_chat_shared_in_burst(b, cue_json(data), ChatWriteSource::Live, hot=true) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "stopped on purpose" })
       }

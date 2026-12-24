@@ -462,17 +462,18 @@ fn spool_root(data : String) -> String {
 // its head, waited for on the calling thread (never an actor's). The plane reads it a piece at a time as the stream
 // takes it and closes it once the ask ended, whatever way. A file that ends before `size` fails it ("got shorter");
 // one that changed as it was read is refused there by its hash. `unreached` as for `ask_to`.
-pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false) -> PeerReply {
+pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> PeerReply {
   let queue = ReplyQueue::new(1)
   let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,allow_rig,false,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()
     return PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
   }
-  match queue.recv_timeout(FILE_WAIT_MS) {
-    Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+  match queue.recv_until(stop, FILE_WAIT_MS) {
+    Got(r) => r
+    Closed => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Late => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+    Stopped => PeerReply::{ token: 0L, result: Err(ASK_STOPPED), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   }
 }
 
@@ -561,8 +562,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   let asked = station_common::json_str_field(env.request, "method").unwrap_or("")
   let declared_outside = outside_declared_as(env, asked)
   // (a file staged for a chat shared with another workspace, its share checked by the part keeping them: outside.pion)
-  let outside = (q.outsider || declared_outside || (eligible(self.client.store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() && inbound_controller_peer(self.client.store, env.workspace, q.peer, secs).is_none())) &&
-  outside_admits(self.client.store, self.client.key.id, self.net.outside.is_some(), env.workspace, q.peer, asked, true, secs)
+  let outside = self.outside_bytes(q, env, asked, secs)
   if (q.outsider || declared_outside) && !outside { return Some("peer not admitted") }
   // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
   // a guest of a share, a host answering a session here; never one of any station that only asks)
@@ -793,6 +793,12 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       continue
     }
     if q.deadline > now { continue }
+    // (the shares were not read in time: said so, never "not shared")
+    if q.stage is Shares {
+      self.remove_active(q)
+      self.reply(q, station_mesh::encode_peer_answer_err(REACH_UNSAID, true), None)
+      continue
+    }
     if q.stage is Connect && q.connection < 0L {
       match q.answer {
         Some(reply) => {

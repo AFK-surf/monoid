@@ -289,7 +289,7 @@ fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, O
 fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
   let (plans, changed, apply) = pb_make_plan(edit, ready, decide, sharing=sharing)
   let content = fn(v : view::View, _ : () -> Unit) {
-    if !sf::in_small_panel_node(v) { v.gap(.Is(12.0)) |> ignore }
+    if !sf::in_small_panel_node(v) { sf::panel_parts_apart_node(v, 12.0) }
     body(v)
     v.show(at_once=true, ready, fn(box) { pb_summary(edit, box, plans) })
   }
@@ -526,28 +526,6 @@ fn pb_share_delta(r : codec::Json, d : Option[codec::Json], ids : Array[String],
   }
   if among.is_empty() { return .Same }
   .Put(settings::obj([("station", settings::str(pb_station(r))), ("id", settings::str(pb_id(r))), ("on", codec::Json::True), ("among", codec::Json::Array(among)), ("allow", codec::Json::Array(allow))]))
-}
-
-fn pb_adjust(edit : ProfileEdit) -> Unit {
-  let mode = signals::signal(0)
-  let ids : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let title = sf::t("web-pages.profiles.bulk.adjust")
-  pb_edit(edit, title, fn(v) {
-    pb_segments(v, fn() { [sf::t("web-pages.profiles.bulk.add"), sf::t("web-pages.profiles.bulk.remove")] }, fn() { mode.get() }, fn(i) { mode.set(i); ids.clear() }, title)
-    sf::panel_note_node(v, fn() { sf::t("web-pages.profiles.bulk.adjustNote") })
-    for station in signals::untracked(edit.stations) {
-      let id = settings::text(Some(station), "id")
-      if id == "" || !collections::arr_iter(edit.rows).any(fn(r) { share_station_id(pb_station(r)) != id }) { continue }
-      sf::panel_switch_row_node(v, fn() { settings::text(Some(station), "name") }, fn() { ids.contains(id) }, fn(on) {
-        if on { ids.set(id, true) } else { ids.remove(id) }
-      })
-    }
-  }, fn() { !ids.is_empty() }, fn(r, d) {
-    let list = ids.copy().keys()
-    let current = collections::arr_map((edit.stations)(), fn(s) { settings::text(Some(s), "id") })
-    if !collections::arr_iter(list).all(fn(id) { current.contains(id) }) { return ProfileChange::Unconfirmed }
-    pb_share_delta(r, d, list, mode.get() == 0)
-  }, sharing=true)
 }
 
 fn pb_labels_available(d : Option[codec::Json]) -> Bool {

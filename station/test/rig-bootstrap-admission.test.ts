@@ -43,6 +43,27 @@ async function serveOn(endpoint: Awaited<ReturnType<ReturnType<typeof memoryMesh
   })();
 }
 
+/// The data directories of one test's stations and their Clouds. A Cloud writes its person chains off the main thread,
+/// so each is closed, which waits for its writes, before its directory goes, however the test ended.
+class Rooms {
+  readonly #dirs: string[] = [];
+  readonly #clouds: Cloud[] = [];
+  dir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    this.#dirs.push(dir);
+    return dir;
+  }
+  cloud(dir: string): Cloud {
+    const cloud = new Cloud(dir, false);
+    this.#clouds.push(cloud);
+    return cloud;
+  }
+  async gone(): Promise<void> {
+    await Promise.all(this.#clouds.map((c) => c.close()));
+    for (const dir of this.#dirs) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and lock sync from post-move stations, then unlocks normal RPCs", async () => {
   const w = world();
   handover(w);
@@ -57,8 +78,9 @@ test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and
   w.bob.say("station", { key: g1Key });
 
   // Full station g1 holds the full moved state and vouches for `rigKey`.
-  const g1Dir = mkdtempSync(join(tmpdir(), "rig-boot-g1-"));
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-boot-rig-"));
+  const rooms = new Rooms();
+  const g1Dir = rooms.dir("rig-boot-g1-");
+  const rigDir = rooms.dir("rig-boot-rig-");
   try {
     writeState(g1Dir, {
       origin: "https://app.still.fail",
@@ -73,7 +95,7 @@ test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and
       revocations: [],
       rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
     });
-    const g1Cloud = new Cloud(g1Dir, false);
+    const g1Cloud = rooms.cloud(g1Dir);
     g1Cloud.takeLock([w.first]);
     g1Cloud.takeLock([w.first, w.moved], null, true);
     for (const l of [w.alice, w.bob, w.carol]) bring(g1Cloud, l);
@@ -108,7 +130,7 @@ test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and
         },
       ],
     });
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     rigCloud.takeLock([w.first, w.moved], WS);
     rigCloud.peersCurrent = true;
     assert.equal(rigCloud.waiting(WS), true, "rig waits for moved workspace logs/bodies");
@@ -213,8 +235,7 @@ test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and
       await Promise.all([g1Ep.close(), rigEp.close(), outsiderEp.close(), removedEp.close()]);
     }
   } finally {
-    rmSync(g1Dir, { recursive: true, force: true });
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -228,8 +249,9 @@ test("pure rig (hearsOutside=false) in a moved home workspace does not drop post
   const rigKey = rigEp.id();
   w.alice.say("station", { key: g1Key });
 
-  const g1Dir = mkdtempSync(join(tmpdir(), "rig-pure-g1-"));
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-pure-rig-"));
+  const rooms = new Rooms();
+  const g1Dir = rooms.dir("rig-pure-g1-");
+  const rigDir = rooms.dir("rig-pure-rig-");
   try {
     writeState(g1Dir, {
       origin: "https://app.still.fail",
@@ -244,7 +266,7 @@ test("pure rig (hearsOutside=false) in a moved home workspace does not drop post
       revocations: [],
       rigs: [{ id: rigKey, name: "pure-rig", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
     });
-    const g1Cloud = new Cloud(g1Dir, false);
+    const g1Cloud = rooms.cloud(g1Dir);
     g1Cloud.takeLock([w.first]);
     g1Cloud.takeLock([w.first, w.moved], null, true);
     for (const l of [w.alice, w.bob, w.carol]) bring(g1Cloud, l);
@@ -265,7 +287,7 @@ test("pure rig (hearsOutside=false) in a moved home workspace does not drop post
       rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
     });
     writeFileSync(pendingLockPath(rigDir), JSON.stringify({ hash: entryHash(w.first) }));
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     // Plane state frame lists post-move `g1`, then brings the moved chain -> `planePeers` has `g1`, filtered `st.peers` is `[]`.
     applyState(rigCloud, JSON.stringify({
       type: "state",
@@ -313,8 +335,7 @@ test("pure rig (hearsOutside=false) in a moved home workspace does not drop post
       await Promise.all([g1Ep.close(), rigEp.close(), strangerEp.close()]);
     }
   } finally {
-    rmSync(g1Dir, { recursive: true, force: true });
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -329,7 +350,8 @@ test("joined rig in unpinned/pending state accepts only rig.added and rig.proof 
   const unlockedKey = unlockedEp.id();
   const WS_UNLOCKED = "ws-unlocked-3";
 
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-unpinned-"));
+  const rooms = new Rooms();
+  const rigDir = rooms.dir("rig-unpinned-");
   try {
     // Mixed-mode station: locked home WS2, joined rig in locked WS (unpinned!), and joined rig in unlocked WS_UNLOCKED (`leftOut === "home"`).
     writeState(rigDir, {
@@ -363,7 +385,7 @@ test("joined rig in unpinned/pending state accepts only rig.added and rig.proof 
         },
       ],
     });
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     rigCloud.takeLock([h.first]);
     rigCloud.peersCurrent = true;
     assert.equal(rigCloud.leftOut(WS), "unpinned");
@@ -423,7 +445,7 @@ test("joined rig in unpinned/pending state accepts only rig.added and rig.proof 
       await Promise.all([g1Ep.close(), rigEp.close(), unlockedEp.close()]);
     }
   } finally {
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -458,7 +480,8 @@ test("bootstrap waiting peer cannot fork-switch personal logs (fork=false) and r
   // Prove the competing fork is genuinely valid on its own (would win fork choice under fork=true!).
   assert.equal(personFold(forkEntries, "alice").genesis, w.alice.genesis);
 
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-fork-clean-"));
+  const rooms = new Rooms();
+  const rigDir = rooms.dir("rig-fork-clean-");
   try {
     writeState(rigDir, {
       origin: "https://app.still.fail",
@@ -473,7 +496,7 @@ test("bootstrap waiting peer cannot fork-switch personal logs (fork=false) and r
       revocations: [],
       rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
     });
-    const cloud2 = new Cloud(rigDir, false);
+    const cloud2 = rooms.cloud(rigDir);
     cloud2.takeLock([w.first, w.moved] as never);
     applyState(cloud2, JSON.stringify({ type: "state", peers: [{ id: bootKey, name: "boot" }, { id: removedKey, name: "removed" }] }));
     cloud2.peersCurrent = true;
@@ -532,7 +555,7 @@ test("bootstrap waiting peer cannot fork-switch personal logs (fork=false) and r
     }
   } finally {
     await Promise.all([bootEp.close(), rigEp.close()]);
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -544,7 +567,8 @@ test("dual-sig rig.added on bootstrap (valid pin + forged outer signed) pins loc
   const [g1Ep, rigEp] = await Promise.all([bind(), bind()]);
   const g1Key = g1Ep.id();
   const rigKey = rigEp.id();
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-dualsig-"));
+  const rooms = new Rooms();
+  const rigDir = rooms.dir("rig-dualsig-");
   try {
     writeState(rigDir, {
       origin: "https://app.still.fail",
@@ -567,7 +591,7 @@ test("dual-sig rig.added on bootstrap (valid pin + forged outer signed) pins loc
         rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
       }],
     });
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     rigCloud.takeLock([h.first]);
     rigCloud.peersCurrent = true;
     const rigBus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
@@ -603,7 +627,7 @@ test("dual-sig rig.added on bootstrap (valid pin + forged outer signed) pins loc
       await Promise.all([g1Ep.close(), rigEp.close()]);
     }
   } finally {
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -667,8 +691,9 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
   const g1Key = g1Ep.id();
   const rigKey = rigEp.id();
 
-  const g1Dir = mkdtempSync(join(tmpdir(), "rig-rec-g1-"));
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-rec-rig-"));
+  const rooms = new Rooms();
+  const g1Dir = rooms.dir("rig-rec-g1-");
+  const rigDir = rooms.dir("rig-rec-rig-");
   try {
     writeState(g1Dir, {
       origin: "https://app.still.fail",
@@ -683,7 +708,7 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
       revocations: [],
       rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
     });
-    const g1Cloud = new Cloud(g1Dir, false);
+    const g1Cloud = rooms.cloud(g1Dir);
     g1Cloud.takeLock([w.first]);
     g1Cloud.peersCurrent = true;
     // g1 holds BOTH alice's workspace-bound log (`w.alice`) AND alice's rig log (`aliceRigLog`).
@@ -720,7 +745,7 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: aliceRigLog.genesis },
       }],
     });
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     rigCloud.takeLock([h.first]);
     rigCloud.peersCurrent = true;
     assert.equal(rigCloud.leftOut(WS), "unpinned");
@@ -759,7 +784,7 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         w.alice.app.signer,
       );
       rigCloud.state!.joined![0]!.peers.push({ id: s3Key, name: "peer-s3" });
-      const s3Dir = mkdtempSync(join(tmpdir(), "rig-rec-s3-"));
+      const s3Dir = rooms.dir("rig-rec-s3-");
       try {
         writeState(s3Dir, {
           origin: "https://app.still.fail",
@@ -774,7 +799,7 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
           revocations: [],
           rigs: [rigMeta],
         });
-        const s3Cloud = new Cloud(s3Dir, false);
+        const s3Cloud = rooms.cloud(s3Dir);
         s3Cloud.takeLock([w.first, s3Entry]);
         s3Cloud.peersCurrent = true;
         const s3Db = new DatabaseSync(":memory:");
@@ -835,7 +860,6 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         }
       } finally {
         await s3Ep.close();
-        rmSync(s3Dir, { recursive: true, force: true });
       }
     } finally {
       g1Call.close?.();
@@ -843,8 +867,7 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
       await Promise.all([g1Ep.close(), rigEp.close()]);
     }
   } finally {
-    rmSync(g1Dir, { recursive: true, force: true });
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -858,15 +881,16 @@ test("legacy pin-less rig_adds permanently refused by unpinned rig clears via dr
   const g1Key = g1Ep.id();
   const rigKey = rigEp.id();
 
-  const g1Dir = mkdtempSync(join(tmpdir(), "rig-leg-g1-"));
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-leg-rig-"));
+  const rooms = new Rooms();
+  const g1Dir = rooms.dir("rig-leg-g1-");
+  const rigDir = rooms.dir("rig-leg-rig-");
   try {
     const rigMeta = { id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
     writeState(g1Dir, {
       origin: "https://app.still.fail", station: g1Key, workspace: WS, workspace_name: "Team", name: "peer-a",
       relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: g1Key, name: "peer-a" }], revocations: [], rigs: [rigMeta],
     });
-    const g1Cloud = new Cloud(g1Dir, false);
+    const g1Cloud = rooms.cloud(g1Dir);
     g1Cloud.takeLock([w.first]);
     g1Cloud.peersCurrent = true;
     const db = new DatabaseSync(":memory:");
@@ -886,7 +910,7 @@ test("legacy pin-less rig_adds permanently refused by unpinned rig clears via dr
         revocations: [], locked: true, rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: aliceRigLog.genesis },
       }],
     });
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     rigCloud.takeLock([h.first]);
     rigCloud.peersCurrent = true;
     const rigBus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
@@ -955,8 +979,7 @@ test("legacy pin-less rig_adds permanently refused by unpinned rig clears via dr
       await Promise.all([g1Ep.close(), rigEp.close()]);
     }
   } finally {
-    rmSync(g1Dir, { recursive: true, force: true });
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 
@@ -983,15 +1006,16 @@ test("6-hop transitive admin delegation chain converges in a single personSyncWi
   prevAuthor.say("station", { key: g1Key });
   const bodies: unknown[] = [...w.alice.bodies.values(), ...w.bob.bodies.values(), ...w.carol.bodies.values(), ...admins.flatMap((a) => [...a.bodies.values()])];
 
-  const g1Dir = mkdtempSync(join(tmpdir(), "rig-6hop-g1-"));
-  const rigDir = mkdtempSync(join(tmpdir(), "rig-6hop-rig-"));
+  const rooms = new Rooms();
+  const g1Dir = rooms.dir("rig-6hop-g1-");
+  const rigDir = rooms.dir("rig-6hop-rig-");
   try {
     writeState(g1Dir, {
       origin: "https://app.still.fail", station: g1Key, workspace: WS, workspace_name: "Team", name: "peer-6hop",
       relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: g1Key, name: "peer-6hop" }], revocations: [],
       rigs: [{ id: rigKey, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" }],
     });
-    const g1Cloud = new Cloud(g1Dir, false);
+    const g1Cloud = rooms.cloud(g1Dir);
     g1Cloud.takeLock([w.first, w.moved]);
     const g1Chains = personChainsOf(g1Cloud);
     g1Chains.take(w.alice.genesis, "alice", w.alice.entries, WS, true);
@@ -1015,7 +1039,7 @@ test("6-hop transitive admin delegation chain converges in a single personSyncWi
         revocations: [], locked: true, rig: { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: w.alice.genesis },
       }],
     });
-    const rigCloud = new Cloud(rigDir, false);
+    const rigCloud = rooms.cloud(rigDir);
     rigCloud.takeLock([h.first]);
     rigCloud.takeLock([w.first, w.moved], WS);
     rigCloud.peersCurrent = true;
@@ -1040,8 +1064,7 @@ test("6-hop transitive admin delegation chain converges in a single personSyncWi
       await Promise.all([g1Ep.close(), rigEp.close()]);
     }
   } finally {
-    rmSync(g1Dir, { recursive: true, force: true });
-    rmSync(rigDir, { recursive: true, force: true });
+    await rooms.gone();
   }
 });
 

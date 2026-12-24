@@ -215,7 +215,7 @@ fn sabt_page(rows : Array[base_codec::Json], clear : Bool) -> ArchivedPage {
 }
 
 fn sabt_put(core : ClientCore, page : ArchivedPage) -> ArchivePagePutResult {
-  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, TS_ST, page, 1000L, core.station_searches) }) {
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, TS_ST, page, 1000L, core.station_searches, diffs=Some(core.events.rd.hot_chats)) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic("session archive batch: archive: " + e.message)
   }
