@@ -101,11 +101,39 @@ test "build_pi_launch puts compat on model entry and enables anthropic cacheCont
   debug_assert(pi_compat_bool(g_compat, "supportsStore") == Some(false), "g supportsStore")
   debug_assert(base_codec::json_get(g_compat, "cacheControlFormat") is None, "non-Claude must not set cacheControlFormat")
 
-  // 4. Direct anthropic-messages -> no compat override needed.
+  // 4. Direct anthropic-messages -> only a Claude that thinks adaptively is said to.
   let a_prof = Profile::{
     ..Profile::default("a", None, "/tmp/a"),
     access_kind: AccessKind::AnthropicApi,
   }
-  let a_setup = pi_compat_setup(a_prof, "claude-opus-5-6", None)
-  debug_assert(base_codec::json_get(pi_compat_model0(a_setup), "compat") is None, "anthropic-messages needs no compat")
+  let a_compat = match base_codec::json_get(pi_compat_model0(pi_compat_setup(a_prof, "claude-opus-5-6", Some("high"))), "compat") {
+    Some(v) => v
+    None => panic("missing model.compat")
+  }
+  debug_assert(pi_compat_bool(a_compat, "forceAdaptiveThinking") == Some(true), "a forceAdaptiveThinking")
+  debug_assert(base_codec::json_get(a_compat, "supportsStore") is None, "anthropic-messages has no store field")
+  let old_setup = pi_compat_setup(a_prof, "claude-haiku-4-5-20251001", Some("high"))
+  debug_assert(base_codec::json_get(pi_compat_model0(old_setup), "compat") is None, "a budgeted Claude needs no compat")
+}
+
+test "thinks_adaptively says Claude 4.6 and later, however a gateway writes them" {
+  for m in ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5", "claude-opus-4-6", "claude-opus-4-7-20260401", "anthropic/claude-opus-5.6", "us.anthropic.claude-opus-4.8-v1:0", "Claude-Opus-5-6[1m]", "claude-opus-10"] {
+    debug_assert(thinks_adaptively(m), m)
+  }
+  for m in ["claude-opus-4-5", "claude-haiku-4-5-20251001", "claude-opus-4-20250514", "claude-sonnet-4", "claude-3-7-sonnet-20250219", "claude-", "claude-opus", "claude-opus-", "MiniMax-M2", "gpt-5"] {
+    debug_assert(!thinks_adaptively(m), m)
+  }
+}
+
+test "build_dsh_launch says a Claude on Anthropic's protocol thinks adaptively" {
+  let prof = Profile::{ ..Profile::default("d", None, "/tmp/d"), access_kind: AccessKind::AnthropicApi }
+  let patch = fn(model : String) -> String {
+    let base = OpenOptions::new("s-dsh-compat", prof, "/tmp/ws", "http://127.0.0.1:4750/mcp", "tok_compat", "/tmp/assets", fn(_ : String) -> Bool { true }, fn() -> String { "11111111-2222-4333-8444-555555555555" })
+    match build_dsh_launch(OpenOptions::{ ..base, model: Some(model), effort: Some("high") }) {
+      Ok(s) => s.patch_yaml.unwrap_or("")
+      Err(e) => panic("build_dsh_launch failed: " + e)
+    }
+  }
+  debug_assert(patch("claude-fable-5-2").contains("\"compat\":{\"forceAdaptiveThinking\":true}"), "adaptive Claude")
+  debug_assert(!patch("claude-opus-4-5").contains("\"compat\""), "budgeted Claude")
 }

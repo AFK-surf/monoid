@@ -25,7 +25,7 @@ import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { chars } from "./live.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, type DshRoute } from "./profiles.ts";
+import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, thinksAdaptively, type DshRoute } from "./profiles.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type TurnOutcome } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -119,7 +119,10 @@ export function dshSetup(route: DshRoute | null, model: string | undefined, effo
     // at an address it does not know. Gateways refuse the "developer" role (FB-7: 400 Unexpected role "developer"),
     // and endpoints such as Google Gemini's OpenAI-compatible API reject `store` with HTTP 400. Everywhere outside
     // OpenAI's own API, instructions go as "system" and `store` is omitted.
-    if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
+    // On Anthropic's protocol, a Claude model that thinks adaptively is said to (profiles.ts `thinksAdaptively`).
+    if (route.api === "anthropic-messages") {
+      if (thinksAdaptively(model)) provider.compat = { forceAdaptiveThinking: true };
+    } else if (!openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
     const reasoning = piEffort(effort);
     chosenEffort = reasoning;
     if (reasoning) {
