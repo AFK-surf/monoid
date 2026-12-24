@@ -5,6 +5,7 @@
 // account signed out taking its own with it.
 
 import "base_codec"
+import "effect"
 import "protocol"
 import "sync"
 import "views"
@@ -439,4 +440,83 @@ test "multi-account B8b: the company's system item handled, and taken out throug
   send(h, sess, "{\"id\":304,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + SL_WC + "\",\"key\":\"" + chat_key + "\"}}")
   let _ = h.rt.run_ready()
   sl_must(cs.core.inbox_state_shown(SL_WC).kept.contains(chat_key), "kept by the company's slot")
+}
+
+test "multi-account recap: subscriptions follow both accounts and release the last window" {
+  let h = Harness::new()
+  let (sess, cs, _, c) = ag_signed_in(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":401,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WC + "\",\"year\":2026}}")
+  sl_must(sl_held_by(sess, 401) == c.sub, "the opening workspace still authorizes the view")
+  sl_must(sess.core.router.active_subs_named("usageRecap").length() > 0, "the other account is listening too")
+  send(h, sess, "{\"id\":402,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WP + "\",\"year\":2026}}")
+  send(h, sess, "{\"id\":401,\"unsubscribe\":true}")
+  sl_must(cs.core.router.active_subs_named("usageRecap").length() > 0, "keep listening from the first account")
+  send(h, sess, "{\"id\":402,\"unsubscribe\":true}")
+  for s in [sess, cs] {
+    sl_must(s.core.router.active_subs_named("usageRecap").length() == 0, "no hidden recap reads")
+  }
+  sl_must(emitted("{\"id\":-") == 0, "internal subscriptions never reach the app")
+}
+
+fn ag_recap_reader(slot : RuntimeSession) -> Array[String] {
+  let calls : Array[String] = []
+  slot.core.set_recap_read(sync::RecapRead::{ get: fn(t, _, path, _, done) {
+    calls.push(t.address)
+    sl_must(path.starts_with("/usage/recap?year=2026&"), "only request the personal year")
+    let body = "{\"year\":2026,\"reading\":false,\"total\":{\"cost\":8,\"priced\":true,\"calls\":2},\"days\":[[\"2026-06-15\",8,2,100,1]]}"
+    done(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  } })
+  calls
+}
+
+// Heavy views coalesce each slot's changes for 50 ms.
+fn ag_settle_recap(h : Harness, slot : RuntimeSession) -> Unit {
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(slot)
+}
+
+test "multi-account recap: fetch the second personal report for a shared workspace without linking it" {
+  let h = Harness::new()
+  let (sess, cs, _, c) = ag_signed_in(h)
+  cs.core.start()
+  let calls = ag_recap_reader(cs)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":403,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WP + "\",\"year\":2026}}")
+  ag_settle_recap(h, cs)
+  ag_settle_recap(h, sess)
+  sl_must(calls.length() == 1 && calls[0] == SL_WS + "/" + SL_STS, "one read for the other membership: " + calls.join(","))
+  sl_must(sl_value(403).contains("$8.00"), "the opening window sees the other report: " + sl_value(403))
+  send(h, sess, "{\"id\":407,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + SL_WC + "\",\"year\":2026}}")
+  ag_settle_recap(h, cs)
+  sl_must(sl_value(407).contains("$8.00") && calls.length() == 1, "the second window sees the same report without another request")
+  send(h, sess, "{\"id\":407,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  sl_must(sess.core.router.active_subs_named("usageRecap").length() == 1, "reusing an id releases the shadow")
+  send(h, sess, "{\"id\":404,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  ag_settle_recap(h, sess)
+  sl_must(cs.stopped && !sl_value(403).contains("$8.00"), "sign out removes the other report")
+}
+
+test "multi-account recap: fetch a missing roster on demand with other workspaces off" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":405,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sl_must(cached_station_count(sess, IT_WS2).is_none() && !workspace_view_read_out(sess, IT_WS2), "no background read")
+  sess.core.start()
+  let calls = ag_recap_reader(sess)
+  send(h, sess, "{\"id\":406,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS1 + "\",\"year\":2026}}")
+  let _ = h.rt.run_ready()
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  ag_settle_recap(h, sess)
+  ag_settle_recap(h, sess)
+  sl_must(calls.length() == 1 && calls[0] == IT_WS2 + "/" + IT_ST2, "one personal read of the unfocused station")
+  sl_must(sl_value(406).contains("$8.00"), "the second workspace was included")
+  sl_must(!linked(sess, IT_WS2, IT_ST2) && !sess.core.other_workspaces_on(), "leave background sync off")
 }

@@ -15,8 +15,33 @@ let RECAPS_HELD : Int = 32
 
 pub struct RecapInflight {
   req_id : Int64
-  link_id : (Int64, Int64)
+  link_id : Option[(Int64, Int64)]
   mut pending : Bool
+}
+
+/// A single personal GET when this account has no background link of its own.
+pub struct RecapRead {
+  pub get : (AutodialTarget, Int64, String, Array[(String, String)], (effect::Exit[HttpReply]) -> Unit) -> Unit
+}
+
+pub fn ClientCore::set_recap_read(self : ClientCore, reader : RecapRead) -> Unit {
+  self.recap_read = Some(reader)
+}
+
+/// Shared workspaces keep their normal link on one account only. The other
+/// account must read its own report, never through that link.
+fn ClientCore::recap_target(self : ClientCore, station : String) -> Option[AutodialTarget] {
+  if self.recap_read.is_none() || !self.live { return None }
+  let slash = station.index_of("/")
+  if slash <= 0 { return None }
+  let ws = station.slice(0, slash)
+  if ws == LOCAL_WORKSPACE || !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) { return None }
+  if !self.membership.known_workspaces().contains(ws) { return None }
+  if self.links_workspace_now(ws) && physical_equal(self.core_of_workspace(ws), self) && !self.trust_mode_of(ws).hub_only() { return None }
+  let peer_id = station.slice(slash + 1, station.length())
+  guard self.workspace_kept(ws) is sql::SqlResult::Ok(kept) else { return None }
+  if !kept.endpoint_station_ids().contains(peer_id) { return None }
+  Some(AutodialTarget::{ address: station, workspace: ws, peer_id, relays: self.station_mesh_ways().0 })
 }
 
 fn recap_mem_key_cc(year : Int, tz : Int) -> String {
@@ -176,7 +201,7 @@ fn ClientCore::recap_place_back(self : ClientCore, k : String) -> Unit {
   self.recap_pump()
 }
 
-fn recap_year(topic : protocol::Topic) -> Int {
+pub fn recap_year(topic : protocol::Topic) -> Int {
   let year = match topic.param("year") {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => 2026
@@ -201,7 +226,7 @@ fn ClientCore::recap_years_shown_for(self : ClientCore, station : String) -> Arr
     if t.name != "usageRecap" {
       continue
     }
-    if !self.recap_workspace_ready(topic_scope(self, t)) {
+    if t.param("scope").is_some() && !self.recap_workspace_ready(topic_scope(self, t)) {
       continue
     }
     let y = recap_year(t)
@@ -262,14 +287,9 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
       return
     }
   }
-  let sync = match self.station_sync_of(station) {
-    Some(s) => s
-    None => return
-  }
-  let cur_link = match self.station_link_id(station) {
-    Some(l) => l
-    None => return
-  }
+  let cur_link = self.station_link_id(station)
+  let target = if cur_link.is_none() { self.recap_target(station) } else { None }
+  if target.is_none() && cur_link.is_none() { return }
   match self.station_recaps_inflight.get(k) {
     Some(cur) => {
       if cur.link_id == cur_link {
@@ -289,7 +309,10 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
   }
   let req_id = self.next_recap_req_id()
   let epoch_at_start = self.account_epoch
-  let ws = sync.workspace
+  let ws = match target {
+    Some(t) => t.workspace
+    None => self.membership.station_workspace(station, fallback_ws=self.workspace)
+  }
   let gen_at_start = self.auth.workspace_auth_gen(ws)
   self.station_recaps_inflight.set(k, RecapInflight::{ req_id, link_id: cur_link, pending: false })
   let path = "/usage/recap?year=" + year.to_string() + "&tz=" + tz.to_string()
@@ -303,9 +326,10 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
   }
   let out_key = station + "\n" + path
   self.recap_out.set(out_key, k)
-  let req_fn = sync.transport.request_k
+  let linked = self.station_sync_of(station)
+  let read = self.recap_read
   let _ = self.rt.fork_quiet_named("recap:" + station, fn(done_k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    req_fn("GET", path, req_headers, "".to_bytes(), fn(rex : effect::Exit[HttpReply]) -> Unit {
+    let finish = fn(rex : effect::Exit[HttpReply]) -> Unit {
       let owned = match self.station_recaps_inflight.get(k) {
         Some(cur) => cur.req_id == req_id
         None => false
@@ -318,7 +342,7 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
         Some(x) if x == k => self.recap_out.remove(out_key)
         _ => ()
       }
-      if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start || self.station_link_id(station) != Some(cur_link) {
+      if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start || self.station_link_id(station) != cur_link || !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) {
         self.station_recaps_inflight.remove(k)
         self.recap_place_back(k)
         done_k(effect::Exit::Succeeded(()))
@@ -376,19 +400,34 @@ fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : I
             self.emit_usage_recap_deltas()
           }
         }
-        effect::Exit::Failed(_) => {
+        effect::Exit::Failed(_) | effect::Exit::Interrupted => {
           self.station_recaps_refused.set(k, 503)
           self.station_recaps_live.set(k, true)
           self.emit_usage_recap_deltas()
         }
-        effect::Exit::Interrupted => ()
       }
       self.recap_place_back(k)
       if was_pending && self.live && self.station_recaps_refused.get(k) != Some(404) && self.recap_years_shown_for(station).contains(year) {
         self.want_station_recap(station, year, tz, true)
       }
       done_k(effect::Exit::Succeeded(()))
-    })
+    }
+    match (linked, target, read) {
+      (Some(sy), _, _) => (sy.transport.request_k)("GET", path, req_headers, "".to_bytes(), finish)
+      (None, Some(t), Some(r)) => {
+        let current = match self.station_recaps_inflight.get(k) {
+          Some(cur) => cur.req_id == req_id
+          None => false
+        }
+        if !current || self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start ||
+        !self.recap_years_shown_for(station).contains(year) || self.recap_target(station).is_none() {
+          finish(effect::Exit::Interrupted)
+        } else {
+          (r.get)(t, req_id, path, req_headers, finish)
+        }
+      }
+      _ => finish(effect::Exit::Interrupted)
+    }
   })
 }
 

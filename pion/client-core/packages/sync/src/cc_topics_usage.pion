@@ -895,16 +895,12 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   }
 }
 
-/// The `usageRecap` topic: personal full-year recap aggregated across stations.
-fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  // The scope selects the account. Each of its confirmed workspaces supplies personal station reports.
-  let anchor = topic_scope(self, topic)
-  let year = recap_year(topic)
-  let tz = self.utc_offset_min
-  let ready = self.recap_workspace_ready(anchor)
+/// Read each account through its own membership, cache and station links. Even the
+/// same station can have a different personal report in another account.
+fn ClientCore::append_recap_sources(self : ClientCore, anchor : String, year : Int, tz : Int, fetch : Bool, sources : Array[present::UsageRecapSource]) -> (Bool, Bool) {
   let briefs : Array[views::StationBrief] = []
   let mut missing_stations = false
-  if ready {
+  if self.can_read_workspace("") {
     // The account can list stations before this device has read the workspace.
     // Without a roster, no station can report its own missing data.
     let listed : Map[String, Int] = Map::new()
@@ -916,7 +912,7 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
       }
     }
     let scopes = self.membership.known_workspaces()
-    if !scopes.contains(anchor) { scopes.push(anchor) }
+    if anchor != "" && !scopes.contains(anchor) { scopes.push(anchor) }
     for ws in scopes {
       if !self.recap_workspace_ready(ws) { continue }
       let stations = self.briefs_or_overview_fallback(ws, true)
@@ -928,13 +924,14 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
     }
   }
   let stations_pending = self.live && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() &&
-  (!ready || (briefs.length() == 0 && !present::cj_is_obj(self.workspace_doc_json(anchor))))
-  let sources : Array[present::UsageRecapSource] = []
+  anchor != "" && briefs.length() == 0 && !present::cj_is_obj(self.workspace_doc_json(anchor))
   for b in briefs {
     let k = recap_cache_key_cc(b.address, year, tz)
     // A background workspace can have a cached online flag but no active transport.
-    let online = b.online && self.station_sync_of(b.address).is_some()
-    if self.live && online {
+    let online = if self.station_sync_of(b.address).is_some() { b.online } else { self.recap_target(b.address).is_some() }
+    // Each slot starts requests only from its own subscription. A peer can
+    // evaluate this view before the runtime has subscribed this slot.
+    if fetch && self.live && online {
       if self.station_recaps_live.get(k) != Some(true) && self.station_recaps_refused.get(k) != Some(404) {
         self.want_station_recap(b.address, year, tz, false)
       }
@@ -962,6 +959,31 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
       failed,
       loading,
     })
+  }
+  (stations_pending, missing_stations)
+}
+
+/// The opening workspace authorizes the view. Combine raw reports before
+/// computing active days, streaks, prompt times and the top models and chats.
+fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let anchor = topic_scope(self, topic)
+  let year = recap_year(topic)
+  let tz = self.utc_offset_min
+  let sources : Array[present::UsageRecapSource] = []
+  let mut stations_pending = false
+  let mut missing_stations = false
+  let shadow = id < 0L && topic.param("scope").is_none()
+  if shadow || self.recap_workspace_ready(anchor) {
+    let peers = match self.slot_peers { Some(p) => (p.cores)(); None => [] }
+    let accounts = if !shadow && peers.length() > 1 { peers } else { [self] }
+    for core in accounts {
+      let ws = if !shadow && physical_equal(core, self) { anchor } else { "" }
+      let (pending, missing) = core.append_recap_sources(ws, year, tz, physical_equal(core, self), sources)
+      if pending { stations_pending = true }
+      if missing { missing_stations = true }
+    }
+  } else {
+    stations_pending = self.live && self.can_read_workspace("")
   }
   let raw_view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
   let view = if stations_pending {

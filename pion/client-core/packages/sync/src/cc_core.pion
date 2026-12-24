@@ -533,6 +533,7 @@ pub struct ClientCore {
   recap_out : Map[String, String]
   recap_waiting : Map[String, (String, Int, Int, Bool)]
   mut recap_req_next : Int64
+  mut recap_read : Option[RecapRead]
   mut station_sync_gen_next : Int64
   station_sync_gen : Map[String, Int64]
   station_usage : StationUsageState
@@ -1002,6 +1003,7 @@ pub fn ClientCore::new(
     recap_out: Map::new(),
     recap_waiting: Map::new(),
     recap_req_next: 0L,
+    recap_read: None,
     station_sync_gen_next: 0L,
     station_sync_gen: Map::new(),
     station_usage: StationUsageState::new(),
