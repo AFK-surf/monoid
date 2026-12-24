@@ -235,6 +235,7 @@ test "a chat this device made is let be, moved and stopped by its real session, 
   lt_must(said == "{\"id\":1,\"ok\":null}", "let be: " + said)
   let kept = match store::get_meta(core.db, "moveFailedDismissed") { sql::SqlResult::Ok(Some(v)) => v; _ => "" }
   lt_must(kept.contains("\"c-made-9\"") && !kept.contains("new:"), "kept under the session the station fails: " + kept)
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"lightMove\"],\"move\":{\"offered\":true}}")
   let _ = core.handle_wire("{\"id\":2,\"call\":\"move.start\",\"params\":{\"station\":\"" + at + "\",\"module\":\"chats\",\"item\":\"new:mk-9\",\"to\":\"st2\",\"files\":\"without\"}}")
   let _ = rt.run_ready()
   let moved = st.body_of("POST", "/move")
