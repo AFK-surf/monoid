@@ -238,11 +238,11 @@ test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-se
     retry_count: 0,
     last_retry_error: "",
     overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
-    live: codex_live_new(),
+    live: codex_live_new(), wait: CodexWait::new(),
   }
   let turns : Map[String, ThreadTurn] = Map::new()
   turns.set("k-cx", turn)
-  let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
+  let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true, waits: CodexWaits::new() }
   let parts = pieces::Pieces::new()
   let deadline = host_shim::now_ms() + 5000L
   while host_shim::now_ms() < deadline {

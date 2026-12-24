@@ -21,7 +21,8 @@ fn turn_fail_reason(fail_kind : TurnFailKind, error_msg : String) -> station_dri
     TurnFailKind::Network => station_drivers::FailureReason::Network
     TurnFailKind::Context => station_drivers::FailureReason::Context
     TurnFailKind::Exited => station_drivers::FailureReason::Exited
-    TurnFailKind::RuntimeMissing(_) => station_drivers::FailureReason::Other
+    TurnFailKind::OpenTimeout | TurnFailKind::Silent => station_drivers::FailureReason::Network
+    TurnFailKind::RuntimeMissing(_) | TurnFailKind::Unanswered => station_drivers::FailureReason::Other
     TurnFailKind::Model | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
   }
 }
@@ -30,7 +31,7 @@ fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   if upstream_failed(fail_kind, msg) { return false }
   match fail_kind {
     TurnFailKind::RateLimit => true
-    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded => false
+    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => false
     _ => station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit
   }
 }
@@ -64,6 +65,8 @@ fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) ->
       TurnFailKind::Context => "context"
       TurnFailKind::Exited => "exited"
       TurnFailKind::ModelUnsupported => "model_unsupported"
+      TurnFailKind::Silent => "network"
+      TurnFailKind::OpenTimeout | TurnFailKind::Unanswered => "other"
       TurnFailKind::Model => match station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) {
         station_drivers::FailureReason::Other => "model"
         r => station_drivers::failure_reason_to_str(r)

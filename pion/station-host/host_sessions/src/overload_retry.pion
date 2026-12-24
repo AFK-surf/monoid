@@ -24,7 +24,7 @@ fn overloaded_wait(
   let secs = sessions_actors::retry_after(tries).to_int64()
   owner.failover.overloaded_retries.set(key, tries + 1)
   if !overloaded_said_in(db, key, run.turn) {
-    retry_tell(w_opt, db, owner, key, run.turn, "station.notice.overloaded", now_ms)
+    net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.overloaded")
   }
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.overloaded")), base_codec::json_bool(false)])
   owner.release_slot(key)

@@ -65,7 +65,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
 fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Unit {
   let input = t.input
   let now = now_ms()
-  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()})
+  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new(),wait:CodexWait::new(given=state.waits.clock.at,unknown=true)})
   state.loaded.set(input.key, (input.resume, ""))
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)
@@ -436,7 +436,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     let followed = move followed
     let interrupts : Map[String,FollowedInterrupt] = Map::new()
     for t in interrupted { codex_restore_interrupt(interrupts, t.0, t.1, t.2, t.3, t.4) }
-    let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:true}
+    let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:true,waits:CodexWaits::new()}
     let link = match link.open(w) {
       Ok(l) => l
       Err(why) => {
