@@ -632,12 +632,21 @@ const CMFT_APPLIED_TARGET_SIG_KEY = "_applied_target_sig";
 /// The tier a session of a connect's automatic run started on (sessions/model-tiers.ts), kept so a later dispatch goes
 /// on there and a changed automatic run puts it on that tier's run, never asking the decision again.
 const CMFT_AUTO_TIER_KEY = "_auto_tier";
+/// The inbound frame whose `session_mcp` last populated `session_mcp_json` (spoof-proof internal keys in `meta_json`).
+const CMFT_SESSION_MCP_FRAME_ID_KEY = "_session_mcp_frame_id";
+const CMFT_SESSION_MCP_SHA256_KEY = "_session_mcp_sha256";
+
+function sessionMcpSha256(mcpJson: string): string {
+  return createHash("sha256").update(mcpJson).digest("hex");
+}
 
 export function mergeSessionMetaJson(
   prevJson: string,
   incoming: Record<string, Json>,
   appliedTargetSig?: string,
   autoTier?: Tier | null,
+  sessionMcpFrameId?: string,
+  sessionMcpSha256Hex?: string,
 ): string {
   const merged: Record<string, Json> = {};
   try {
@@ -645,7 +654,12 @@ export function mergeSessionMetaJson(
     if (isPlainObject(prev)) Object.assign(merged, prev);
   } catch {}
   for (const [k, v] of Object.entries(incoming)) {
-    if (k === CMFT_APPLIED_TARGET_SIG_KEY || k === CMFT_AUTO_TIER_KEY) continue;
+    if (
+      k === CMFT_APPLIED_TARGET_SIG_KEY ||
+      k === CMFT_AUTO_TIER_KEY ||
+      k === CMFT_SESSION_MCP_FRAME_ID_KEY ||
+      k === CMFT_SESSION_MCP_SHA256_KEY
+    ) continue;
     if (v === null || v === undefined) continue;
     if (typeof v === "string" && v === "") continue;
     merged[k] = v;
@@ -655,7 +669,35 @@ export function mergeSessionMetaJson(
   }
   if (autoTier === null) delete merged[CMFT_AUTO_TIER_KEY];
   else if (autoTier !== undefined) merged[CMFT_AUTO_TIER_KEY] = autoTier;
+  if (sessionMcpFrameId !== undefined) {
+    merged[CMFT_SESSION_MCP_FRAME_ID_KEY] = sessionMcpFrameId;
+  }
+  if (sessionMcpSha256Hex !== undefined) {
+    merged[CMFT_SESSION_MCP_SHA256_KEY] = sessionMcpSha256Hex;
+  }
   return JSON.stringify(merged);
+}
+
+function readSessionMcpFrameId(metaJson: string | null | undefined): string {
+  if (!metaJson) return "";
+  try {
+    const parsed = JSON.parse(metaJson);
+    const v = isPlainObject(parsed) ? parsed[CMFT_SESSION_MCP_FRAME_ID_KEY] : undefined;
+    return typeof v === "string" ? v.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function readSessionMcpSha256(metaJson: string | null | undefined): string {
+  if (!metaJson) return "";
+  try {
+    const parsed = JSON.parse(metaJson);
+    const v = isPlainObject(parsed) ? parsed[CMFT_SESSION_MCP_SHA256_KEY] : undefined;
+    return typeof v === "string" ? v.trim() : "";
+  } catch {
+    return "";
+  }
 }
 
 /// The tier kept for a session (`_auto_tier`), none where it has none.
@@ -886,6 +928,8 @@ type ActiveTurn = {
   turnSeq: number;
   turnId: string;
   adopted: boolean;
+  windowUntrusted: boolean;
+  unstagedInbound: boolean;
   ordinaryRouter: boolean;
   /// Its `cmft.usage`'s id.
   reportId: string;
@@ -1146,6 +1190,8 @@ export class CmftConnectRuntime {
   /// A turn's last draft (`idle`) its connect could not take, by session (Pion `pending_idle`).
   private readonly pendingIdle = new Map<string, { connectId: string; payload: Record<string, unknown> }>();
   private readonly runningState = new Map<string, boolean>();
+  private takeUpDone = false;
+  private readonly failedTakeUp = new Set<string>();
   /// The server names a session's `session_mcp` declares that could not be mounted when last tried.
   private readonly declaredServers = new Map<string, Set<string>>();
   private stopStore: (() => void) | null = null;
@@ -1177,9 +1223,10 @@ export class CmftConnectRuntime {
         this.onSessionClosed(change.key);
         return;
       }
-      const wasRunning = this.runningState.get(change.key) === true;
+      const wasRunning = this.runningState.get(change.key);
       const nowRunning = row.running === true;
       this.runningState.set(change.key, nowRunning);
+      if (!nowRunning) this.failedTakeUp.delete(change.key);
       const openTurnId = this.readOpenTurnId(change.key);
       const active = this.activeTurns.get(change.key);
       if (active) {
@@ -1189,8 +1236,9 @@ export class CmftConnectRuntime {
       }
       this.reconcileRecentlyEnded(change.key);
       if (nowRunning && !this.activeTurns.has(change.key)) {
-        if (openTurnId !== null) this.onTurnStarted(row, false, openTurnId);
-        else if (!wasRunning) this.onTurnStarted(row, false, "");
+        const mustAdopt = this.failedTakeUp.has(change.key) || (wasRunning === undefined && !this.takeUpDone);
+        if (openTurnId !== null) this.onTurnStarted(row, mustAdopt, openTurnId);
+        else if (wasRunning !== true) this.onTurnStarted(row, mustAdopt, "");
       }
     });
     this.stopLive = this.deps.hub.live.addHeldListener((key, message) => {
@@ -1258,6 +1306,7 @@ export class CmftConnectRuntime {
       try {
         f();
       } catch (error) {
+        if (what === "running" && key !== "") this.failedTakeUp.add(key);
         log.warn("comma", `a CMFT session could not be taken up (${what})`, { session: key, error: (error as Error).message });
       }
     };
@@ -1284,8 +1333,8 @@ export class CmftConnectRuntime {
           each("running", chatKey, () => {
             const srow = this.deps.store.getSession(chatKey);
             if (srow !== null && srow.archivedAt === null && srow.running === true && !this.activeTurns.has(chatKey)) {
-              this.runningState.set(chatKey, true);
               this.onTurnStarted(srow, true, this.readOpenTurnId(chatKey) ?? "");
+              this.runningState.set(chatKey, true);
             }
           });
         },
@@ -1299,6 +1348,7 @@ export class CmftConnectRuntime {
          ORDER BY d.session ASC LIMIT ?2`,
         (r) => each("waking", String(r.chat_key ?? ""), () => hydrateRow(r)),
       );
+      this.takeUpDone = true;
     } catch (error) {
       log.warn("comma", "CMFT sessions could not be read as the station took over", { error: (error as Error).message });
     }
@@ -1600,6 +1650,95 @@ export class CmftConnectRuntime {
     turn.lastConfirmed = frame;
   }
 
+  /// Restores the single inbound frame owning persisted `session_mcp_json` (`_session_mcp_frame_id`)
+  /// when adopting an ordinary-router turn with a trusted window. Older frames stay fail-closed;
+  /// any strictly later inbound delivery in this turn latches `unnamedBlocked`.
+  private restoreAdoptedMcpFrame(turn: ActiveTurn, cc: CmftSessionRow, windowUntrusted: boolean): void {
+    if (!turn.ordinaryRouter || turn.overflowed || windowUntrusted) return;
+    if (!this.deps.connectServerUrl) return;
+    const frameId = readSessionMcpFrameId(cc.metaJson);
+    const wantSha = readSessionMcpSha256(cc.metaJson);
+    if (frameId === "" || wantSha === "" || cc.connectId === "" || cc.sessionMcpJson.length <= 2) return;
+    if (sessionMcpSha256(cc.sessionMcpJson) !== wantSha) return;
+    const serverUrl = this.deps.connectServerUrl(cc.connectId);
+    if (!serverUrl) return;
+    let cftUrl = "";
+    let cftHeaders: Record<string, string> | null = null;
+    try {
+      const parsed = JSON.parse(cc.sessionMcpJson);
+      if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) return;
+      const validated = validateConnectSessionMcp(parsed, serverUrl);
+      const cftHttp = validated.find((s) => s.name === "cft" && s.config.type === "http");
+      if (!cftHttp || Object.keys(cftHttp.headers).length === 0) return;
+      cftUrl = cftHttp.config.url;
+      cftHeaders = { ...cftHttp.headers };
+    } catch {
+      return;
+    }
+    const db = this.deps.store.db;
+    let tok: CmftFrameToken;
+    let dr: { thread?: number; n?: number; delivered_at?: number | null; rid?: number } | undefined;
+    try {
+      const inbound = db
+        .prepare("SELECT thread_key, metadata_json FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1")
+        .get(frameId, turn.chatKey) as { thread_key?: string; metadata_json?: string } | undefined;
+      if (!inbound || typeof inbound.metadata_json !== "string") return;
+      const meta = JSON.parse(inbound.metadata_json);
+      if (!isPlainObject(meta)) return;
+      const inboundTk = typeof inbound.thread_key === "string" && inbound.thread_key !== "" ? inbound.thread_key : turn.threadKey;
+      if (!isOrdinaryCmftRouter(meta, inboundTk)) return;
+      dr = db
+        .prepare(
+          `SELECT d.thread, d.n, d.delivered_at, d.rowid AS rid
+           FROM deliveries d
+           JOIN entries e ON e.thread = d.thread AND e.n = d.n
+           WHERE d.session = ?1 AND e.ts = ?2
+           ORDER BY d.delivered_at DESC, d.rowid DESC
+           LIMIT 1`,
+        )
+        .get(turn.chatKey, frameId) as { thread?: number; n?: number; delivered_at?: number | null; rid?: number } | undefined;
+      if (!dr || typeof dr.thread !== "number" || typeof dr.n !== "number") return;
+      tok = {
+        frameId,
+        thread: dr.thread,
+        n: dr.n,
+        metadata: meta,
+        sourceMessageId: strField(meta, "source_message_id").trim(),
+        cftUrl,
+        cftHeaders,
+      };
+    } catch {
+      return;
+    }
+    if (dr.delivered_at === null || dr.delivered_at === undefined) {
+      this.stageFrame(turn.chatKey, tok);
+      return;
+    }
+    if (typeof dr.delivered_at !== "number" || typeof dr.rid !== "number") return;
+    if (dr.delivered_at > turn.batchAfterDeliveredAt || (dr.delivered_at === turn.batchAfterDeliveredAt && dr.rid > turn.batchAfterRowid)) {
+      if (turn.confirmedFrameIds.size < CMFT_TURN_FRAMES_MAX) turn.confirmedFrameIds.add(tok.frameId);
+      this.applyConfirmedFrame(turn, tok);
+      if (turn.confirmedLog.length < CMFT_TURN_FRAMES_MAX) turn.confirmedLog.push(tok);
+      else turn.confirmedLogTruncated = true;
+      this.syncCftHeaders(turn.chatKey, tok);
+      try {
+        const later = db
+          .prepare(
+            `SELECT 1 FROM deliveries d
+             JOIN entries e ON e.thread = d.thread AND e.n = d.n
+             JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+             WHERE d.session = ?1 AND d.delivered_at IS NOT NULL
+               AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3))
+             LIMIT 1`,
+          )
+          .get(turn.chatKey, dr.delivered_at, dr.rid);
+        if (later !== undefined) turn.unnamedBlocked = true;
+      } catch {
+        turn.unnamedBlocked = true;
+      }
+    }
+  }
+
   private syncCftHeaders(chatKey: string, frame: CmftFrameToken | null): void {
     if (!frame?.cftUrl || !frame.cftHeaders || Object.keys(frame.cftHeaders).length === 0) return;
     const cft = this.sessionServers.get(chatKey)?.get("cft");
@@ -1662,13 +1801,13 @@ export class CmftConnectRuntime {
       return;
     }
     if (!list?.length) {
-      if (turn.adopted) {
-        for (const id of frameIds) {
-          if (turn.confirmedFrameIds.has(id)) continue;
-          if (this.isInboundFrame(chatKey, id)) {
-            turn.unnamedBlocked = true;
-            return;
-          }
+      for (const id of frameIds) {
+        if (turn.confirmedFrameIds.has(id)) continue;
+        if (this.isInboundFrame(chatKey, id)) {
+          turn.unnamedBlocked = true;
+          turn.unstagedInbound = true;
+          turn.idsTruncated = true;
+          return;
         }
       }
       return;
@@ -1676,11 +1815,15 @@ export class CmftConnectRuntime {
     for (const id of frameIds) {
       const idx = list.findIndex((f) => f.frameId === id);
       if (idx < 0) {
-        if (turn.adopted && !turn.confirmedFrameIds.has(id) && this.isInboundFrame(chatKey, id)) turn.unnamedBlocked = true;
+        if (!turn.confirmedFrameIds.has(id) && this.isInboundFrame(chatKey, id)) {
+          turn.unnamedBlocked = true;
+          turn.unstagedInbound = true;
+          turn.idsTruncated = true;
+        }
         continue;
       }
       const frame = list.splice(idx, 1)[0]!;
-      if (turn.adopted && turn.confirmedFrameIds.size < CMFT_TURN_FRAMES_MAX) turn.confirmedFrameIds.add(frame.frameId);
+      if (turn.confirmedFrameIds.size < CMFT_TURN_FRAMES_MAX) turn.confirmedFrameIds.add(frame.frameId);
       this.applyConfirmedFrame(turn, frame);
       if (turn.confirmedLog.length < CMFT_TURN_FRAMES_MAX) turn.confirmedLog.push(frame);
       else turn.confirmedLogTruncated = true;
@@ -1736,7 +1879,7 @@ export class CmftConnectRuntime {
     }
     turn.confirmedLog = kept;
     turn.first50Ids = [];
-    turn.idsTruncated = false;
+    turn.idsTruncated = turn.ordinaryRouter && (turn.windowUntrusted || turn.unstagedInbound);
     turn.idCounts.clear();
     turn.first50Tokens.clear();
     turn.lastConfirmed = null;
@@ -1797,9 +1940,10 @@ export class CmftConnectRuntime {
     const useLiveTokens = srvName === "cft" && entry.type === "http" && this.isSessionOrdinaryRouter(sessionKey);
     const turn = this.activeTurns.get(sessionKey);
     if (useLiveTokens && turn && turn.ordinaryRouter) this.reconcileUndelivered(sessionKey, turn);
-    const meta = this.buildCallMeta(sessionKey, useLiveTokens);
+    const classified = useLiveTokens ? classifyTaskCreateCall(origName, args) : null;
+    const metaTarget = classified?.sourceId ?? turn?.lastConfirmed?.sourceMessageId ?? "";
+    const meta = this.buildCallMeta(sessionKey, useLiveTokens, metaTarget);
     if (!useLiveTokens) return { meta };
-    const classified = classifyTaskCreateCall(origName, args);
     if (classified !== null) {
       if (classified.sourceId !== null) {
         const targetId = classified.sourceId;
@@ -1832,7 +1976,7 @@ export class CmftConnectRuntime {
     return { meta, headersOverride: { ...entry.headers } };
   }
 
-  private buildCallMeta(sessionKey: string, useLiveTokens: boolean): Record<string, unknown> | null {
+  private buildCallMeta(sessionKey: string, useLiveTokens: boolean, targetId = ""): Record<string, unknown> | null {
     const threadKey = cmftThreadKeyOf(sessionKey);
     if (threadKey === null || !this.hasTables()) return null;
     const db = this.deps.store.db;
@@ -1899,8 +2043,16 @@ export class CmftConnectRuntime {
         }
       } catch {}
     }
-    const metaTrunc = useLiveTokens && turn !== undefined && turn.adopted && (turn.overflowed || turn.idsTruncated);
-    return buildChannelMcpMeta(threadKey, latest, ids, metaTrunc);
+    let metaTrunc = useLiveTokens && turn !== undefined && turn.adopted && (turn.overflowed || turn.idsTruncated);
+    let outIds = ids;
+    if (useLiveTokens && turn !== undefined && turn.adopted && ids.length > CMFT_META_SOURCE_CAP) {
+      metaTrunc = true;
+      outIds = ids.slice(0, CMFT_META_SOURCE_CAP);
+      if (targetId !== "" && !outIds.includes(targetId) && ids.includes(targetId)) {
+        outIds[CMFT_META_SOURCE_CAP - 1] = targetId;
+      }
+    }
+    return buildChannelMcpMeta(threadKey, latest, outIds, metaTrunc);
   }
 
   /// Mounts or refreshes per-session MCP servers (isolated from global `config.json`).
@@ -2867,7 +3019,14 @@ export class CmftConnectRuntime {
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
           const appliedSig = targetApplied ? nextTargetSig : converged ? "" : (prevTargetSig ?? undefined);
-          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig, worker ? autoTier : null);
+          const nextMetaJson = mergeSessionMetaJson(
+            prev?.metaJson ?? "{}",
+            msg.metadata,
+            appliedSig,
+            worker ? autoTier : null,
+            msg.sessionMcp !== null ? msg.id : undefined,
+            msg.sessionMcp !== null ? sessionMcpSha256(nextMcpJson) : undefined,
+          );
           db.prepare(
             `INSERT INTO cloud_channel_sessions
                (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
@@ -3110,6 +3269,8 @@ export class CmftConnectRuntime {
       turnSeq,
       turnId: resolvedTurnId,
       adopted,
+      windowUntrusted,
+      unstagedInbound: false,
       ordinaryRouter,
       reportId: `${row.key}:${turnSeq}:${turnStartedAt}`,
       chatKey: row.key,
@@ -3148,6 +3309,7 @@ export class CmftConnectRuntime {
     };
     this.activeTurns.get(row.key)?.stopHeartbeat();
     this.activeTurns.set(row.key, turn);
+    if (adopted) this.restoreAdoptedMcpFrame(turn, cc, windowUntrusted);
     this.pendingIdle.delete(row.key);
     if (!adopted) this.emitDraft(turn, "working", "", now);
     if (!turn.suppressDraft) {

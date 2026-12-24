@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "sql_db"
 import "station_common"
 import "station_drivers"
@@ -13,6 +14,9 @@ let CMFT_EFFORTS : ImmArray[String] = ["none", "minimal", "low", "medium", "high
 let CMFT_APPLIED_TARGET_SIG_KEY : String = "_applied_target_sig"
 // The tier a session of a connect's automatic run started on (model_tiers.pion), kept as Node keeps it.
 let CMFT_AUTO_TIER_KEY : String = "_auto_tier"
+// The inbound frame whose `session_mcp` last populated `session_mcp_json` (spoof-proof internal keys in `meta_json`).
+let CMFT_SESSION_MCP_FRAME_ID_KEY : String = "_session_mcp_frame_id"
+let CMFT_SESSION_MCP_SHA256_KEY : String = "_session_mcp_sha256"
 
 struct CmftBind {
   runtime : String
@@ -130,10 +134,22 @@ fn cmft_read_target_sig(meta_json : String) -> Option[String] {
   match base_codec::json_parse(meta_json) { Ok(j) => match prop(j, CMFT_APPLIED_TARGET_SIG_KEY) { Str(s) => Some(s); _ => None }; Err(_) => None }
 }
 
+fn cmft_session_mcp_sha256(mcp_json : String) -> String {
+  crypto::sha256_hex(mcp_json.to_bytes())
+}
+
+fn cmft_read_session_mcp_frame_id(meta_json : String) -> String {
+  match base_codec::json_parse(meta_json) { Ok(j) => field(j, CMFT_SESSION_MCP_FRAME_ID_KEY).trim(); Err(_) => "" }
+}
+
+fn cmft_read_session_mcp_sha256(meta_json : String) -> String {
+  match base_codec::json_parse(meta_json) { Ok(j) => field(j, CMFT_SESSION_MCP_SHA256_KEY).trim(); Err(_) => "" }
+}
+
 /// `mergeSessionMetaJson`: what Cue said of the session now over what it said before (empty values left out), and the
 /// target applied where one is given. `clear_auto_tier` strips any stale `_auto_tier` (used when a persistent Router
 /// converges off legacy `bind.auto`).
-fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, clear_auto_tier : Bool = false) -> String {
+fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, clear_auto_tier : Bool = false, mcp_frame_id : Option[String] = None, mcp_sha256 : Option[String] = None) -> String {
   let merged : Array[(String, base_codec::Json)] = match base_codec::json_parse(prev_json) {
     Ok(Obj(fs)) => {
       if clear_auto_tier {
@@ -146,13 +162,15 @@ fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Op
   }
   match incoming {
     Obj(fs) => { for it__ in fs { let (k, v) = it__;
-      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_AUTO_TIER_KEY || v is Null || v is Str("") { continue }
+      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_AUTO_TIER_KEY || k == CMFT_SESSION_MCP_FRAME_ID_KEY || k == CMFT_SESSION_MCP_SHA256_KEY || v is Null || v is Str("") { continue }
       base_codec::json_obj_set(merged, k, v)
     } }
     _ => ()
   }
   match applied { Some(sig) => base_codec::json_obj_set(merged, CMFT_APPLIED_TARGET_SIG_KEY, base_codec::json_str(sig)); None => () }
   match auto_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_TIER_KEY, base_codec::json_str(t)); None => () }
+  match mcp_frame_id { Some(fid) => base_codec::json_obj_set(merged, CMFT_SESSION_MCP_FRAME_ID_KEY, base_codec::json_str(fid)); None => () }
+  match mcp_sha256 { Some(h) => base_codec::json_obj_set(merged, CMFT_SESSION_MCP_SHA256_KEY, base_codec::json_str(h)); None => () }
   base_codec::json_stringify(base_codec::json_obj(merged))
 }
 
