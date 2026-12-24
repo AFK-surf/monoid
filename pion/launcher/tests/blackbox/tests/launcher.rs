@@ -740,52 +740,25 @@ fn a_handover_whose_new_node_is_never_ready_fails_and_the_old_one_serves_on() {
     assert!(station.wait().success());
 }
 
-#[test]
-fn a_handover_whose_new_node_does_not_take_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
-    let mut station = Station::new("nottaken");
-    station.start("rollback=500");
-    let first = station.up();
-    let (mcp, _) = station.ports();
-    let old = answered_by(mcp);
-    // Ready, so the old one hands over and goes; then its agents' side does not start.
-    station.conf("version=0.2.0\ntake=failed\n");
-    station.signal(libc::SIGUSR2);
-    let why = until("handoff-failed", || station.file("handoff-failed"));
-    assert!(why.contains("did not take over") && why.contains("a test's"), "{why}");
-    let new = *station.started().last().unwrap();
-    assert!(station.said(new, "take failed"));
-    // (the old one is told over its pipe and says so once it reads it, which can be after the new one failed: 39621137177)
-    until("the old Node told to hand over", || station.said(old, "got handover").then_some(()));
-    until("the new Node ended", || (!alive(new)).then_some(()));
-    assert_eq!(station.station_json().unwrap(), first, "not said handed over");
-    // The installer puts the release before back meanwhile; the Node started again is that one, and serves.
-    station.conf("version=0.1.0\n");
-    let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
-    assert_eq!(again["version"], "0.1.0");
-    let node = *station.started().last().unwrap();
-    assert!(node != new && node != old);
-    assert_eq!(answered_by(mcp), node);
-    station.signal(libc::SIGTERM);
-    assert!(station.wait().success());
-}
-
-#[test]
-fn a_handover_whose_new_node_exits_before_it_took_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
-    let mut station = Station::new("exitnottaken");
+/// A handover whose new Node is ready, so the old one hands over and goes, and then does not take over (`take`: what the
+/// new one does, `why`: what the launcher says of it): said failed once, and one Node alone is started again after it.
+fn not_taken_over(name: &str, take: &str, why: &str) {
+    let mut station = Station::new(name);
     station.start("rollback=3000");
     let first = station.up();
     let (mcp, _) = station.ports();
     let old = answered_by(mcp);
-    // Ready, so the old one hands over and goes; then it exits by itself.
-    station.conf("version=0.2.0\ntake=exit\n");
+    station.conf(&format!("version=0.2.0\ntake={take}\n"));
     station.signal(libc::SIGUSR2);
-    let why = until("handoff-failed", || station.file("handoff-failed"));
+    let said = until("handoff-failed", || station.file("handoff-failed"));
     // The installer puts the release before back meanwhile; the Node started again is that one, and serves.
     station.conf("version=0.1.0\n");
-    assert!(why.contains("did not take over") && why.contains("exited with 1"), "{why}");
+    assert!(said.contains("did not take over") && said.contains(why), "{said}");
     let new = station.started()[1];
-    assert!(new != old && station.said(new, "take exit"));
+    assert!(new != old && station.said(new, &format!("take {take}")));
+    // (the old one is told over its pipe and says so once it reads it, which can be after the new one failed: 39621137177)
     until("the old Node told to hand over", || station.said(old, "got handover").then_some(()));
+    until("the new Node ended", || (!alive(new)).then_some(()));
     assert_eq!(station.station_json().unwrap(), first, "not said handed over");
     let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
     assert_eq!(again["version"], "0.1.0");
@@ -797,6 +770,16 @@ fn a_handover_whose_new_node_exits_before_it_took_over_fails_and_a_node_is_start
     assert_eq!(events.lines().filter(|l| l.contains("\"handoff_failed\"")).count(), 1, "said once: {events}");
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
+}
+
+#[test]
+fn a_handover_whose_new_node_does_not_take_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
+    not_taken_over("nottaken", "failed", "a test's");
+}
+
+#[test]
+fn a_handover_whose_new_node_exits_before_it_took_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
+    not_taken_over("exitnottaken", "exit", "exited with 1");
 }
 
 #[test]

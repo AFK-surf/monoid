@@ -514,6 +514,10 @@ impl Station {
         self.await_pion_said(what, |j| j["pid"] == pid && j["version"] == version && j["startedAt"].as_u64().unwrap_or_default() > 0);
     }
 
+    fn await_handoff_failed(&self) {
+        self.until("failed handover", |s| s.data.join("run/handoff-failed").exists() && s.event("handoff_failed").is_some());
+    }
+
     fn await_pion_renewed(&self, what: &str, first: u64, version: &str) -> Value {
         self.await_pion_said(what, |j| {
             j["pid"].as_u64().is_some_and(|p| p != first)
@@ -588,17 +592,17 @@ fn windows_new_pion_that_exits_before_it_took_over_is_said_failed_and_the_releas
     s.pion_release(16817);
     std::fs::write(s.data.join("exit-ready-16818"), "1").unwrap();
     let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,rollback=3000");
-    s.until("the first release serving", |s| s.serving(pid, "0.1.16817"));
+    s.await_pion_serving("the first release serving", pid, "0.1.16817");
     let first = s.said().unwrap();
     s.pion_update(pid);
-    s.until("failed handover", |s| s.data.join("run/handoff-failed").exists());
+    s.await_handoff_failed();
     let why = s.file("run/handoff-failed");
     assert!(why.contains("did not take over") && why.contains("exited with 1"), "{why}");
     assert_eq!(s.said().unwrap(), first, "not said handed over");
     // What the installer does then: the release before goes back, within the wait for it.
     std::fs::rename(&s.app, s.dir.join("app.failed")).unwrap();
     std::fs::rename(s.dir.join("app.old-1"), &s.app).unwrap();
-    s.until("the release before serving again", |s| s.said().is_some_and(|now| now != first && now["version"] == "0.1.16817"));
+    s.await_pion_said("the release before serving again", |now| *now != first && now["version"] == "0.1.16817");
     assert_eq!(s.file("starts"), "16817\n16818\n16817\n");
     assert_eq!(s.events().iter().filter(|e| e["kind"] == "handoff_failed").count(), 1);
     s.stop_pion();
@@ -824,7 +828,7 @@ fn windows_no_node_self_heal_idle_handover_and_drain() {
     s.pion_release(16819);
     std::fs::write(s.app.join(PION), b"broken-pion").unwrap();
     s.ask(pid, "handover");
-    s.until("failed handover", |s| s.data.join("run/handoff-failed").exists() && s.event("handoff_failed").is_some());
+    s.await_handoff_failed();
     assert!(s.file("run/handoff-failed").contains("cannot run stillfail-station-pion after update"));
     check_idle(&s);
 
