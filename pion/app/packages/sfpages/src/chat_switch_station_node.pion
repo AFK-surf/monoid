@@ -238,21 +238,10 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
         .shrink(.Is(0.0), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
         |> ignore
         sf::words_node(pick, fn() { sf::t("web-main.station.batchChats.target") }, fn() { cache_cold_detail }, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-        // (a field's edge and ground as high as the buttons beside it: Comma's look lines it itself, still.fail's own
-        // a capsule of the canvas lined by the theme's line, so the choice reads as one in both)
-        if sf::comma_look_now() {
-          sf::foot_chooser_node(pick, target_name, choices, target_id, fn(v) { picked.set(v) }, disabled=off, flush=true, side=view::Side::Top, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-        } else {
-          pick.box(fn(field) {
-            field
-            .radius(.Is(1.0e6), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-            .ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-            .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-            |> ignore
-            sf::foot_chooser_node(field, target_name, choices, target_id, fn(v) { picked.set(v) }, disabled=off, flush=true, side=view::Side::Top, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-          }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-          |> ignore
-        }
+        // (a choice drawn as the buttons across from it are: their height, words and chevron; Comma's look lines it as
+        // its dropdown, still.fail's own with a hairline and no fill, so it stands as a control without a ground of its
+        // own on the card's)
+        sf::chooser_button_node(pick, target_name, choices, target_id, fn(v) { picked.set(v) }, side=view::Side::Top, disabled=off, lined=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       bar.show(acts_shown, at_once=true, fn(acts) {
         acts
