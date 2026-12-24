@@ -66,6 +66,8 @@ fn shs_seed_history_fixture(dir : String) -> sql_db::Db {
 }
 
 test "search summary emits numeric zero-PII histStats only for history searches" (w : World) {
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
   station_sys::set_world(w)
   host_shim::set_world(w)
   let root = station_sys::tmpdir()
@@ -87,7 +89,7 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   let typing = DbSearchTypingState::new()
   let corpus = SearchCorpusState::new()
 
-  // 1. Search WITH history -> summary includes histStats with exact 10 numeric camelCase keys and zero PII.
+  // 1. Search WITH history -> summary includes histStats with exact 12 numeric camelCase keys and zero PII.
   let raw_hist = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"message\",\"history\"],\"limit\":5}"
   let r_hist = match run_local_search_with(
     db, dir, stop, viewer, raw_hist, noop_read, noop_files, noop_log,
@@ -115,10 +117,11 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   let expected_keys = [
     "initMs", "enumMs", "openReadMs", "matchMs", "visMs", "collectMs",
     "sessions", "totalSessions", "files", "bytes",
+    "prefilterSkips", "prefilterMisses",
   ]
   match hs_json {
     Obj(kvs) => {
-      debug_assert(kvs.length() == expected_keys.length(), "expected exactly 10 histStats keys, got " + kvs.length().to_string())
+      debug_assert(kvs.length() == expected_keys.length(), "expected exactly 12 histStats keys, got " + kvs.length().to_string())
       for k in expected_keys {
         match base_codec::json_get(hs_json, k) {
           Some(Num(d, _)) => debug_assert(d >= 0.0, "histStats." + k + " must be non-negative")
@@ -138,6 +141,8 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   debug_assert(num_of("sessions") >= 2L, "sessions >= 2: " + hs_str)
   debug_assert(num_of("files") >= 2L, "files >= 2: " + hs_str)
   debug_assert(num_of("bytes") > 0L, "bytes > 0: " + hs_str)
+  debug_assert(num_of("prefilterSkips") == 0L, "prefilterSkips == 0 on cold search: " + hs_str)
+  debug_assert(num_of("prefilterMisses") >= 2L, "prefilterMisses >= 2 on cold search: " + hs_str)
 
   // 2. Search WITHOUT history -> summary must omit histStats.
   logs.clear()
@@ -243,6 +248,8 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   aq.cleanup(client)
   upkeep_search_close()
 
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
   db.close()
   host_native::release_shell()
   let _ = remove_tree_under_root(root, dir)

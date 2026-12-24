@@ -238,12 +238,12 @@ fn is_protected_path(p : String, protect : Array[String]) -> Bool {
 let SEARCH_SKIPPED_DIRS : Array[String] = ["node_modules","target","dist","build","__pycache__","venv","Pods","DerivedData","Library","AppData"]
 
 /// Where a store's search indexes are asked of its builder (host_sessions `ReadIndexBuilder`): the store by its path
-/// as given and as it really is, the asks it takes in turn (scope, session list, sidecar), and its wake, rung once
-/// till the builder runs (`woken`).
+/// as given and as it really is, the asks it takes in turn (scope, session list, sidecar, history prefilter), and its
+/// wake, rung once till the builder runs (`woken`).
 pub struct SearchIndexTo {
   pub path : String
   pub real : String
-  pub asks : host_runtime::BoundedChan[(Bool, Bool, Bool)]
+  pub asks : host_runtime::BoundedChan[(Bool, Bool, Bool, Bool)]
   pub wake : Channel[Bool]
   pub woken : AtomicInt
 }
@@ -251,6 +251,8 @@ pub struct SearchIndexTo {
 let SEARCH_INDEX_ENQUEUER : Mutex[Array[SearchIndexTo]] = Mutex::new([])
 let SEARCH_SIDECAR_WAKE_MS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 let SEARCH_SIDECAR_WAKE_THROTTLE_MS : Int64 = 5000L
+let HISTORY_PREFILTER_WAKE_MS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+let HISTORY_PREFILTER_WAKE_THROTTLE_MS : Int64 = 1000L
 
 pub fn set_search_index_enqueuer(to : Option[SearchIndexTo]) -> Unit {
   SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) {
@@ -288,9 +290,10 @@ fn try_enqueue_search_index(
   scope_pending : Bool,
   list_pending : Bool,
   sidecar_pending~ : Bool = false,
+  history_prefilter_pending~ : Bool = false,
   now_ms~ : Int64 = 0L,
 ) -> Bool {
-  if !scope_pending && !list_pending && !sidecar_pending { return false }
+  if !scope_pending && !list_pending && !sidecar_pending && !history_prefilter_pending { return false }
   let mut found : Option[SearchIndexTo] = None
   SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) { if cur.length() > 0 { found = Some(cur[0]) } })
   match found {
@@ -311,10 +314,29 @@ fn try_enqueue_search_index(
           send_sidecar = false
         }
       }
-      if !scope_pending && !list_pending && !send_sidecar { return false }
-      if !to.asks.try_send((scope_pending, list_pending, send_sidecar)) { return false }
+      let mut send_hist_pf = history_prefilter_pending
+      if send_hist_pf && now_ms > 0L {
+        let mut allow = false
+        HISTORY_PREFILTER_WAKE_MS.with_lock(fn(m) {
+          match m.get(to.real) {
+            Some(last) if now_ms >= last && now_ms - last < HISTORY_PREFILTER_WAKE_THROTTLE_MS => allow = false
+            _ => allow = true
+          }
+        })
+        if !allow {
+          send_hist_pf = false
+        }
+      }
+      if !scope_pending && !list_pending && !send_sidecar && !send_hist_pf { return false }
+      if !to.asks.try_send((scope_pending, list_pending, send_sidecar, send_hist_pf)) { return false }
       if send_sidecar && now_ms > 0L {
         SEARCH_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          if m.length() >= 16 && !m.contains(to.real) { m.clear() }
+          m.set(to.real, now_ms)
+        })
+      }
+      if send_hist_pf && now_ms > 0L {
+        HISTORY_PREFILTER_WAKE_MS.with_lock(fn(m) {
           if m.length() >= 16 && !m.contains(to.real) { m.clear() }
           m.set(to.real, now_ms)
         })
@@ -835,13 +857,14 @@ pub fn run_local_search_with(
       q_obs.hist_stats,
     )
   }
-  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, now_ms=now_ms) {
+  let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::hist_prefilter_pending_count() > 0
+  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, history_prefilter_pending=hist_pf_pending, now_ms=now_ms) {
     emit_final_summary()
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
   }
-  if eff_sidecar_needs_build {
-    let _ = try_enqueue_search_index(db, false, false, sidecar_pending=true, now_ms=now_ms)
+  if eff_sidecar_needs_build || hist_pf_pending {
+    let _ = try_enqueue_search_index(db, false, false, sidecar_pending=eff_sidecar_needs_build, history_prefilter_pending=hist_pf_pending, now_ms=now_ms)
   }
   if can_cache && pending == 0 && !host_runtime::cancelled(search_stop) && !db.is_closed() && !db.preempted() && db.autocommit() {
     let post_stamp_ok = match ext0 {

@@ -1,0 +1,301 @@
+// Real-SQLite tests for `builders_search::history_prefilter_store` (`history-bloom-v1.db`):
+// - Missing DB is a 0-IO no-op; empty/all-invalid batch creates no directory or DB file.
+// - Persist -> clear memory -> hydrate round-trip keeps MRU ordering and zero false negatives.
+// - Salted IEEE CRC32 tamper, illegal `bits` length, and stamp/len mismatch skip only bad rows.
+// - Wrong `format_version`, missing `bloom_meta`, and corrupt DB fail closed (delete DB/-wal/-shm).
+// - Persist and hydrate strictly enforce `PREFILTER_MAX_ENTRIES` (4096) and `PREFILTER_MAX_BYTES` (16 MiB).
+
+import "builders_search"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn hpsd_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-hpsd-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn hpsd_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn hpsd_stamp(
+  is_zst~ : Bool = false,
+  size~ : Int64 = 128L,
+  ino~ : Int64 = 10L,
+  mtime_ms~ : Int64 = 10000L,
+  mtime_nsec~ : Int = 11,
+  ctime_ms~ : Int64 = 10000L,
+  ctime_nsec~ : Int = 22,
+) -> builders_search::HistFileStamp {
+  builders_search::HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec }
+}
+
+fn hpsd_snap_bits(path : String, stamp : builders_search::HistFileStamp, bits : Bytes) -> builders_search::HistPrefilterSnapshot {
+  builders_search::HistPrefilterSnapshot::{ path, stamp, bits }
+}
+
+test "history_prefilter_store db: missing DB and empty/invalid batches are 0-IO no-ops" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  let root = hpsd_tmp("noop")
+  let db_path = root + "/stillfail.db"
+  let dir = builders_search::history_bloom_dir_for_db(db_path)
+  debug_assert(dir == builders_search::sidecar_dir_for_db(db_path), "reuses sidecar_dir_for_db")
+  debug_assert(builders_search::history_bloom_db_path(dir) == dir + "/history-bloom-v1.db", "standalone db name")
+
+  let hs = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(hs.loaded == 0 && hs.skipped == 0 && hs.bytes == 0 && !hs.dropped_db, "missing db empty stats")
+  debug_assert(sql_db::file_id_of(dir).is_none(), "hydrate must not create dir")
+
+  debug_assert(builders_search::persist_history_prefilter_batch(dir, [], 1000L) is Ok(0), "empty batch writes 0")
+  let invalid_len = hpsd_snap_bits("/bad/len.jsonl", hpsd_stamp(size=100L), Bytes::new(128))
+  let invalid_stamp = hpsd_snap_bits("/bad/stamp.jsonl", hpsd_stamp(size=0L), Bytes::new(512))
+  debug_assert(builders_search::persist_history_prefilter_batch(dir, [invalid_len, invalid_stamp], 1000L) is Ok(0), "all-invalid batch writes 0")
+  debug_assert(sql_db::file_id_of(builders_search::history_bloom_db_path(dir)).is_none(), "no db created for empty/invalid batch")
+  hpsd_cleanup(root)
+  builders_search::clear_history_prefilter_cache()
+}
+
+test "history_prefilter_store db: round-trip hydrate skips tampered/invalid rows and keeps valid hits/skips" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  let root = hpsd_tmp("tamper")
+  let dir = builders_search::history_bloom_dir_for_db(root + "/stillfail.db")
+  debug_assert(station_sys::mkdir_p(dir), "create dir")
+
+  let st_flip = hpsd_stamp(size=120L, ino=3L)
+  let st_path = hpsd_stamp(size=120L, ino=4L)
+  let st_size = hpsd_stamp(size=120L, ino=5L)
+
+  // Warm two real files so we have genuine transcript Bloom bits (not all zeros) for positive/negative verification.
+  let old_file = root + "/old.jsonl"
+  let new_file = root + "/new.jsonl"
+  let old_body = "{\"type\":\"assistant\",\"message\":{\"content\":\"alpha_old_tok\"}}\n"
+  let new_body = "{\"type\":\"assistant\",\"message\":{\"content\":\"beta_new_tok\"}}\n"
+  debug_assert(station_sys::write_file_atomic(old_file, old_body.to_bytes()), "write old")
+  debug_assert(station_sys::write_file_atomic(new_file, new_body.to_bytes()), "write new")
+  let wall = fn() -> Int64 { host_shim::wall_ms() + 10000L }
+  let snap_old = match builders_search::hist_prefilter_warm_file_prod_outcome(old_file, wall_override=Some(wall)) {
+    builders_search::HistPrefilterWarmOutcome::Warmed(s) => s
+    _ => panic("warm old failed")
+  }
+  let snap_new = match builders_search::hist_prefilter_warm_file_prod_outcome(new_file, wall_override=Some(wall)) {
+    builders_search::HistPrefilterWarmOutcome::Warmed(s) => s
+    _ => panic("warm new failed")
+  }
+
+  debug_assert(builders_search::persist_history_prefilter_batch(dir, [snap_old], 1000L) is Ok(1), "persist old")
+  debug_assert(
+    builders_search::persist_history_prefilter_batch(
+      dir,
+      [
+        snap_new,
+        hpsd_snap_bits("/p/flip.jsonl", st_flip, Bytes::new(512)),
+        hpsd_snap_bits("/p/path_tamper.jsonl", st_path, Bytes::new(512)),
+        hpsd_snap_bits("/p/size_tamper.jsonl", st_size, Bytes::new(512)),
+      ],
+      2000L,
+    ) is Ok(4),
+    "persist batch 2",
+  )
+
+  // Tamper directly in SQLite: single-bit flip, size edit, path edit, illegal blob length, stamp/len mismatch.
+  let db_path = builders_search::history_bloom_db_path(dir)
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db: " + e.message)
+  }
+  let mut flip_bits = Bytes::new(0)
+  debug_assert(
+    db.each_row_args(
+      "SELECT bits FROM bloom_entries WHERE path = '/p/flip.jsonl'",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit { flip_bits = cur.blob(0) },
+    ).is_ok(),
+    "read flip bits",
+  )
+  debug_assert(flip_bits.length() == 512, "flip bits len 512")
+  flip_bits[7] = ((flip_bits[7].to_int() ^ 0x01) as Byte)
+  debug_assert(
+    db.run_args(
+      "UPDATE bloom_entries SET bits = ?1 WHERE path = '/p/flip.jsonl'",
+      [sql_db::SqlArg::Blob(flip_bits)],
+    ).is_ok(),
+    "write flipped bits",
+  )
+  debug_assert(db.exec("UPDATE bloom_entries SET size = 121 WHERE path = '/p/size_tamper.jsonl'").is_ok(), "tamper size")
+  debug_assert(db.exec("UPDATE bloom_entries SET path = '/p/path_swapped.jsonl' WHERE path = '/p/path_tamper.jsonl'").is_ok(), "tamper path")
+  debug_assert(
+    db.run_args(
+      "INSERT INTO bloom_entries(path, is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, bits, crc32, updated_at) VALUES(?1, 0, 120, 9, 10000, 0, 10000, 0, ?2, 0, 3000)",
+      [sql_db::SqlArg::Str("/p/bad_len.jsonl"), sql_db::SqlArg::Blob(Bytes::new(128))],
+    ).is_ok(),
+    "insert bad len",
+  )
+  let bad_mismatch_bits = Bytes::new(4096)
+  let bad_mismatch_crc = builders_search::history_bloom_salted_crc32(
+    builders_search::HIST_BLOOM_FORMAT_VERSION,
+    "/p/bad_mismatch.jsonl",
+    hpsd_stamp(size=120L, ino=10L),
+    bad_mismatch_bits,
+  )
+  debug_assert(
+    db.run_args(
+      "INSERT INTO bloom_entries(path, is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, bits, crc32, updated_at) VALUES(?1, 0, 120, 10, 10000, 11, 10000, 22, ?2, ?3, 3000)",
+      [sql_db::SqlArg::Str("/p/bad_mismatch.jsonl"), sql_db::SqlArg::Blob(bad_mismatch_bits), sql_db::SqlArg::I64(bad_mismatch_crc)],
+    ).is_ok(),
+    "insert stamp/len mismatch",
+  )
+  db.close()
+
+  // Simulate restart: wipe cache and hydrate.
+  builders_search::clear_history_prefilter_cache()
+  debug_assert(!builders_search::hist_prefilter_has_entries(), "cleared before hydrate")
+  let hs = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(
+    !hs.dropped_db && hs.loaded == 2 && hs.skipped == 5 && hs.bytes == 1024,
+    "loaded=2 skipped=5 bytes=1024 got loaded=" + hs.loaded.to_string() + " skipped=" + hs.skipped.to_string(),
+  )
+  debug_assert(builders_search::history_prefilter_stats().entries == 2, "entries synced to 2")
+
+  // Verify valid hydrated files report AlreadyCached while tampered rows are not hydrated.
+  debug_assert(
+    builders_search::hist_prefilter_warm_file_prod_outcome(new_file, wall_override=Some(wall)) is builders_search::HistPrefilterWarmOutcome::AlreadyCached,
+    "valid new hydrated as cached",
+  )
+  debug_assert(
+    builders_search::hist_prefilter_warm_file_prod_outcome(old_file, wall_override=Some(wall)) is builders_search::HistPrefilterWarmOutcome::AlreadyCached,
+    "valid old hydrated as cached",
+  )
+
+  hpsd_cleanup(root)
+  builders_search::clear_history_prefilter_cache()
+}
+
+test "history_prefilter_store db: corrupt DB, wrong format_version, and missing bloom_meta fail closed" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  let root = hpsd_tmp("corrupt")
+  let dir = builders_search::history_bloom_dir_for_db(root + "/stillfail.db")
+  debug_assert(station_sys::mkdir_p(dir), "create dir")
+  let db_path = builders_search::history_bloom_db_path(dir)
+
+  // 1. Corrupt non-SQLite file + -wal/-shm side files.
+  debug_assert(station_sys::write_file_atomic(db_path, "not a sqlite database!!!".to_bytes()), "write corrupt db")
+  debug_assert(station_sys::write_file_atomic(db_path + "-wal", "wal".to_bytes()), "write wal")
+  debug_assert(station_sys::write_file_atomic(db_path + "-shm", "shm".to_bytes()), "write shm")
+  let hs1 = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(hs1.dropped_db && hs1.loaded == 0, "corrupt db dropped")
+  debug_assert(
+    sql_db::file_id_of(db_path).is_none() &&
+    sql_db::file_id_of(db_path + "-wal").is_none() &&
+    sql_db::file_id_of(db_path + "-shm").is_none(),
+    "corrupt db and side files removed",
+  )
+
+  // 2. Wrong format_version.
+  debug_assert(builders_search::persist_history_prefilter_batch(dir, [hpsd_snap_bits("/v/a.jsonl", hpsd_stamp(), Bytes::new(512))], 1000L) is Ok(1), "seed version test")
+  let db2 = match sql_db::Db::attach_isolated(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db2: " + e.message)
+  }
+  debug_assert(db2.exec("UPDATE bloom_meta SET format_version = 99 WHERE id = 1").is_ok(), "bump version")
+  db2.close()
+  let hs2 = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(hs2.dropped_db && hs2.loaded == 0 && sql_db::file_id_of(db_path).is_none(), "wrong format_version dropped")
+
+  // 3. Missing bloom_meta table.
+  let db3 = match sql_db::Db::create_isolated(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("create db3: " + e.message)
+  }
+  debug_assert(db3.exec("CREATE TABLE unrelated (x INTEGER)").is_ok(), "create unrelated")
+  db3.close()
+  let hs3 = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(hs3.dropped_db && hs3.loaded == 0 && sql_db::file_id_of(db_path).is_none(), "missing bloom_meta dropped")
+
+  // 4. Persist recovers cleanly over a corrupt DB.
+  debug_assert(station_sys::write_file_atomic(db_path, "corrupt again".to_bytes()), "write corrupt again")
+  debug_assert(
+    builders_search::persist_history_prefilter_batch(dir, [hpsd_snap_bits("/v/recovered.jsonl", hpsd_stamp(ino=77L), Bytes::new(512))], 5000L) is Ok(1),
+    "persist recovery",
+  )
+  let hs4 = builders_search::hydrate_history_prefilter_from_disk(dir)
+  debug_assert(!hs4.dropped_db && hs4.loaded == 1, "recovered db hydrates cleanly")
+
+  hpsd_cleanup(root)
+  builders_search::clear_history_prefilter_cache()
+}
+
+test "history_prefilter_store db: persist prunes oldest rows at entry cap (4096) and byte cap (16 MiB)" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  let root = hpsd_tmp("caps")
+  let dir_entries = root + "/entries"
+  let dir_bytes = root + "/bytes"
+  debug_assert(station_sys::mkdir_p(dir_entries), "mkdir entries")
+  debug_assert(station_sys::mkdir_p(dir_bytes), "mkdir bytes")
+
+  // Entry cap: 100 old rows (ts=1000) + 4096 new rows (ts=2000) -> old rows pruned, 4096 kept.
+  let small_bits = Bytes::new(512)
+  let old_batch : Array[builders_search::HistPrefilterSnapshot] = []
+  for i in 0..<100 {
+    old_batch.push(hpsd_snap_bits("/old/" + i.to_string(), hpsd_stamp(size=100L, ino=i.to_int64()), small_bits))
+  }
+  debug_assert(builders_search::persist_history_prefilter_batch(dir_entries, old_batch, 1000L) is Ok(100), "persist old 100")
+  let new_batch : Array[builders_search::HistPrefilterSnapshot] = []
+  for i in 0..<builders_search::PREFILTER_MAX_ENTRIES {
+    new_batch.push(hpsd_snap_bits("/new/" + i.to_string(), hpsd_stamp(size=100L, ino=10000L + i.to_int64()), small_bits))
+  }
+  debug_assert(builders_search::persist_history_prefilter_batch(dir_entries, new_batch, 2000L) is Ok(4096), "persist new 4096")
+  let hse = builders_search::hydrate_history_prefilter_from_disk(dir_entries)
+  debug_assert(
+    !hse.dropped_db && hse.loaded == 4096 && hse.skipped == 0,
+    "entry cap kept 4096: loaded=" + hse.loaded.to_string() + " skipped=" + hse.skipped.to_string(),
+  )
+  let db_e = match sql_db::Db::attach_isolated(builders_search::history_bloom_db_path(dir_entries), wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db_e: " + e.message)
+  }
+  let mut old_left = 0
+  debug_assert(
+    db_e.each_row_args("SELECT count(*) FROM bloom_entries WHERE path LIKE '/old/%'", [], fn(cur : sql_db::RowCursor) -> Unit {
+      old_left = cur.i64(0, -1L).to_int()
+    }).is_ok(),
+    "count old",
+  )
+  db_e.close()
+  debug_assert(old_left == 0, "all old rows pruned, got " + old_left.to_string())
+
+  // Byte cap: 4 old 8KiB rows (ts=1000) + 2048 new 8KiB rows (ts=2000) -> 2048 rows (16 MiB) kept.
+  let big_stamp = hpsd_stamp(size=2000000L, ino=1L)
+  let big_bits = Bytes::new(8192)
+  let old_big : Array[builders_search::HistPrefilterSnapshot] = []
+  for i in 0..<4 {
+    old_big.push(hpsd_snap_bits("/obig/" + i.to_string(), big_stamp, big_bits))
+  }
+  debug_assert(builders_search::persist_history_prefilter_batch(dir_bytes, old_big, 1000L) is Ok(4), "persist old big")
+  let new_big : Array[builders_search::HistPrefilterSnapshot] = []
+  for i in 0..<2048 {
+    new_big.push(hpsd_snap_bits("/nbig/" + i.to_string(), big_stamp, big_bits))
+  }
+  debug_assert(builders_search::persist_history_prefilter_batch(dir_bytes, new_big, 2000L) is Ok(2048), "persist new big")
+  builders_search::clear_history_prefilter_cache()
+  let hsb = builders_search::hydrate_history_prefilter_from_disk(dir_bytes)
+  debug_assert(
+    !hsb.dropped_db && hsb.loaded == 2048 && hsb.bytes == builders_search::PREFILTER_MAX_BYTES && hsb.skipped == 0,
+    "byte cap kept 2048 (16 MiB): loaded=" + hsb.loaded.to_string() + " bytes=" + hsb.bytes.to_string() + " skipped=" + hsb.skipped.to_string(),
+  )
+
+  hpsd_cleanup(root)
+  builders_search::clear_history_prefilter_cache()
+}

@@ -173,7 +173,6 @@ fn hp_run_chunk_boundary_case(
       closes[0] = closes[0] + 1
     },
     text_stat: None,
-    text_clean_eof_kind: None,
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,

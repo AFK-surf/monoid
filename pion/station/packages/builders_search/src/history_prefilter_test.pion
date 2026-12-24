@@ -33,13 +33,11 @@ fn pf_make_driver(
   opens : Array[String],
   vis_calls : Array[Int],
   vis_fail_at : Int,
-  eof_kinds_by_path : Map[String, Option[Bool]] = Map::new(),
 ) -> HistDriver {
   let next_id = [1]
   let handle_chunks : Map[Int, Array[Result[Option[String], String]]] = Map::new()
   let handle_cursor : Map[Int, Int] = Map::new()
   let handle_lines : Map[Int, Bool] = Map::new()
-  let handle_path : Map[Int, String] = Map::new()
   let stat_cursor : Map[String, Int] = Map::new()
   HistDriver::{
     now_ms: fn() -> Int64 { clock_ms[0] },
@@ -74,7 +72,6 @@ fn pf_make_driver(
           handle_chunks.set(id, cs)
           handle_cursor.set(id, 0)
           handle_lines.set(id, lines)
-          handle_path.set(id, p)
           Ok(Some(base_codec::json_int(id)))
         }
         None => Ok(None)
@@ -99,14 +96,7 @@ fn pf_make_driver(
       handle_cursor.set(id, cur + 1)
       cs[cur]
     },
-    text_close: fn(hid : base_codec::Json) -> Unit {
-      match hid {
-        base_codec::Json::Num(n, _) => {
-          let _ = handle_path.remove(n.to_int())
-        }
-        _ => ()
-      }
-    },
+    text_close: fn(_hid : base_codec::Json) -> Unit { () },
     text_stat: Some(fn(p : String) -> Option[HistFileStamp] {
       match stamps_by_path.get(p) {
         Some(seq) if seq.length() > 0 => {
@@ -121,7 +111,70 @@ fn pf_make_driver(
         _ => None
       }
     }),
-    text_clean_eof_kind: Some(fn(hid : base_codec::Json) -> Option[Bool] {
+    wall_ms: Some(fn() -> Int64 { clock_ms[0] }),
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+}
+
+fn pf_warm_fixture_outcome(
+  path : String,
+  clock_ms : Array[Int64],
+  stamps_by_path : Map[String, Array[Option[HistFileStamp]]],
+  chunks_by_path : Map[String, Array[Result[Option[String], String]]],
+  opens : Array[String],
+  eof_kinds_by_path : Map[String, Option[Bool]] = Map::new(),
+) -> HistPrefilterWarmOutcome {
+  let next_id = [1]
+  let handle_chunks : Map[Int, Array[Result[Option[String], String]]] = Map::new()
+  let handle_cursor : Map[Int, Int] = Map::new()
+  let handle_path : Map[Int, String] = Map::new()
+  let stat_cursor : Map[String, Int] = Map::new()
+  hist_prefilter_warm_file_with_outcome(
+    path,
+    fn(p : String) -> Option[HistFileStamp] {
+      match stamps_by_path.get(p) {
+        Some(seq) if seq.length() > 0 => {
+          let cur = stat_cursor.get(p).unwrap_or(0)
+          let idx = if cur < seq.length() { cur } else { seq.length() - 1 }
+          stat_cursor.set(p, cur + 1)
+          seq[idx]
+        }
+        _ => None
+      }
+    },
+    fn(p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      opens.push(p + (if lines { "#lines" } else { "" }))
+      match chunks_by_path.get(p) {
+        Some(cs) => {
+          let id = next_id[0]
+          next_id[0] = id + 1
+          handle_chunks.set(id, cs)
+          handle_cursor.set(id, 0)
+          handle_path.set(id, p)
+          Ok(Some(base_codec::json_int(id)))
+        }
+        None => Ok(None)
+      }
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad id")
+      }
+      let cs = handle_chunks.get(id).unwrap_or([])
+      let cur = handle_cursor.get(id).unwrap_or(0)
+      if cur >= cs.length() {
+        return Ok(None)
+      }
+      handle_cursor.set(id, cur + 1)
+      cs[cur]
+    },
+    fn(hid : base_codec::Json) -> Option[Bool] {
       let id = match hid {
         base_codec::Json::Num(n, _) => n.to_int()
         _ => return None
@@ -142,39 +195,35 @@ fn pf_make_driver(
           _ => None
         }
       }
-    }),
-    wall_ms: Some(fn() -> Int64 { clock_ms[0] }),
-    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
-    parse_line: mock_pure_parse_line,
-    standard_parse_line: false,
-    format_hit: mock_pure_format_hit,
-    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
-    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
-  }
+    },
+    fn(hid : base_codec::Json) -> Unit {
+      match hid {
+        base_codec::Json::Num(n, _) => {
+          let _ = handle_path.remove(n.to_int())
+        }
+        _ => ()
+      }
+    },
+    fn() -> Int64 { clock_ms[0] },
+  )
 }
 
-fn pf_warm_with_driver(path : String, driver : HistDriver) -> Bool {
-  let stat_fn = match driver.text_stat {
-    Some(f) => f
-    None => return false
-  }
-  let eof_fn = match driver.text_clean_eof_kind {
-    Some(f) => f
-    None => return false
-  }
-  let wall_fn = match driver.wall_ms {
-    Some(f) => f
-    None => return false
-  }
-  hist_prefilter_warm_file_with(
+fn pf_warm_fixture(
+  path : String,
+  clock_ms : Array[Int64],
+  stamps_by_path : Map[String, Array[Option[HistFileStamp]]],
+  chunks_by_path : Map[String, Array[Result[Option[String], String]]],
+  opens : Array[String],
+  eof_kinds_by_path : Map[String, Option[Bool]] = Map::new(),
+) -> Bool {
+  pf_warm_fixture_outcome(
     path,
-    stat_fn,
-    driver.text_open,
-    driver.text_next,
-    eof_fn,
-    driver.text_close,
-    wall_fn,
-  )
+    clock_ms,
+    stamps_by_path,
+    chunks_by_path,
+    opens,
+    eof_kinds_by_path=eof_kinds_by_path,
+  ) is HistPrefilterWarmOutcome::Warmed(_)
 }
 
 fn pf_run_all(stepper : HistoriesStepper, driver : HistDriver, is_cancelled : Bool) -> (HistStepResult, Int) {
@@ -273,7 +322,10 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
   let ch_racy : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_racy.set(p_racy, [Ok(Some(body)), Ok(None)])
   let opens_racy : Array[String] = []
-  pf_expect(!pf_warm_with_driver(p_racy, pf_make_driver(clock, st_racy, [(p_racy, "claude")], ch_racy, opens_racy, [0], 0)), "racy warm returns false")
+  pf_expect(
+    pf_warm_fixture_outcome(p_racy, clock, st_racy, ch_racy, opens_racy) is HistPrefilterWarmOutcome::SkippedRacy,
+    "racy warm returns SkippedRacy",
+  )
   pf_expect(opens_racy.length() == 0 && !hist_prefilter_has_entries(), "racy warm never opens or populates cache")
 
   // 2. TOCTOU: post-EOF stat differs from pre-open stat -> NOT cached.
@@ -285,7 +337,10 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
   let ch_toctou : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_toctou.set(p_toctou, [Ok(Some(body)), Ok(None)])
   let opens_toctou : Array[String] = []
-  pf_expect(!pf_warm_with_driver(p_toctou, pf_make_driver(clock, st_toctou, [(p_toctou, "claude")], ch_toctou, opens_toctou, [0], 0)), "TOCTOU warm returns false")
+  pf_expect(
+    pf_warm_fixture_outcome(p_toctou, clock, st_toctou, ch_toctou, opens_toctou) is HistPrefilterWarmOutcome::SkippedRacy,
+    "TOCTOU warm returns SkippedRacy",
+  )
   pf_expect(opens_toctou.length() == 1 && !hist_prefilter_has_entries(), "TOCTOU change must prevent caching")
 
   // 2b. mtime changing mid-read (same ino/size) -> NOT cached, and handle closed once.
@@ -405,7 +460,10 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
   let ch_tr : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_tr.set(p_trunc, [Ok(Some(body)), Ok(None)])
   let opens_tr : Array[String] = []
-  pf_expect(!pf_warm_with_driver(p_trunc, pf_make_driver(clock, st_tr, [(p_trunc, "claude")], ch_tr, opens_tr, [0], 0)), "truncated warm returns false")
+  pf_expect(
+    pf_warm_fixture_outcome(p_trunc, clock, st_tr, ch_tr, opens_tr) is HistPrefilterWarmOutcome::SkippedRacy,
+    "truncated warm returns SkippedRacy",
+  )
   pf_expect(opens_tr.length() == 1 && !hist_prefilter_has_entries(), "truncated plain read must not cache")
 
   // 4. Off-path warm caches stable file, skips re-warming when stamp matches, skips on search,
@@ -417,9 +475,15 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
   let ch_ok : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_ok.set(p_ok, [Ok(Some(body)), Ok(None)])
   let opens_ok : Array[String] = []
-  pf_expect(pf_warm_with_driver(p_ok, pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0)), "ok warm succeeds")
+  pf_expect(
+    pf_warm_fixture_outcome(p_ok, clock, st_ok, ch_ok, opens_ok) is HistPrefilterWarmOutcome::Warmed(_),
+    "ok warm returns Warmed",
+  )
   pf_expect(opens_ok.length() == 1 && hist_prefilter_has_entries(), "ok warm opens once and populates cache")
-  pf_expect(!pf_warm_with_driver(p_ok, pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0)), "re-warming matching stamp returns false")
+  pf_expect(
+    pf_warm_fixture_outcome(p_ok, clock, st_ok, ch_ok, opens_ok) is HistPrefilterWarmOutcome::AlreadyCached,
+    "re-warming matching stamp returns AlreadyCached",
+  )
   pf_expect(opens_ok.length() == 1, "re-warming matching stamp does not reopen disk")
 
   let stp_skip = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
@@ -431,7 +495,10 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
   )
   pf_expect(skip_res is HistStepResult::Finished(None), "skip finishes None")
   pf_expect(opens_ok.length() == 1, "ok search skipped without open")
-  pf_expect(stp_skip.stats().files == 0 && stp_skip.stats().bytes == 0L, "skip stats files==0 && bytes==0")
+  pf_expect(
+    stp_skip.stats().files == 0 && stp_skip.stats().bytes == 0L && stp_skip.stats().prefilter_skips == 1 && stp_skip.stats().prefilter_misses == 0,
+    "skip stats files==0 && bytes==0 && prefilter_skips==1 && prefilter_misses==0",
+  )
   pf_expect(vis_skip[0] == 2, "check_visible ran both at session pause and on skip")
 
   // Skip-path check_visible failure must abort immediately.
@@ -466,7 +533,7 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
     many_stamps.set(mp, [Some(pf_stamp(size=body_len, ino=1000L + i.to_int64(), mtime_ms=10000L, ctime_ms=10000L))])
     many_chunks.set(mp, [Ok(Some(body)), Ok(None)])
     pf_expect(
-      pf_warm_with_driver(mp, pf_make_driver(clock, many_stamps, [(mp, "claude")], many_chunks, [], [0], 0)),
+      pf_warm_fixture(mp, clock, many_stamps, many_chunks, []),
       "warm many-" + i.to_string(),
     )
   }
@@ -478,13 +545,14 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
     false,
   )
   pf_expect(many_res is HistStepResult::Finished(None), "65 skips finished")
-  pf_expect(many_opens.length() == 0 && stp_many.stats().files == 0 && stp_many.stats().bytes == 0L, "65 skips opened 0 files")
+  pf_expect(many_opens.length() == 0 && stp_many.stats().files == 0 && stp_many.stats().bytes == 0L && stp_many.stats().prefilter_skips == 65, "65 skips opened 0 files")
   pf_expect(many_yields == 2, "expected P12 yield + 1 skip yield at 64, got " + many_yields.to_string())
   clear_history_prefilter_cache()
 }
 
 test "cold search with empty cache skips text_stat, mutex, and bloom insert" {
   clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
   pf_expect(!hist_prefilter_has_entries(), "cache starts empty")
   let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"cold scan only\"}}\n"
   let st = pf_stamp(size=body.length().to_int64(), ino=901L, mtime_ms=10000L, ctime_ms=10000L)
@@ -527,7 +595,6 @@ test "cold search with empty cache skips text_stat, mutex, and bloom insert" {
       stat_calls[0] = stat_calls[0] + 1
       Some(st)
     }),
-    text_clean_eof_kind: Some(fn(_hid : base_codec::Json) -> Option[Bool] { Some(false) }),
     wall_ms: Some(fn() -> Int64 { 20000L }),
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
@@ -538,13 +605,17 @@ test "cold search with empty cache skips text_stat, mutex, and bloom insert" {
   }
   let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
   for _ in 0..<2 {
-    let (res, _) = pf_run_all(HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, 20000L), driver, false)
+    let stp = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, 20000L)
+    let (res, _) = pf_run_all(stp, driver, false)
     pf_expect(res is HistStepResult::Finished(None), "cold search finishes None")
+    pf_expect(stp.stats().prefilter_skips == 0 && stp.stats().prefilter_misses == 1, "cold search miss stats")
   }
   let ps = history_prefilter_stats()
   pf_expect(stat_calls[0] == 0, "empty cache must make 0 text_stat calls, got " + stat_calls[0].to_string())
   pf_expect(ps.inserts == 0L && ps.entries == 0 && !hist_prefilter_has_entries(), "cold search must not insert bloom")
   pf_expect(opens.length() == 2, "cold searches still open and scan directly")
+  pf_expect(hist_prefilter_pending_count() == 1 && hist_prefilter_pop_warm() == Some(p), "cold search deduplicated and enqueued path")
+  clear_history_prefilter_warm_queue()
 }
 
 test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncation, and plain/zst mismatch" {
@@ -565,9 +636,13 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   eof_zst_err.set(p_zst_err, None)
   let opens_zst : Array[String] = []
   pf_expect(
-    !pf_warm_with_driver(
+    !pf_warm_fixture(
       p_zst_err,
-      pf_make_driver(clock, st_zst, [(p_zst_err, "claude")], ch_zst, opens_zst, [0], 0, eof_kinds_by_path=eof_zst_err),
+      clock,
+      st_zst,
+      ch_zst,
+      opens_zst,
+      eof_kinds_by_path=eof_zst_err,
     ),
     "swallowed zst warm must return false",
   )
@@ -602,9 +677,13 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   eof_lossy.set(p_lossy, None)
   let opens_lossy : Array[String] = []
   pf_expect(
-    !pf_warm_with_driver(
+    !pf_warm_fixture(
       p_lossy,
-      pf_make_driver(clock, st_lossy, [(p_lossy, "claude")], ch_lossy, opens_lossy, [0], 0, eof_kinds_by_path=eof_lossy),
+      clock,
+      st_lossy,
+      ch_lossy,
+      opens_lossy,
+      eof_kinds_by_path=eof_lossy,
     ),
     "lossy-inflated truncation warm must return false",
   )
@@ -621,9 +700,13 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   eof_mm.set(p_mismatch, Some(true))
   let opens_mm : Array[String] = []
   pf_expect(
-    !pf_warm_with_driver(
+    !pf_warm_fixture(
       p_mismatch,
-      pf_make_driver(clock, st_mm, [(p_mismatch, "claude")], ch_mm, opens_mm, [0], 0, eof_kinds_by_path=eof_mm),
+      clock,
+      st_mm,
+      ch_mm,
+      opens_mm,
+      eof_kinds_by_path=eof_mm,
     ),
     "plain/.zst kind mismatch warm must return false",
   )
@@ -773,4 +856,362 @@ test "100000 random differential checks confirm zero false negatives and high re
     " rejectable_misses=" +
     rejectable_misses.to_string(),
   )
+}
+
+fn r1_global_count_matches(c : BloomCache, tag : String) -> Unit {
+  if HISTORY_PREFILTER_ENTRIES.load() != c.count {
+    panic("R1 drift at " + tag + ": atomic=" + HISTORY_PREFILTER_ENTRIES.load().to_string() + " count=" + c.count.to_string())
+  }
+}
+
+fn r1_stat(d : HistDriver) -> (String) -> Option[HistFileStamp] {
+  match d.text_stat {
+    Some(f) => f
+    None => panic("no stat")
+  }
+}
+
+fn r1_bb(n : Int, s : String) -> BloomBuilder {
+  let b = BloomBuilder::new(n)
+  b.feed(s)
+  b
+}
+
+test "R1a atomic equals count after replace, eviction, oversize, stale and clear" {
+  clear_history_prefilter_cache()
+  let c = BloomCache::new_global(1024, 3)
+  let st = pf_stamp()
+  let st2 = pf_stamp(ino=999L)
+  let q = [make_word_matcher("missing_tok")]
+  c.insert("a", st, r1_bb(512, "aaaa"))
+  r1_global_count_matches(c, "insert")
+  c.insert("a", st2, r1_bb(512, "aaaa"))
+  r1_global_count_matches(c, "replace-sole")
+  c.insert("a", st, r1_bb(2048, "aaaa"))
+  r1_global_count_matches(c, "oversize")
+  pf_expect(c.count == 1 && c.lookup_skip("a", st, q).is_none(), "oversize must not relabel old bits with new stamp")
+  r1_global_count_matches(c, "stale-sole")
+  pf_expect(c.count == 0 && !hist_prefilter_has_entries(), "stale sole removed")
+  c.insert("a", st, r1_bb(512, "aaaa"))
+  c.insert("b", st, r1_bb(512, "bbbb"))
+  c.insert("c", st, r1_bb(1024, "cccc"))
+  r1_global_count_matches(c, "evict-two")
+  pf_expect(c.count == 1 && c.total_bytes == 1024, "one left")
+  c.clear()
+  r1_global_count_matches(c, "clear")
+  clear_history_prefilter_cache()
+}
+
+test "R1b non-empty miss: one stat per file, no second stat, no insert, enqueues misses; stale sole goes back to zero stat" {
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+  let clock = [20000L]
+  let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"alpha beta\"}}\n"
+  let n = body.length().to_int64()
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stamps : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  let chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  let paths : Array[(String, String)] = []
+  for i in 0..<3 {
+    let p = "/r1/" + i.to_string()
+    paths.push((p, "claude"))
+    stamps.set(p, [Some(pf_stamp(size=n, ino=i.to_int64() + 1L))])
+    chunks.set(p, [Ok(Some(body)), Ok(None)])
+  }
+  let opens : Array[String] = []
+  pf_expect(pf_warm_fixture("/r1/0", clock, stamps, chunks, opens), "warm")
+  let stats_n = [0]
+  let counted = fn() -> HistDriver {
+    let d = pf_make_driver(clock, stamps, paths, chunks, opens, [0], 0)
+    let sf = r1_stat(d)
+    HistDriver::{
+      ..d,
+      text_stat: Some(fn(p : String) -> Option[HistFileStamp] { stats_n[0] = stats_n[0] + 1; sf(p) }),
+    }
+  }
+  let stp = HistoriesStepper::new("/d", "/", ["missing_xyz"], asker, 8, 0, clock[0])
+  let _ = pf_run_all(stp, counted(), false)
+  let s = history_prefilter_stats()
+  pf_expect(
+    stats_n[0] == 3 && s.inserts == 1L && s.entries == 1 && opens.length() == 3,
+    "miss path stats=" + stats_n[0].to_string() + " ins=" + s.inserts.to_string() + " opens=" + opens.length().to_string(),
+  )
+  pf_expect(
+    stp.stats().prefilter_skips == 1 && stp.stats().prefilter_misses == 2,
+    "non-empty miss stats skips=" + stp.stats().prefilter_skips.to_string() + " misses=" + stp.stats().prefilter_misses.to_string(),
+  )
+  pf_expect(hist_prefilter_pending_count() == 2, "skipped /r1/0 not re-enqueued; /r1/1 and /r1/2 enqueued")
+  stamps.set("/r1/0", [Some(pf_stamp(size=n, ino=777L))])
+  stats_n[0] = 0
+  let _ = pf_run_all(HistoriesStepper::new("/d", "/", ["missing_xyz"], asker, 8, 0, clock[0]), counted(), false)
+  pf_expect(stats_n[0] == 1 && !hist_prefilter_has_entries(), "after sole stale evicted, rest of paths 0 stat; got " + stats_n[0].to_string())
+  clear_history_prefilter_warm_queue()
+}
+
+test "R1c skip path honours deadline and cancel" {
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+  let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"alpha beta\"}}\n"
+  let n = body.length().to_int64()
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stamps : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  let chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  let paths : Array[(String, String)] = []
+  let clock = [20000L]
+  for i in 0..<70 {
+    let p = "/r1c/" + i.to_string()
+    paths.push((p, "claude"))
+    stamps.set(p, [Some(pf_stamp(size=n, ino=i.to_int64() + 1L))])
+    chunks.set(p, [Ok(Some(body)), Ok(None)])
+    pf_expect(pf_warm_fixture(p, clock, stamps, chunks, []), "warm")
+  }
+  let vis = [0]
+  let opens : Array[String] = []
+  let d = pf_make_driver(clock, stamps, paths, chunks, opens, vis, 0)
+  let sf = r1_stat(d)
+  let seen = [0]
+  let dd = HistDriver::{ ..d, text_stat: Some(fn(p : String) -> Option[HistFileStamp] {
+    seen[0] = seen[0] + 1
+    if seen[0] == 5 { clock[0] = clock[0] + 1000000L }
+    sf(p)
+  }) }
+  let stp = HistoriesStepper::new("/d", "/", ["missing_xyz"], asker, 8, 0, 20000L)
+  let (r, _) = pf_run_all(stp, dd, false)
+  pf_expect(stp.expired && seen[0] == 5 && opens.length() == 0 && !(r is HistStepResult::Yielded), "deadline on skip path, seen=" + seen[0].to_string())
+  clock[0] = 20000L
+  let stp2 = HistoriesStepper::new("/d", "/", ["missing_xyz"], asker, 8, 0, 20000L)
+  let d2 = pf_make_driver(clock, stamps, paths, chunks, opens, [0], 0)
+  let _ = stp2.step_with(d2, false)
+  pf_expect(stp2.step_with(d2, false) is HistStepResult::Yielded, "64 skip yield")
+  let r2 = stp2.step_with(d2, true)
+  pf_expect(!(r2 is HistStepResult::Yielded) && stp2.stopped && opens.length() == 0, "cancel after skip yield")
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+}
+
+test "R1d stale entry plus failed warm never hides new text" {
+  clear_history_prefilter_cache()
+  let clock = [20000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let p = "/r1d/x"
+  let b0 = "{\"type\":\"assistant\",\"message\":{\"content\":\"old_only\"}}\n"
+  let b1 = b0 + "{\"type\":\"assistant\",\"message\":{\"content\":\"newtoken_zq\"}}\n"
+  let stamps : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  let chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  stamps.set(p, [Some(pf_stamp(size=b0.length().to_int64(), ino=1L))])
+  chunks.set(p, [Ok(Some(b0)), Ok(None)])
+  let mk = fn() -> HistDriver { pf_make_driver(clock, stamps, [(p, "claude")], chunks, [], [0], 0) }
+  pf_expect(pf_warm_fixture(p, clock, stamps, chunks, []), "warm v0")
+  let st1 = pf_stamp(size=b1.length().to_int64(), ino=1L)
+  stamps.set(p, [Some(st1)])
+  let o1 = hist_prefilter_warm_file_with_outcome(
+    p,
+    fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
+    fn(_h : base_codec::Json) -> Unit { panic("closed invalid handle") },
+    fn() -> Int64 { clock[0] },
+  )
+  pf_expect(o1 is HistPrefilterWarmOutcome::SkippedEmptyOrMissing, "open-none")
+  let o2 = hist_prefilter_warm_file_with_outcome(
+    p,
+    fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(1))) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Err("EIO") },
+    fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
+    fn(_h : base_codec::Json) -> Unit { () },
+    fn() -> Int64 { clock[0] },
+  )
+  pf_expect(o2 is HistPrefilterWarmOutcome::Failed, "next-err")
+  let o3 = hist_prefilter_warm_file_with_outcome(
+    p,
+    fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(1))) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[Bool] { None },
+    fn(_h : base_codec::Json) -> Unit { () },
+    fn() -> Int64 { clock[0] },
+  )
+  pf_expect(o3 is HistPrefilterWarmOutcome::Failed, "eof-none")
+  let o4 = hist_prefilter_warm_file_with_outcome(
+    p,
+    fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(1))) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
+    fn(_h : base_codec::Json) -> Unit { () },
+    fn() -> Int64 { clock[0] },
+  )
+  pf_expect(o4 is HistPrefilterWarmOutcome::SkippedEmptyOrMissing, "empty")
+  pf_expect(history_prefilter_stats().inserts == 1L, "no insert on failed warms")
+  chunks.set(p, [Ok(Some(b1)), Ok(None)])
+  let (r, _) = pf_run_all(HistoriesStepper::new("/d", "/", ["newtoken_zq"], asker, 8, 0, clock[0]), mk(), false)
+  match r {
+    HistStepResult::Finished(Some(g)) => pf_expect(g.contains("newtoken_zq"), g)
+    _ => panic("R1d false negative through stale entry")
+  }
+  clear_history_prefilter_cache()
+}
+
+fn r1_text(v : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<(v + 1) {
+    sb.write_string("{\"type\":\"assistant\",\"message\":{\"content\":\"tok" + i.to_string() + "_end\"}}\n")
+  }
+  sb.to_string()
+}
+
+fn r1_driver(ver : AtomicInt, path : String) -> HistDriver {
+  let held = [""]
+  let given = [false]
+  let base = pf_make_driver([20000L], Map::new(), [(path, "claude")], Map::new(), [], [0], 0)
+  HistDriver::{
+    ..base,
+    text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      held[0] = r1_text(ver.load())
+      given[0] = false
+      Ok(Some(base_codec::json_int(1)))
+    },
+    text_next: fn(_h : base_codec::Json) -> Result[Option[String], String] {
+      if given[0] { Ok(None) } else { given[0] = true; Ok(Some(held[0])) }
+    },
+    text_stat: Some(fn(_p : String) -> Option[HistFileStamp] { Some(pf_stamp(size=r1_text(ver.load()).length().to_int64(), ino=5L)) }),
+  }
+}
+
+test "R1e concurrent warm, search, append and clear: no false negative, atomic settles on count" (w : World) {
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+  let ver = AtomicInt::new(0)
+  let stop = AtomicInt::new(0)
+  let misses = AtomicInt::new(0)
+  let hits = AtomicInt::new(0)
+  let warmed = AtomicInt::new(0)
+  let skipped = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        let d = r1_driver(ver, "/r1e/f")
+        let sf = r1_stat(d)
+        while stop.load() == 0 {
+          let o = hist_prefilter_warm_file_with_outcome(
+            "/r1e/f",
+            sf,
+            d.text_open,
+            d.text_next,
+            fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
+            d.text_close,
+            fn() -> Int64 { 20000L },
+          )
+          if o is HistPrefilterWarmOutcome::Warmed(_) { let _ = warmed.fetch_add(1) }
+        }
+      })
+    }
+    spawn(s, fn() -> Unit { while stop.load() == 0 { clear_history_prefilter_cache(); for _ in 0..<200 { let _ = history_prefilter_stats() } } })
+    let ends : Channel[Int] = Channel::new(4)
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        let d = r1_driver(ver, "/r1e/f")
+        let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+        for k in 0..<3000 {
+          let v = ver.load()
+          let (r, _) = pf_run_all(HistoriesStepper::new("/d", "/", ["tok" + v.to_string() + "_end"], asker, 8, 0, 20000L), d, false)
+          match r {
+            HistStepResult::Finished(Some(_)) => { let _ = hits.fetch_add(1) }
+            _ => { let _ = misses.fetch_add(1) }
+          }
+          let ab = HistoriesStepper::new("/d", "/", ["absent_zzq"], asker, 8, 0, 20000L)
+          let _ = pf_run_all(ab, d, false)
+          if ab.stats().files == 0 { let _ = skipped.fetch_add(1) }
+          if k % 25 == 0 && v < 60 { let _ = ver.fetch_add(1) }
+        }
+        ends.send(1)
+      })
+    }
+    let _ = ends.recv()
+    let _ = ends.recv()
+    stop.store(1)
+  })
+  let st = history_prefilter_stats()
+  let line = "hits=" + hits.load().to_string() + " misses=" + misses.load().to_string() + " warmed=" + warmed.load().to_string() + " skipped=" + skipped.load().to_string()
+  io_eprintln(w, "R1E " + line)
+  pf_expect(misses.load() == 0 && hits.load() == 6000, "R1e false negatives: " + line)
+  pf_expect(warmed.load() > 0 && skipped.load() > 0, "R1e vacuous: " + line)
+  pf_expect(HISTORY_PREFILTER_ENTRIES.load() == st.entries, "R1e drift")
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+}
+
+test "R1f replacing the sole entry never publishes a transient zero" (w : World) {
+  clear_history_prefilter_cache()
+  hist_prefilter_insert("sole", pf_stamp(), r1_bb(512, "abc"))
+  let stop = AtomicInt::new(0)
+  let zeros = AtomicInt::new(0)
+  let looks = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let ready : Channel[Int] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      ready.send(1)
+      while stop.load() == 0 {
+        if !hist_prefilter_has_entries() { let _ = zeros.fetch_add(1) }
+        let _ = looks.fetch_add(1)
+      }
+    })
+    let _ = ready.recv()
+    for i in 0..<200000 {
+      hist_prefilter_insert("sole", pf_stamp(ino=i.to_int64()), r1_bb(512, "abc"))
+    }
+    stop.store(1)
+  })
+  io_eprintln(w, "R1F looks=" + looks.load().to_string() + " zeros=" + zeros.load().to_string())
+  pf_expect(zeros.load() == 0 && looks.load() > 1000, "R1f transient zero")
+  clear_history_prefilter_cache()
+}
+
+test "bounded warm queue deduplicates, preserves FIFO, drops silently at cap, and import copies bits" {
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+  pf_expect(hist_prefilter_pending_count() == 0 && hist_prefilter_pop_warm().is_none(), "starts empty")
+  hist_prefilter_enqueue_warm("")
+  pf_expect(hist_prefilter_pending_count() == 0, "empty path ignored")
+  for i in 0..<PREFILTER_WARM_QUEUE_CAP {
+    hist_prefilter_enqueue_warm("/q/" + i.to_string())
+    // Duplicate enqueue must not grow queue or reorder FIFO.
+    if i < 5 {
+      hist_prefilter_enqueue_warm("/q/" + i.to_string())
+    }
+  }
+  pf_expect(hist_prefilter_pending_count() == PREFILTER_WARM_QUEUE_CAP, "queue capped at 2048")
+  hist_prefilter_enqueue_warm("/q/overflow")
+  pf_expect(hist_prefilter_pending_count() == PREFILTER_WARM_QUEUE_CAP, "overflow silently dropped")
+  pf_expect(hist_prefilter_pop_warm() == Some("/q/0"), "FIFO head 0")
+  pf_expect(hist_prefilter_pop_warm() == Some("/q/1"), "FIFO head 1")
+  pf_expect(hist_prefilter_pending_count() == PREFILTER_WARM_QUEUE_CAP - 2, "pending decremented")
+  // Popped path can be re-enqueued now.
+  hist_prefilter_enqueue_warm("/q/0")
+  hist_prefilter_enqueue_warm("/q/overflow")
+  pf_expect(hist_prefilter_pending_count() == PREFILTER_WARM_QUEUE_CAP, "re-enqueued to cap")
+  clear_history_prefilter_warm_queue()
+  pf_expect(hist_prefilter_pending_count() == 0, "cleared queue")
+
+  // Import validation and defensive copy.
+  let st = pf_stamp(size=100L)
+  let bb = BloomBuilder::new(512)
+  bb.feed("alpha_tok")
+  let caller_bits = copy_bytes(bb.bits)
+  pf_expect(!hist_prefilter_import_entry("", st, caller_bits), "empty path rejected")
+  pf_expect(!hist_prefilter_import_entry("/imp/a", st, Bytes::new(128)), "invalid len rejected")
+  pf_expect(!hist_prefilter_import_entry("/imp/a", st, Bytes::new(4096)), "stamp len mismatch rejected")
+  pf_expect(!hist_prefilter_import_entry("/imp/a", pf_stamp(size=0L), caller_bits), "invalid stamp rejected")
+  pf_expect(!hist_prefilter_import_entry("/imp/a", pf_stamp(size=100L, mtime_nsec=1000000000), caller_bits), "bad nsec rejected")
+  pf_expect(hist_prefilter_import_entry("/imp/a", st, caller_bits), "valid import accepted")
+  pf_expect(HISTORY_PREFILTER_ENTRIES.load() == 1, "atomic count synced on import")
+  // Zero out caller buffer; cached entry must stay intact and reject absent words / keep real words.
+  for i in 0..<caller_bits.length() {
+    caller_bits[i] = (0 as Byte)
+  }
+  pf_expect(hist_prefilter_lookup_skip("/imp/a", st, [make_word_matcher("alpha_tok")]) == Some(false), "real word kept after caller zero")
+  pf_expect(hist_prefilter_lookup_skip("/imp/a", st, [make_word_matcher("missing_tok")]) == Some(true), "absent word rejected after caller zero")
+  clear_history_prefilter_cache()
 }

@@ -182,7 +182,6 @@ fn hs_make_fake_driver(
       }
     },
     text_stat: None,
-    text_clean_eof_kind: None,
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       clock_us[0] = clock_us[0] + 3000L
@@ -348,7 +347,6 @@ test "HistStats deterministically attributes match_us without overlapping driver
       clock_us[0] = clock_us[0] + 6000L
     },
     text_stat: None,
-    text_clean_eof_kind: None,
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
@@ -541,7 +539,6 @@ fn hs_run_collect_exit_case(mode : String) -> Unit {
       close_counts.set(id, prev + 1)
     },
     text_stat: None,
-    text_clean_eof_kind: None,
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       clock_us[0] = clock_us[0] + 3000L

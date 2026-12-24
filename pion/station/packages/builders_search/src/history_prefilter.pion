@@ -11,9 +11,9 @@
 // - Only caches racy-clean files (`size > 0`, `mtime` and `ctime` >= 2s old) after reading to
 //   true `Ok(None)` EOF with identical pre/post `HistFileStamp` (and `bytes_fed >= size` for
 //   plain files).
-// - Warming runs strictly off-path via `hist_prefilter_warm_file_with` /
-//   `hist_prefilter_warm_file_prod`; interactive query scans never build blooms synchronously and
-//   bypass `text_stat` + mutex completely while `hist_prefilter_has_entries()` is false.
+// - Warming runs strictly off-path via `hist_prefilter_warm_file_with_outcome` /
+//   `hist_prefilter_warm_file_prod_outcome`; interactive query scans never build blooms synchronously
+//   and bypass `text_stat` + mutex completely while `hist_prefilter_has_entries()` is false.
 
 import "base_codec"
 import "builders_core"
@@ -26,6 +26,8 @@ pub let PREFILTER_MAX_ENTRIES : Int = 4096
 pub let PREFILTER_RACY_WINDOW_MS : Int64 = 2000L
 
 pub let PREFILTER_SKIP_YIELD_EVERY : Int = 64
+
+pub let PREFILTER_WARM_QUEUE_CAP : Int = 2048
 
 /// File fingerprint matching `station_fs_ops::TextFileStamp` without adding a crate edge to `builders_search`.
 pub struct HistFileStamp {
@@ -64,6 +66,47 @@ pub struct HistPrefilterStats {
   pub evictions : Int64
   pub entries : Int
   pub bytes : Int
+}
+
+/// Immutable snapshot of a newly warmed Bloom filter entry for off-path persistence.
+pub struct HistPrefilterSnapshot {
+  pub path : String
+  pub stamp : HistFileStamp
+  pub bits : Bytes
+}
+
+/// Structured outcome of a single-file off-path Bloom warm attempt so schedulers
+/// distinguish expected skips from real failures without retry storms.
+pub enum HistPrefilterWarmOutcome {
+  Warmed(HistPrefilterSnapshot)
+  AlreadyCached
+  SkippedRacy
+  SkippedEmptyOrMissing
+  Failed
+}
+
+fn is_valid_bloom_byte_len(len : Int) -> Bool {
+  len == 512 || len == 4096 || len == 8192
+}
+
+fn is_valid_hist_stamp(stamp : HistFileStamp) -> Bool {
+  stamp.size > 0L &&
+  stamp.ino >= 0L &&
+  stamp.mtime_ms > 0L &&
+  stamp.mtime_nsec >= 0 &&
+  stamp.mtime_nsec < 1000000000 &&
+  stamp.ctime_ms >= 0L &&
+  stamp.ctime_nsec >= 0 &&
+  stamp.ctime_nsec < 1000000000
+}
+
+fn copy_bytes(src : Bytes) -> Bytes {
+  let n = src.length()
+  let out = Bytes::new(n)
+  for i in 0..<n {
+    out[i] = src[i]
+  }
+  out
 }
 
 fn fold_ascii_byte(b : Int) -> Int {
@@ -426,7 +469,7 @@ fn BloomCache::stats(self : BloomCache) -> HistPrefilterStats {
 /// Returns:
 /// - `Some(true)`: cache hit and `!bloom_may_match_all` (definitely absent; caller may skip file).
 /// - `Some(false)`: cache hit and `bloom_may_match_all` (may match; caller scans without rebuilding).
-/// - `None`: cache miss or stale stamp (caller scans and builds bloom if stable).
+/// - `None`: cache miss or stale stamp (caller scans directly and enqueues path for off-path warming).
 fn BloomCache::lookup_skip(self : BloomCache, path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
   let idx = match self.index.get(path) {
     Some(i) => i
@@ -450,11 +493,12 @@ fn BloomCache::lookup_skip(self : BloomCache, path : String, stamp : HistFileSta
   Some(!bloom_may_match_all(slot.bits, slot.bit_mask, matchers))
 }
 
-fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, bb : BloomBuilder) -> Unit {
-  let new_bytes = bb.bits.length()
+fn BloomCache::insert_bits(self : BloomCache, path : String, stamp : HistFileStamp, bits : Bytes) -> Unit {
+  let new_bytes = bits.length()
   if self.max_entries <= 0 || new_bytes <= 0 || new_bytes > self.max_bytes {
     return
   }
+  let bit_mask = new_bytes * 8 - 1
   match self.index.get(path) {
     Some(existing) => self.remove_idx(existing)
     None => ()
@@ -472,8 +516,8 @@ fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, b
       let slot = self.slots[free_idx]
       slot.key = owned_key
       slot.stamp = stamp
-      slot.bits = bb.bits
-      slot.bit_mask = bb.bit_mask
+      slot.bits = bits
+      slot.bit_mask = bit_mask
       slot.byte_len = new_bytes
       slot.prev = -1
       slot.next = -1
@@ -485,8 +529,8 @@ fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, b
       self.slots.push(BloomLruSlot::{
         key: owned_key,
         stamp,
-        bits: bb.bits,
-        bit_mask: bb.bit_mask,
+        bits,
+        bit_mask,
         byte_len: new_bytes,
         prev: -1,
         next: -1,
@@ -501,6 +545,10 @@ fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, b
   self.total_bytes = self.total_bytes + new_bytes
   self.inserts = self.inserts + 1L
   self.sync_entry_count()
+}
+
+fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, bb : BloomBuilder) -> Unit {
+  self.insert_bits(path, stamp, bb.bits)
 }
 
 let HISTORY_PREFILTER_ENTRIES : AtomicInt = AtomicInt::new(0)
@@ -538,11 +586,126 @@ fn hist_prefilter_insert(path : String, stamp : HistFileStamp, bb : BloomBuilder
   })
 }
 
+/// Safely imports a validated persisted Bloom snapshot into the global cache while keeping
+/// `HISTORY_PREFILTER_ENTRIES` strictly synchronized. Copies `bits` so later caller mutation
+/// cannot violate zero-false-negative invariants.
+pub fn hist_prefilter_import_entry(path : String, stamp : HistFileStamp, bits : Bytes) -> Bool {
+  let len = bits.length()
+  if path == "" ||
+  !is_valid_bloom_byte_len(len) ||
+  !is_valid_hist_stamp(stamp) ||
+  len != bloom_byte_len_for_stamp(stamp) {
+    return false
+  }
+  let owned_bits = copy_bytes(bits)
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit {
+    c.insert_bits(path, stamp, owned_bits)
+  })
+  true
+}
+
+// ── Bounded deduplicated in-process warm queue (O(1) enqueue/pop, zero blocking) ──
+
+struct HistWarmQueue {
+  buf : Array[String]
+  mut head : Int
+  mut len : Int
+  seen : Map[String, Bool]
+}
+
+fn HistWarmQueue::new() -> HistWarmQueue {
+  HistWarmQueue::{ buf: [], head: 0, len: 0, seen: Map::new() }
+}
+
+fn HistWarmQueue::ensure_buf(self : HistWarmQueue) -> Unit {
+  if self.buf.length() == 0 {
+    for _ in 0..<PREFILTER_WARM_QUEUE_CAP {
+      self.buf.push("")
+    }
+  }
+}
+
+fn HistWarmQueue::push(self : HistWarmQueue, path : String) -> Unit {
+  if path == "" || self.len >= PREFILTER_WARM_QUEUE_CAP || self.seen.contains(path) {
+    return
+  }
+  self.ensure_buf()
+  let owned = own_str(path)
+  let tail = (self.head + self.len) % PREFILTER_WARM_QUEUE_CAP
+  self.buf[tail] = owned
+  self.len = self.len + 1
+  self.seen.set(owned, true)
+  HISTORY_PREFILTER_PENDING.store(self.len)
+}
+
+fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[String] {
+  if self.len == 0 {
+    return None
+  }
+  let idx = self.head
+  let path = self.buf[idx]
+  self.buf[idx] = ""
+  self.head = (idx + 1) % PREFILTER_WARM_QUEUE_CAP
+  self.len = self.len - 1
+  let _ = self.seen.remove(path)
+  if self.len == 0 {
+    self.head = 0
+  }
+  HISTORY_PREFILTER_PENDING.store(self.len)
+  Some(path)
+}
+
+fn HistWarmQueue::clear(self : HistWarmQueue) -> Unit {
+  if self.buf.length() > 0 {
+    for i in 0..<self.buf.length() {
+      self.buf[i] = ""
+    }
+  }
+  self.head = 0
+  self.len = 0
+  self.seen.clear()
+  HISTORY_PREFILTER_PENDING.store(0)
+}
+
+let HISTORY_PREFILTER_PENDING : AtomicInt = AtomicInt::new(0)
+
+let HISTORY_PREFILTER_WARM_QUEUE : Mutex[HistWarmQueue] = Mutex::new(HistWarmQueue::new())
+
+/// Pure-memory O(1) bounded enqueue of a transcript path for off-path Bloom warming.
+/// Deduplicates active pending paths and silently drops new items when full (never blocks or grows).
+pub fn hist_prefilter_enqueue_warm(path : String) -> Unit {
+  if path == "" {
+    return
+  }
+  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Unit {
+    q.push(path)
+  })
+}
+
+pub fn hist_prefilter_pop_warm() -> Option[String] {
+  if HISTORY_PREFILTER_PENDING.load() <= 0 {
+    return None
+  }
+  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Option[String] {
+    q.pop()
+  })
+}
+
+pub fn hist_prefilter_pending_count() -> Int {
+  HISTORY_PREFILTER_PENDING.load()
+}
+
+pub fn clear_history_prefilter_warm_queue() -> Unit {
+  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Unit {
+    q.clear()
+  })
+}
+
 /// Off-path single-file Bloom prefilter builder preserving every zero-false-negative guard:
 /// racy-clean pre/post `HistFileStamp` equality, skip if `(path, st0)` is already cached,
 /// `text_clean_eof_kind` checked strictly BEFORE `text_close`, `bytes_fed > 0` (and `>= size`
 /// for plain files), and discard on any open/read/validation error.
-pub fn hist_prefilter_warm_file_with(
+pub fn hist_prefilter_warm_file_with_outcome(
   path : String,
   text_stat : (String) -> Option[HistFileStamp],
   text_open : (String, Bool) -> Result[Option[base_codec::Json], String],
@@ -550,20 +713,21 @@ pub fn hist_prefilter_warm_file_with(
   text_clean_eof_kind : (base_codec::Json) -> Option[Bool],
   text_close : (base_codec::Json) -> Unit,
   wall_ms : () -> Int64,
-) -> Bool {
+) -> HistPrefilterWarmOutcome {
   let st0 = match text_stat(path) {
     Some(st) => st
-    None => return false
+    None => return HistPrefilterWarmOutcome::SkippedEmptyOrMissing
   }
   if !hist_stamp_is_stable(st0, wall_ms()) {
-    return false
+    return HistPrefilterWarmOutcome::SkippedRacy
   }
   if hist_prefilter_has_entries() && hist_prefilter_has_matching_stamp(path, st0) {
-    return false
+    return HistPrefilterWarmOutcome::AlreadyCached
   }
   let hid = match text_open(path, false) {
     Ok(Some(h)) => h
-    _ => return false
+    Ok(None) => return HistPrefilterWarmOutcome::SkippedEmptyOrMissing
+    Err(_) => return HistPrefilterWarmOutcome::Failed
   }
   let bb = BloomBuilder::new_for_stamp(st0)
   let mut clean_eof_is_zst : Option[Bool] = None
@@ -580,28 +744,57 @@ pub fn hist_prefilter_warm_file_with(
     }
   }
   text_close(hid)
-  if !hit_eof ||
-  clean_eof_is_zst != Some(st0.is_zst) ||
-  bb.bytes_fed <= 0L ||
-  (!st0.is_zst && bb.bytes_fed < st0.size) {
-    return false
+  if !hit_eof || clean_eof_is_zst != Some(st0.is_zst) {
+    return HistPrefilterWarmOutcome::Failed
+  }
+  if bb.bytes_fed <= 0L {
+    return HistPrefilterWarmOutcome::SkippedEmptyOrMissing
+  }
+  if !st0.is_zst && bb.bytes_fed < st0.size {
+    return HistPrefilterWarmOutcome::SkippedRacy
   }
   match text_stat(path) {
     Some(st1) if st1.eq(st0) && hist_stamp_is_stable(st0, wall_ms()) => {
       hist_prefilter_insert(path, st0, bb)
-      true
+      HistPrefilterWarmOutcome::Warmed(HistPrefilterSnapshot::{
+        path: own_str(path),
+        stamp: st0,
+        bits: bb.bits,
+      })
     }
-    _ => false
+    Some(_) => HistPrefilterWarmOutcome::SkippedRacy
+    None => HistPrefilterWarmOutcome::SkippedEmptyOrMissing
   }
 }
 
-/// Production off-path prefilter warmer reusing `hist_step_prod`'s local-direct + shell fallback semantics.
-pub fn hist_prefilter_warm_file_prod(
+pub fn hist_prefilter_warm_file_with(
   path : String,
-  client : builders_core::ShellClient,
-  wall_override : Option[() -> Int64] = None,
+  text_stat : (String) -> Option[HistFileStamp],
+  text_open : (String, Bool) -> Result[Option[base_codec::Json], String],
+  text_next : (base_codec::Json) -> Result[Option[String], String],
+  text_clean_eof_kind : (base_codec::Json) -> Option[Bool],
+  text_close : (base_codec::Json) -> Unit,
+  wall_ms : () -> Int64,
 ) -> Bool {
-  hist_prefilter_warm_file_with(
+  hist_prefilter_warm_file_with_outcome(
+    path,
+    text_stat,
+    text_open,
+    text_next,
+    text_clean_eof_kind,
+    text_close,
+    wall_ms,
+  ) is HistPrefilterWarmOutcome::Warmed(_)
+}
+
+/// Production off-path prefilter warmer using in-process `host_shim::text_*_local` exclusively.
+/// `text_stat_stamp_local` succeeding already guarantees a local `World`; if local text ops become
+/// unavailable afterwards, returns `Failed` instead of attempting unreachable shell IPC.
+pub fn hist_prefilter_warm_file_prod_outcome(
+  path : String,
+  wall_override : Option[() -> Int64] = None,
+) -> HistPrefilterWarmOutcome {
+  hist_prefilter_warm_file_with_outcome(
     path,
     fn(fpath : String) -> Option[HistFileStamp] {
       match host_shim::text_stat_stamp_local(fpath) {
@@ -616,29 +809,17 @@ pub fn hist_prefilter_warm_file_prod(
         Some(Ok(Some(id))) => Ok(Some(base_codec::json_int64(id)))
         Some(Ok(None)) => Ok(None)
         Some(Err(e)) => Err(e)
-        None =>
-        match client.shell_sync_json(
-          "text.open",
-          base_codec::json_obj([("path", base_codec::json_str(fpath)), ("lines", base_codec::json_bool(lines))]),
-        ) {
-          Ok(opened) => Ok(builders_core::json_get_last(opened, "id"))
-          Err(e) => Err(e.message)
-        }
+        None => Err("local_text_unavailable")
       }
     },
     fn(hid : base_codec::Json) -> Result[Option[String], String] {
       match hid {
         base_codec::Json::Num(n, _) =>
         match host_shim::text_next_local(n.to_int64()) {
-          Some(res) => return res
-          None => ()
+          Some(res) => res
+          None => Err("local_text_unavailable")
         }
-        _ => ()
-      }
-      match client.shell_sync_json("text.next", base_codec::json_obj([("id", hid)])) {
-        Ok(base_codec::Json::Str(text)) => Ok(Some(text))
-        Ok(_) => Ok(None)
-        Err(e) => Err(e.message)
+        _ => Err("invalid_local_text_id")
       }
     },
     fn(hid : base_codec::Json) -> Option[Bool] {
@@ -648,7 +829,12 @@ pub fn hist_prefilter_warm_file_prod(
       }
     },
     fn(hid : base_codec::Json) -> Unit {
-      hist_close_text_id(hid, client)
+      match hid {
+        base_codec::Json::Num(n, _) => {
+          let _ = host_shim::text_close_local(n.to_int64())
+        }
+        _ => ()
+      }
     },
     fn() -> Int64 {
       match wall_override {
@@ -657,4 +843,12 @@ pub fn hist_prefilter_warm_file_prod(
       }
     },
   )
+}
+
+pub fn hist_prefilter_warm_file_prod(
+  path : String,
+  _client : builders_core::ShellClient,
+  wall_override : Option[() -> Int64] = None,
+) -> Bool {
+  hist_prefilter_warm_file_prod_outcome(path, wall_override=wall_override) is HistPrefilterWarmOutcome::Warmed(_)
 }

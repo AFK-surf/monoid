@@ -241,7 +241,6 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
     text_next: fn(_id : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
     text_close: fn(_id : base_codec::Json) -> Unit { () },
     text_stat: None,
-    text_clean_eof_kind: None,
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
@@ -386,7 +385,6 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
         close_counts.set(id, prev + 1)
       },
       text_stat: None,
-      text_clean_eof_kind: None,
       wall_ms: None,
       thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
       parse_line: mock_pure_parse_line,

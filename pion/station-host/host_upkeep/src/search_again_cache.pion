@@ -425,6 +425,8 @@ fn search_summary_fields(
           ("totalSessions", base_codec::json_int(hs.total_sessions)),
           ("files", base_codec::json_int(hs.files)),
           ("bytes", base_codec::json_int64(hs.bytes)),
+          ("prefilterSkips", base_codec::json_int(hs.prefilter_skips)),
+          ("prefilterMisses", base_codec::json_int(hs.prefilter_misses)),
         ]),
       ))
     }
