@@ -37,19 +37,19 @@ struct LinkOpening {
 
 /// `name`: the AI an account's reason is about.
 fn link_refused(what : String, name~ : String = "") -> host_http::Reply {
-  let (status, text) = match what {
-    "none" => (404, "nothing is prepared under this request")
-    "over" => (409, "this chat is no longer connected to its room")
-    "entered" => (409, "the room was entered already")
-    "invite" => (410, "this invite cannot be used; make another")
-    "network" => (502, "the room's server was not reached; try again with the same invite")
-    "login" => (400, "no account that runs this is signed in")
-    "quota" => (400, "every account that runs this is out of quota")
-    "check" => (400, "no account that runs this passes its check")
-    "program" => (400, "the program that runs this is not installed on this station")
-    _ => (503, "the station is busy; try again shortly")
+  let (status, key, text) = match what {
+    "none" => (404, "station.refused.link.none", "nothing is prepared under this request")
+    "over" => (409, "station.refused.link.over", "this chat is no longer connected to its room")
+    "entered" => (409, "station.refused.link.entered", "the room was entered already")
+    "invite" => (410, "station.refused.link.invite", "this invite cannot be used; make another")
+    "network" => (502, "station.refused.link.network", "the room's server was not reached; try again with the same invite")
+    "login" => (400, "station.refused.link.login", "no account that runs this is signed in")
+    "quota" => (400, "station.refused.link.quota", "every account that runs this is out of quota")
+    "check" => (400, "station.refused.link.check", "no account that runs this passes its check")
+    "program" => (400, "station.refused.link.program", "the program that runs this is not installed on this station")
+    _ => (503, "station.refused.link.busy", "the station is busy; try again shortly")
   }
-  coded(status, text, "station.refused.link." + (if status == 503 { "busy" } else { what }), args=if name == "" { [] } else { [("name", base_codec::json_str(name))] })
+  coded(status, text, key, args=if name == "" { [] } else { [("name", base_codec::json_str(name))] })
 }
 
 fn link_person(v : host_mesh::Viewer) -> String { if v.email != "" { v.email } else { v.sub } }
