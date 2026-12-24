@@ -4,13 +4,12 @@ import "host_runtime"
 import "station_sys"
 
 // What goes on from another station's answer with work of its own (the store, a file, the next thing asked of it): a
-// chat's post or the station's words in a thread of its connect, a platform call through it, a command with a grant, a
-// file of a chat handed here. A pool's worker does each piece and is free in between: `PeerForwards` keeps it until the station answered.
+// chat's post or the station's words in a thread of its connect, a platform call through it, a command with a grant. A pool's worker does each
+// piece and is free in between: `PeerForwards` keeps it until the station answered.
 enum PeerWork {
   WorkPosting(RemotePost, RemotePosting)
   WorkApi(ConnectApiAsked)
   WorkVault(VaultAway, VaultAwaited)
-  WorkFile(HandoffFileProxyJob, HandoffFileAsk)
 }
 
 // Asks `station` for what `work` goes on from. With no `forwards` it is waited for on this thread; with one that takes
@@ -30,7 +29,6 @@ fn PeerWork::next(self : PeerWork, w : World, got : Result[host_mesh::PeerAnswer
     WorkPosting(post, posting) => posting.go_on(w, post.next(got), forwards)
     WorkApi(asked) => asked.next(w, got, forwards)
     WorkVault(away, awaited) => away.next(w, awaited, got, forwards)
-    WorkFile(job, asked) => job.next(w, asked, got, forwards)
   }
 }
 

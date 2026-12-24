@@ -17,12 +17,12 @@ let HANDOFF_THREAD_MESSAGES : String = "SELECT e.ts,e.author,e.text,e.attachment
 fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plugins::CompiledSchedCache, forwards : PeerForwards) -> Unit {
   match job {
     Start(j) => run_cross_station_handoff_job(w, j, sched_cache)
-    Activate(j) => run_handoff_activate_job(w, j, forwards)
+    Activate(j) => run_handoff_activate_job(j)
     StartChat(j) => run_native_chat_handoff_job(w, j, sched_cache)
-    ActivateChat(j) => run_native_chat_activate_job(w, j, forwards)
+    ActivateChat(j) => run_native_chat_activate_job(j)
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
-    VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(w, j, forwards)
+    VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
     TellMoved(j) => j.run(w, forwards)
   }
 }
@@ -585,7 +585,7 @@ fn execute_cross_station_handoff_with(
 }
 
 /// Phase 3 off-actor activation job (`session.handoff.activate`); always notifies actor with `HandoffActivateDone`.
-fn run_handoff_activate_job(w : World, job : HandoffActivateJob, forwards : PeerForwards) -> Unit {
+fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let triggers_json : Array[base_codec::Json] = []
   for tr in job.triggers { triggers_json.push(handoff_trigger_to_json(tr)) }
   let req = base_codec::json_obj([
@@ -593,31 +593,12 @@ fn run_handoff_activate_job(w : World, job : HandoffActivateJob, forwards : Peer
     ("handoffId", base_codec::json_str(job.handoff_id)), ("session", base_codec::json_str(job.session)),
     ("triggeringMessages", base_codec::json_arr(triggers_json)),
   ])
-  forwards.ask(w, job.plane, job.to, job.ws, req, KeptHandoff(HandoffActivated(job)))
-}
-
-// A step of a chat's hand-over asked of the other station, as the actor is told what came of it.
-enum HandoffAsked {
-  HandoffActivated(HandoffActivateJob)
-  HandoffChatActivated(NativeChatActivateJob)
-  HandoffChatStatus(HandoffVerifyPreparedChatJob)
-}
-
-fn HandoffAsked::told(self : HandoffAsked, got : Result[host_mesh::PeerAnswer, String]) -> Unit {
-  let sent = match self {
-    HandoffActivated(job) => {
-      if got.is_ok() { let _ = station_sys::unlink(job.out_file) }
-      job.box.send(Request::HandoffActivateDone(job.source_session, got.is_ok()))
-    }
-    HandoffChatActivated(job) => job.box.send(Request::HandoffChatActivateDone(
-      job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, got.is_ok(), job.pending_reply, job.token,
-    ))
-    HandoffChatStatus(job) => {
-      let status = match got { Ok(a) => field(a.json(), "status"); Err(_) => "" }
-      job.box.send(Request::HandoffPreparedVerified(job.session_key, status == "committed", status == "not_committed"))
-    }
+  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, req, None)
+  let ok = match rep.result {
+    Ok(_) => { let _ = station_sys::unlink(job.out_file); true }
+    Err(_) => false
   }
-  if sent { wake() }
+  if job.box.send(Request::HandoffActivateDone(job.source_session, ok)) { wake() }
 }
 
 /// Arms exponential backoff (`2s -> 4s -> ... -> 60s`) for pending `<data>/handoffs/out-*.json` recovery.

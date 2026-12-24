@@ -25,8 +25,6 @@ fn pwt_answer(raw : String) -> Result[host_mesh::PeerAnswer, String] {
   Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", tool_json(raw))]), None))
 }
 
-fn pwt_plain(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(tool_json(raw), None)) }
-
 fn pwt_said(ch : Channel[host_http::Reply]) -> String {
   match ch.recv() { Some(r) => r.body; None => panic("not answered") }
 }
@@ -66,50 +64,18 @@ test "peer-work: calls and posts through another station's connect are all out a
     debug_assert(pwt_op(says_raw) == "post", "posted there")
     debug_assert(pool.submit(call("", left)), "one more")
     let _ = pwt_ask(plane)
-    // (how a chat handed here stands at the station it came from, and a picture of one handed here with no files)
-    let status_to = fn(session_key : String) -> host_mesh::Reply {
-      debug_assert(pool.submit(Job::HandoffWork(HandoffPoolJob::VerifyPreparedChat(HandoffVerifyPreparedChatJob::{
-        data: dir, here: "st-a", ws: "ws1", session_key, origin_station: "st-b", handoff_id: "h1", stop: host_runtime::CancelToken::new(), plane, box,
-      }))), "how " + session_key + " stands")
-      let (raw, to) = pwt_ask(plane)
-      debug_assert(field(tool_json(raw), "method") == HANDOFF_CHAT_STATUS, "asked how it stands: " + raw)
-      to
-    }
-    let first_to = status_to("s1")
-    let second_to = status_to("s2")
-    let door = host_mesh::PlaneInbox::new()
-    debug_assert(pool.submit(Job::HandoffFileProxy(HandoffFileProxyJob::{
-      stop: host_runtime::CancelToken::new(), plane, ws: "ws1", cands: ["st-b", "st-b"].to_imm(), key: "s1", base: "v.mp4",
-      kind: ProxyPoster(host_mesh::MemberAsk::new(sd_test_viewer(), "GET", "/poster", "{}", "", 1L, door)),
-    })), "a picture")
-    let (_, poster_to) = pwt_ask(plane)
-    debug_assert(pool.forwards.waiting() == 7, "all out, none answered")
+    debug_assert(pool.forwards.waiting() == 4, "all out, none answered")
 
     up_reply.tell(pwt_answer("{\"path\":\"/staged/a.txt\"}"))
     let (api_raw, api_reply) = pwt_ask(plane)
     debug_assert(pwt_op(api_raw) == "api" && api_raw.contains("/staged/a.txt"), "then the call, naming it")
     api_reply.tell(pwt_answer("{\"answer\":{\"code\":7}}"))
     debug_assert(pwt_said(upload).contains("code"), "the call's answer")
-    poster_to.tell(Err("no such station"))
-    let (_, poster_to) = pwt_ask(plane)
-    poster_to.tell(pwt_plain("{\"found\":false}"))
-    debug_assert(door.input.recv().is_some(), "looked for at both, then said to be none")
-    second_to.tell(pwt_plain("{\"status\":\"committed\"}"))
-    first_to.tell(pwt_plain("{\"status\":\"not_committed\"}"))
     says_reply.tell(pwt_answer("\"om_9\""))
     read_reply.tell(Err("no such chat"))
     debug_assert(pwt_said(read).contains("no such chat"), "a refusal is told as it is")
     // (the one worker took the answer before that one)
-    let told : Array[String] = []
-    while told.length() < 3 {
-      match box.try_recv() {
-        Ok(Some(Request::StationSaidTs(1L, 5L, "om_9", _))) => told.push("ts")
-        Ok(Some(Request::HandoffPreparedVerified(key, committed, not))) => told.push(key + " " + committed.to_string() + " " + not.to_string())
-        _ => panic("told only " + told.join(", "))
-      }
-    }
-    debug_assert(told.contains("ts"), "its platform's ts is kept")
-    debug_assert(told.contains("s2 true false") && told.contains("s1 false true"), "each chat as it stands: " + told.join(", "))
+    match box.try_recv() { Ok(Some(Request::StationSaidTs(1L, 5L, "om_9", _))) => (); _ => panic("its platform's ts is kept") }
 
     pool.stop()
     debug_assert(pwt_said(left).contains("station stopping"), "one left as the station stops")
