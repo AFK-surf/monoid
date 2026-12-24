@@ -40,7 +40,7 @@ fn Copies::keeping_of(self : Copies, key : String) -> Keeping {
 
 // What the export knows of where a file is now (`sources`): only files the station's own copy names.
 fn Copies::sources(self : Copies, hashes : Array[String]) -> Result[Map[String,String],String] {
-  export_sources(self.exports, fn() -> Bool { self.stop.load() != 0 }, hashes)
+  copies_step("export", fn() { export_sources(self.exports, fn() -> Bool { self.stop.load() != 0 }, hashes) })
 }
 
 fn export_sources(exports : host_runtime::BoundedChan[ExportAsk], stopped : () -> Bool, hashes : Array[String], until_us : Int64 = 0L) -> Result[Map[String,String],String] {
@@ -87,7 +87,7 @@ fn Copies::level_newest_on(
       sources,
       fn(k : Known, n : Int) -> Unit { seen = Some(k); sent = n },
       fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) },
-      fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { own_transcripts(self.data, h) },
+      fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { copies_step("manifest", fn() { own_transcripts(self.data, h, stopped=fn() -> Bool { self.stop.load() != 0 }) }) },
       station_replica::drop_files_page,
       peer_zstd=self.peer_zstd.get(peer).unwrap_or(false),
       on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) },
@@ -102,6 +102,7 @@ fn Copies::level_newest_on(
       include_transcripts=!self.chat_path(peer) && self.backup.include_transcripts,
       manifests=manifests,
       on_partial=on_partial,
+      stopped=fn() -> Bool { self.stop.load() != 0 },
     ) {
       Ok(done) => return Ok((cur,done))
       Err(f) if f.why.starts_with("ENOENT") => {

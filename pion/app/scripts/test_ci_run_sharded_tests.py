@@ -1129,6 +1129,47 @@ class ShardedRunnerSignalTests(unittest.TestCase):
     def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
 
+    def test_sigterm_while_a_process_starts_cleans_it(self) -> None:
+        # The signal comes after the child runs and before `Popen` returns: the runner's own `Popen` sends it there.
+        with tempfile.TemporaryDirectory(prefix="test-sharded-start-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            marker = os.path.join(tmp, "child.pid")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import os, time",
+                "tmp = os.environ['STUB_MARKER'] + '.tmp'",
+                "with open(tmp, 'w', encoding='utf-8') as f: f.write(str(os.getpid()))",
+                "os.replace(tmp, os.environ['STUB_MARKER'])",
+                "time.sleep(60)",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            wrapper = os.path.join(tmp, "runner.py")
+            Path(wrapper).write_text("\n".join([
+                "import os, runpy, signal, subprocess, sys, time",
+                "sys.path.insert(0, os.path.dirname(sys.argv[1]))",
+                "class Popen(subprocess.Popen):",
+                "    def __init__(self, *a, **k):",
+                "        super().__init__(*a, **k)",
+                "        while self.poll() is None and not os.path.isfile(os.environ['STUB_MARKER']): time.sleep(0.01)",
+                "        os.kill(os.getpid(), signal.SIGTERM)",
+                "subprocess.Popen = Popen",
+                "sys.argv = sys.argv[1:]",
+                "runpy.run_path(sys.argv[0], run_name='__main__')",
+            ]) + "\n")
+            env = {**os.environ, "PIONC": stub_pionc, "STUB_MARKER": marker}
+            child = 0
+            try:
+                r = subprocess.run(
+                    [sys.executable, wrapper, RUNNER, pkg, "--shard", "1/1", "--jobs", "1"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=15.0,
+                )
+                child = int(Path(marker).read_text())
+                self.assertEqual(r.returncode, 143)
+                self.assertTrue(_wait_pid_dead(child), f"left child pid {child} alive")
+            finally:
+                _force_kill_exact_pid(child)
+
     def test_marker_timeout_cleans_runner_and_does_not_hang(self) -> None:
         from unittest import mock
 

@@ -1,0 +1,190 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "station_common"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+// The copies' thread told to stop between two of its asks: what it reads and packs here is looked at too, not the
+// asks alone (each answered at once by then), and what it leaves is done by the next process.
+
+test "copies stop: a manifest's leaves are read no further, here or of a copy kept here" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("stop-read")
+  let tf = rmw_chunks("stop-read-" + clock_monotonic_us().to_string(), [])
+  let (own, enc) = rmw_own(base + "/data", tf, 1)
+  let looks = [0]
+  let third = fn() -> Bool { looks[0] = looks[0] + 1; looks[0] > 3 }
+  match own_transcripts(base + "/data", own, stopped=third) {
+    Err(e) => debug_assert(e == "station stopping", e)
+    Ok(_) => panic("read whole")
+  }
+  debug_assert(looks[0] == 4, "nothing looked at after it: " + looks[0].to_string())
+  // (the same of one kept)
+  let root = base + "/kept"
+  debug_assert(kept_put_file(root, RMW_WS, RMW_ORIGIN, enc.root_hash, enc.root_bytes).is_ok(), "root")
+  for lh in enc.leaves.keys() { match enc.leaves.get(lh) { Some(l) => debug_assert(kept_put_file(root, RMW_WS, RMW_ORIGIN, lh, l.bytes).is_ok(), "leaf"); None => () } }
+  looks[0] = 0
+  debug_assert(kept_transcript_files_of(root, RMW_WS, RMW_ORIGIN, own, stopped=third) is Err(_), "a kept copy's read whole")
+  debug_assert(looks[0] == 4, "nothing looked at after it: " + looks[0].to_string())
+  debug_assert(kept_transcript_files_of(root, RMW_WS, RMW_ORIGIN, own) is Ok(_), "read whole while none stops")
+  // (its generations, each head up to megabytes)
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "batch", rmw_batch(1), "batch".to_bytes()).is_ok(), "batch")
+  debug_assert(kept_held_strict(root, RMW_WS, RMW_ORIGIN, stopped=fn() -> Bool { true }) is Err(_), "held read whole")
+  let _ = remove_tree_under_root(base, base)
+}
+
+// A copy brought level with a keeper from before, the stop coming as its batch is put (`at_batch`) or as its chunks'
+// names were read: how it ended, how often the names were read and how many heads were put.
+fn cst_level(at_batch : Bool) -> (String, Int, Int) {
+  let base = rmw_tmp("stop-level")
+  let (own, _) = rmw_own(base + "/data", rmw_chunks("stop-level-" + clock_monotonic_us().to_string(), []), 1)
+  let sent : Array[station_replica::Head] = []
+  let peer = rmw_ask(base + "/keeper", [], [], sent)
+  let stop = AtomicInt::new(0)
+  let loads = [0]
+  let ended = level_place_with(
+    base + "/data", RMW_WS, own, None,
+    fn(_hs : Array[String]) -> Result[Map[String,String], String] { Ok(Map::new()) },
+    fn(_k : Known, _n : Int) -> Unit { () },
+    fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      if at_batch && jstr(r, "kind") == "batch" { stop.store(1) }
+      peer(r, b)
+    },
+    fn(h : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
+      loads[0] = loads[0] + 1
+      let got = own_transcripts(base + "/data", h)
+      stop.store(1)
+      got
+    },
+    include_transcripts=false,
+    stopped=fn() -> Bool { stop.load() != 0 },
+  )
+  let _ = remove_tree_under_root(base, base)
+  (match ended { Err(f) => f.why; Ok(_) => "level" }, loads[0], sent.length())
+}
+
+test "copies stop: a level reads no chunks' names and packs no head after it" (w : World) {
+  station_sys::set_world(w)
+  let (why, loads, heads) = cst_level(true)
+  debug_assert(why == "station stopping" && loads == 0 && heads == 0, why + " " + loads.to_string() + " " + heads.to_string())
+  let (why2, loads2, heads2) = cst_level(false)
+  debug_assert(why2 == "station stopping" && loads2 == 1 && heads2 == 0, why2 + " " + loads2.to_string() + " " + heads2.to_string())
+}
+
+test "copies stop: a kept copy's handover asks no further keeper, and the next process hands it over whole" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { !station_common::str_array_contains(keepers_for_origin(ws, a, [a, c, xs[0], xs[1]]), c) && !station_common::str_array_contains(keepers_for_origin(ws, a, [a, c, xs[0], xs[1]]), a) })
+  let (parent, base) = hlt_dir("stop")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, ids[0], ids[1]])
+  let roots : Map[String, String] = Map::new()
+  let online : Map[String, Bool] = Map::new()
+  for p in ids {
+    debug_assert(station_sys::mkdir_p(base + "/" + p), "mkdir keeper")
+    roots.set(p, kept_root(base + "/" + p))
+    online.set(p, true)
+  }
+  let mesh = rsc_mesh_ask(roots, online, [0])
+  let asked : Map[String, Bool] = Map::new()
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    asked.set(p2, true)
+    // (as `ask_place` answers once the station stops)
+    if cp.stop.load() != 0 { return Err(stopping_failed()) }
+    let got = mesh(w2, p2, r, b)
+    if asked.length() == 1 && jstr(r, "method") == "replica.held" { cp.stop.store(1) }
+    got
+  }
+  debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { 100000L }), "nothing due again in this process")
+  debug_assert(asked.length() == 1, "the second keeper asked after the stop")
+  debug_assert(hlt_kept(c_root, ws, a), "the copy stays")
+  cp.stop.store(0)
+  asked.clear()
+  asked.set("begun", true)
+  debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { 200000000L }), "handed over")
+  debug_assert(!hlt_kept(c_root, ws, a), "let go once both hold it")
+  for p in ids { debug_assert(hlt_kept(kept_root(base + "/" + p), ws, a), "each holds it") }
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "copies stop: of many copies kept for others, none after the one at hand is read for its handover" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(1)
+  let origins = [hlt_id(0), hlt_id(2), hlt_id(3)]
+  let goes = fn(xs : Array[String]) -> Bool {
+    let roster = [here, xs[0], xs[1]]
+    for o in origins { roster.push(o) }
+    for o in origins { if station_common::str_array_contains(keepers_for_origin(ws, o, roster), here) { return false } }
+    true
+  }
+  let ids = hlt_pick(2, goes)
+  let (parent, base) = hlt_dir("stop-many")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let roster = [here, ids[0], ids[1]]
+  for o in origins { hlt_keep(kept_root(base + "/c"), ws, o); roster.push(o) }
+  let cp = rsc_make_copies(base + "/c", here, ws, roster)
+  let read : Map[String, Bool] = Map::new()
+  let ask = fn(_w : String, _p : String, r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    // (asked only once the copy it is of was read whole here)
+    read.set(jstr(r, "origin"), true)
+    cp.stop.store(1)
+    Err(stopping_failed())
+  }
+  let _ = cp.run_hand_over_on(ask, fn() -> Int64 { 100000L })
+  debug_assert(read.length() == 1, "read after the stop: " + read.length().to_string())
+  for o in origins { debug_assert(hlt_kept(kept_root(base + "/c"), ws, o), "each stays") }
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "copies stop: the store read for a pass, and the note that old generations are gone, end with it" (w : World) {
+  host_shim::set_world(w)
+  let (parent, data) = rw3_tmp("copies-stop-store")
+  let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
+  c.backup.s3.push(test_s3_target())
+  let db = rw3_open_db(data + "/stillfail.db")
+  debug_assert(station_store::mark_retire_old_gens_in_tx(db, "w1", 2L).is_ok(), "ask to retire")
+  let needed = fn() -> Int64 { station_store::retire_old_gens_needed(db, "w1", "test").unwrap_or(-1L) }
+  match c.live_stamps(5000) { Ok(_) => (); Err(e) => panic(e) }
+  let stop = CloudStoreStop::new()
+  stop.say()
+  s3_retired_old_gens(data, "w1", "test", 2L, Some(stop))
+  debug_assert(needed() == 2L, "noted after the stop")
+  s3_retired_old_gens(data, "w1", "test", 2L, Some(CloudStoreStop::new()))
+  debug_assert(needed() == 0L, "noted by the next")
+  // (a stop heard as the pass reads: the word alone, as the thread that says it stores the stop first)
+  c.handle.store_stop.say()
+  debug_assert(c.live_stamps(5000) is Err(_), "the store read on after the stop")
+  db.close()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "copies stop: a workspace left is forgotten no further, what is left of it is no copy, and it goes the next time" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("stop-forget")
+  let root = kept_root(base)
+  let put = fn(ws : String) -> Unit { debug_assert(kept_put(root, ws, RMW_ORIGIN, RMW_GEN, "batch", rmw_batch(1), "batch".to_bytes()).is_ok(), "batch") }
+  let names = fn() -> Array[String] { let xs = station_sys::read_dir(root).unwrap_or([]); xs.sort(); xs }
+  put("wsa")
+  put("wsb")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  kept_forget_workspaces(base, [], stop=stop)
+  debug_assert(names() == ["wsa", "wsb"], "none begun after the stop: " + names().join(","))
+  // (as one cut short leaves it: named as dropped, its bytes there still)
+  debug_assert(station_sys::rename(root + "/wsa", root + "/.dropping-wsa-1"), "cut short")
+  debug_assert(kept_held(root, "wsa", RMW_ORIGIN).gens.length() == 0, "read as a copy")
+  // (joined again since: its new copy is another's, and stays)
+  put("wsa")
+  kept_forget_workspaces(base, ["wsa"])
+  debug_assert(names() == ["wsa"], "forgotten: " + names().join(","))
+  debug_assert(kept_held(root, "wsa", RMW_ORIGIN).gens.length() == 1, "the copy kept")
+  let _ = remove_tree_under_root(base, base)
+}

@@ -324,7 +324,10 @@ fn worker_archive(
       s3_send(w, stop, method, url, headers, b)
     },
     abort_send: Some(fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      s3_send_abort(w, m, u, hs, b)
+      let send = fn(late : host_runtime::CancelToken) -> Result[station_replica::S3HttpResponse, String] { s3_send_abort(w, m, u, hs, b, late=late) }
+      if holder.length() == 0 { return send(host_runtime::CancelToken::new()) }
+      let late = match holder[0].store_stop { Some(s) => s.late; None => host_runtime::CancelToken::new() }
+      holder[0].during("abort", fn() { send(late) })
     }),
     pace: fn() -> Option[station_replica::S3Pace] {
       let mbps = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).upload_mbps
@@ -342,7 +345,7 @@ fn worker_archive(
     locate_fn: archive_locator(data),
     is_stopping: fn() -> Bool { host_runtime::cancelled(stop) },
     yield_asks: fn() -> Unit {
-      if interactive && holder.length() > 0 && !host_runtime::cancelled(stop) {
+      if interactive && !host_runtime::cancelled(stop) {
         let _ = drain_cloud_asks(w, stop, data, origin, holder[0])
       }
     },
@@ -359,7 +362,7 @@ fn worker_archive(
     disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
     disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
-  if interactive { holder.push(archive) }
+  holder.push(archive)
   archive
 }
 
