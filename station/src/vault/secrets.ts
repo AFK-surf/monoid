@@ -1103,6 +1103,24 @@ export class Secrets {
       }
     }
     this.keeper.revokeForSub(ws, sub, ids);
+    if (cancelledRequests.length > 0) {
+      try { this.#d.cardOutcomes?.wake?.(); } catch { /* post-commit wake failure must not abort reset cleanup */ }
+      for (const r of cancelledRequests) {
+        const k = this.#kept(ws, r.id);
+        if (k === null) continue;
+        this.#trackSaved(k);
+        if (k.thread !== null && k.cardTs !== null) {
+          const agent = r.session || k.request.session;
+          this.#d.hub?.store?.withdrawCard?.(agent, k.thread, k.cardTs);
+          if (!this.#d.cardOutcomes) {
+            this.#d.hub?.store?.restateCard?.(agent, k.thread, k.cardTs, (card) => ({
+              ...card,
+              vault: { ...card?.vault, outcome: { status: "withdrawn" } },
+            }));
+          }
+        }
+      }
+    }
     for (const r of cancelledRequests) this.#told(r);
   }
 

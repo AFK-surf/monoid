@@ -85,39 +85,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 16 narrow draw lists are unchanged.
   // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
+  // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 20237:bd91fbc
-    #|waiting wide 15222:e00bb87f
-    #|waiting-dark narrow 20155:6b8481
-    #|waiting-dark wide 15160:2af55a58
-    #|finding narrow 19560:ca854596
-    #|finding wide 17111:323c84c
-    #|finding-dark narrow 19434:fa8117a9
-    #|finding-dark wide 17005:b292b353
-    #|code narrow 20146:676b677c
-    #|code wide 15167:2ea20fb4
-    #|code-dark narrow 20019:ad2aa8a7
-    #|code-dark wide 15060:c90ebf0f
-    #|wrong narrow 20789:50a5a541
-    #|wrong wide 15652:78b585e3
-    #|wrong-dark narrow 20617:76e3781e
-    #|wrong-dark wide 15500:7e103f62
-    #|checking narrow 16962:b6c5e96c
-    #|checking wide 15025:64f22ee2
-    #|checking-dark narrow 16871:4366fb7b
-    #|checking-dark wide 14954:fbbc4f47
-    #|none narrow 23638:ecbc52b0
-    #|none wide 17723:12570643
-    #|none-dark narrow 23520:bc292035
-    #|none-dark wide 17625:52e1c330
-    #|failed narrow 13222:52d30e16
-    #|failed wide 10007:80e51181
-    #|failed-dark narrow 13164:5330df4b
-    #|failed-dark wide 9969:ce51dec6
-    #|nocode narrow 20237:bd91fbc
-    #|nocode wide 15222:e00bb87f
-    #|nocode-dark narrow 20155:6b8481
-    #|nocode-dark wide 15160:2af55a58
+    #|waiting narrow 20083:fbd873eb
+    #|waiting wide 15489:4f56a601
+    #|waiting-dark narrow 20001:daa6732a
+    #|waiting-dark wide 15425:5ec6bd82
+    #|finding narrow 19552:440b9ac0
+    #|finding wide 17613:b0e4f84e
+    #|finding-dark narrow 19426:66a381d1
+    #|finding-dark wide 17505:a61c43f
+    #|code narrow 20066:3a6dfc69
+    #|code wide 15449:8a043bbf
+    #|code-dark narrow 19939:c7285068
+    #|code-dark wide 15340:658ee6cc
+    #|wrong narrow 20635:9d73531b
+    #|wrong wide 15920:245a4169
+    #|wrong-dark narrow 20463:648151b2
+    #|wrong-dark wide 15766:a7b59410
+    #|checking narrow 16808:ae7df10a
+    #|checking wide 15378:3f5bc398
+    #|checking-dark narrow 16717:4b85bdb7
+    #|checking-dark wide 15305:dece0caf
+    #|none narrow 23629:ae5c98ef
+    #|none wide 18026:7b283005
+    #|none-dark narrow 23511:4df1be52
+    #|none-dark wide 17926:bec1ad12
+    #|failed narrow 13068:5cbfd641
+    #|failed wide 10273:b9cd8a18
+    #|failed-dark narrow 13010:b204b944
+    #|failed-dark wide 10233:7203fa6b
+    #|nocode narrow 20083:fbd873eb
+    #|nocode wide 15489:4f56a601
+    #|nocode-dark narrow 20001:daa6732a
+    #|nocode-dark wide 15425:5ec6bd82
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -200,19 +201,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // invar 657185b7 (in pin ff4bcf4e): ShapeContentKey normalization repacks A8 atlas tiles on wide draw lists; all 6 narrow draw lists match origin/main byte for byte, and all 6 wide draw lists differ strictly in kind 11 UV slots 12 and 13 (0 geometry/color/alpha/clip/order/line-count changes).
   // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
+  // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 34447:e73207bd
-    #|station narrow 76759:400375d1
-    #|me-reading narrow 34162:a647adc3
-    #|settings wide 92521:3a003f9d
-    #|station wide 114665:459bb90c
-    #|me-reading wide 83238:66285ad1
-    #|settings-dark narrow 34471:c8d1c7ac
-    #|station-dark narrow 76461:f28949dd
-    #|me-reading-dark narrow 34201:e715f4be
-    #|settings-dark wide 92151:8db3080c
-    #|station-dark wide 114111:33bb81a4
-    #|me-reading-dark wide 82988:14cbd869
+    #|settings narrow 35097:5d020f4
+    #|station narrow 76468:414cf77
+    #|me-reading narrow 34160:dc0ba272
+    #|settings wide 90754:99e3c270
+    #|station wide 112184:a7dac33f
+    #|me-reading wide 81468:e5b0c19
+    #|settings-dark narrow 35118:91bbf114
+    #|station-dark narrow 76173:66192087
+    #|me-reading-dark narrow 34201:4ca52bcb
+    #|settings-dark wide 90373:ab96cabf
+    #|station-dark wide 111629:2f0acbee
+    #|me-reading-dark wide 81217:d48841b6
     #|
 
   ), "style_ref_wbtest.mbt:186")

@@ -1256,6 +1256,18 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     sfbase::features_from_prefs(p)
   })
+  // (QCC's settings on this device: put back as the prefs come, kept in them as they change; a desktop's alone)
+  host_reacts(root, wid, fn() {
+    if !settings::skydive_desktop_here() {
+      return (false, Option::None, [])
+    }
+    let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    (p.is_some(), settings::field(p, "qcc"), settings::skydive_kept_of(settings::skydive_state()))
+  }, fn(now) {
+    if now.0 {
+      settings::skydive_keep(now.1, src.call)
+    }
+  })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;

@@ -365,10 +365,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         // spinner and the refresh mark before 刷新 together), its words where they were all along. By its ink: as far in
         // from the end as the words are from the other, the grid's room round its strokes taking none, so the two ends
         // look alike: button's draw_icon by_ink)
-        let (ink_l, ink_r) = match icon_numbers(icon) {
-          Some(d) => ui::shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-          Option::None => (0.0, 0.0)
-        }
+        let (ink_l, ink_r) = icon_ink_in(icon, button_icon)
         let rest = fn() { dmin(1.0, dmax(1.0 - open.shown(v), 0.0)) }
         let _ = lv.box(fn(room) {
           room.row(.Is(true), loc="src/controls/button_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui").shrink(.Is(0.0), loc="src/controls/button_node.pion@ui") |> ignore
@@ -505,12 +502,11 @@ pub fn foot_button_fit(row : view::View, actions : Array[(String,String)]) -> (D
   let widths : Array[(Double,Double)] = []
   for item in actions {
     let (label,icon) = item
-    let ink = match icon_numbers(icon) {
-      Some(d) => {
-        let (l,r) = ui::shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-        button_icon - l - r + (if th.touch { 8.0 } else { 6.0 })
-      }
-      None => 0.0
+    let ink = if icon_known(icon) {
+      let (l, r) = icon_ink_in(icon, button_icon)
+      button_icon - l - r + (if th.touch { 8.0 } else { 6.0 })
+    } else {
+      0.0
     }
     widths.push((node_words_w(label,ui::sp_at(row.words_scale(),th.t.ui),weight=if th.touch { 600 } else { 500 }),ink))
   }

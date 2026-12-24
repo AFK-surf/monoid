@@ -56,7 +56,7 @@ fn SiteSigninKeep::save(self : SiteSigninKeep, w : World, db : sql_db::Db) -> Re
       let fields = match row { Obj(fields) => fields; _ => [] }
       base_codec::json_obj_set(fields,"save",base_codec::json_str(card.request_id))
       let update = signin_record_state(db,clock_now_ms(w),base_codec::json_obj(fields),"done",box=Some(self.box))
-      if update.is_err() { let _ = self.door.cancel_request(self.caller,self.home,card.request_id) }
+      if update.is_err() { let _ = self.door.cancel_request(w,self.caller,self.home,card.request_id) }
       let _ = update?
       signin_save_decided(w,db,self.box,self.caller.workspace,self.session,card.request_id)
       // The save is requested on the sign-in card itself. Announce the request to its owner using the vault event.

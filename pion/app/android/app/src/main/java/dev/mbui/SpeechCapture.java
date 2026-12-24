@@ -91,12 +91,21 @@ final class SpeechCapture {
         return l < 0.0 ? 0.0 : Math.min(1.0, l);
     }
 
+    private static boolean hasOnDeviceRecognition(Context c) {
+        return Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(c);
+    }
+
+    private static boolean isOnDeviceLanguageError(int error) {
+        return error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+    }
+
     /** {@code {"native":…,"pcm":…}}: the system's recognizer here, and a microphone. */
     static String capabilities() {
         Activity a = Host.activity();
-        Context c = a != null ? a : null;
+        Context c = a != null ? a : StillfailApp.app;
         boolean mic = c != null && c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_MICROPHONE);
-        boolean nat = mic && SpeechRecognizer.isRecognitionAvailable(c);
+        boolean nat = mic && (SpeechRecognizer.isRecognitionAvailable(c) || hasOnDeviceRecognition(c));
         return "{\"native\":" + nat + ",\"pcm\":" + mic + ",\"device\":true}";
     }
 
@@ -158,7 +167,7 @@ final class SpeechCapture {
         if ("native".equals(askedMode)) {
             final String locale = askedLocale;
             pendingNative = true;
-            Host.mainHandler().post(() -> beginNative(a, gen, locale));
+            Host.mainHandler().post(() -> beginNative(a, gen, locale, true));
         } else {
             beginPcm(gen);
         }
@@ -166,16 +175,24 @@ final class SpeechCapture {
 
     private static void beginPcm(final int gen) {
         int least = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        final AudioRecord r;
+        AudioRecord created = null;
         try {
-            r = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
+            created = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(least, PIECE * 2 * 4));
-            if (r.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("not initialized");
-            r.startRecording();
+            if (created.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("not initialized");
+            created.startRecording();
+            if (created.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                throw new IllegalStateException("not recording");
+            }
         } catch (Throwable t) {
-            sayError("unavailable");
+            if (created != null) {
+                try { created.stop(); } catch (Throwable ignored) {}
+                try { created.release(); } catch (Throwable ignored) {}
+            }
+            sayError(t instanceof SecurityException ? "denied" : "unavailable");
             return;
         }
+        final AudioRecord r = created;
         recorder = r;
         sayEvent("started");
         // (the reader alone releases the recorder, as it ends: a stop only stops it, waking a read under way, so it is
@@ -183,7 +200,10 @@ final class SpeechCapture {
         Thread reader = new Thread(() -> {
             try {
                 readPieces(r, gen);
+            } catch (Throwable t) {
+                failActiveRecorder(r, gen, "failed");
             } finally {
+                try { r.stop(); } catch (Throwable ignored) {}
                 try { r.release(); } catch (Throwable ignored) {}
             }
         }, "stillfail-speech");
@@ -200,6 +220,18 @@ final class SpeechCapture {
         }
     }
 
+    private static void failActiveRecorder(final AudioRecord r, final int gen, String code) {
+        boolean unexpected;
+        synchronized (SpeechCapture.class) {
+            unexpected = gen == generation && recorder == r;
+            if (unexpected) {
+                recorder = null;
+                generation++;
+            }
+        }
+        if (unexpected) sayError(code);
+    }
+
     // (on the reader's thread) start `gen`'s pieces read and said till it is stopped or the recorder fails
     private static void readPieces(final AudioRecord r, final int gen) {
         short[] piece = new short[PIECE];
@@ -209,12 +241,19 @@ final class SpeechCapture {
                 if (gen != generation || recorder != r) break;
             }
             int got = 0;
+            int readResult = 0;
             while (got < PIECE) {
                 int n = r.read(piece, got, PIECE - got);
-                if (n <= 0) break;
+                if (n <= 0) {
+                    readResult = n;
+                    break;
+                }
                 got += n;
             }
-            if (got < PIECE) break;
+            if (got < PIECE) {
+                failActiveRecorder(r, gen, readResult == AudioRecord.ERROR_DEAD_OBJECT ? "unavailable" : "failed");
+                break;
+            }
             double sum = 0.0;
             for (int i = 0; i < PIECE; i++) {
                 short s = piece[i];
@@ -224,27 +263,47 @@ final class SpeechCapture {
             }
             double level = levelOf(Math.sqrt(sum / PIECE));
             synchronized (SpeechCapture.class) {
-                if (gen != generation) break;
+                if (gen != generation || recorder != r) break;
             }
             said(("{\"event\":\"pcm\",\"rms\":" + String.format(java.util.Locale.ROOT, "%.3f", level) + ",\"ms\":100}").getBytes(StandardCharsets.UTF_8), bytes);
         }
     }
 
     // (on the main thread, as the recognizer asks)
-    private static void beginNative(Activity a, final int gen, String locale) {
+    private static void beginNative(Activity a, final int gen, String locale, boolean allowOnDevice) {
         synchronized (SpeechCapture.class) {
             if (gen != generation) return;
             pendingNative = false;
         }
-        SpeechRecognizer rec;
+        Activity current = Host.activity();
+        Context ctx = current != null ? current : a.getApplicationContext();
+        boolean useOnDevice = allowOnDevice && hasOnDeviceRecognition(ctx);
+        boolean hasDefault = SpeechRecognizer.isRecognitionAvailable(ctx);
+        SpeechRecognizer created = null;
         try {
-            rec = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
-                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(a)
-                    : SpeechRecognizer.createSpeechRecognizer(a);
+            if (useOnDevice) {
+                try {
+                    created = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx);
+                } catch (Throwable t) {
+                    if (!hasDefault) throw t;
+                    Host.log("speech: createOnDeviceSpeechRecognizer failed, falling back to default recognizer: " + t);
+                    useOnDevice = false;
+                    created = SpeechRecognizer.createSpeechRecognizer(ctx);
+                }
+            } else {
+                if (!hasDefault) {
+                    sayError("unavailable");
+                    return;
+                }
+                created = SpeechRecognizer.createSpeechRecognizer(ctx);
+            }
         } catch (Throwable t) {
-            sayError("unavailable");
+            sayError(t instanceof SecurityException ? "denied" : "unavailable");
             return;
         }
+        final SpeechRecognizer rec = created;
+        final boolean onDevice = useOnDevice;
+        final boolean canFallback = onDevice && hasDefault;
         rec.setRecognitionListener(new RecognitionListener() {
             private boolean mine() {
                 synchronized (SpeechCapture.class) {
@@ -259,9 +318,23 @@ final class SpeechCapture {
             @Override public void onError(int error) {
                 if (!mine()) return;
                 boolean done;
+                boolean fallback;
                 synchronized (SpeechCapture.class) {
                     done = committing;
-                    stopLocked(false);
+                    fallback = !done && canFallback && isOnDeviceLanguageError(error);
+                    if (fallback) {
+                        recognizer = null;
+                        pendingNative = true;
+                    } else {
+                        stopLocked(false);
+                    }
+                }
+                if (fallback) {
+                    try { rec.cancel(); } catch (Throwable ignored) {}
+                    try { rec.destroy(); } catch (Throwable ignored) {}
+                    Host.log("speech: on-device recognizer unavailable for locale (error=" + error + "), falling back to default recognizer");
+                    Host.mainHandler().post(() -> beginNative(a, gen, locale, false));
+                    return;
                 }
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) sayError("denied");
                 else if (done || error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) sayEvent("ended");
@@ -281,7 +354,7 @@ final class SpeechCapture {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        if (onDevice) intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         if (locale != null && !locale.isEmpty()) intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale);
         synchronized (SpeechCapture.class) {
             if (gen != generation) {
@@ -291,7 +364,16 @@ final class SpeechCapture {
             recognizer = rec;
             committing = false;
         }
-        rec.startListening(intent);
+        try {
+            rec.startListening(intent);
+        } catch (Throwable t) {
+            boolean active;
+            synchronized (SpeechCapture.class) {
+                active = gen == generation && recognizer == rec;
+                if (active) stopLocked(false);
+            }
+            if (active) sayError(t instanceof SecurityException ? "denied" : "failed");
+        }
     }
 
     private static String first(Bundle b) {

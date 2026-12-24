@@ -1,0 +1,283 @@
+import "dmath"
+import "invar_icons"
+import "paint"
+
+// Most of the icons are Invar's own (invar-ui's invar_icons), asked for by the names the pages have always used. The pen
+// goes by the size (invar_icons::invar_pen): 1.5 at 16, a little more at 24, so a small icon is never thin. The rest of
+// the names (figures in circles, the marks of what a chat does, drawings Invar has none of) are icon_data's.
+
+///|
+/// The width of the pen at 16 points, in units of the 24 grid.
+let invar_icon_pen : Double = 2.25
+
+///|
+/// Which of Invar's drawings the icon `name` is, and whether it is the solid one; None where icon_data draws it.
+fn invar_icon_of(name : String) -> Option[(String, Bool)] {
+  Some(match name {
+    "agent" => ("org-chart", false)
+    "archive" => ("archive", false)
+    "archive-fill" => ("archive", true)
+    "arrow-down" => ("arrow-down", false)
+    "arrow-left" => ("arrow-left", false)
+    "arrow-right" => ("arrow-right", false)
+    "arrow-up" => ("arrow-up", false)
+    "arrow-up-right" => ("arrow-up-right", false)
+    "back-15" => ("back-15", false)
+    "bell" => ("bell", false)
+    "bell-fill" => ("bell", true)
+    "bell-off" => ("bell-off", false)
+    "bot" => ("bot", false)
+    "boxes" => ("blocks", false)
+    "boxes-fill" => ("blocks", true)
+    "brain" => ("brain", false)
+    "bubble-alert" => ("status-wait", false)
+    "camera" => ("camera", false)
+    "captions" => ("captions", false)
+    "chart" => ("square-chart", false)
+    "chart-fill" => ("square-chart", true)
+    "chat" => ("chat", false)
+    "chats" => ("chats", false)
+    "chats-fill" => ("chats", true)
+    "check" => ("check", false)
+    "check-circle" => ("check-circle", false)
+    "chevron-down" => ("chevron-down", false)
+    "chevron-left" => ("chevron-left", false)
+    "chevron-right" => ("chevron-right", false)
+    "chevron-up" => ("chevron-up", false)
+    "chevrons-up-down" => ("chevrons-up-down", false)
+    "clips" => ("layers", false)
+    "clock" => ("clock", false)
+    "close" => ("close", false)
+    "command" => ("command", false)
+    "compose" => ("compose", false)
+    "copy" => ("copy", false)
+    "cpu" => ("cpu", false)
+    "cut" => ("scissors", false)
+    "devices" => ("devices", false)
+    "disk" => ("save", false)
+    "download" => ("download", false)
+    "edit" => ("pencil", false)
+    "exclamation-triangle" => ("alert-triangle", false)
+    "expand" => ("expand", false)
+    "external" => ("external-link", false)
+    "eye" => ("eye", false)
+    "eye-off" => ("eye-off", false)
+    "eye-off-fill" => ("eye-off", true)
+    "file" => ("file", false)
+    "file-audio" => ("file-audio", false)
+    "file-code" => ("file-code", false)
+    "file-pdf" => ("file-pdf", false)
+    "file-text" => ("file-text", false)
+    "file-video" => ("file-video", false)
+    "file-zip" => ("file-zip", false)
+    "filter" => ("funnel", false)
+    "folder" => ("folder", false)
+    "folder-fill" => ("folder", true)
+    "folder-open" => ("folder-open", false)
+    "folder-plus" => ("folder-plus", false)
+    "forward-15" => ("forward-15", false)
+    "history" => ("history", false)
+    "im" => ("message-square", false)
+    "image-upload" => ("image-plus", false)
+    "inbox" => ("inbox", false)
+    "info" => ("info", false)
+    "key" => ("key", false)
+    "key-2" => ("key", false)
+    "key-back" => ("delete-left", false)
+    "key-board" => ("keyboard", false)
+    "key-shift" => ("shift", false)
+    "key-shift-lock" => ("caps-lock", true)
+    "key-shift-once" => ("shift", true)
+    "key-swap" => ("repeat", false)
+    "keyboard" => ("keyboard", false)
+    "keycap" => ("keycap", false)
+    "landscape" => ("smartphone-landscape", false)
+    "link" => ("link", false)
+    "list" => ("menu", false)
+    "log-in" => ("log-in", false)
+    "log-out" => ("log-out", false)
+    "memory" => ("memory", false)
+    "mic" => ("mic", false)
+    "mic-off" => ("mic-off", false)
+    "minus" => ("minus", false)
+    "laptop" => ("laptop", false)
+    "laptop-fill" => ("laptop", true)
+    "monitor" => ("monitor", false)
+    "monitor-fill" => ("monitor", true)
+    "moon" => ("moon", false)
+    "more" => ("more", false)
+    "mouse-left" => ("mouse-left", false)
+    "mouse-right" => ("mouse-right", false)
+    "move" => ("move", false)
+    "other" => ("circle-more", false)
+    "panel-close" => ("sidebar-right", false)
+    "panel-open" => ("panel-right", false)
+    "paste" => ("clipboard", false)
+    "pause" => ("pause", false)
+    "phone" => ("smartphone", false)
+    "photo" => ("image", false)
+    "pin" => ("pin", false)
+    "pin-off" => ("pin-off", false)
+    "play" => ("play", false)
+    "play-mark" => ("play", true)
+    "plug" => ("plug", false)
+    "plug-fill" => ("plug", true)
+    "plus" => ("plus", false)
+    "pointer" => ("mouse-pointer", false)
+    "power" => ("power", false)
+    "quota" => ("battery-medium", false)
+    "quota-fill" => ("battery-medium", true)
+    "quote" => ("doc-quote", false)
+    "quote-open" => ("quote-open", false)
+    "read" => ("book-text", false)
+    "received" => ("mail", false)
+    "redo" => ("rotate-cw", false)
+    "refresh" => ("refresh", false)
+    "retry" => ("rotate-ccw", false)
+    "said" => ("chat-quote", false)
+    "screen-rotate" => ("screen-rotate", false)
+    "scribble" => ("scribble", false)
+    "search" => ("search", false)
+    "select-all" => ("select-all", false)
+    "send" => ("arrow-up", false)
+    "server" => ("server", false)
+    "server-fill" => ("server", true)
+    "settings" => ("settings", false)
+    "share" => ("share-up", false)
+    "shield-check" => ("shield-check", false)
+    "shrink" => ("minimize", false)
+    "sidebar" => ("panel-left", false)
+    "signal" => ("broadcast", false)
+    "skip-back" => ("skip-back", false)
+    "skip-forward" => ("skip-forward", false)
+    "sliders" => ("sliders", false)
+    "sparks" => ("sparkles", false)
+    "spawned" => ("git-branch", false)
+    "square" => ("square", false)
+    "star" => ("star", false)
+    "star-fill" => ("star", true)
+    "stop" => ("stop", false)
+    "sun" => ("sun", false)
+    "terminal" => ("terminal", false)
+    "text" => ("doc-type", false)
+    "text-size" => ("text-size", false)
+    "think" => ("sparkle", false)
+    "thread" => ("spool", false)
+    "ticket" => ("ticket", false)
+    "trackpad" => ("trackpad", false)
+    "trash" => ("trash", false)
+    "unplug" => ("unplug", false)
+    "update" => ("arrow-up-circle", false)
+    "upload" => ("upload", false)
+    "user" => ("user", false)
+    "user-fill" => ("user", true)
+    "user-plus" => ("user-plus", false)
+    "users" => ("users", false)
+    "view-columns" => ("columns", false)
+    "view-columns-fill" => ("columns", true)
+    "view-tree" => ("list-tree", false)
+    "volume" => ("volume", false)
+    "volume-down" => ("volume-minus", false)
+    "volume-up" => ("volume-plus", false)
+    "volume-x" => ("volume-mute", false)
+    "wait" => ("hourglass", false)
+    "watch" => ("broadcast", false)
+    "web" => ("globe", false)
+    "window-dock" => ("window-dock", false)
+    "wrap" => ("text-wrap", false)
+    "zap" => ("zap", false)
+    "zap-fast" => ("zap", true)
+    "zap-ultrafast" => ("zap-double", true)
+    _ => return None
+  })
+}
+
+///|
+/// Icon `name` as Invar draws it `size` across in `ink`, all of it or its part `part`; None where it is not Invar's.
+fn invar_icon_shapes(name : String, size : Double, ink : Int64, part? : Int) -> Option[Array[paint::Shape]] {
+  guard invar_icon_of(name) is Some((of, solid)) else { return None }
+  let look = if solid { invar_icons::InvarLook::of(3, solid=true) } else { invar_icons::InvarLook::usual() }
+  Some(
+    invar_icons::invar_draw(
+      invar_icons::invar_id(of), size / 24.0, ink, invar_icons::invar_pen(invar_icon_pen, size), look,
+      optical=true, part=part.unwrap_or(-1),
+    ),
+  )
+}
+
+///|
+/// Icon `name` as Invar draws it, made once for each size and ink (no one changes the shapes).
+fn invar_icon_drawn(name : String, size : Double, ink : Int64) -> Option[Array[paint::Shape]] {
+  let key = IconPartsKey::{ name, parts: [], size, ink }
+  match parts_made.get(key) {
+    Some(s) => Some(s)
+    None => {
+      let s = invar_icon_shapes(name, size, ink)
+      if s is Some(shapes) {
+        if parts_made.length() >= 256 {
+          parts_made.clear()
+        }
+        parts_made.set(key, shapes)
+      }
+      s
+    }
+  }
+}
+
+///|
+/// Shapes moved by `off`, in units of `k` points.
+fn shapes_moved(shapes : Array[paint::Shape], off : (Double, Double), k : Double) -> Array[paint::Shape] {
+  if off.0 == 0.0 && off.1 == 0.0 {
+    return shapes
+  }
+  let out : Array[paint::Shape] = []
+  for sh in shapes {
+    let lines : Array[(Array[Double], Bool)] = []
+    for line in sh.outlines {
+      let pts = line.0.copy()
+      for i in 0..<(pts.length() / 2) {
+        pts[2 * i] = pts[2 * i] + off.0 * k
+        pts[2 * i + 1] = pts[2 * i + 1] + off.1 * k
+      }
+      lines.push((pts, line.1))
+    }
+    out.push({ ..sh, outlines: lines })
+  }
+  out
+}
+
+///|
+/// Those shapes as icon_data writes an icon (icon_shapes reads them back): 0 a line, 1 a closed one, 2 a fill's outline, the
+/// first of a fill with a width and its holes with none.
+fn invar_icon_numbers(name : String) -> Option[Array[Double]] {
+  guard invar_icon_shapes(name, 24.0, 0x000000FFL) is Some(shapes) else { return None }
+  let out : Array[Double] = []
+  for sh in shapes {
+    for i, line in sh.outlines {
+      let (pts, closed) = line
+      if sh.stroke == 0L {
+        out.push(2.0)
+        out.push(if i == 0 { 1.0 } else { 0.0 })
+      } else {
+        out.push(if closed { 1.0 } else { 0.0 })
+        out.push(sh.width)
+      }
+      out.push((pts.length() / 2).to_double())
+      for x in pts {
+        out.push(x)
+      }
+    }
+  }
+  Some(out)
+}
+
+///|
+/// Numbers as icon_data's text has them, for a host that draws an icon in its own controls: no finer than a thousandth.
+fn numbers_text(data : Array[Double]) -> String {
+  let out : Array[String] = []
+  for x in data {
+    let whole = dmath::round_half_up(x * 1000.0) / 1000.0
+    out.push(dmath::format_double_shortest(whole))
+  }
+  out.join(" ")
+}

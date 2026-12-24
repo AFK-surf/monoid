@@ -33,6 +33,15 @@ static inline void sf_speech_framer_reset(sf_speech_framer *f, double in_rate) {
   f->in_rate = in_rate > 0.0 ? in_rate : SF_SPEECH_RATE;
 }
 
+// Update the input sample rate across a route change without discarding the partial 100 ms piece in flight.
+static inline void sf_speech_framer_set_rate(sf_speech_framer *f, double in_rate) {
+  double r = in_rate > 0.0 ? in_rate : SF_SPEECH_RATE;
+  if (f->in_rate == r) return;
+  f->in_rate = r;
+  f->at = 0.0;
+  f->has_last = 0;
+}
+
 // How loud a piece's RMS (0..1 of full scale) is shown: -50 dBFS silent, -10 dBFS and over full.
 static inline double sf_speech_level_of(double rms) {
   if (rms <= 0.0) return 0.0;

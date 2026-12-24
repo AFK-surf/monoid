@@ -35,6 +35,8 @@ import "view"
 fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
   settings::clear_opened_secrets(ws=ws, vault=vault)
   clear_vault_editors_for(ws, vault)
+  settings::vault_ask_reset()
+  signin_clear_for(ws, vault)
   if ws == "" && vault == "" {
     recovery_ids.clear()
     if !settings::recovery_words.is_empty() {
@@ -46,6 +48,12 @@ fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
     settings::recovery_words.remove(ws)
     settings::recovery_words_changed()
   }
+}
+
+///|
+fn clear_account_ui_secrets() -> Unit {
+  station_page_reset()
+  slack_reset()
 }
 
 ///|

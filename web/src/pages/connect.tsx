@@ -224,7 +224,7 @@ function Connect() {
       setError((err as Error).message);
     }
   };
-  const form = (
+  return (
     <StandPage title={t(k("title"))} lead={provision ? t(k("targetLead"), { host: consoleHost }) : t("web-pages.cloud.connect.lead", { host: consoleHost, machine: asked || t("web-pages.cloud.connect.aMachine") })}>
       <form className={own.form} onSubmit={join}>
         <Field label={field}>
@@ -247,7 +247,6 @@ function Connect() {
       </form>
     </StandPage>
   );
-  return provision ? <div className={own.provisionPage}>{form}</div> : form;
 }
 
 export function show(root: HTMLElement): void {

@@ -1030,7 +1030,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     if sfbase::inbox_on(src) {
       // (at once, for as long as last chosen: the other times are in the row's menu)
       let span = attention_snooze_span(src)
-      out.push((attention_snooze_words(span), "wait", attention_snooze_words(span), fn() { snooze(it, span) }))
+      out.push((attention_snooze_words(span), "clock", attention_snooze_words(span), fn() { snooze(it, span) }))
     }
     if kind == "alert" && !sfbase::inbox_on(src) {
       match attention_dismiss(src, it) {
@@ -1189,7 +1189,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
                   Some((_, _, _, f)) =>
                   view::transition(within=bar.transitions_root(), fn() {
                     f()
-                    if icon != "wait" && (icon != "check" || !sfbase::inbox_on(src)) { done(it) }
+                    if icon != "clock" && (icon != "check" || !sfbase::inbox_on(src)) { done(it) }
                   })
                   Option::None => ()
                 }
@@ -1303,7 +1303,7 @@ fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::S
     let out : Array[Option[sf::MenuItem]] = []
     if sfbase::inbox_on(src) {
       for k, span in attention_spans {
-        out.push(Some(sf::menu_item_of(attention_snooze_presets(0.0)[k].0, icon="wait", fn() { snooze(it, span) })))
+        out.push(Some(sf::menu_item_of(attention_snooze_presets(0.0)[k].0, icon="clock", fn() { snooze(it, span) })))
       }
       out.push(None)
     }

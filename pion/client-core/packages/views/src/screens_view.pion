@@ -300,7 +300,8 @@ pub fn screen_views_of(env : ScreensEnv, v : Option[base_codec::Json]) -> Array[
       ("ago", base_codec::json_str(format_relative_time(at_ms, env.now_ms, env.utc_offset_min, env.lang))),
       ("control", base_codec::json_bool(sv_true(w, "control"))),
     ]
-    if env.device.length() > 0 && (device == env.device || sv_str(w, "self") == Some(env.device)) {
+    let is_here = env.device.length() > 0 && (device == env.device || sv_str(w, "self") == Some(env.device))
+    if is_here {
       fields.push(("here", base_codec::json_bool(true)))
     }
     if agent {
@@ -309,7 +310,7 @@ pub fn screen_views_of(env : ScreensEnv, v : Option[base_codec::Json]) -> Array[
     if env.control && !agent {
       fields.push(("may", base_codec::json_bool(true)))
     }
-    if !agent && my_names_have(env.my_names, ascii_lower(name)) {
+    if !agent && (is_here || my_names_have(env.my_names, ascii_lower(name))) {
       fields.push(("mine", base_codec::json_bool(true)))
     }
     out.push(base_codec::json_obj(fields))

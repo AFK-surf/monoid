@@ -1,0 +1,62 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// The icon of a pane's switch: thin closed, wide open, and between them only as the pane goes.
+
+///|
+/// The names a pane's icon draws at rest, its closed one and its open one, as icon_node draws them.
+fn pane_test_rests() -> (String, String) {
+  let still = fn(name : String) { moving_test_seen(moving_test_window(fn(c) { icon_node(c, name, 16.0, .Is(0x000000FFL), weighed=true) |> ignore })) }
+  (still("panel-open"), still("panel-close"))
+}
+
+///|
+test "a pane's icon is as far open as the pane is, closed and open the icons those are" {
+  let (closed, whole) = pane_test_rests()
+  if closed == whole { panic("closed and open look the same") }
+  let far : signals::Signal[Double] = signals::signal(0.0)
+  let t = moving_test_window(fn(c) { pane_icon_node(c, fn() { if far.get() > 0.0 { "panel-close" } else { "panel-open" } }, 16.0, fn() { 0x000000FFL }, .Far(fn() { far.get() })) |> ignore })
+  if moving_test_seen(t) != closed { panic("closed: \{moving_test_seen(t)}, not \{closed}") }
+  let mut was = closed
+  for k in [0.5, 1.0] {
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { far.set(k) })
+    t.run_for(20.0)
+    let now = moving_test_seen(t)
+    if now == was { panic("not moved at \{k}") }
+    was = now
+  }
+  if was != whole { panic("open: \{was}, not \{whole}") }
+}
+
+///|
+test "an icon button's pane icon goes there as it is pressed, never under the pointer" {
+  let open : signals::Signal[Bool] = signals::signal(false)
+  let t = moving_test_window(fn(c) {
+    icon_button_node(c, "panel-open", fn() { "preview" }, fn() { open.set(!open.untracked()) }, size=40.0, grounded=false, icon_now=fn() { if open.get() { "panel-close" } else { "panel-open" } }, pane=.Now(fn() { open.get() })) |> ignore
+  })
+  let looks = fn() {
+    let seen : Array[String] = []
+    for _ in 0..<40 {
+      t.run_for(20.0)
+      let now = moving_test_seen(t)
+      if !seen.contains(now) { seen.push(now) }
+    }
+    seen
+  }
+  t.move_to(55.0, 55.0)
+  let closed = looks()[0]
+  t.move_to(20.0, 20.0)
+  let met = looks()
+  if met != [closed] { panic("it moves under the pointer") }
+  for _ in 0..<2 {
+    let from = moving_test_seen(t)
+    t.press_at(20.0, 20.0)
+    t.release(20.0, 20.0)
+    let went = looks()
+    if went.length() < 4 { panic("it is there at once: \{went.length()} looks") }
+    if went[went.length() - 1] == from { panic("it did not go") }
+  }
+  if moving_test_seen(t) != closed { panic("not closed again") }
+}

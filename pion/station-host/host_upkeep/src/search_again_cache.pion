@@ -369,6 +369,9 @@ fn search_summary_fields(
   idx_cand_threads~ : Int = 0,
   idx_cand_blocks~ : Int = 0,
   idx_delta_rows~ : Int = 0,
+  jobs_idx_status~ : String = "disabled",
+  jobs_idx_cand_rows~ : Int = 0,
+  jobs_idx_delta_rows~ : Int = 0,
   deadline_truncated~ : Bool = false,
   more_hits~ : Bool = false,
   idx_eligible~ : Bool = false,
@@ -409,6 +412,9 @@ fn search_summary_fields(
     ("idxCandThreads", base_codec::json_int(idx_cand_threads)),
     ("idxCandBlocks", base_codec::json_int(idx_cand_blocks)),
     ("idxDeltaRows", base_codec::json_int(idx_delta_rows)),
+    ("jobsIdxStatus", base_codec::json_str(jobs_idx_status)),
+    ("jobsIdxCandRows", base_codec::json_int(jobs_idx_cand_rows)),
+    ("jobsIdxDeltaRows", base_codec::json_int(jobs_idx_delta_rows)),
   ]
   match hist_stats {
     Some(hs) => {
