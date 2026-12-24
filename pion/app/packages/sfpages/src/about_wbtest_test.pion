@@ -584,3 +584,92 @@ test "关于 tells the core this machine's station while it shows, and lets go o
 fn named_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
 }
+
+///|
+/// The core's `workspaces` as it says an account here is let into the test channel (its entry's `beta`, of `/v1/me`'s
+/// `user.beta`): one entry more beside the made-up core's, that one's.
+fn beta_account_over(s : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let got = s.topic(name, params).get().snapshot()
+    if name != "workspaces" {
+      return got
+    }
+    let out : Array[codec::Json] = []
+    match got.value {
+      Some(codec::Json::Array(es)) => {
+        for e in es {
+          out.push(e)
+        }
+      }
+      _ => ()
+    }
+    let pairs : Array[(String, codec::Json)] = [
+      ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("lin-beta")), ("email", codec::Json::String("lin@example.com"))]))),
+      ("workspaces", codec::Json::Array([])),
+      ("invitations", codec::Json::Array([])),
+      ("beta", codec::Json::True),
+    ]
+    out.push(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Array(out)), version: got.version + 1 }
+  } }
+}
+
+///|
+test "关于's 下载测试版 on monoid's released build, for an account let into the test channel: under the version's rows, opening this platform's test version (mac, Windows x64 and ARM64, Android, the web's app.monoid.zone, iOS's TestFlight)" {
+  let cases : Array[(Double, Int, Array[(String, String)], String, String)] = [
+    (1280.0, 0, [], "https://app.monoid.build/releases/latest/mac-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (390.0, 2, [], "https://app.monoid.build/releases/latest/android-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 3, [], "https://app.monoid.build/releases/latest/win-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 3, [("STILLFAIL_UPDATE_FEED", "win-arm64")], "https://app.monoid.build/releases/latest/win-arm64-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 4, [], "https://app.monoid.zone", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (390.0, 1, [], "itms-beta://", "在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留"),
+  ]
+  for case in cases {
+    let (w, platform, extra, url, note) = case
+    sfbase::set_test_channel(Option::None)
+    let env : Array[(String, String)] = [("STILLFAIL_PRODUCT", "monoid")]
+    for e in extra { env.push(e) }
+    let t = setting_tester(.About, w, platform=platform, env=env, over=beta_account_over)
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    if !(t.find("下载测试版") is Some(_)) { panic("下载测试版 missing at " + at) }
+    if !(t.find(note) is Some(_)) { panic("its note missing at " + at + ": " + note) }
+    if t.find(note + "。") is Some(_) { panic("its note ends with 。 at " + at + ", unlike the page's other notes") }
+    t.tap_text("下载测试版")
+    if !(t.opened().contains(url)) { panic("下载测试版 at " + at + " opened " + t.opened().join(",") + ", not " + url) }
+  }
+  sfbase::set_test_channel(Option::None)
+}
+
+///|
+test "关于 offers no 下载测试版 to an account not let into the test channel, on the test version itself, nor on still.fail's build" {
+  sfbase::set_test_channel(Option::None)
+  // (no account let in)
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")])
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown to an account not let in") }
+  // (the test version's own app: its build's STILLFAIL_APP_BETA, and the core's prefs.testChannel)
+  let t = setting_tester(.About, 1280.0, platform=0, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_APP_BETA", "1")], over=beta_account_over)
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown on the test version (STILLFAIL_APP_BETA)") }
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")], over=beta_account_over, ready=fn() { sfbase::set_test_channel(Some(true)) })
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown on the test version (prefs.testChannel)") }
+  sfbase::set_test_channel(Option::None)
+  // (still.fail's build: its test version is not monoid.zone)
+  let t = setting_tester(.About, 390.0, platform=2, over=beta_account_over)
+  if !(t.find("下载测试版") is Option::None) { panic("下载测试版 shown on still.fail's build") }
+}
+
+///|
+test "beta_download_target: each platform's test version" {
+  let cases : Array[(Int, String, String)] = [
+    (0, "mac", "https://app.monoid.build/releases/latest/mac-beta"),
+    (1, "", "itms-beta://"),
+    (2, "android", "https://app.monoid.build/releases/latest/android-beta"),
+    (3, "win", "https://app.monoid.build/releases/latest/win-beta"),
+    (3, "win-arm64", "https://app.monoid.build/releases/latest/win-arm64-beta"),
+    (4, "", "https://app.monoid.zone"),
+    (5, "linux", "https://monoid.zone/"),
+  ]
+  for c in cases {
+    let got = sfbase::beta_download_target(c.0, c.1)
+    if got != c.2 { panic("platform \{c.0} feed " + c.1 + ": " + got + ", not " + c.2) }
+  }
+}
