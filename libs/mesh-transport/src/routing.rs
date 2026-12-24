@@ -124,6 +124,15 @@ struct Backoff {
     tried_neighbors: BTreeSet<Node>,
 }
 
+type Answers = BTreeMap<Node, Vec<(Vec<Node>, u64)>>;
+
+fn retain_answers(answers: &mut Answers, keep: impl Fn(&[Node], u64) -> bool) {
+    answers.retain(|_, kept| {
+        kept.retain(|(path, until)| keep(path, *until));
+        !kept.is_empty()
+    });
+}
+
 #[derive(Debug)]
 pub struct Router {
     me: Node,
@@ -145,7 +154,7 @@ pub struct Router {
     bootstrap_after: BTreeMap<Node, u64>,
     /// The way back on circuits a peer used that found no room in `routes`, until each lapses. The peer keeps its
     /// own two routes to here, not ours, and QUIC takes an answer only on the circuit it was reached by.
-    answers: BTreeMap<Node, Vec<(Vec<Node>, u64)>>,
+    answers: Answers,
 }
 
 impl Router {
@@ -204,6 +213,9 @@ impl Router {
                 && r.path.iter().skip(1).take(r.path.len().saturating_sub(2)).all(|n| self.transit.contains(n)));
             !routes.is_empty()
         });
+        let mut answers = std::mem::take(&mut self.answers);
+        retain_answers(&mut answers, |path, _| self.path_ok(path));
+        self.answers = answers;
         self.searches.retain(|n, _| self.allowed.contains(n));
         self.backoff.retain(|n, _| self.allowed.contains(n));
         self.direct_dead_until.retain(|n, _| self.allowed.contains(n));
@@ -219,7 +231,7 @@ impl Router {
         let pair=|first:Option<&Node>,last:Option<&Node>|
             (first==Some(&leaf) && last==Some(&target)) || (first==Some(&target) && last==Some(&leaf));
         self.routes.retain(|_,routes| {routes.retain(|r|!pair(r.path.first(),r.path.last()));!routes.is_empty()});
-        self.answers.retain(|_,answers| {answers.retain(|(path,_)|!pair(path.first(),path.last()));!answers.is_empty()});
+        retain_answers(&mut self.answers, |path, _| !pair(path.first(),path.last()));
         self.forward.retain(|_,(message,_)|!matches!(message,Message::Discover {path,target,..} if pair(path.first(),Some(target))));
         if let Some(peer)=if self.me==leaf {Some(target)} else if self.me==target {Some(leaf)} else {None} {
             self.searches.remove(&peer);self.backoff.remove(&peer);self.direct_dead_until.remove(&peer);self.active.remove(&peer);self.optimize_after.remove(&peer);
@@ -251,6 +263,7 @@ impl Router {
 
     pub fn link_down(&mut self, node: Node) {
         self.neighbors.remove(&node);
+        retain_answers(&mut self.answers, |path, _| path.get(1) != Some(&node));
         let mut lost_targets = Vec::new();
         self.routes.retain(|target, routes| {
             let before = routes.len();
@@ -411,10 +424,7 @@ impl Router {
 
     pub fn expire(&mut self, now: u64) {
         self.forward.retain(|_, (_, until)| *until > now);
-        self.answers.retain(|_, answers| {
-            answers.retain(|(_, until)| *until > now);
-            !answers.is_empty()
-        });
+        retain_answers(&mut self.answers, |_, until| until > now);
         self.routes.retain(|_, routes| {
             routes.retain(|r| r.until > now);
             !routes.is_empty()
@@ -527,11 +537,9 @@ impl Router {
         answers.truncate(MAX_ANSWERS);
     }
 
-    /// Admission and links can change after a way back was kept, so both are checked as it is used.
     fn answer_path(&self, peer: &Node, requested: &[u8; 32]) -> Option<Vec<Node>> {
         self.answers.get(peer)?.iter().map(|(path, _)| path)
-            .find(|path| circuit(self.scope, self.policy, path) == *requested
-                && self.path_ok(path) && self.neighbors.contains(&path[1]))
+            .find(|path| circuit(self.scope, self.policy, path) == *requested)
             .cloned()
     }
 
@@ -615,7 +623,11 @@ impl Router {
         self.active.insert(target, now.saturating_add(IDLE_MS));
         let answer = self.answer_path(&target, &requested);
         let Some(routes) = self.routes.get_mut(&target).filter(|rs| !rs.is_empty()) else {
-            return self.discover(target, now);
+            let mut actions = self.discover(target, now);
+            if let Some(path) = answer {
+                actions.push(self.send(path[1], Message::Data { path, cursor: 1, packet }));
+            }
+            return actions;
         };
         routes[0].until = now.saturating_add(IDLE_MS);
         let preferred = routes[0].path.clone();
@@ -979,9 +991,7 @@ impl Router {
                     )];
                 }
                 let target = *path.last().unwrap();
-                if let Some(answers) = self.answers.get_mut(&target) {
-                    answers.retain(|(kept, _)| *kept != path);
-                }
+                retain_answers(&mut self.answers, |kept, _| kept != path);
                 let mut removed = false;
                 if let Some(routes) = self.routes.get_mut(&target) {
                     let before = routes.len();
@@ -1319,19 +1329,27 @@ mod tests {
         reach(&mut w, 1);
         assert_eq!(w[0].routes(&n(3)).len(), 2, "the way back takes no measured route's place");
         assert_eq!(sent(&mut w, 0xc0, 2), vec![third.clone()]);
-        // It goes with the link, the admission or the circuit it stands on, and lapses unused.
+        // It goes with the link, the admission or the circuit it stands on, never to come back by itself, and lapses.
         w[0].link_down(n(2));
-        assert!(!sent(&mut w, 0xc0, 3).contains(&third));
+        assert!(w[0].answers.is_empty());
         w[0].link_up(n(2));
+        assert!(!sent(&mut w, 0xc0, 3).contains(&third));
+        reach(&mut w, 4);
         w[0].directory([n(0), n(1), n(3)]).unwrap();
-        assert!(!sent(&mut w, 0xc0, 4).contains(&third));
+        assert!(w[0].answers.is_empty());
         w[0].directory((0..5).map(n)).unwrap();
         w[0].link_up(n(2));
-        reach(&mut w, 5);
-        w[0].receive(n(2), Frame { scope: n(99), message: Message::Broken { path: third.clone(), cursor: 0 }}, 6);
-        assert!(!sent(&mut w, 0xc0, 7).contains(&third));
+        assert!(!sent(&mut w, 0xc0, 5).contains(&third));
+        reach(&mut w, 6);
+        w[0].receive(n(2), Frame { scope: n(99), message: Message::Broken { path: third.clone(), cursor: 0 }}, 7);
+        assert!(w[0].answers.is_empty());
+        // It still carries the answer once both measured routes are gone, while a new one is looked for.
         reach(&mut w, 8);
-        assert!(w[0].answer_path(&n(3), &id).is_some());
+        w[0].link_down(n(3));
+        w[0].link_down(n(1));
+        assert!(w[0].routes(&n(3)).is_empty());
+        assert_eq!(sent(&mut w, 0xc0, 9), vec![third.clone()]);
+        assert!(w[0].searches.contains_key(&n(3)));
         w[0].expire(8 + IDLE_MS);
         assert!(w[0].answers.is_empty());
     }
