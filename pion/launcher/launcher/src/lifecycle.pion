@@ -9,7 +9,7 @@ struct Child {
   mut version : String
   mut mcp : Int
   mut admin : Int
-  started : Int64
+  mut started : Int64
   mut start_phase : String
   mut start_rank : Int
   mut ready : Int64
@@ -90,6 +90,8 @@ struct State {
   mut heal_poll : Int64
   mut heal_app_stamp : String
   mut restart : Int64
+  // `restart` waits for the installer to put the release before back, not for a backoff.
+  mut restart_after_rollback : Bool
   mut delay : Int64
   mut failures : Int
   mut parent_at : Int64
@@ -115,6 +117,8 @@ struct State {
   // When the release's Pion is tried again, by the wall clock; -1 where nothing is held for stalls.
   mut stall_at : Int64
   mut stall_trial : Bool
+  // The clocks as last looked at (`catch_up`).
+  mut seen : Clocks
 }
 
 fn can_publish(s : State) -> Bool {
@@ -213,7 +217,8 @@ fn delay_restart(s : State, t : Int64, failed : Bool) -> Unit {
 
 // The next start, at `t` or once the installer had its while to put the release before back (`not_taken_over`).
 fn restart_at(s : State, t : Int64) -> Unit {
-  s.restart = if t < s.rollback_at { s.rollback_at } else { t }
+  s.restart_after_rollback = t < s.rollback_at
+  s.restart = if s.restart_after_rollback { s.rollback_at } else { t }
   s.rollback_at = 0L
 }
 
@@ -241,6 +246,45 @@ fn extend_sleep(a : Child, t : Int64, interval : Int64) -> Unit {
     a.heartbeat = t + interval
     a.extended = true
   }
+}
+
+// `mono` (`now`) goes on while a Mac sleeps, `up` never does; on Linux and Windows both stand still.
+struct Clocks {
+  wall : Int64
+  mono : Int64
+  up : Int64
+}
+
+fn clocks(w : World) -> Clocks { Clocks::{ wall : clock_now_ms(w), mono : now(), up : uptime_ms() } }
+
+// A deadline still ahead at `since` counts no time asleep: exactly that much later, so one that passed awake stays so.
+fn later(at : Int64, since : Int64, slept : Int64) -> Int64 {
+  if at == never || at <= since { at } else { at + slept }
+}
+
+// Nothing the launcher waits for could go on while the machine slept, for `slept` ms of `now` since `since`. Waits
+// before a next try (restart, relink, heal, a front's next probe) go on asleep, so that a try is not held back longer,
+// and so does the wait after a kill: nothing more is asked of that process. The heartbeat is `extend_sleep`'s.
+fn put_off(s : State, since : Int64, slept : Int64) -> Unit {
+  // (less is the clocks read one after the other, not a sleep)
+  if slept < 1000L { return }
+  for a in [s.current, s.next, s.retiring] {
+    if a.id > 1 {
+      if !a.killed { a.by = later(a.by, since, slept) }
+      // (what `ready_max` and `stable` are counted from)
+      if a.ready == never { a.started = a.started + slept }
+      else if a.ready + s.times.stable > since { a.ready = a.ready + slept }
+    }
+  }
+  if s.checking.id > 1 {
+    s.checking.started = s.checking.started + slept
+    s.checking.deadline = later(s.checking.deadline, since, slept)
+  }
+  if s.front.connection.fd > 2 { s.front.due = later(s.front.due, since, slept) }
+  if s.restart_after_rollback { s.restart = later(s.restart, since, slept) }
+  s.rollback_at = later(s.rollback_at, since, slept)
+  s.heal_install_deadline = later(s.heal_install_deadline, since, slept)
+  s.drained = later(s.drained, since, slept)
 }
 
 fn wake(wall : Int64, mono : Int64, planned : Int64) -> Bool {

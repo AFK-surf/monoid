@@ -6,8 +6,8 @@ struct VersionCheck {
   mut fd : Int
   path : String
   meta : String
-  started : Int64
-  deadline : Int64
+  mut started : Int64
+  mut deadline : Int64
   mut output : String
 }
 
