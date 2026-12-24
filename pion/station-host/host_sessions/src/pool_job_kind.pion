@@ -146,7 +146,7 @@ fn job_kind(job : Job) -> String {
     DeleteSessionFiles(_) => "DeleteSessionFiles"
     DeleteCascadeFiles(_) => "DeleteCascadeFiles"
     CascadeSharedUploads(_) => "CascadeSharedUploads"
-    StateWriteRetry(_) => "StateWriteRetry"
+    StateWriteRetry(_, _) => "StateWriteRetry"
     RemoteJobsEnds(_) => "RemoteJobsEnds"
     AccountLeaseFetch(_) => "AccountLeaseFetch"
   }

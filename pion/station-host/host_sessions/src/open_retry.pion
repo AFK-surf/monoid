@@ -1,11 +1,11 @@
-import "base_codec"
 import "sessions_actors"
 import "sql_db"
 
-// A turn whose session did not open in time (`TurnFailKind::OpenTimeout`), its prompt never given: started again by the
-// station itself, by the rule and as often as Node's actors do (sessions_actors `transient_step` "open_timeout"), then
-// left for a person. Its messages stay held until then, as a start's that failed for the network do, and its count is
-// kept with theirs (net_retry.pion `NET_STARTS`).
+// A turn whose agent did not start in time (`TurnFailKind::OpenTimeout`: Codex's loop says so of its own,
+// codex_patience.pion, the sessions actor of every other, open_deadline.pion), its prompt never given: started again by
+// the station itself, by the rule and as often as Node's actors do (sessions_actors `transient_step` "open_timeout", or
+// "unreached" while its runtime's model is waited on), then left for a person. Its messages stay held until then, as a
+// start's that failed for the network do, and its count is kept with theirs (net_retry.pion `NET_STARTS`).
 
 fn open_timed_out(
   w_opt : Option[World],
@@ -19,28 +19,9 @@ fn open_timed_out(
   now_ms : Int64,
   now_mono_ms : Int64,
 ) -> Bool {
-  let sk = owner.slot_key(key)
-  let tries = net_count_of(NET_STARTS, owner, key)
-  let secs = match sessions_actors::transient_step("open_timeout", false, false, false, false, tries) {
-    sessions_actors::TransientStep::TryStartAgain(s) => s
-    _ => { net_forget(owner, key); return false }
+  let reason = if net_model_waited_on(owner, runtime) { "unreached" } else { "open_timeout" }
+  match sessions_actors::transient_step(reason, false, false, false, false, net_count_of(NET_STARTS, owner, key)) {
+    sessions_actors::TransientStep::TryStartAgain(secs) => net_start_again(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms, notice="station.notice.openTimedOutRetrying")
+    _ => { net_forget(owner, key); false }
   }
-  NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, tries + 1) })
-  let ms = net_seconds(secs) * 1000L
-  net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.openTimedOutRetrying")
-  engine.app.gen().counters.now = now_ms.to_double()
-  let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
-  // (`network:` is what waiting_timers.pion reads a wait of this kind by, a restart's too)
-  if engine.end_turn(run.turn, "failed", base_codec::json_str("network: " + error_msg), base_codec::json_str("waiting"), base_codec::json_num(secs), stop_key=Some(key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) }
-  match run.pending {
-    Some(p) => {
-      NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(sk, NetRedeliver::{ key: key, runtime: runtime, due_mono_ms: now_mono_ms + ms }) })
-      if p.newest != "" { fail_input(owner, key, p.newest) }
-    }
-    // (a turn of its own that held no message goes on as a turn)
-    None => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ms, seconds: net_seconds(secs) })
-  }
-  owner.release_slot(key)
-  owner.borrow.sync_local_active(owner)
-  true
 }

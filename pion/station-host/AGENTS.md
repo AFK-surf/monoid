@@ -130,11 +130,11 @@ Rules only: a file's Node source is its head comment's to say.
   file, ACP runtimes the system prompt or rules their driver takes), a saved preset after the station's instructions.
   A host-isolated Comma (`mcp_only`) session gets only its owner's instructions, none of the host's chat tools.
 - What the station tells an agent apart from its chat (a job's end, its workspace over its limit, another station's
-  chat's state) is a station notice (`InboxNotices`), never an entry people read.
+  chat's state) is a station notice (`InboxNotices`), no entry.
 - A vault use an agent asks posts its card in the asking chat at once, and a person's decision is told to that
   session before the answer goes: never an answer saying a card was posted when none was.
-- A turn ending without a state is closed as completed and followed by a `nudge` turn (`nudge.pion`); a stopped turn
-  ends `aborted`, never failed.
+- A turn ending without a state is closed as completed and nudged (`nudge.pion`), once if it posted; one that told
+  nobody is said in its chat. Stopped: `aborted`.
 
 ## Native and platforms
 
