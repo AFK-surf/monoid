@@ -687,13 +687,13 @@ fn replay_current(db : sql_db::Db, item : station_store::CloudReplay) -> Bool {
 fn replay_session_at(w : Option[World], now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager,
   owner : TurnOwner, item : station_store::CloudReplay, connects : Option[host_connects::ConnectsHandle],
   passwords : Option[host_passwords::PasswordsService], copies : Option[host_upkeep::CopiesHandle],
-  devices : Option[host_devices::DevicesService]) -> Unit {
+  devices : Option[host_devices::DevicesService], remoting : Option[Remoting] = None) -> Unit {
   let waiter = CloseWaiter::Replay(item, w)
   if !replay_current(db, item) {
     waiter.answer(said(409, "The session or backup settings changed. Retry backup replay."))
     return
   }
-  if let Some(r) = delete_session_deferred_at(w, now, db, jobs, owner, item.key, connects, passwords, copies, waiter, devices=devices) {
+  if let Some(r) = delete_session_deferred_at(w, now, db, jobs, owner, item.key, connects, passwords, copies, waiter, devices=devices, remoting=remoting) {
     waiter.answer(r)
   }
 }
@@ -769,7 +769,8 @@ fn start_delete_local_session_at(
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }
       if let Some(browser) = connects { browser.archive_browser(key) }
       let _ = owner.device_tunnels.close(key, None)
-      release_archived_passwords(passwords,key,now)
+      if let Some(rem) = remoting { rem.archived(key, db=Some(db)) }
+      release_archived_passwords(passwords,key,now,db=Some(db))
       if let Some(d) = devices { d.notify_session_archived(key, workspace=orig_ws) }
       tell_removed(copies,db,key,gone,if tails.length() > 0 { tails[0] } else { base_codec::json_null() })
       tell_removed_events(owner,db,key,gone)

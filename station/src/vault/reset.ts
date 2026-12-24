@@ -8,6 +8,7 @@ import { type Cloud, joinedPendingPath, pendingLockPath, personChainsOf, seenDev
 import { chainsSameOrSuccessionDescendant, lockOffSafeRoots, personalVaultLock, selectWinningReset, winningResetChain } from "../cloud/vault-lock.ts";
 import { type Viewer } from "../mesh/credential.ts";
 import { CHAINS_A_PERSON, isRetiredChain, subOf } from "../mesh/person-chains.ts";
+import { enqueueCardOutcome, hasCardOutbox, installCardOutbox } from "../store/card-outbox.ts";
 import { type Request, type VaultReset, vaultResetHash, vaultResetHistoryOk, vaultResetOk } from "./crypto.ts";
 import type { VaultStore } from "./store.ts";
 
@@ -179,8 +180,9 @@ function zeroLeakCleanupInTx(
   ownerEmail: string,
   win: VaultReset,
   winHash: string,
-  nowS: number,
+  nowMs: number,
 ): Request[] {
+  const nowS = Math.floor(nowMs / 1000);
   const cancelledRequests: Request[] = [];
   db.prepare(
     "INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?, ?, '', '', '', '', 'vault-reset', ?)",
@@ -195,8 +197,16 @@ function zeroLeakCleanupInTx(
     } catch { /* ignore */ }
   }
 
-  const pendingRows = db.prepare("SELECT id, body FROM vault_requests WHERE ws = ? AND status = 'pending'").all(ws) as { id: string; body: string }[];
+  const hasEntries = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get() !== undefined;
+  const pendingRows = db.prepare("SELECT id, session, body FROM vault_requests WHERE ws = ? AND status = 'pending'").all(ws) as {
+    id: string;
+    session: string;
+    body: string;
+  }[];
   const updateReq = db.prepare("UPDATE vault_requests SET status = 'withdrawn', body = ? WHERE ws = ? AND id = ? AND status = 'pending'");
+  const readCard = hasEntries
+    ? db.prepare("SELECT thread, card_ts FROM vault_requests WHERE ws = ? AND id = ?")
+    : null;
   for (const rr of pendingRows) {
     let reqObj: Request & { resetReason?: string };
     try { reqObj = JSON.parse(rr.body) as Request & { resetReason?: string }; } catch { continue; }
@@ -204,8 +214,33 @@ function zeroLeakCleanupInTx(
     if ((ownerEmail !== "" && rOwner === ownerEmail) || personalVaultIds.has(reqObj.vault)) {
       reqObj.status = "withdrawn";
       reqObj.resetReason = "vault_reset";
-      updateReq.run(JSON.stringify(reqObj), ws, rr.id);
-      cancelledRequests.push(reqObj);
+      const updated = updateReq.run(JSON.stringify(reqObj), ws, rr.id).changes;
+      if (Number(updated) > 0) {
+        if (readCard !== null) {
+          const card = readCard.get(ws, rr.id) as { thread: number | null; card_ts: string | null } | undefined;
+          if (card !== undefined && card.thread !== null && card.card_ts !== null && card.card_ts !== "") {
+            if (!hasCardOutbox(db)) installCardOutbox(db);
+            const reqSession = typeof reqObj.session === "string" && reqObj.session !== "" ? reqObj.session : rr.session;
+            const cardRow = db.prepare(
+              "SELECT n FROM entries WHERE thread = ? AND ts = ? AND kind = 'message' AND author_kind = 'agent' AND author = ? AND card IS NOT NULL",
+            ).get(card.thread, card.card_ts, reqSession) as { n: number } | undefined;
+            if (cardRow !== undefined) {
+              db.prepare(
+                "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES(?, ?, ?, ?)",
+              ).run(card.thread, cardRow.n, reqSession, nowMs);
+            }
+            enqueueCardOutcome(db, {
+              thread: card.thread,
+              ts: card.card_ts,
+              agent: reqSession,
+              field: "vault",
+              close: true,
+              outcome: { status: "withdrawn" },
+            });
+          }
+        }
+        cancelledRequests.push(reqObj);
+      }
     }
   }
 
@@ -593,7 +628,7 @@ export function applyResetBatch(
   let winnerChanged = false;
   let finalWin: VaultReset | null = null;
   let finalWinHash = "";
-  const nowS = Math.floor(d.now() / 1000);
+  const nowMs = d.now();
 
   d.db.exec("BEGIN IMMEDIATE");
   try {
@@ -626,7 +661,7 @@ export function applyResetBatch(
           // match `safe_root` so it takes effect, any pending requests left from safe mode are
           // cleaned up by the next reset.
           if (!isSafeMode) {
-            cancelledRequests = zeroLeakCleanupInTx(d.db, ws, sub, ownerEmail, afterWin, finalWinHash, nowS);
+            cancelledRequests = zeroLeakCleanupInTx(d.db, ws, sub, ownerEmail, afterWin, finalWinHash, nowMs);
           }
         }
       }

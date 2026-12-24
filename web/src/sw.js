@@ -107,18 +107,95 @@ async function localized(notice) {
   return words ? pushBody(notice.kind, notice.noticeCode, words, lang, self.location.origin) : null;
 }
 
+/** Whether this worker runs on Apple WebKit (Safari / iOS Home Screen PWA), where `userVisibleOnly` has no
+ *  foreground-window exemption and silent pushes revoke the subscription after three strikes. */
+function isAppleWebKit() {
+  const ua = typeof navigator === "object" && navigator ? navigator.userAgent : "";
+  if (typeof ua !== "string" || !ua.includes("AppleWebKit")) return false;
+  return !/\b(?:(?:Headless)?Chrome|Chromium|EdgA?|OPR|Firefox|Android)\b/.test(ua);
+}
+
+/** Whether the current push subscription uses Apple Push Service (`*.push.apple.com`). */
+async function isApplePushSubscription() {
+  try {
+    const sub = await self.registration?.pushManager?.getSubscription?.();
+    if (!sub || typeof sub.endpoint !== "string") return false;
+    const host = new URL(sub.endpoint).hostname.toLowerCase();
+    return host === "push.apple.com" || host.endsWith(".push.apple.com");
+  } catch {
+    return false;
+  }
+}
+
+async function requiresVisibleNotification() {
+  return isAppleWebKit() || await isApplePushSubscription();
+}
+
+async function fetchVapidKey() {
+  try {
+    const res = await fetch("/v1/push/key", { cache: "no-cache", signal: AbortSignal.timeout(PUSH_WORDS_MS) });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (typeof data?.vapid !== "string" || data.vapid === "") return null;
+    const padded = data.vapid.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(data.vapid.length / 4) * 4, "=");
+    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+// Standalone web pages that never boot the Pion app (cloud/src/web.ts WEB_PAGES + admin console).
+const NON_APP_PAGE = /^\/(?:login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|web|admin(?:\/.*)?|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+
+function isAppPageUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || rawUrl === "") return false;
+  try {
+    const url = new URL(rawUrl, self.location.origin);
+    return url.origin === self.location.origin && !NON_APP_PAGE.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 self.addEventListener("push", (event) => {
   let notice = null;
   try { notice = event.data?.json() ?? null; } catch { /* not ours */ }
   if (!notice || notice.type !== "notice") return;
   event.waitUntil((async () => {
-    const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    // (shown by a page of the app looked at, which shows its notices itself: only one whose app says so)
-    const looked = pages.filter((page) => page.visibilityState === "visible");
-    const answers = await Promise.all(looked.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
-    if (answers.some((answer) => answer?.showing === true)) return;
+    if (!(await requiresVisibleNotification())) {
+      const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      // (shown by a page of the app looked at, which shows its notices itself: only one whose app says so)
+      const looked = pages.filter((page) => page.visibilityState === "visible");
+      const answers = await Promise.all(looked.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
+      if (answers.some((answer) => answer?.showing === true)) return;
+    }
     const body = (await localized(notice).catch(() => null)) ?? notice.body;
     await self.registration.showNotification(notice.title, { body, tag: notice.tag, icon: "/icon-192.png", data: { url: notice.url } });
+  })());
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    let subscription = event.newSubscription ?? null;
+    if (!subscription && self.registration?.pushManager?.subscribe) {
+      const applicationServerKey = event.oldSubscription?.options?.applicationServerKey ?? await fetchVapidKey();
+      if (applicationServerKey) {
+        try {
+          subscription = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+        } catch {
+          subscription = null;
+        }
+      }
+    }
+    const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const token = subscription && typeof subscription.toJSON === "function" ? JSON.stringify(subscription.toJSON()) : null;
+    for (const page of pages) {
+      try {
+        page.postMessage({ stillfailPushChanged: 1, ...(token ? { token } : {}) });
+      } catch {
+        // Ignore closed or unreachable client.
+      }
+    }
   })());
 });
 
@@ -127,12 +204,14 @@ self.addEventListener("notificationclick", (event) => {
   const path = event.notification.data?.url ?? "/";
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    // (the pages whose app runs, asked all at once, so the click's moment to open a window is not spent waiting on
-    // pages that never answer, the sign-in page among them; the focused one first, it is told to open the chat)
-    const answers = await Promise.all(pages.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
-    const ready = pages.filter((_, i) => answers[i] !== null);
-    const focused = ready.find((p) => p.focused);
-    const candidates = focused ? [focused, ...ready.filter((p) => p !== focused)] : ready;
+    // Focus an existing app window immediately without waiting for a MessageChannel reply first: backgrounded or
+    // frozen mobile PWAs cannot execute JS to answer until focus() wakes them, and waiting 1000ms falls through
+    // to openWindow() and cold-reboots Wasm + OPFS. Non-app standalone pages are skipped by URL.
+    const appPages = pages.filter((page) => isAppPageUrl(page.url));
+    const focused = appPages.filter((p) => p.focused);
+    const visible = appPages.filter((p) => !p.focused && p.visibilityState === "visible");
+    const hidden = appPages.filter((p) => !p.focused && p.visibilityState !== "visible");
+    const candidates = [...focused, ...visible, ...hidden];
     for (const page of candidates) {
       // Chromium consumes the click's window interaction even if focus fails.
       const live = await self.clients.get(page.id);

@@ -66,8 +66,8 @@ fn sn_never(_ : () -> Unit) -> () -> Unit {
   fn() -> Unit {}
 }
 
-test "store on native SQLite: a preference written again as kept writes nothing; one that may differ is written" {
-  let r = rig(under="-pref")
+test "store on native SQLite: a preference written again as kept writes nothing; one that may differ is written" (w : World) {
+  let r = rig(w, under="-pref")
   let db = sn_open(r)
   must(store::row_cache_trusted(db), "the account's handle is trusted")
   let w = sn_watch(db)
@@ -139,8 +139,8 @@ test "store on native SQLite: a preference written again as kept writes nothing;
   r.done()
 }
 
-test "store on native SQLite: an account document written again is skipped only with the same json and confirmed" {
-  let r = rig(under="-doc")
+test "store on native SQLite: an account document written again is skipped only with the same json and confirmed" (w : World) {
+  let r = rig(w, under="-doc")
   let db = sn_open(r)
   let w = sn_watch(db)
   let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}"))
@@ -200,8 +200,8 @@ test "store on native SQLite: an account document written again is skipped only 
   r.done()
 }
 
-test "store on native SQLite: the same left unwritten keeps an open deferred batch open only where the row is on disk" {
-  let r = rig(under="-soon")
+test "store on native SQLite: the same left unwritten keeps an open deferred batch open only where the row is on disk" (w : World) {
+  let r = rig(w, under="-soon")
   let db = sn_open(r)
   let w = sn_watch(db)
   let open_batch = fn(v : String) -> Unit {
@@ -260,8 +260,8 @@ test "store on native SQLite: the same left unwritten keeps an open deferred bat
   r.done()
 }
 
-test "store on native SQLite: a write that commits held positions leaves none of them read as they were" {
-  let r = rig(under="-held")
+test "store on native SQLite: a write that commits held positions leaves none of them read as they were" (w : World) {
+  let r = rig(w, under="-held")
   let db = sn_open(r)
   let w = sn_watch(db)
   let key = store::heard_pref_key("ws/st1")
@@ -284,8 +284,8 @@ test "store on native SQLite: a write that commits held positions leaves none of
   r.done()
 }
 
-test "native workspace preference bursts skip committed equals and settle uncommitted equals" {
-  let r = rig(under="-burst-pref")
+test "native workspace preference bursts skip committed equals and settle uncommitted equals" (w : World) {
+  let r = rig(w, under="-burst-pref")
   let db = sn_open(r)
   let watch = sn_watch(db)
   let _ = ok(store::put_workspace_pref(db, "ws", "links", "1"))

@@ -10,7 +10,7 @@ export type CardOutcome = {
   close: boolean;
   outcome: Record<string, unknown>;
 };
-export type CardOutcomeSaver = { save(item: Omit<CardOutcome, "id">, save: () => void): string };
+export type CardOutcomeSaver = { save(item: Omit<CardOutcome, "id">, save: () => void): string; wake?: () => void };
 
 export type CardEditPage = { kind: "found"; card: string } | { kind: "next"; before: string } | { kind: "end" };
 export type CardMessagePage = { kind: "found"; n: string } | { kind: "next"; before: string } | { kind: "end" };

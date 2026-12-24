@@ -144,6 +144,11 @@ pub fn ComposerManager::new(db : sql::Sql, soon : Option[effect::Runtime] = None
 /// Switch backing SQLite handle atomically, discarding cached composer states from the prior DB.
 pub fn ComposerManager::switch_db(self : ComposerManager, new_db : sql::Sql) -> Unit {
   self.flush_draft_saves()
+  self.draft_saves.clear()
+  self.draft_soon.clear()
+  self.draft_soon_losses = 0L
+  self.draft_soon_commits = 0L
+  self.unseen_read_err.clear()
   self.states.clear()
   self.state_order.clear()
   self.edits = 0

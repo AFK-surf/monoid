@@ -1493,7 +1493,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = req.answer.send(result)
                 }
               }
-              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices)
+              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices,remoting=Some(remoting))
               Some(DeleteSessionDone(op_id, key, rep)) => finish_delete_session_done(owner, op_id, key, rep)
               Some(CascadeDeleteStep(op_id)) => cascade_delete_step_at(Some(w),clock_now_ms(w),db,jobs,owner,op_id,connects,passwords,copies,devices=devices,waits=Some(waits),remoting=Some(remoting))
               Some(CascadeCommitShared(req)) => handle_cascade_commit_shared(Some(w),clock_now_ms(w),db,jobs,owner,req,connects,passwords,copies,devices=devices,remoting=Some(remoting))

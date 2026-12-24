@@ -4,7 +4,7 @@ import "ui"
 
 // A web page left out of an upgraded workspace that nobody can approve there (the core's `me.needsAppText`: its person
 // has no app in the list; the owner, 2026-11-13: 「开了安全模式那就需要 app」): in the workspace's place (the waiting
-// page, sfpages' lock_wait_node.mbt) and on 安全 (security.mbt), under the title 请先安装客户端 the
+// page, sfpages' lock_wait_node.mbt) and on 安全 (security.mbt), under the title 需要一台已批准的客户端 the
 // core's words in place of the ask to be approved, no word of waiting or of a trusted device (there is none) and no
 // button that asks (nobody could answer it), on every screen; every rule of the Tester's audit
 // clean in what those pages make (the frame's own faults around them, its rail's and its edges', are those its other
@@ -26,7 +26,7 @@ test "a web page nobody can approve: the core's words where the ask would be, no
       if !(!words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:22: \{at}: no button that asks") }
       if !(!words.contains(sf::t("web-pages.security.notAsked"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:23: \{at}: no word of asking") }
       // (nothing waits and this person has no trusted device: the page says neither, its title says what to do)
-      if !(words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:25: \{at}: 请先安装客户端 its title (\{words})") }
+      if !(words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:25: \{at}: 需要一台已批准的客户端 its title (\{words})") }
       if !(!words.contains(sf::t("web-pages.security.waitingTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:26: \{at}: not 等待批准此设备") }
       if !(!words.contains("新设备需由你的受信任设备批准")) { panic("assertion failed at lock_needs_app_wbtest.mbt:27: \{at}: no word of a trusted device") }
       // (no dead end: where the app is got, one press from here, and which machines it runs on)
@@ -66,7 +66,7 @@ test "its person taken out of an upgraded workspace: who and when, and whom to a
       if !(words.contains(out_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:53: \{at}: the core's words drawn (\{words})") }
       // (the ask still there: once added back, it is how this device comes in again)
       if !(words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:55: \{at}: the ask (\{words})") }
-      if !(!words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:56: \{at}: not 请先安装客户端") }
+      if !(!words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:56: \{at}: not 需要一台已批准的客户端") }
       for f in t.audit() {
         if f.contains("sfpages/lock_wait") || f.contains("sfpages/security") {
           faults.push("\{at}: \{f}")

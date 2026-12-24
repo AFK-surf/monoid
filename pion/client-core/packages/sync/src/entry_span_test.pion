@@ -325,8 +325,11 @@ test "entry.span fills a thread of 140,000 entries under the register's step bud
     es_run(d, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 2, 1, '{}'), ('t', 1, 5, '{}')")
   })
   let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  // Calibrated for pure-Pion SQLite VM step accounting (~1 step/row vs C VDBE's ~16 steps/row):
+  // 100k step cap ensures counting 140k rows whole still exceeds budget while stepped entry.span completes.
+  let whole_budget = sql::budget(steps=Some(100000L))
   // (the thread counted whole in one statement, as a page of threads would: out of the step's budget)
-  let whole = db.within_step(budget, fn(d : sql::Sql) -> sql::SqlResult[Int] {
+  let whole = db.within_step(whole_budget, fn(d : sql::Sql) -> sql::SqlResult[Int] {
     match d.all("SELECT station, thread, count(*), min(n), max(n) FROM entry WHERE station >= '' GROUP BY station, thread ORDER BY station, thread LIMIT 1") {
       sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length())
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

@@ -733,14 +733,14 @@ fn w186_run_bench_one(
   cw_say("w186-csv," + round.to_string() + "," + order.to_string() + ",single_whole_20p_2m," + side + "," + us4.to_string() + "," + steps4.to_string() + "," + stmts4.to_string() + "," + sb_sw.to_string() + "," + ob4.to_string() + ",1")
 }
 
-test "w186 AB/BA real SQLite 4KiB WAL benchmark" {
+test "w186 AB/BA real SQLite 4KiB WAL benchmark" (world : World) {
   let p = smf_getenv(str_data_ptr("W186_BENCH\u{0}"))
   if ptr_is_null(p) || cstr_to_str(p) != "1" { return }
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w186-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w186", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w186", path, world=Some(world))
   let db = pcb_ok(store::open_account_db(sh.sh, "w186")).db
   mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
   let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})

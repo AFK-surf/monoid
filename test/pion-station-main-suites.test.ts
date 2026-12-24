@@ -1,12 +1,37 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import { format } from "node:util";
 
 const workflow = readFileSync(".github/workflows/pion-station-main.yml", "utf8");
 const helper = "pion/station-host/tests/ci-tap-suites.mjs";
+const helperUrl = pathToFileURL(resolve(helper)).href;
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url === `${helperUrl}?inproc=1`) {
+      const loaded = nextLoad(url, context);
+      const raw = loaded.source;
+      const text = typeof raw === "string"
+        ? raw
+        : raw === undefined
+          ? ""
+          : ArrayBuffer.isView(raw)
+            ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8")
+            : Buffer.from(raw).toString("utf8");
+      const entry = "\ntry {\n  main(...process.argv.slice(2));\n} catch (error) {";
+      assert.ok(text.includes(entry), "ci-tap-suites.mjs must end with top-level main() runner");
+      const patched = text.slice(0, text.indexOf(entry)) + "\nexport { main as __testMain };\n";
+      return { ...loaded, source: patched, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+const { __testMain: helperMain } = await import(`${helperUrl}?inproc=1`) as { __testMain: (...args: string[]) => void };
 const suites: Record<string, { files: string[]; pass: number; skipped?: number; namePattern?: string; skipPattern?: string }> =
   JSON.parse(readFileSync("pion/station-host/tests/ci-tap-suites.json", "utf8"));
 const engines = Object.keys(suites).filter(name => name.startsWith("engines:"));
@@ -24,6 +49,23 @@ function runShell(cwd: string, temp: string, script: string, ...args: string[]) 
   return spawnSync("bash", ["-euo", "pipefail", "-c", 'source /dev/stdin <<< "$TAP_SUITES"\n' + script, "test", ...args], {
     cwd, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: temp, TAP_SUITES: shell },
   });
+}
+
+function runShellBatch(cwd: string, temp: string, cases: { script: string; args?: string[] }[]) {
+  const dir = mkdtempSync(join(temp, "batch-"));
+  const body = cases.map((c, i) => {
+    const args = (c.args ?? []).map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(" ");
+    return `set -- ${args}\n( set -euo pipefail\n${c.script}\n) >"${dir}/${i}.out" 2>"${dir}/${i}.err"; echo $? >"${dir}/${i}.rc"`;
+  }).join("\n");
+  const r = spawnSync("bash", ["-uo", "pipefail", "-c", 'source /dev/stdin <<< "$TAP_SUITES"\n' + body], {
+    cwd, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: temp, TAP_SUITES: shell },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return cases.map((_, i) => ({
+    status: Number(readFileSync(join(dir, `${i}.rc`), "utf8").trim()),
+    stdout: readFileSync(join(dir, `${i}.out`), "utf8"),
+    stderr: readFileSync(join(dir, `${i}.err`), "utf8"),
+  }));
 }
 
 test("the workflow uses the checked-out suites and keeps all non-blackbox shards disjoint", t => {
@@ -44,8 +86,15 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
     mkdirSync(join(legacy, dirname(path)), { recursive: true });
     symlinkSync(resolve(path), join(legacy, path), "dir");
   }
-  for (const name of ["e2e:faults-0", "e2e:faults-1", "e2e:moves-0", "e2e:moves-1"]) {
-    const original = runShell(legacy, legacy, 'load_suite "$1"; printf "%s\\n" "${suite_args[@]}"', name);
+  const selection = jobs.match(/(if \[ -f "\$helper" \]; then\s+engines=\(\)[\s\S]*?)\n          pids=\(\)/)![1]!;
+  assert.match(selection, /node "\$helper" list engines: >/);
+  const enumerate = selection + '\nprintf "%s\\n" "${engines[@]}"';
+  const legacyNames = ["e2e:faults-0", "e2e:faults-1", "e2e:moves-0", "e2e:moves-1"];
+  const legacyResults = runShellBatch(legacy, legacy, [
+    ...legacyNames.map(name => ({ script: 'load_suite "$1"; printf "%s\\n" "${suite_args[@]}"', args: [name] })),
+    { script: enumerate },
+  ]);
+  for (const original of legacyResults.slice(0, legacyNames.length)) {
     assert.equal(original.status, 0, original.stderr);
     assert.match(original.stdout, /\.test\.ts$/m);
   }
@@ -54,13 +103,10 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
   const direct = (command: string) => [...jobs.matchAll(new RegExp(command + " ([\\w-]+:[\\w-]+)", "g"))].map(m => m[1]!).sort();
   const loaded = direct("load_suite");
   assert.deepEqual(loaded, direct("verify_suite"));
-  const selection = jobs.match(/(if \[ -f "\$helper" \]; then\s+engines=\(\)[\s\S]*?)\n          pids=\(\)/)![1]!;
-  assert.match(selection, /node "\$helper" list engines: >/);
-  const enumerate = selection + '\nprintf "%s\\n" "${engines[@]}"';
   const current = runShell(".", legacy, enumerate);
   assert.equal(current.status, 0, current.stderr);
   assert.deepEqual(current.stdout.trim().split("\n"), engines);
-  const frozen = runShell(legacy, legacy, enumerate);
+  const frozen = legacyResults[legacyNames.length]!;
   assert.equal(frozen.status, 0, frozen.stderr);
   assert.equal(new Set(frozen.stdout.trim().split("\n")).size, 14);
   assert.deepEqual([...names, ...loaded, ...engines].sort(), Object.keys(suites).sort());
@@ -73,7 +119,12 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
 test("the CLI and Bash preserve each file and filter as one argument", t => {
   const dir = scratch(t);
   const cli = (...args: string[]) => execFileSync(process.execPath, [helper, ...args], { encoding: "utf8" });
-  for (const name of [engines.find(key => suites[key]!.namePattern) ?? engines[0]!, "e2e:moves"]) {
+  const shellNames = [engines.find(key => suites[key]!.namePattern) ?? engines[0]!, "e2e:moves"];
+  const shellResults = runShellBatch(".", dir, [
+    ...shellNames.map(name => ({ script: 'load_suite "$1"; printf "%s\\0" "${suite_args[@]}"', args: [name] })),
+    { script: "load_suite unknown" },
+  ]);
+  for (const [idx, name] of shellNames.entries()) {
     const { files, namePattern, skipPattern } = suites[name]!;
     const args = [];
     if (namePattern) args.push(`--test-name-pattern=${namePattern}`);
@@ -81,7 +132,7 @@ test("the CLI and Bash preserve each file and filter as one argument", t => {
     const expected = [...args, ...files].join("\0") + "\0";
     assert.equal(cli("files", name), files.join("\0") + "\0");
     assert.equal(cli("node-args", name), expected);
-    const result = runShell(".", dir, 'load_suite "$1"; printf "%s\\0" "${suite_args[@]}"', name);
+    const result = shellResults[idx]!;
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, expected);
   }
@@ -89,15 +140,29 @@ test("the CLI and Bash preserve each file and filter as one argument", t => {
     const names = Object.keys(suites).filter(key => key.startsWith(prefix));
     if (names.length) assert.equal(cli("list", prefix), names.join("\n") + "\n");
   }
-  assert.notEqual(runShell(".", dir, "load_suite unknown").status, 0);
+  assert.notEqual(shellResults[shellNames.length]!.status, 0);
 });
 
 function verify(dir: string, name: string, output: string, ok: boolean) {
   const file = join(dir, "output");
   writeFileSync(file, output);
-  const result = spawnSync(process.execPath, [helper, "verify", name, file], { encoding: "utf8" });
-  assert.equal(result.status, ok ? 0 : 1, result.stderr || output);
-  if (!ok) assert.ok(result.stderr.includes(name), result.stderr);
+  const prevError = console.error;
+  const prevExitCode = process.exitCode;
+  let stderr = "";
+  let status = 0;
+  console.error = (...args: unknown[]) => { stderr += format(...args) + "\n"; };
+  process.exitCode = 0;
+  try {
+    helperMain("verify", name, file);
+  } catch (error) {
+    stderr += `${name}: ${error instanceof Error ? error.message : String(error)}\n`;
+    status = 1;
+  } finally {
+    console.error = prevError;
+    process.exitCode = prevExitCode;
+  }
+  assert.equal(status, ok ? 0 : 1, stderr || output);
+  if (!ok) assert.ok(stderr.includes(name), stderr);
 }
 
 test("real Node TAP counts selected cases and explicit skips, including logs after the summary", t => {
@@ -155,31 +220,38 @@ test("the last counts must be complete, consistent and match the suite", t => {
 test("old heads use existing files and require a nonempty, consistent run", t => {
   const dir = scratch(t);
   const file = "pion/station-host/tests/e2e/rescue.test.ts";
-  const load = () => runShell(dir, dir, 'load_suite e2e:faults-1; printf "%s\\n" "${suite_args[@]}"');
-  assert.notEqual(load().status, 0);
-  mkdirSync(dirname(join(dir, file)), { recursive: true });
-  writeFileSync(join(dir, file), "");
-  const result = load();
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, `--test-skip-pattern=Comma.s socket refused\n${file}\n`);
-  function check(name: string, output: string, ok: boolean) {
-    writeFileSync(join(dir, "log"), output);
-    const run = runShell(dir, dir, 'verify_suite "$1" log', name);
+  const old = summary(35);
+  const checks: [string, string, boolean][] = [
+    ["token:workspaces", old, true],
+    ["token:workspaces", old + "# tests 1\n# pass 1\n", false],
+    ["token:workspaces", old + "# tests incomplete\n", false],
+    ...[summary(0), summary(35, 1), old + "# pass 34\n", old + "# fail 1\n", old + "# todo 1\n",
+      old + "# cancelled 1\n", old.replace("# skipped 0", "")].map((bad): [string, string, boolean] => ["token:workspaces", bad, false]),
+    ["station-host:live-peers", summary(26, 1), true],
+    ["station-host:live-peers", summary(26, 2), false],
+    ["engines:turns", summary(3, 4), true],
+    ["engines:turns", summary(0, 4), false],
+    ["token:claude-token", "PASS old\n", true],
+    ["token:claude-token", "PASS old\nFAIL old\n", false],
+    ["token:claude-token", "", false],
+  ];
+  const inputs = checks.map(([, output], i) => {
+    const p = join(dir, `log-${i}`);
+    writeFileSync(p, output);
+    return p;
+  });
+  const results = runShellBatch(dir, dir, [
+    { script: 'load_suite e2e:faults-1; printf "%s\\n" "${suite_args[@]}"' },
+    { script: `mkdir -p '${dirname(file)}' && : > '${file}' && load_suite e2e:faults-1; printf "%s\\n" "\${suite_args[@]}"` },
+    ...checks.map(([name], i) => ({ script: 'verify_suite "$1" "$2"', args: [name, inputs[i]!] })),
+  ]);
+  assert.notEqual(results[0]!.status, 0);
+  assert.equal(results[1]!.status, 0, results[1]!.stderr);
+  assert.equal(results[1]!.stdout, `--test-skip-pattern=Comma.s socket refused\n${file}\n`);
+  for (const [i, [, output, ok]] of checks.entries()) {
+    const run = results[i + 2]!;
     assert.equal(run.status, ok ? 0 : 1, run.stderr || output);
   }
-  const old = summary(35);
-  check("token:workspaces", old, true);
-  check("token:workspaces", old + "# tests 1\n# pass 1\n", false);
-  check("token:workspaces", old + "# tests incomplete\n", false);
-  for (const bad of [summary(0), summary(35, 1), old + "# pass 34\n", old + "# fail 1\n", old + "# todo 1\n",
-    old + "# cancelled 1\n", old.replace("# skipped 0", "")]) check("token:workspaces", bad, false);
-  check("station-host:live-peers", summary(26, 1), true);
-  check("station-host:live-peers", summary(26, 2), false);
-  check("engines:turns", summary(3, 4), true);
-  check("engines:turns", summary(0, 4), false);
-  check("token:claude-token", "PASS old\n", true);
-  check("token:claude-token", "PASS old\nFAIL old\n", false);
-  check("token:claude-token", "", false);
 });
 
 // Exercise the workflow command, including its real EXIT trap, in a checkout with one or two suites.

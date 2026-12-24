@@ -3378,15 +3378,18 @@ let words_keys : String =
 "web-pages.skydive.account.importHint\u{1e}" +
 "web-pages.skydive.account.importPlaceholder\u{1e}" +
 "web-pages.skydive.account.importTitle\u{1e}" +
+"web-pages.skydive.account.rowValueAway\u{1e}" +
 "web-pages.skydive.account.rowValueOff\u{1e}" +
 "web-pages.skydive.account.rowValueOn\u{1e}" +
 "web-pages.skydive.account.signedInUnnamed\u{1e}" +
+"web-pages.skydive.account.stationAway\u{1e}" +
 "web-pages.skydive.account.useTitle\u{1e}" +
 "web-pages.skydive.account.workspaceSub\u{1e}" +
 "web-pages.skydive.capsule.confirmCancel\u{1e}" +
 "web-pages.skydive.capsule.confirmContinue\u{1e}" +
 "web-pages.skydive.capsule.confirmRemaining\u{1e}" +
 "web-pages.skydive.capsule.confirmTitle\u{1e}" +
+"web-pages.skydive.capsule.connecting\u{1e}" +
 "web-pages.skydive.capsule.copied\u{1e}" +
 "web-pages.skydive.capsule.failed\u{1e}" +
 "web-pages.skydive.capsule.label\u{1e}" +
@@ -3402,6 +3405,15 @@ let words_keys : String =
 "web-pages.skydive.dryRun.title\u{1e}" +
 "web-pages.skydive.enable.description\u{1e}" +
 "web-pages.skydive.enable.title\u{1e}" +
+"web-pages.skydive.error.accessibility\u{1e}" +
+"web-pages.skydive.error.credentials\u{1e}" +
+"web-pages.skydive.error.missing\u{1e}" +
+"web-pages.skydive.error.network\u{1e}" +
+"web-pages.skydive.error.screen\u{1e}" +
+"web-pages.skydive.error.stopped\u{1e}" +
+"web-pages.skydive.error.token\u{1e}" +
+"web-pages.skydive.error.waiting\u{1e}" +
+"web-pages.skydive.error.window\u{1e}" +
 "web-pages.skydive.launch.hide\u{1e}" +
 "web-pages.skydive.launch.needAccount\u{1e}" +
 "web-pages.skydive.launch.open\u{1e}" +
@@ -5360,7 +5372,7 @@ let en_packed : String =
 "Members\u{1e}" +
 "My devices\u{1e}" +
 "My trusted devices\u{1e}" +
-"Install the app first\u{1e}" +
+"An approved app is needed\u{1e}" +
 "New devices need approval\u{1e}" +
 "Approved by verifying a security code, from another of the person's trusted devices or by an admin\u{1e}" +
 "No stations yet\u{1e}" +
@@ -5568,15 +5580,18 @@ let en_packed : String =
 "Paste your ChatGPT auth.json contents. Stored securely in your OS keychain and never logged.\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "Import auth.json\u{1e}" +
+"Offline\u{1e}" +
 "Not set\u{1e}" +
 "Ready\u{1e}" +
 "Local ChatGPT account\u{1e}" +
+"{station} is offline. Choose another account, or wait for it to come back.\u{1e}" +
 "Account\u{1e}" +
 "Workspace subscription\u{1e}" +
 "Cancel\u{1e}" +
 "Continue\u{1e}" +
 "{seconds}s\u{1e}" +
 "Confirm action\u{1e}" +
+"Connecting…\u{1e}" +
 "Copied\u{1e}" +
 "Couldn’t finish.\u{1e}" +
 "Quick Control Computer\u{1e}" +
@@ -5592,6 +5607,15 @@ let en_packed : String =
 "Observe only (Dry Run)\u{1e}" +
 "Enable the global shortcut and floating control bar.\u{1e}" +
 "Enable Quick Control Computer\u{1e}" +
+"Allow Accessibility in System Settings, then try again.\u{1e}" +
+"Couldn’t sign out. Try again in QCC settings.\u{1e}" +
+"This version is missing a QCC component. Update the app.\u{1e}" +
+"Couldn’t reach the voice service. Check your network, then try again.\u{1e}" +
+"Allow Screen Recording in System Settings, then try again.\u{1e}" +
+"QCC stopped unexpectedly. Try again.\u{1e}" +
+"Couldn’t get access to this account. Try again or choose another account.\u{1e}" +
+"Connecting the account. Try again once it’s ready.\u{1e}" +
+"Couldn’t open the QCC window. Try again.\u{1e}" +
 "Hide QCC\u{1e}" +
 "Select or sign in to an account below to launch\u{1e}" +
 "Floating control bar is open\u{1e}" +
@@ -7538,7 +7562,7 @@ let ja_packed : String =
 "メンバー\u{1e}" +
 "自分のデバイス\u{1e}" +
 "自分の信頼済みデバイス\u{1e}" +
-"先にアプリをインストールしてください\u{1e}" +
+"承認済みのアプリが必要です\u{1e}" +
 "新しいデバイスのサインインには承認が必要\u{1e}" +
 "本人の別の信頼済みデバイスまたは管理者がセキュリティコードを確認して承認します\u{1e}" +
 "station はまだありません\u{1e}" +
@@ -7746,15 +7770,18 @@ let ja_packed : String =
 "ChatGPT の auth.json の内容を貼り付けてください。OS のキーチェーンに安全に保存され、ログには残りません。\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "auth.json をインポート\u{1e}" +
+"オフライン\u{1e}" +
 "未選択\u{1e}" +
 "準備完了\u{1e}" +
 "ローカル ChatGPT アカウント\u{1e}" +
+"{station} はオフラインです。別のアカウントを選ぶか、復帰をお待ちください\u{1e}" +
 "アカウント\u{1e}" +
 "ワークスペース契約\u{1e}" +
 "キャンセル\u{1e}" +
 "続行\u{1e}" +
 "{seconds}秒\u{1e}" +
 "操作を確認\u{1e}" +
+"接続中…\u{1e}" +
 "コピーしました\u{1e}" +
 "完了できませんでした。\u{1e}" +
 "クイック PC 操作\u{1e}" +
@@ -7770,6 +7797,15 @@ let ja_packed : String =
 "観察のみ（ドライラン）\u{1e}" +
 "グローバルショートカットとフローティング操作バーを有効にします。\u{1e}" +
 "クイック PC 操作（QCC）を有効化\u{1e}" +
+"システム設定で「アクセシビリティ」を許可してから、もう一度お試しください\u{1e}" +
+"ログアウトできませんでした。QCC の設定でもう一度お試しください\u{1e}" +
+"このバージョンには QCC のコンポーネントがありません。アプリを更新してください\u{1e}" +
+"音声サービスに接続できませんでした。ネットワークを確認して、もう一度お試しください\u{1e}" +
+"システム設定で「画面収録」を許可してから、もう一度お試しください\u{1e}" +
+"QCC が予期せず停止しました。もう一度お試しください\u{1e}" +
+"このアカウントの認可を取得できませんでした。もう一度試すか、別のアカウントを選んでください\u{1e}" +
+"アカウントに接続しています。接続後にもう一度お試しください\u{1e}" +
+"QCC のウインドウを開けませんでした。もう一度お試しください\u{1e}" +
 "QCC を隠す\u{1e}" +
 "下でアカウントを選択またはサインインすると起動できます\u{1e}" +
 "フローティングバーを開いています\u{1e}" +
@@ -9716,7 +9752,7 @@ let ko_packed : String =
 "멤버\u{1e}" +
 "내 기기\u{1e}" +
 "내 신뢰 기기\u{1e}" +
-"먼저 앱을 설치하세요\u{1e}" +
+"승인된 앱이 필요합니다\u{1e}" +
 "새 기기는 로그인 후 승인 필요\u{1e}" +
 "본인의 다른 신뢰할 수 있는 기기나 관리자가 보안 코드를 확인하여 승인합니다\u{1e}" +
 "아직 station 없음\u{1e}" +
@@ -9924,15 +9960,18 @@ let ko_packed : String =
 "ChatGPT auth.json 내용을 붙여 넣으세요. OS 키체인에 안전하게 저장되며 로그에 기록되지 않습니다.\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "auth.json 가져오기\u{1e}" +
+"오프라인\u{1e}" +
 "선택 안 됨\u{1e}" +
 "준비됨\u{1e}" +
 "로컬 ChatGPT 계정\u{1e}" +
+"{station}이(가) 오프라인입니다. 다른 계정을 선택하거나 다시 연결될 때까지 기다리세요\u{1e}" +
 "계정\u{1e}" +
 "워크스페이스 구독\u{1e}" +
 "취소\u{1e}" +
 "계속\u{1e}" +
 "{seconds}초\u{1e}" +
 "작업 확인\u{1e}" +
+"연결 중…\u{1e}" +
 "복사됨\u{1e}" +
 "완료할 수 없습니다.\u{1e}" +
 "빠른 컴퓨터 제어\u{1e}" +
@@ -9948,6 +9987,15 @@ let ko_packed : String =
 "관찰 전용(연습 모드)\u{1e}" +
 "전역 단축키와 플로팅 제어 바를 활성화합니다.\u{1e}" +
 "빠른 컴퓨터 제어(QCC) 활성화\u{1e}" +
+"시스템 설정에서 ‘손쉬운 사용’을 허용한 뒤 다시 시도하세요\u{1e}" +
+"로그아웃하지 못했습니다. QCC 설정에서 다시 시도하세요\u{1e}" +
+"이 버전에는 QCC 구성 요소가 없습니다. 앱을 업데이트하세요\u{1e}" +
+"음성 서비스에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요\u{1e}" +
+"시스템 설정에서 ‘화면 기록’을 허용한 뒤 다시 시도하세요\u{1e}" +
+"QCC가 예기치 않게 중지되었습니다. 다시 시도하세요\u{1e}" +
+"이 계정의 승인을 받지 못했습니다. 다시 시도하거나 다른 계정을 선택하세요\u{1e}" +
+"계정을 연결하는 중입니다. 연결된 뒤 다시 시도하세요\u{1e}" +
+"QCC 창을 열지 못했습니다. 다시 시도하세요\u{1e}" +
 "QCC 숨기기\u{1e}" +
 "아래에서 계정을 선택하거나 로그인하면 실행할 수 있습니다\u{1e}" +
 "플로팅 제어 바가 열려 있습니다\u{1e}" +
@@ -11894,7 +11942,7 @@ let zh_packed : String =
 "成员\u{1e}" +
 "我的设备\u{1e}" +
 "我的受信任设备\u{1e}" +
-"请先安装客户端\u{1e}" +
+"需要一台已批准的客户端\u{1e}" +
 "新设备登录后需经批准\u{1e}" +
 "由本人的其他受信任设备或管理员验证安全码后批准\u{1e}" +
 "暂无 station\u{1e}" +
@@ -12102,15 +12150,18 @@ let zh_packed : String =
 "粘贴 ChatGPT auth.json 内容。仅安全保存在系统钥匙串中，绝不会写入日志。\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "导入 auth.json\u{1e}" +
+"离线\u{1e}" +
 "未选择\u{1e}" +
 "已就绪\u{1e}" +
 "本地 ChatGPT 账号\u{1e}" +
+"{station} 离线，请换一个账号，或等它重新上线\u{1e}" +
 "使用账号\u{1e}" +
 "工作区订阅\u{1e}" +
 "取消\u{1e}" +
 "继续\u{1e}" +
 "{seconds} 秒\u{1e}" +
 "确认操作\u{1e}" +
+"正在连接…\u{1e}" +
 "已复制\u{1e}" +
 "没能完成。\u{1e}" +
 "快捷控电脑\u{1e}" +
@@ -12126,6 +12177,15 @@ let zh_packed : String =
 "仅观察（演练模式）\u{1e}" +
 "开启全局快捷键与悬浮控制栏入口。\u{1e}" +
 "启用快捷控电脑（QCC）\u{1e}" +
+"请在系统设置里允许「辅助功能」，然后重试\u{1e}" +
+"没能退出账号，请到 QCC 设置里重试\u{1e}" +
+"此版本缺少 QCC 组件，请更新应用\u{1e}" +
+"连不上语音服务，请检查网络后重试\u{1e}" +
+"请在系统设置里允许「屏幕录制」，然后重试\u{1e}" +
+"QCC 意外停止了，请重试\u{1e}" +
+"没能拿到这个账号的授权，请重试或换一个账号\u{1e}" +
+"正在连接账号，连上后请再试一次\u{1e}" +
+"没能打开 QCC 浮窗，请重试\u{1e}" +
 "收起 QCC\u{1e}" +
 "在下方选择或登录可用账号后即可唤起\u{1e}" +
 "悬浮控制栏已打开\u{1e}" +
@@ -14072,7 +14132,7 @@ let zh_tw_packed : String =
 "成員\u{1e}" +
 "我的裝置\u{1e}" +
 "我的受信任裝置\u{1e}" +
-"請先安裝用戶端\u{1e}" +
+"需要一台已核准的用戶端\u{1e}" +
 "新裝置登入後需經核准\u{1e}" +
 "由本人的其他受信任裝置或管理員驗證安全碼後核准\u{1e}" +
 "尚無 station\u{1e}" +
@@ -14280,15 +14340,18 @@ let zh_tw_packed : String =
 "貼上 ChatGPT auth.json 內容。僅安全儲存於系統鑰匙圈中，絕不會寫入日誌。\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "匯入 auth.json\u{1e}" +
+"離線\u{1e}" +
 "未選擇\u{1e}" +
 "已就緒\u{1e}" +
 "本機 ChatGPT 帳號\u{1e}" +
+"{station} 離線，請換一個帳號，或等它重新上線\u{1e}" +
 "使用帳號\u{1e}" +
 "工作區訂閱\u{1e}" +
 "取消\u{1e}" +
 "繼續\u{1e}" +
 "{seconds} 秒\u{1e}" +
 "確認操作\u{1e}" +
+"正在連接…\u{1e}" +
 "已複製\u{1e}" +
 "沒能完成。\u{1e}" +
 "快捷控電腦\u{1e}" +
@@ -14304,6 +14367,15 @@ let zh_tw_packed : String =
 "僅觀察（演練模式）\u{1e}" +
 "開啟全域快捷鍵與懸浮控制列入口。\u{1e}" +
 "啟用快捷控電腦（QCC）\u{1e}" +
+"請在系統設定中允許「輔助使用」，然後重試\u{1e}" +
+"沒能登出帳號，請到 QCC 設定裡重試\u{1e}" +
+"此版本缺少 QCC 元件，請更新應用程式\u{1e}" +
+"連不上語音服務，請檢查網路後重試\u{1e}" +
+"請在系統設定中允許「螢幕錄製」，然後重試\u{1e}" +
+"QCC 意外停止了，請重試\u{1e}" +
+"沒能取得這個帳號的授權，請重試或換一個帳號\u{1e}" +
+"正在連接帳號，連上後請再試一次\u{1e}" +
+"沒能開啟 QCC 浮窗，請重試\u{1e}" +
 "收合 QCC\u{1e}" +
 "在下方選擇或登入可用帳號後即可喚起\u{1e}" +
 "懸浮控制列已開啟\u{1e}" +

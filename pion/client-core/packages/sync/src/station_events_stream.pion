@@ -1050,7 +1050,12 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         wire::FeedResult::Err(_) => maybe_reconcile()
       }
     }
+    let done : Array[Bool] = [false]
     let on_done = fn(ex : effect::Exit[Unit]) -> Unit {
+      if done[0] {
+        return
+      }
+      done[0] = true
       match ex {
         effect::Exit::Interrupted => {
           if !opened_box[0] {
@@ -1102,12 +1107,17 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         // (opened in the fiber that asked it: let go of as this one is)
         let gone : effect::Deferred[Unit] = effect::Deferred::new()
         p.attach(ProbeSink::{ on_headers, on_chunk, on_hub, on_done: fn(ex : effect::Exit[Unit]) -> Unit {
-          let _ = gone.succeed(())
           on_done(ex)
+          let _ = gone.succeed(())
         } })
-        gone.wait_k(fn(gex : effect::Exit[Unit]) -> Unit {
-          if gex is effect::Exit::Interrupted { self.probe_cancel(p) }
-        })
+        if !done[0] {
+          gone.wait_k(fn(gex : effect::Exit[Unit]) -> Unit {
+            if gex is effect::Exit::Interrupted {
+              self.probe_cancel(p)
+              on_done(effect::Exit::Interrupted)
+            }
+          })
+        }
       }
       None => match ev_stream {
         Some(es) => match es.open_live_k {

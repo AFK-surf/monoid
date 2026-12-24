@@ -214,12 +214,23 @@ final class AdbShare {
                     }
                 }
                 String station = p.optString("station");
+                if (station == null || station.isEmpty()) {
+                    reply.fail("missing station");
+                    return;
+                }
                 String name = p.optString("name", "station");
+                pendingShareResume = false;
                 // lent at the tap, as the core has it (the page's switch follows `adbShare`), its ports given as the
                 // service finds them: not first once Android has started the service and it has looked for them
                 AdbCore.call("adb.share", offer(c, station, null, null), null);
-                c.startForegroundService(new Intent(c, AdbShareService.class).setAction(START)
-                        .putExtra(STATION, station).putExtra(NAME, name));
+                Intent start = new Intent(c, AdbShareService.class).setAction(START)
+                        .putExtra(STATION, station).putExtra(NAME, name);
+                StartOutcome out = startForegroundServiceGuarded(c, start, "start");
+                if (out.result != StartResult.STARTED) {
+                    AdbCore.call("adb.stop", null, null);
+                    reply.fail(out.error);
+                    return;
+                }
                 kept(c).edit().putString(STATION, station).putString(NAME, name)
                         .putString(TEXTS, words != null ? words.toString() : "{}")
                         .putLong(UNTIL, System.currentTimeMillis() + 60 * 60_000L).apply();
@@ -276,11 +287,13 @@ final class AdbShare {
                 tellPhone(c);
             }
         });
-        // back from Settings (Developer options, About phone, Wi-Fi): what may have changed there
+        // back from Settings (Developer options, About phone, Wi-Fi): what may have changed there,
+        // and any foreground service start deferred while the app was in the background
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityResumed(Activity a) {
                 tellPhone(c);
+                resumeDeferred(c);
             }
 
             @Override
@@ -320,9 +333,72 @@ final class AdbShare {
     private static final String GRANT_TEXTS = "grantTexts";
 
     /** Whether the service was started for the switch and not yet seen to end (it ended: AdbShareService). */
-    static boolean granting;
+    static volatile boolean granting;
     /** Whether the core last said the 共享调试 switch is on (`adbShare` `on`). */
-    private static boolean switchedOn;
+    private static volatile boolean switchedOn;
+    /** Deferred background FGS starts retried once an Activity resumes in the foreground. */
+    private static volatile boolean pendingGrantsResume;
+    private static volatile boolean pendingShareResume;
+
+    private enum StartResult { STARTED, DEFERRED, FAILED }
+
+    private static final class StartOutcome {
+        final StartResult result;
+        final String error;
+
+        StartOutcome(StartResult result, String error) {
+            this.result = result;
+            this.error = error;
+        }
+    }
+
+    private static boolean isForegroundServiceStartNotAllowed(Throwable e) {
+        return Build.VERSION.SDK_INT >= 31 && Api31.isStartNotAllowed(e);
+    }
+
+    private static final class Api31 {
+        static boolean isStartNotAllowed(Throwable e) {
+            return e instanceof android.app.ForegroundServiceStartNotAllowedException;
+        }
+    }
+
+    private static StartOutcome startForegroundServiceGuarded(Context c, Intent intent, String why) {
+        try {
+            c.startForegroundService(intent);
+            return new StartOutcome(StartResult.STARTED, "");
+        } catch (RuntimeException e) {
+            if (isForegroundServiceStartNotAllowed(e)) {
+                Host.log("adb share: " + why + " deferred until foreground: " + e);
+                return new StartOutcome(StartResult.DEFERRED, String.valueOf(e));
+            }
+            Host.log("adb share: " + why + ": " + e);
+            return new StartOutcome(StartResult.FAILED, String.valueOf(e));
+        } catch (Exception e) {
+            Host.log("adb share: " + why + ": " + e);
+            return new StartOutcome(StartResult.FAILED, String.valueOf(e));
+        }
+    }
+
+    private static void startGrantsService(Context c, String why) {
+        granting = true;
+        pendingGrantsResume = false;
+        Intent start = new Intent(c, AdbShareService.class).setAction(START).putExtra(STATION, GRANTS).putExtra(NAME, "");
+        StartOutcome out = startForegroundServiceGuarded(c, start, why);
+        if (out.result == StartResult.STARTED) return;
+        granting = false;
+        if (out.result == StartResult.DEFERRED) pendingGrantsResume = true;
+    }
+
+    private static void resumeDeferred(Context c) {
+        if (pendingGrantsResume) {
+            pendingGrantsResume = false;
+            if (switchedOn && !granting) startGrantsService(c, "not lent for the grants on resume");
+        }
+        if (pendingShareResume) {
+            pendingShareResume = false;
+            resume(c, System.currentTimeMillis() + 30_000);
+        }
+    }
 
     /**
      * The service for the switch ended while it is on (its offer refused, say): started again, not left ended until
@@ -330,14 +406,11 @@ final class AdbShare {
      */
     static void grantsEnded(Context c) {
         granting = false;
-        if (!switchedOn) return;
-        granting = true;
-        try {
-            c.startForegroundService(new Intent(c, AdbShareService.class).setAction(START).putExtra(STATION, GRANTS).putExtra(NAME, ""));
-        } catch (Exception e) {
-            Host.log("adb share: not lent again for the grants: " + e);
-            granting = false;
+        if (!switchedOn) {
+            pendingGrantsResume = false;
+            return;
         }
+        startGrantsService(c, "not lent again for the grants");
     }
 
     /**
@@ -363,15 +436,12 @@ final class AdbShare {
             switchedOn = want;
             android.content.SharedPreferences k = kept(c);
             if (!k.contains(ON) || k.getBoolean(ON, false) != want) k.edit().putBoolean(ON, want).apply();
-            if (want && !granting) {
-                granting = true;
-                try {
-                    c.startForegroundService(new Intent(c, AdbShareService.class).setAction(START).putExtra(STATION, GRANTS).putExtra(NAME, ""));
-                } catch (Exception e) {
-                    Host.log("adb share: not lent for the grants: " + e);
-                    granting = false;
-                }
-            } else if (!want) granting = false;
+            if (want && !granting && (!pendingGrantsResume || Host.isResumed())) {
+                startGrantsService(c, "not lent for the grants");
+            } else if (!want) {
+                granting = false;
+                pendingGrantsResume = false;
+            }
         });
         if (id >= 0) following = true;
         else if (System.currentTimeMillis() < by) new Handler(Looper.getMainLooper()).postDelayed(() -> followSwitch(c, by), 1000);
@@ -424,11 +494,15 @@ final class AdbShare {
         AdbCore.call("adb.share", offer, new AdbCore.Answer() {
             @Override
             public void ok(Object value) {
-                try {
-                    c.startForegroundService(new Intent(c, AdbShareService.class).setAction(START)
-                            .putExtra(STATION, station).putExtra(NAME, name));
-                } catch (Exception e) {
-                    Host.log("adb share: not lent again: " + e);
+                Intent start = new Intent(c, AdbShareService.class).setAction(START)
+                        .putExtra(STATION, station).putExtra(NAME, name);
+                StartOutcome out = startForegroundServiceGuarded(c, start, "not lent again");
+                if (out.result == StartResult.STARTED) {
+                    pendingShareResume = false;
+                } else if (out.result == StartResult.DEFERRED) {
+                    AdbCore.call("adb.stop", null, null);
+                    pendingShareResume = true;
+                } else {
                     AdbCore.call("adb.stop", null, null);
                     letGo(c);
                 }

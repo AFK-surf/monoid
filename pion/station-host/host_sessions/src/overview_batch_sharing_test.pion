@@ -270,9 +270,11 @@ test "overview batch sharing: SQL call counts for V=0 and V=20 (batch vs non-bat
     let m0 = ob_meter_take()
     let v0_point = ob_calls_exact(m0, "SELECT ws FROM sessions WHERE key=?")
     let v0_batch = ob_calls_matching(m0, "json_each")
-    io_eprintln(w, "V=0 batch: point_ws=" + v0_point.to_string() + " batch_json_each=" + v0_batch.to_string())
+    let v0_ident = ob_calls_matching(m0, "FROM identities")
+    io_eprintln(w, "V=0 batch: point_ws=" + v0_point.to_string() + " batch_json_each=" + v0_batch.to_string() + " identities=" + v0_ident.to_string())
     debug_assert(v0_point == 0L, "V=0 must run 0 point ws lookups, got " + v0_point.to_string())
     debug_assert(v0_batch == 0L, "V=0 must run 0 json_each session lookups, got " + v0_batch.to_string())
+    debug_assert(v0_ident == 1L, "V=0 cold identities_cache load must run exactly 1 SQL, got " + v0_ident.to_string())
 
     // 2. V == 20 WITH OverviewBatch.
     let _ = ob_meter_take()
@@ -326,8 +328,8 @@ test "overview batch sharing: SQL call counts for V=0 and V=20 (batch vs non-bat
     let n_sched = ob_calls_matching(mn, "FROM scheduling_policy WHERE ws=")
     let b_int = ob_calls_matching(mb, "FROM sessions s LEFT JOIN threads t ON t.id =")
     let n_int = ob_calls_matching(mn, "FROM sessions s LEFT JOIN threads t ON t.id =")
-    let b_ident = ob_calls_matching(mb, "FROM identities WHERE lower(viewer)")
-    let n_ident = ob_calls_matching(mn, "FROM identities WHERE lower(viewer)")
+    let b_ident = ob_calls_matching(mb, "FROM identities")
+    let n_ident = ob_calls_matching(mn, "FROM identities")
 
     io_eprintln(w, "SUMMARY batch vs non-batch:")
     io_eprintln(w, "  sessions_ws_point: " + b_point.to_string() + " vs " + n_point.to_string())
@@ -355,8 +357,8 @@ test "overview batch sharing: SQL call counts for V=0 and V=20 (batch vs non-bat
     debug_assert(b_sched == 2L && n_sched == 2L, "scheduling_policy must be 2 (once per ws) on both connections, got " + b_sched.to_string() + " vs " + n_sched.to_string())
     // 2 interrupted sessions x 2 unique (home, ws) scopes = 4 vs 21 x 2 = 42.
     debug_assert(b_int == 4L && n_int == 42L, "interrupted_row must be 4 vs 42, got " + b_int.to_string() + " vs " + n_int.to_string())
-    // local + alice + bob = 3 unique lowercased emails vs 21.
-    debug_assert(b_ident == 3L && n_ident == 21L, "identities must be 3 vs 21, got " + b_ident.to_string() + " vs " + n_ident.to_string())
+    // Process-level `identities_cache` populated once during V=0 (`v0_ident == 1`); both V=20 runs (including fresh `db_nb`) serve it with 0 SQL.
+    debug_assert(b_ident == 0L && n_ident == 0L, "identities must be 0 vs 0 after V=0 populated identities_cache, got " + b_ident.to_string() + " vs " + n_ident.to_string())
   })
   debug_assert(ran.is_ok(), "with_connects failed")
   db.close()

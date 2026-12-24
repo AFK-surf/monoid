@@ -204,7 +204,8 @@ test "read bounds: the sessions of a few chat IDs read as many of SQLite's steps
   ts_chats(core, "ws/large", 2000)
   // (listed, archived, and an ID no chat has)
   let ids = ["c3", "c4", "c150", "none"]
-  let was = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value"
+  // `c.id || ''` preserves the per-station scan negative control under pure-Pion SQLite's IN+eq index seek optimizer.
+  let was = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c WHERE c.station=?2 AND c.archived IN (0,1) AND c.id || ''=k.value"
   let _ = ts_steps(s)
   let small = ts_sessions(core, CHAT_SESSIONS_OF_IDS, "ws/small", ids)
   let (small_steps, _) = ts_steps(s)

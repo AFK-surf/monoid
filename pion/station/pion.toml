@@ -61,11 +61,11 @@ crypto_accel = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "c
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
 path = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "path-v0.1.0", subdir = "packages/path" }
-fs = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/fs" }
-ioerr = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/ioerr" }
-os = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/os" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/proc" }
-rand = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/rand" }
+fs = { std = true }
+ioerr = { std = true }
+os = { std = true }
+proc = { std = true }
+rand = { std = true }
 base_codec = { path = "../base/packages/base_codec" }
 prop = { path = "../base/packages/prop" }
 station_fs_ops = { path = "packages/station_fs_ops" }

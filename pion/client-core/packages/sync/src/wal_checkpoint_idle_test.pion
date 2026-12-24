@@ -10,7 +10,7 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "store"
 
 extern "C" fn unlink(path : Ptr) -> Int
@@ -29,8 +29,9 @@ fn wci_must(cond : Bool, what : String) -> Unit {
 /// checkpoint's answer made up where the test says (`ckpt`: a row of its own, or an error).
 struct WciShell {
   sh : shell::Shell
+  world : World
   base : String
-  conns : Map[Int, sqlite_ffi::Db]
+  conns : Map[Int, sqlite::Db]
   files : Array[String]
   ran : Array[String]
   mut next : Int
@@ -41,20 +42,16 @@ fn wci_err(m : String) -> shell::AskResult {
   shell::AskResult::Err(shell::ShellError::{ message: m })
 }
 
-fn wci_col(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
-  let t = st.column_type(i)
-  if t == sqlite_ffi::COL_INTEGER {
-    base_codec::json_int64(st.column_int64(i))
-  } else if t == sqlite_ffi::COL_FLOAT {
-    base_codec::json_num(st.column_double(i))
-  } else if t == sqlite_ffi::COL_TEXT {
-    base_codec::json_str(st.column_text(i))
-  } else {
-    base_codec::json_null()
+fn wci_col(st : sqlite::Stmt, i : Int) -> base_codec::Json {
+  match st.column_type(i) {
+    Ok(sqlite::ColumnType::Integer) => base_codec::json_int64(st.column_int64(i).unwrap_or(0L))
+    Ok(sqlite::ColumnType::Float) => base_codec::json_num(st.column_double(i).unwrap_or(0.0))
+    Ok(sqlite::ColumnType::Text) => base_codec::json_str(st.column_text(i).unwrap_or(""))
+    _ => base_codec::json_null()
   }
 }
 
-fn wci_bind(st : sqlite_ffi::Stmt, params : Array[base_codec::Json]) -> Unit {
+fn wci_bind(st : sqlite::Stmt, params : Array[base_codec::Json]) -> Unit {
   for i in 0..<params.length() {
     let _ = match params[i] {
       base_codec::Json::Null => st.bind_null(i + 1)
@@ -71,7 +68,7 @@ fn wci_bind(st : sqlite_ffi::Stmt, params : Array[base_codec::Json]) -> Unit {
 }
 
 /// `sql` stepped to its end: its rows, or SQLite's error.
-fn wci_rows(db : sqlite_ffi::Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+fn wci_rows(db : sqlite::Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
   let st = match db.prepare(sql) {
     Ok(s) => s
     Err(e) => return Err(e.message)
@@ -79,19 +76,20 @@ fn wci_rows(db : sqlite_ffi::Db, sql : String, params : Array[base_codec::Json])
   wci_bind(st, params)
   let rows : Array[base_codec::Json] = []
   while true {
-    let rc = st.step()
-    if rc == sqlite_ffi::SQLITE_ROW {
-      let cols : Array[base_codec::Json] = []
-      for i in 0..<st.column_count() {
-        cols.push(wci_col(st, i))
+    match st.step() {
+      Ok(sqlite::StepResult::Row) => {
+        let cols : Array[base_codec::Json] = []
+        let n = st.column_count().unwrap_or(0)
+        for i in 0..<n {
+          cols.push(wci_col(st, i))
+        }
+        rows.push(base_codec::json_arr(cols))
       }
-      rows.push(base_codec::json_arr(cols))
-    } else if rc == sqlite_ffi::SQLITE_DONE {
-      break
-    } else {
-      let m = db.errmsg()
-      let _ = st.finalize()
-      return Err(m)
+      Ok(sqlite::StepResult::Done) => break
+      Err(e) => {
+        let _ = st.finalize()
+        return Err(e.message)
+      }
     }
   }
   let _ = st.finalize()
@@ -109,8 +107,8 @@ fn WciShell::answer(self : WciShell, op : String, args : base_codec::Json) -> sh
   if op == "sql.open" {
     let name = wci_arg_str(args, "name")
     let path = self.base + "-" + name + ".db"
-    let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
-    let db = match sqlite_ffi::Db::open(if name == ":memory:" { ":memory:" } else { path }, flags, busy_timeout_ms=0) {
+    let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE
+    let db = match if name == ":memory:" { sqlite::Db::open_in_memory(busy_timeout_ms=0) } else { sqlite::Db::open_with_flags(self.world, path, flags, busy_timeout_ms=0) } {
       Ok(d) => d
       Err(e) => return wci_err(e.message)
     }
@@ -140,7 +138,7 @@ fn WciShell::answer(self : WciShell, op : String, args : base_codec::Json) -> sh
     return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.inTransaction" {
-    return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit()))
+    return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit().unwrap_or(true)))
   }
   let sql = wci_arg_str(args, "sql")
   let params = match base_codec::json_get(args, "params") {
@@ -165,7 +163,7 @@ fn WciShell::answer(self : WciShell, op : String, args : base_codec::Json) -> sh
       }
     }
     return match wci_rows(db, sql, params) {
-      Ok(rows) => if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(db.changes())) } else { shell::AskResult::Ok(base_codec::json_arr(rows)) }
+      Ok(rows) => if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(db.changes().unwrap_or(0L).to_int())) } else { shell::AskResult::Ok(base_codec::json_arr(rows)) }
       Err(m) => wci_err(m)
     }
   }
@@ -187,7 +185,7 @@ fn wci_tmpdir() -> String {
   dir
 }
 
-fn wci_shell(rt : effect::Runtime) -> WciShell {
+fn wci_shell(world : World, rt : effect::Runtime) -> WciShell {
   let holder : Array[WciShell] = []
   let sh = shell::Shell::stood_in(
     rt,
@@ -199,7 +197,7 @@ fn wci_shell(rt : effect::Runtime) -> WciShell {
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
   let base = wci_tmpdir() + "/wal-ckpt-idle-test-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string()
-  let s = WciShell::{ sh, base, conns: Map::new(), files: [], ran: [], next: 1, ckpt: None }
+  let s = WciShell::{ sh, world, base, conns: Map::new(), files: [], ran: [], next: 1, ckpt: None }
   holder.push(s)
   s
 }
@@ -226,7 +224,7 @@ fn wci_core(rt : effect::Runtime, s : WciShell) -> ClientCore {
   // (a new file starts as the empty account image; one this shell opened before is opened again as it is)
   let path = s.base + "-acct-wal.db"
   if !s.files.contains(path) {
-    sqlite_shell::seed_empty_account_file(path)
+    sqlite_shell::seed_empty_account_file(s.world, path)
   }
   let h = match store::open_account_db(s.sh, "acct-wal") {
     sql::SqlResult::Ok(h) => h
@@ -264,14 +262,14 @@ fn wci_ckpts(s : WciShell) -> Int {
   n
 }
 
-test "an account file seeded from the empty image opens as one the open made, each copy its own" {
+test "an account file seeded from the empty image opens as one the open made, each copy its own" (world : World) {
   let rt = effect::Runtime::new()
-  let bare = wci_shell(rt)
+  let bare = wci_shell(world, rt)
   let made = match store::open_account_db(bare.sh, "acct-wal") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("wal checkpoint idle: bare open: " + e.message)
   }
-  let seeded = wci_shell(rt)
+  let seeded = wci_shell(world, rt)
   let core = wci_core(rt, seeded)
   wci_must(!seeded.ran.join("\n").contains("CREATE "), "the seeded open made no table")
   let rows = fn(db : sql::Sql, q : String) -> String {
@@ -297,7 +295,7 @@ test "an account file seeded from the empty image opens as one the open made, ea
   wci_must(b0 == 0L && b1 == 0L, "both WALs given back")
   wci_must(rows(made, "PRAGMA page_count") == rows(core.db, "PRAGMA page_count"), "the same pages: " + rows(made, "PRAGMA page_count") + " vs " + rows(core.db, "PRAGMA page_count"))
   wci_write(core.db, 3)
-  let other = wci_shell(rt)
+  let other = wci_shell(world, rt)
   let next = wci_core(rt, other)
   wci_must(rows(next.db, "SELECT key FROM meta WHERE key LIKE 'wci-%'") == "[]", "account copies are independent")
   made.close()
@@ -306,9 +304,9 @@ test "an account file seeded from the empty image opens as one the open made, ea
   other.dispose()
 }
 
-test "nothing owed asks nothing, and a shown app's few writes wake nothing" {
+test "nothing owed asks nothing, and a shown app's few writes wake nothing" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   db.clear_wal_dirty_writes()
@@ -326,9 +324,9 @@ test "nothing owed asks nothing, and a shown app's few writes wake nothing" {
   s.dispose()
 }
 
-test "a hidden app's writes are given back after 5 s of quiet, on the WAL file itself" {
+test "a hidden app's writes are given back after 5 s of quiet, on the WAL file itself" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   // (what the open wrote given back first, so the WAL holds this test's writes alone)
@@ -362,9 +360,9 @@ test "a hidden app's writes are given back after 5 s of quiet, on the WAL file i
   s.dispose()
 }
 
-test "a shown app's 512 writes are given back after 30 s of quiet" {
+test "a shown app's 512 writes are given back after 30 s of quiet" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   let _ = wci_ckpt_now(db)
@@ -385,9 +383,9 @@ test "a shown app's 512 writes are given back after 30 s of quiet" {
   s.dispose()
 }
 
-test "never on the web, a temporary or read-only handle, signed out, or before the first views" {
+test "never on the web, a temporary or read-only handle, signed out, or before the first views" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   wci_write(db, 80)
@@ -426,9 +424,9 @@ test "never on the web, a temporary or read-only handle, signed out, or before t
   s.dispose()
 }
 
-test "a checkpoint held back by a reader, or failed, waits 30 s and the writes stay owed" {
+test "a checkpoint held back by a reader, or failed, waits 30 s and the writes stay owed" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   db.clear_wal_dirty_writes()
@@ -459,9 +457,9 @@ test "a checkpoint held back by a reader, or failed, waits 30 s and the writes s
   s.dispose()
 }
 
-test "a write counts once it is written; a transaction's own boundaries count none" {
+test "a write counts once it is written; a transaction's own boundaries count none" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   db.clear_wal_dirty_writes()
@@ -485,9 +483,9 @@ test "a write counts once it is written; a transaction's own boundaries count no
   s.dispose()
 }
 
-test "a hidden app's checkpoint at once: given back on one reckoning with the quiet one, which then finds nothing owed" {
+test "a hidden app's checkpoint at once: given back on one reckoning with the quiet one, which then finds nothing owed" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   let _ = wci_ckpt_now(db)
@@ -529,9 +527,9 @@ test "a hidden app's checkpoint at once: given back on one reckoning with the qu
   s.dispose()
 }
 
-test "zero changes owe no checkpoint with or without a budget" {
+test "zero changes owe no checkpoint with or without a budget" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   wci_write(db, 1)
@@ -558,9 +556,9 @@ test "zero changes owe no checkpoint with or without a budget" {
   s.dispose()
 }
 
-test "one to 127 writes wait for five quiet minutes while hidden" {
+test "one to 127 writes wait for five quiet minutes while hidden" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   core.db.clear_wal_dirty_writes()
   let at = 1000000L
@@ -591,9 +589,9 @@ fn wci_clock(ms : Int64) -> () -> Int64 {
   }
 }
 
-test "large bursts wait 30 seconds unless a slow checkpoint delays both paths" {
+test "large bursts wait 30 seconds unless a slow checkpoint delays both paths" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   let at = 1000000L
@@ -636,9 +634,9 @@ fn wci_write_big(db : sql::Sql, n : Int, size : Int) -> Unit {
   }
 }
 
-test "a hidden app drains 2 MiB after five quiet seconds" {
+test "a hidden app drains 2 MiB after five quiet seconds" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   let _ = wci_ckpt_now(db)
@@ -659,9 +657,9 @@ test "a hidden app drains 2 MiB after five quiet seconds" {
   s.dispose()
 }
 
-test "ten large writes wait until the app hides" {
+test "ten large writes wait until the app hides" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   let _ = wci_ckpt_now(db)
@@ -687,9 +685,9 @@ test "ten large writes wait until the app hides" {
   s.dispose()
 }
 
-test "even 1500 writes need 30 quiet seconds while shown" {
+test "even 1500 writes need 30 quiet seconds while shown" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   core.db.clear_wal_dirty_writes()
   wci_write(core.db, 1500)
@@ -702,9 +700,9 @@ test "even 1500 writes need 30 quiet seconds while shown" {
   s.dispose()
 }
 
-test "a write of many rows with no parameters is owed by its rows" {
+test "a write of many rows with no parameters is owed by its rows" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   db.clear_wal_dirty_writes()
@@ -719,9 +717,9 @@ test "a write of many rows with no parameters is owed by its rows" {
   s.dispose()
 }
 
-test "the trickle a desktop writes stays below every bytes threshold" {
+test "the trickle a desktop writes stays below every bytes threshold" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   db.clear_wal_dirty_writes()
@@ -738,9 +736,9 @@ test "the trickle a desktop writes stays below every bytes threshold" {
   s.dispose()
 }
 
-test "a partial checkpoint retries, while missing, invalid and non-WAL answers arm no timer" {
+test "a partial checkpoint retries, while missing, invalid and non-WAL answers arm no timer" (world : World) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   db.clear_wal_dirty_writes()

@@ -56,7 +56,7 @@ fn w200b_fnv_hex(h : Int64) -> String {
   sb.to_string()
 }
 
-fn w200b_wal_open(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
+fn w200b_wal_open(world : World, tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
   let mut root = w200b_env("TMPDIR")
   if root == "" { root = "/tmp" }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -65,8 +65,8 @@ fn w200b_wal_open(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String,
   let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
   let path = dir + "/account.db"
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(tag, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(tag, path, world=Some(world))
   let db = w200b_ok(store::open_account_db(sh.sh, tag)).db
   w200b_ok(store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true }))
   (db, sh, dir, path)
@@ -143,8 +143,8 @@ fn w200b_stats(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, Int, 
   (n_sql, steps, many, one, misses, points)
 }
 
-fn w200b_run_s1(arm : String) -> Unit {
-  let (db, sh, dir, path) = w200b_wal_open("w200b-s1")
+fn w200b_run_s1(world : World, arm : String) -> Unit {
+  let (db, sh, dir, path) = w200b_wal_open(world, "w200b-s1")
   w200b_roster(db, 10)
   let big = w200b_opened_blob(2048)
   let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
@@ -203,8 +203,8 @@ fn w200b_run_s1(arm : String) -> Unit {
   w200b_wal_cleanup(dir, path)
 }
 
-fn w200b_run_s2_mode(arm : String, scene : String, with_flush : Bool) -> Unit {
-  let (db, sh, dir, path) = w200b_wal_open("w200b-" + scene)
+fn w200b_run_s2_mode(world : World, arm : String, scene : String, with_flush : Bool) -> Unit {
+  let (db, sh, dir, path) = w200b_wal_open(world, "w200b-" + scene)
   w200b_roster(db, 6)
   let big = w200b_opened_blob(3072)
   let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
@@ -261,13 +261,13 @@ fn w200b_run_s2_mode(arm : String, scene : String, with_flush : Bool) -> Unit {
   w200b_wal_cleanup(dir, path)
 }
 
-fn w200b_run_s2(arm : String) -> Unit {
-  w200b_run_s2_mode(arm, "S2", false)
-  w200b_run_s2_mode(arm, "S2-flush", true)
+fn w200b_run_s2(world : World, arm : String) -> Unit {
+  w200b_run_s2_mode(world, arm, "S2", false)
+  w200b_run_s2_mode(world, arm, "S2-flush", true)
 }
 
-fn w200b_run_s3(arm : String) -> Unit {
-  let (db, sh, dir, path) = w200b_wal_open("w200b-s3")
+fn w200b_run_s3(world : World, arm : String) -> Unit {
+  let (db, sh, dir, path) = w200b_wal_open(world, "w200b-s3")
   let st = w200b_st(1)
   let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
   for t in 1..<21 {
@@ -361,10 +361,10 @@ fn w200b_run_s3(arm : String) -> Unit {
   w200b_wal_cleanup(dir, path)
 }
 
-test "w200 dual-binary WAL benchmark (W200_BENCH=1)" {
+test "w200 dual-binary WAL benchmark (W200_BENCH=1)" (world : World) {
   if w200b_env("W200_BENCH") != "1" { return }
   let arm = match w200b_env("W200_BENCH_ARM") { "" => "run"; a => a }
-  w200b_run_s1(arm)
-  w200b_run_s2(arm)
-  w200b_run_s3(arm)
+  w200b_run_s1(world, arm)
+  w200b_run_s2(world, arm)
+  w200b_run_s3(world, arm)
 }

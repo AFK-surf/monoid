@@ -24,6 +24,7 @@ export interface LinkHandoffInput {
   readonly initial: boolean;
   readonly webdriver: boolean;
   readonly userAgent: string;
+  readonly maxTouchPoints?: number | undefined;
   readonly storedStay?: string | null | undefined;
   /** What this browser keeps of where links open (`LINK_OPENS_KEY`). */
   readonly linkOpens?: string | null | undefined;
@@ -120,12 +121,14 @@ export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {
   const rememberedStay = input.storedStay === routeKey;
   const stayInWeb = hadStayParam || rememberedStay;
   const saveStay = hadStayParam ? routeKey : null;
+  const isIpadOsDesktopUa = /Macintosh/i.test(input.userAgent) && (input.maxTouchPoints ?? 0) > 1;
   const desktopCanOpen =
     input.initial &&
     input.revisit !== true &&
     !stayInWeb &&
     !input.webdriver &&
-    !/Android|iPhone|iPad/i.test(input.userAgent) &&
+    !/Android|iPhone|iPad|iPod/i.test(input.userAgent) &&
+    !isIpadOsDesktopUa &&
     isAppLinkPath(p);
   const url = desktopCanOpen ? `${appScheme(input.hostname, input.beta)}://${p.slice(1)}${cleanSearch}${input.hash}` : null;
   const handsOver = input.linkOpens === LINK_OPENS_APP;

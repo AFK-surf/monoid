@@ -36,9 +36,11 @@ fn sd_words(
   }, loc="src/sfpages/skydive.pion@stillfail")
 }
 
-fn sd_section(parent : view::View, label : () -> String, rows : (view::View) -> Unit) -> Unit {
+fn sd_section(parent : view::View, label : () -> String, rows : (view::View) -> Unit, first~ : Bool = false) -> Unit {
   parent.box(fn(s : view::View) -> Unit {
     s
+    // (clear of the card above, so its heading reads as its own card's)
+    .padding(.Is((0.0, if first { 0.0 } else { comma_tokens::space_3xl }, 0.0, 0.0)), loc="src/sfpages/skydive.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
     .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
     |> ignore
@@ -342,7 +344,7 @@ fn sd_profile_subtitle(choice : settings::SkydiveProfileChoice, needs_station : 
 }
 
 fn sd_control_section(parent : view::View) -> Unit {
-  sd_section(parent, fn() { sf::t("web-pages.skydive.section.control") }, fn(card : view::View) -> Unit {
+  sd_section(parent, first=true, fn() { sf::t("web-pages.skydive.section.control") }, fn(card : view::View) -> Unit {
     // 1. Enable Quick Control Computer
     sd_row(
       card,
@@ -412,9 +414,9 @@ fn sd_control_section(parent : view::View) -> Unit {
       error_by=fn() {
         let s = settings::skydive_state()
         if s.last_error != "" {
-          s.last_error
+          settings::skydive_error_words(s.last_error)
         } else if s.auth_source == "profile" && s.auth_status == "error" && s.auth_error != "" {
-          s.auth_error
+          settings::skydive_error_words(s.auth_error)
         } else {
           ""
         }
@@ -462,6 +464,7 @@ struct SdPickerEntry {
   is_error : Bool
   quota : Option[codec::Json]
   reauth_text : String
+  workspace_name : String
 }
 
 fn sd_quota_fallback(q : Option[codec::Json], reauth : String) -> (String, Bool) {
@@ -485,13 +488,18 @@ fn sd_profile_quota_node(
   quota : () -> Option[codec::Json],
   reauth_text : () -> String,
   tips : Option[sf::TipLayer],
+  group? : () -> sfbase::QuotaCompactGroup,
 ) -> Unit {
   let fallback = fn() -> (String, Bool) {
     sd_quota_fallback(quota(), reauth_text())
   }
   parent.pick(fn() { sfbase::has_quota(quota()) }, fn(slot : view::View, has_windows : Bool) -> Unit {
     if has_windows {
-      sfbase::quota_chips_node(slot, quota, small=true, gap=4.0, tips?=tips, tips_within=true, localized_marks=true)
+      match group {
+        // (its windows in the columns of the rows above and below)
+        Some(g) => sfbase::quota_table_chips_node(slot, quota, group=g, tips?=tips, toned=false)
+        Option::None => sfbase::quota_chips_node(slot, quota, small=true, gap=4.0, tips?=tips, tips_within=true, localized_marks=true)
+      }
     } else {
       slot
       .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
@@ -520,32 +528,49 @@ fn sd_profile_quota_node(
   })
 }
 
-fn sd_profile_choices_of(core : settings::Core, here : () -> settings::Here) -> (Array[settings::SkydiveProfileChoice], collections::OrderedMap[String, Int]) {
-  let h = here()
-  let ws = h.workspace
-  let choices = if ws == "" {
-    []
-  } else {
-    let tv = (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value
-    let sv = settings::stations_of(core, h).value
-    settings::skydive_codex_profile_choices(tv, stations_json=sv)
-  }
-  let email_counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+/// How many of `choices` go by each email in a workspace: its station is said too where more than one does.
+fn sd_email_counts(choices : Array[settings::SkydiveProfileChoice]) -> collections::OrderedMap[String, Int] {
+  let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for c in choices {
-    let prev = match email_counts.get(c.email) {
-      Some(n) => n
-      Option::None => 0
-    }
-    email_counts.set(c.email, prev + 1)
+    let k = settings::workspace_of(c.station) + "#" + c.email
+    counts.set(k, counts.get(k).unwrap_or(0) + 1)
   }
-  (choices, email_counts)
+  counts
+}
+
+/// Every workspace's choices, the one in view first. Read only while the picker is open: two topics a workspace.
+fn sd_all_choices(core : settings::Core, here : settings::Here) -> Array[settings::SkydiveProfileChoice] {
+  let out : Array[settings::SkydiveProfileChoice] = []
+  for w in settings::skydive_workspaces(core, here) {
+    for c in settings::skydive_choices_in(core, here, w.0, w.1) {
+      out.push(c)
+    }
+  }
+  out
+}
+
+/// The picker's rows: `entries`, each workspace's under its name (`w:` and its id), where `headed`.
+fn sd_picker_rows(entries : Array[SdPickerEntry], headed : Bool) -> Array[String] {
+  let out : Array[String] = []
+  let mut last = ""
+  for e in entries {
+    if headed && !e.is_standalone {
+      let ws = settings::workspace_of(e.station)
+      if ws != last {
+        out.push("w:" + ws)
+        last = ws
+      }
+    }
+    out.push(e.key)
+  }
+  out
 }
 
 fn sd_picker_entries(
   s : settings::SkydiveUiState,
   choices : Array[settings::SkydiveProfileChoice],
-  email_counts : collections::OrderedMap[String, Int],
 ) -> Array[SdPickerEntry] {
+  let email_counts = sd_email_counts(choices)
   let out : Array[SdPickerEntry] = []
   let has_standalone = s.standalone_status == "signed_in" || s.standalone_logout_failed
   if has_standalone {
@@ -567,13 +592,11 @@ fn sd_picker_entries(
       is_error: s.standalone_logout_failed,
       quota: Option::None,
       reauth_text: "",
+      workspace_name: "",
     })
   }
   for c in choices {
-    let needs_station = match email_counts.get(c.email) {
-      Some(n) => n > 1
-      Option::None => false
-    }
+    let needs_station = email_counts.get(settings::workspace_of(c.station) + "#" + c.email).unwrap_or(0) > 1
     let title_str = if c.email != "" { c.email } else { c.label }
     let sub_str = sd_profile_subtitle(c, needs_station)
     out.push(SdPickerEntry::{
@@ -584,14 +607,24 @@ fn sd_picker_entries(
       label: c.label,
       title: title_str,
       subtitle: sub_str,
-      search_blob: utf16::to_lower(title_str + " " + c.plan + " " + c.station_name + " " + c.label + " " + sub_str),
+      search_blob: utf16::to_lower(title_str + " " + c.plan + " " + c.station_name + " " + c.workspace_name + " " + c.label + " " + sub_str),
       is_error: false,
       quota: c.quota,
       reauth_text: c.reauth_text,
+      workspace_name: c.workspace_name,
     })
   }
   out
 }
+
+/// A row of the picker's height at least, and the room between two, so the grounds of a chosen and a pointed row never touch.
+let sd_picker_row_h : Double = 44.0
+let sd_picker_row_gap : Double = comma_tokens::space_xxs
+
+/// Wide enough for a relayed address beside its windows; the list as tall as five rows and the start of the next, which
+/// leaves the button it opens from clear in a window 800 high.
+let sd_picker_w : Double = 440.0
+let sd_picker_list_h : Double = 264.0
 
 fn sd_picker_entry_selected(s : settings::SkydiveUiState, e : SdPickerEntry) -> Bool {
   if e.is_standalone {
@@ -660,9 +693,7 @@ fn sd_open_account_picker(
   let active_idx = signals::signal(0)
   let place : view::ListPlace[String] = view::ListPlace::new()
   let all_entries_c = signals::computed(fn(_) -> Array[SdPickerEntry] {
-    let s = settings::skydive_state()
-    let (choices, email_counts) = sd_profile_choices_of(core, here)
-    sd_picker_entries(s, choices, email_counts)
+    sd_picker_entries(settings::skydive_state(), sd_all_choices(core, here()))
   })
   let filtered_c = signals::computed(fn(_) -> Array[SdPickerEntry] {
     let q = utf16::to_lower(query_field.text().trim())
@@ -698,9 +729,29 @@ fn sd_open_account_picker(
     }
     true
   })
-  let filtered_keys_c = signals::computed(fn(_) -> Array[String] {
-    collections::arr_map(filtered_c.get(), fn(e) { e.key })
+  let headed_c = signals::computed(fn(_) -> Bool {
+    let ws = here().workspace
+    for e in all_entries_c.get() {
+      if !e.is_standalone && settings::workspace_of(e.station) != ws {
+        return true
+      }
+    }
+    false
+  })
+  let row_keys_c = signals::computed(fn(_) -> Array[String] {
+    sd_picker_rows(filtered_c.get(), headed_c.get())
   }, same=fn(a, b) { a == b })
+  // (the first of a workspace come up to: its name above it too)
+  let reveal = fn(target : String, up : Bool) {
+    let rows = signals::untracked(fn() { row_keys_c.get() })
+    let mut to = target
+    for i = 1; i < rows.length(); i = i + 1 {
+      if up && rows[i] == target && rows[i - 1].starts_with("w:") {
+        to = rows[i - 1]
+      }
+    }
+    sf::list_place_reveal(place, rows, to, sd_picker_row_h + sd_picker_row_gap, fallback_room=sd_picker_list_h)
+  }
   let active_key_c = signals::computed(fn(_) -> Option[String] {
     let items = filtered_c.get()
     let idx = active_idx.get()
@@ -720,12 +771,13 @@ fn sd_open_account_picker(
   for i = 0; i < init_all.length(); i = i + 1 {
     if sd_picker_entry_selected(cur_s, init_all[i]) {
       active_idx.set(i)
+      reveal(init_all[i].key, false)
       break
     }
   }
   sf::panel_nodes(
     sf::t("web-pages.skydive.account.useTitle"),
-    w=380.0,
+    w=sd_picker_w,
     from=.Node(anchor),
     along=.End,
     side=.Bottom,
@@ -793,8 +845,7 @@ fn sd_open_account_picker(
           if !items.is_empty() {
             let next = (active_idx.untracked() + 1) % items.length()
             active_idx.set(next)
-            let keys = signals::untracked(fn() { filtered_keys_c.get() })
-            sf::list_place_reveal(place, keys, keys[next], 44.0, fallback_room=236.0)
+            reveal(items[next].key, false)
           }
           return true
         }
@@ -802,8 +853,7 @@ fn sd_open_account_picker(
           if !items.is_empty() {
             let prev = (active_idx.untracked() - 1 + items.length()) % items.length()
             active_idx.set(prev)
-            let keys = signals::untracked(fn() { filtered_keys_c.get() })
-            sf::list_place_reveal(place, keys, keys[prev], 44.0, fallback_room=236.0)
+            reveal(items[prev].key, true)
           }
           return true
         }
@@ -846,14 +896,49 @@ fn sd_open_account_picker(
           |> ignore
           let tips = list_box.lent(sf::panel_tips_lent)
           let is_lit = list_box.selected(fn() { active_key_c.get() })
+          // One set of columns for every row, so what is left reads down the list.
+          let quota_group_c = signals::computed(fn(_) {
+            let quotas : Array[Option[codec::Json]] = []
+            for e in all_entries_c.get() { quotas.push(e.quota) }
+            sfbase::quota_compact_group(list_box, quotas)
+          }, same=fn(a, b) { a == b })
+          // (a workspace's name stands clear of the rows above it, and by its own)
+          let heading_pad = fn(key : String) -> (Double, Double, Double, Double) {
+            let first = row_keys_c.get().index_of(key) == Some(0)
+            (comma_tokens::space_lg, if first { comma_tokens::space_sm } else { comma_tokens::space_xl }, comma_tokens::space_lg, comma_tokens::space_xs)
+          }
           sf::panel_list_node(
             list_box,
-            fn() { filtered_keys_c.get() },
-            est=44.0,
-            most=fn() { 236.0 },
+            fn() { row_keys_c.get() },
+            est=sd_picker_row_h + sd_picker_row_gap,
+            est_of=fn(key) {
+              if !key.starts_with("w:") { return Option::None }
+              let (_, top, _, foot) = heading_pad(key)
+              Some(top + comma_tokens::type_mini.line + foot + sd_picker_row_gap)
+            },
+            gap=sd_picker_row_gap,
+            most=fn() { sd_picker_list_h },
             place=place,
             at_once=true,
             fn(row_host : view::View, key : String) -> Unit {
+              if key.starts_with("w:") {
+                let ws = key.slice(2, key.length()).to_string()
+                // (in by its rows' own padding, so its name stands over theirs)
+                row_host.box(fn(h : view::View) -> Unit {
+                  h.padding(.By(fn() { heading_pad(key) }), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                  sd_words(h, fn() {
+                    for e in filtered_c.get() {
+                      if !e.is_standalone && settings::workspace_of(e.station) == ws {
+                        return e.workspace_name
+                      }
+                    }
+                    ""
+                  }, comma_tokens::type_mini, fn() { comma_ui::colors().text_quaternary }, weight=comma_tokens::weight_medium, max_lines=1)
+                  |> ignore
+                }, loc="src/sfpages/skydive.pion@stillfail")
+                |> ignore
+                return
+              }
               let entry = fn() -> Option[SdPickerEntry] {
                 entry_by_key_c.get().get(key)
               }
@@ -870,7 +955,7 @@ fn sd_open_account_picker(
                 .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
                 .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
-                .min_height(.Is(Some(44.0)), loc="src/sfpages/skydive.pion@stillfail")
+                .min_height(.Is(Some(sd_picker_row_h)), loc="src/sfpages/skydive.pion@stillfail")
                 .padding(.Is((comma_tokens::space_lg, comma_tokens::space_xs, comma_tokens::space_lg, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
                 .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/skydive.pion@stillfail")
                 .focusable(.Is(true))
@@ -940,21 +1025,23 @@ fn sd_open_account_picker(
                     )
                     .shrink(.Is(0.0), loc="src/sfpages/skydive.pion@stillfail")
                     |> ignore
-                    meta.show(fn() {
-                      match entry() {
-                        Some(e) => !e.is_standalone
-                        Option::None => false
-                      }
-                    }, fn(qslot : view::View) -> Unit {
-                      sd_profile_quota_node(
-                        qslot,
-                        fn() { match entry() { Some(e) => e.quota, Option::None => Option::None } },
-                        fn() { match entry() { Some(e) => e.reauth_text, Option::None => "" } },
-                        tips,
-                      )
-                    }, loc="src/sfpages/skydive.pion@stillfail")
                   }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
                 }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                r.show(fn() {
+                  match entry() {
+                    Some(e) => !e.is_standalone
+                    Option::None => false
+                  }
+                }, fn(qslot : view::View) -> Unit {
+                  qslot.shrink(.Is(0.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                  sd_profile_quota_node(
+                    qslot,
+                    fn() { match entry() { Some(e) => e.quota, Option::None => Option::None } },
+                    fn() { match entry() { Some(e) => e.reauth_text, Option::None => "" } },
+                    tips,
+                    group=fn() { quota_group_c.get() },
+                  )
+                }, loc="src/sfpages/skydive.pion@stillfail")
                 r.box(fn(check_slot : view::View) -> Unit {
                   check_slot
                   .width(.Is(Some(comma_tokens::space_xl)), loc="src/sfpages/skydive.pion@stillfail")
@@ -989,14 +1076,12 @@ fn sd_accounts_section(parent : view::View, core : settings::Core, here : () -> 
       secret=true,
     )
   }
-  let choices_c = signals::computed(fn(_) {
-    sd_profile_choices_of(core, here)
-  })
+  // (read of the chosen account's own workspace, whichever is in view)
+  let place_c = signals::computed(fn(_) { settings::skydive_profile_place(core, here(), settings::skydive_state()) }, same=fn(a, b) { a == b })
   let selected_choice_c = signals::computed(fn(_) -> Option[settings::SkydiveProfileChoice] {
     let s = settings::skydive_state()
     if s.auth_source == "profile" && s.auth_profile_station != "" && s.auth_profile_id != "" {
-      let (choices, _) = choices_c.get()
-      for c in choices {
+      for c in settings::skydive_choices_in(core, here(), settings::workspace_of(s.auth_profile_station), "") {
         if c.station == s.auth_profile_station && c.id == s.auth_profile_id {
           return Some(c)
         }
@@ -1005,15 +1090,8 @@ fn sd_accounts_section(parent : view::View, core : settings::Core, here : () -> 
     Option::None
   })
   let selected_profile_sub = fn() -> String {
-    match selected_choice_c.get() {
-      Some(c) => {
-        let (_, email_counts) = choices_c.get()
-        let needs_station = match email_counts.get(c.email) {
-          Some(n) => n > 1
-          Option::None => false
-        }
-        sd_profile_subtitle(c, needs_station)
-      }
+    match place_c.get() {
+      Some((ws, station, _)) => if ws != "" { ws + ", " + station } else { station }
       Option::None => sf::t("web-pages.skydive.account.workspaceSub")
     }
   }
@@ -1153,7 +1231,10 @@ fn sd_accounts_section(parent : view::View, core : settings::Core, here : () -> 
         } else if s.standalone_status == "error" && s.standalone_error != "" {
           sf::t("web-pages.skydive.account.error", args=[("error", s.standalone_error)])
         } else {
-          ""
+          match place_c.get() {
+            Some((_, station, true)) => sf::t("web-pages.skydive.account.stationAway", args=[("station", station)])
+            _ => ""
+          }
         }
       },
     )
