@@ -42,6 +42,26 @@ fn resolve_post_thread_id(db : sql_db::Db, session : String, to : String) -> Opt
   }
 }
 
+fn held_post_notice(db : sql_db::Db, run : Running, tid : Int64, address : String, id : String) -> PostGuard {
+  let times : Array[String] = []
+  for mark in run.unread_threads[tid] {
+    if !mark.letter {
+      match vibe_entry_ts(db, mark.thread, mark.n) {
+        Str(ts) => times.push(ts)
+        _ => ()
+      }
+    }
+  }
+  let when = if times.length() == 0 { "" } else { " (ts " + times.join(", ") + ")" }
+  let reason = "Not posted: unread messages arrived in " + address + when + ", and no state was recorded."
+  let next = if id == "" {
+    " Read them before posting. The draft limit was reached."
+  } else {
+    " Held as " + id + ". After reading them, if the post still stands, call chat_post with to, send=\"" + id + "\" and any state for this turn, without rewriting the post. Otherwise post what fits now."
+  }
+  PostGuard::Immediate(text_result(reason + next, false))
+}
+
 fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, pre_staged : Option[PreStagedPost] = None) -> PostGuard {
   if field(args, "withdraw").trim() != "" {
     return PostGuard::Dispatch(args, None)
@@ -60,15 +80,15 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
         let eff_send = match pre_staged { Some(ps) if ps.send_id != "" => ps.send_id; _ => send }
         if eff_send != "" {
           if !run.held.contains(eff_send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
-          return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + eff_send + ".", false))
+          return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), eff_send)
         }
         if run.held.length() >= 8 {
-          return PostGuard::Immediate(text_result("Not posted: read the new message before posting.", false))
+          return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), "")
         }
         run.next_held = run.next_held + 1
         let id = "held-" + run.next_held.to_string()
         run.held.set(id, strip_post_state_fields(args))
-        return PostGuard::Immediate(text_result("Not posted: a new message arrived. Held as " + id + ".", false))
+        return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), id)
       }
       if let Some(ps) = pre_staged {
         if ps.send_id != "" {
@@ -608,11 +628,16 @@ fn choices(
   key : base_codec::Json,
   now_ms : Int64,
   resolve_author : Option[(String) -> Result[Option[String], String]] = None,
+  running~ : Option[Running] = None,
   name_in~ : Option[(String, String) -> Option[String]] = None,
 ) -> Result[(String, Array[Map[String, base_codec::Json]]), String] {
   let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
   let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
-  let rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
+  let all_rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
+  let rows : Array[Map[String, base_codec::Json]] = []
+  for row in all_rows {
+    if !in_flight_row(running, row, false, choice=true) { rows.push(row) }
+  }
   if rows.length() == 0 {
     return Ok(("", rows))
   }
@@ -668,6 +693,6 @@ fn prepare_and_format_choices(
   // (in memory alone on the sessions actor: no disk or network)
   let data = owner.data
   let people = owner.people
-  let res = choices(db, keyarg, now_ms, name_in=Some(fn(c : String, u : String) -> Option[String] { person_name_in(c, u, data, people) }))?
+  let res = choices(db, keyarg, now_ms, running=owner.active.get(match keyarg { Str(s) => s; _ => "" }), name_in=Some(fn(c : String, u : String) -> Option[String] { person_name_in(c, u, data, people) }))?
   Ok(Some(res))
 }

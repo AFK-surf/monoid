@@ -690,6 +690,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
   let inp_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let inp = match inp_res { Ok(m) => m; Err(e) => panic(e) }
   let fake_run = Running::{
+    queue: steer_queue(),
     progress_post: false,
     progress_seq: 0L,
     pending: None,

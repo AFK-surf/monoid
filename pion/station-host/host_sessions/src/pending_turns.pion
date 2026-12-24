@@ -409,10 +409,14 @@ fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Uni
   }
 }
 
+fn input_mark_json(item : InputMark) -> base_codec::Json {
+  base_codec::json_arr([base_codec::json_bool(item.letter), item.thread, item.n])
+}
+
 fn InputBatch::newest(self : InputBatch) -> String {
   let items : Array[base_codec::Json] = []
   for item in self.deliveries {
-    items.push(base_codec::json_arr([base_codec::json_bool(item.letter), item.thread, item.n]))
+    items.push(input_mark_json(item))
   }
   base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(items), base_codec::json_int64(self.notices_upto)]))
 }
@@ -435,7 +439,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
 // running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.can_steer_now() && has_pending_delivery(db, key, notices=Some(owner.notices))
+  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
 // Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with
@@ -483,13 +487,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
         r.clear_unread()
-        cancel_mid_turn_wait(owner, key)
-        let updated = db.run_outflow_session(
-          "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
-          [base_codec::json_str(turn), base_codec::json_str(key)],
-          key,
-        )
-        if updated is Ok(n) && n > 0 { told_rows(owner, [comma_session_row(key)]) }
+        undeclare_read(db, owner, key, turn)
       }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
@@ -551,6 +549,7 @@ fn pending_batches_read(
   db : sql_db::Db,
   notices : InboxNotices,
   on_said : Option[() -> Unit] = None,
+  active~ : Map[String, Running] = Map::new(),
   bots : Map[String, (String, String)] = Map::new(),
   data~ : String = "",
   people~ : Option[host_connects::PeopleNames] = None,
@@ -666,6 +665,7 @@ fn pending_batches_read(
             j = j + 1
             (r, None)
           }
+          if in_flight_row(active.get(key), row, !is_said) { continue }
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
@@ -708,14 +708,16 @@ fn pending_batches_read(
       }
       for key in notices.pending.keys() {
         if unprepared_keys.contains(key) { continue }
+        let fresh = fresh_notices(active.get(key), notices.pending[key])
+        if fresh.length() == 0 { continue }
         let row = match by_key.get(key) {
-          Some(batch) => { batch.add_notices(notices.pending[key]); continue }
+          Some(batch) => { batch.add_notices(fresh); continue }
           None => sp_db.first("SELECT s.* FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?
         }
         match row {
           Some(s) => {
             let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
-            b.add_notices(notices.pending[key])
+            b.add_notices(fresh)
             ordered.push(b)
           }
           None => notices.clear(key)
@@ -854,7 +856,7 @@ fn deliver_pending_prepare(
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people) {
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }
@@ -933,7 +935,7 @@ fn deliver_pending_with(
     let running = owner.active.get(key)
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)
-    match running { Some(r) if !r.can_steer_now() => continue; _ => () }
+    match running { Some(r) if !r.can_send_batch() => continue; _ => () }
     // (a turn being stopped is given nothing more: what came after waits for the next one)
     if running.is_some() && owner.stopping.contains(key) { continue }
     let rt = text_column(row, "runtime")
@@ -976,7 +978,19 @@ fn deliver_pending_with(
         if owner.data != "" { on_widget_prep(tids) }
         continue
       }
-      Ok(station_store::UntoldWidgets::Ready(models)) => {
+      Ok(station_store::UntoldWidgets::Ready(all_models)) => {
+        let models : Array[station_store::WidgetModel] = []
+        for model in all_models {
+          let mut sent = false
+          if let Some(r) = running {
+            for b in r.queue.written {
+              for pair in b.pending.widgets {
+                if pair.0 == model.path && pair.1 == model.model { sent = true }
+              }
+            }
+          }
+          if !sent { models.push(model) }
+        }
         if models.length() > 0 {
           widget_suffix = "\n\n" + station_store::format_widget_models(models)
           for m in models { widget_pairs.push((m.path, m.model)) }
@@ -1009,14 +1023,18 @@ fn deliver_pending_with(
     let choices_prefix = if prefix == "" { "" } else if body_text == "" { prefix } else { prefix + "\n\n" }
     // (its chat moved here: said once, after the projects and before the rest, actor.ts `handedWithChoices`)
     let after_moved = choices_prefix + body_text + widget_suffix
-    let moved = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+    let mut sent_moved = false
+    if let Some(r) = running {
+      for b in r.queue.written { if b.pending.moved { sent_moved = true } }
+    }
+    let moved = if sent_moved { "" } else { match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" } }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
-        if r.steer(prompt, now_ms) {
+        if r.send_batch(prompt, now_ms) {
           r.clear_steer_written()
           r.pending = Some(pending)
           mark_tags_told(owner, key, tags)

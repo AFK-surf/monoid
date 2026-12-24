@@ -226,7 +226,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   stall.stop.busy = true
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
-  let pending_interjects : Map[String, Bool] = Map::new()
+  let pending_interjects : Map[String, Int] = Map::new()
   let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
   let agy_queued_steers : Array[String] = []
   let agy_pending_read : Array[Bool] = [false]
@@ -264,14 +264,15 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         agy_drain_and_steer(w, p, spec, run, input, o, stall, eff_skills, agy_queued_steers, agy_pending_read)?
       } else {
         match input.inbox.receive() {
-          Some(raw_steer) => {
+          Some(raw) => {
+            let (seq, raw_steer) = unpack_steer(raw)
             let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
             if spec.runtime is Vibe {
-              vibe_send_steer(p, o.session, steer_text, pending_vibe_steers)?
+              vibe_send_steer(p, o.session, steer_text, pending_vibe_steers, seq)?
             } else if spec.runtime is Grok {
               let sid = acp_new_id("steer")
               acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
-              pending_interjects.set(sid,true)
+              pending_interjects.set(sid,seq)
             } else {
               let sid = acp_new_id("steer")
               kept.write_events(
@@ -287,8 +288,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               } else {
                 None
               }
-              if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
-              let _ = input.report(Request::Read(input.key,input.turn))
+              if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+              let _ = input.receipt(seq, BatchReceipt::Through)
             }
           }
           None => ()
@@ -458,10 +459,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
       match prop(frame,"id") {
         Str(id) if pending_interjects.contains(id) => {
+          let seq = pending_interjects[id]
           let _ = pending_interjects.remove(id)
           if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
-            if !input.report(Request::Written(input.key,input.turn)) { finish_chunk(idx,acked); return Err("station stopped") }
-            let _ = input.report(Request::Read(input.key,input.turn))
+            if !input.receipt(seq, BatchReceipt::Wrote) { finish_chunk(idx,acked); return Err("station stopped") }
+            let _ = input.receipt(seq, BatchReceipt::Through)
           }
           continue
         }

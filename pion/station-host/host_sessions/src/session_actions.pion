@@ -123,12 +123,26 @@ fn dispatch_actor_owner_request(owner : TurnOwner, req : Request) -> Bool {
   }
 }
 
-fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[String], (Int, String)] {
+fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ : Option[Running] = None) -> Result[Option[String], (Int, String)] {
   let noop = fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}
   match deliver_pending_prepare(db, owner, noop) {
     Ok(batches) => {
       for b in batches {
         if text_column(b.session, "key") == key {
+          // An input that never reached the failed turn can start the next one.
+          // Preserve the inbox ordering when a message and a letter arrived together.
+          if let Some(run) = failed {
+            let sent : Map[String, Bool] = Map::new()
+            let mut upto = 0L
+            let include = fn(p : PendingInput) -> Unit {
+              for m in p.deliveries { sent.set(base_codec::json_stringify(input_mark_json(m)), true) }
+              if p.notices_upto > upto { upto = p.notices_upto }
+            }
+            for batch in run.queue.written { include(batch.pending) }
+            if let Some(p) = run.pending { include(p) }
+            if b.notices_upto > upto { return Ok(None) }
+            for m in b.deliveries { if !sent.contains(base_codec::json_stringify(input_mark_json(m))) { return Ok(None) } }
+          }
           return Ok(Some(b.newest()))
         }
       }

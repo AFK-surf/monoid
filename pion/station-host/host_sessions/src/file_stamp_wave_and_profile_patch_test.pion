@@ -169,6 +169,7 @@ test "profile_status patch T5 production usage and quota writes and rollback" (w
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:pqh", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],

@@ -223,6 +223,7 @@ test "inbound: every steer is handed with one delivery line first (a wait over, 
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let mbox = match made { Ok(m) => m; Err(e) => panic(e) }
   let run = Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: mbox, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t", thread_id: 1L, trigger_ts: "", opening: false,

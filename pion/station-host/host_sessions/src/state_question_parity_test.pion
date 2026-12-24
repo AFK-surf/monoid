@@ -624,6 +624,7 @@ test "parity(state-question-reader): PostProgress turn_id guard preserves newer 
   let steer_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_res { Ok(b) => b; Err(e) => panic(e) }
   let run_t2 = Running::{
+    queue: steer_queue(),
     progress_post: true, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-2", thread_id: 1L, trigger_ts: "", opening: false,
@@ -724,6 +725,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-race", thread_id: 1L, trigger_ts: "", opening: false,
@@ -881,6 +883,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-legacy-wait", thread_id: 1L, trigger_ts: "", opening: false,
@@ -1052,6 +1055,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     let ext_steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
     let ext_steer = match ext_steer_r { Ok(m) => m; Err(e) => panic(e) }
     owner.active.set(key, Running::{
+      queue: steer_queue(),
       progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
       input: ext_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
       stop: host_runtime::CancelToken::new(), turn: "turn-ext-wait", thread_id: 2L, trigger_ts: "", opening: false,

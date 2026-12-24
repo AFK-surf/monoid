@@ -213,6 +213,7 @@ pub enum Request {
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
   FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
   AccountClosed(String,Int)
+  SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
   WarmBackground(String,String,Bool)
   Read(String,String)
