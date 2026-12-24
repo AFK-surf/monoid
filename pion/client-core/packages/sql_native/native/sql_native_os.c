@@ -181,13 +181,49 @@ int32_t sqn_open_wait_ms(void) {
 #endif
 }
 
+#ifdef _WIN32
+// Whether UTF-8 `path` names a UNC share (`\\server\...`, `//server/...`, `\\?\UNC\...`, `\\.\UNC\...`) or a drive
+// mapped to a remote volume (`GetDriveTypeW(...) == DRIVE_REMOTE`). Used to keep `locking_mode = NORMAL` + `-shm`
+// off SMB / redirected Roaming folders.
+static int sqn_win_is_remote_path(const char *path) {
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    size_t n = strlen(path);
+    size_t at = 0;
+    if (n >= 4 && is_sep(path[0]) && is_sep(path[1]) && (path[2] == '?' || path[2] == '.') && is_sep(path[3])) {
+        at = 4;
+        if (n - at >= 4 && (path[at] == 'U' || path[at] == 'u') && (path[at + 1] == 'N' || path[at + 1] == 'n') &&
+            (path[at + 2] == 'C' || path[at + 2] == 'c') && is_sep(path[at + 3])) {
+            return 1;
+        }
+    } else if (n >= 2 && is_sep(path[0]) && is_sep(path[1])) {
+        return 1;
+    }
+    if (n - at >= 2 && ((path[at] >= 'A' && path[at] <= 'Z') || (path[at] >= 'a' && path[at] <= 'z')) &&
+        path[at + 1] == ':') {
+        wchar_t root[4] = {(wchar_t)(unsigned char)path[at], L':', L'\\', L'\0'};
+        return GetDriveTypeW(root) == DRIVE_REMOTE;
+    }
+    return 0;
+}
+
+// Whether an opened file handle resides on a remote protocol (covers junctions and symlinks pointing to SMB shares).
+static int sqn_win_is_remote_handle(HANDLE h) {
+    FILE_REMOTE_PROTOCOL_INFO rpi;
+    memset(&rpi, 0, sizeof rpi);
+    return GetFileInformationByHandleEx(h, FileRemoteProtocolInfo, &rpi, sizeof rpi) && rpi.Protocol != 0;
+}
+#endif
+
 // Exclusive cross-process lock beside a Windows database (`<path>-lock`): keeps another process (such as an
 // `INVAR_WINDOW` child) out while the core and WAL worker connections inside this process share the `win32` VFS under
-// `locking_mode = NORMAL`. Returns a handle (> 0) when held, 0 when busy past `wait_ms`, or -1 on other OS errors
-// (caller falls back to SQLite `EXCLUSIVE`). On Unix, `unix-excl` enforces this inside SQLite, so this returns 1.
+// `locking_mode = NORMAL`. Returns a handle (> 0) when held, 0 when busy past `wait_ms`, or -1 on remote volumes or
+// other OS errors (caller falls back to SQLite `EXCLUSIVE`). On Unix, `unix-excl` enforces this inside SQLite, so this
+// returns 1.
 int64_t sqn_win_lock_open(const char *path, int32_t wait_ms) {
 #ifdef _WIN32
-    if (path == NULL || path[0] == '\0') {
+    if (path == NULL || path[0] == '\0' || sqn_win_is_remote_path(path)) {
         return -1;
     }
     size_t n = strlen(path);
@@ -214,6 +250,10 @@ int64_t sqn_win_lock_open(const char *path, int32_t wait_ms) {
             NULL);
         if (h != INVALID_HANDLE_VALUE) {
             free(wlock);
+            if (sqn_win_is_remote_handle(h)) {
+                CloseHandle(h);
+                return -1;
+            }
             return (int64_t)(uintptr_t)h;
         }
         DWORD err = GetLastError();

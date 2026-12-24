@@ -6086,6 +6086,7 @@ jobs:
         with:
           sparse-checkout: &pion-ui-pion-app-host-windows-arm64-paths |
             /.github/
+            /.node-version
             /pion/ui/
             /pion/app/
             /pion/client-core/
@@ -6280,8 +6281,13 @@ jobs:
             echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
           } >> "$GITHUB_ENV"
 
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+
       - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link, and run the x64 native C tests
         id: build
+        env:
+          WIN_GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -6343,6 +6349,23 @@ jobs:
             clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
               pion/client-core/packages/sql_native/native/sql_native_wal_worker_win_test.c -o "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
             "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
+            # sql_native WAL worker against the real bundled Windows stillfail_shell.dll (SQLite 3.51.3+)
+            T_REAL="$(date +%s)"
+            SHELL_WIN_RAW="$(GH_TOKEN="${WIN_GH_TOKEN:-}" node scripts/native.ts path shell win32-x64 | tr -d '\r')"
+            SHELL_DIR="$(cygpath -u "$SHELL_WIN_RAW")"
+            test -f "$SHELL_DIR/stillfail_shell.dll" && test -f "$SHELL_DIR/stillfail_shell.dll.lib"
+            W_REAL="$RUNNER_TEMP/sqn_win_real"
+            mkdir -p "$W_REAL"
+            cp "$SHELL_DIR/stillfail_shell.dll" "$W_REAL/"
+            clang -O2 -DSTQ_USE_SF_SQLITE3 -c pion/station/packages/sqlite_ffi/native/station_sqlite.c -o "$W_REAL/station_sqlite.obj"
+            clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
+              pion/client-core/packages/sql_native/native/sql_native_wal_worker_win_real_test.c \
+              pion/client-core/packages/sql_native/native/sql_native_os.c \
+              "$W_REAL/station_sqlite.obj" \
+              "$(cygpath -m "$SHELL_DIR/stillfail_shell.dll.lib")" \
+              -o "$W_REAL/sql_native_wal_worker_win_real_test.exe"
+            (cd "$W_REAL" && ./sql_native_wal_worker_win_real_test.exe)
+            echo "sql_native real Windows SQLite test: $(( $(date +%s) - T_REAL ))s"
           ) > "$RUNNER_TEMP/win_native_tests_3.log" 2>&1 &
           PID_NATIVE_3=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64

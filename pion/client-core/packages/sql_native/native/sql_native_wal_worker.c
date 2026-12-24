@@ -20,8 +20,8 @@
 // `pause` (before a TRUNCATE, FULL or RESTART checkpoint of the core's) and `detach` (before the core's connection
 // closes, its hook let go of first) wait for a checkpoint under way and close the worker's connection, so nothing of
 // this file holds the database while the core's checkpoints, closes or removes it, and no late wake reaches a
-// database of the same name made again. On MSVC-ABI Windows builds (`clang --target=*-pc-windows-msvc`), POSIX threads
-// and `CLOCK_MONOTONIC` come from `pion/base/packages/shell/native/win_pthread.h`.
+// database of the same name made again. On MSVC-ABI Windows builds (`_MSC_VER`), POSIX threads and `CLOCK_MONOTONIC` come
+// from `pion/base/packages/shell/native/win_pthread.h`.
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L // clock_gettime, pthread_condattr_setclock under -std=c11
@@ -29,7 +29,7 @@
 
 #include <stdint.h>
 
-int64_t sqn_wal_attach(int64_t db_h, const char *uri);
+int64_t sqn_wal_attach(int64_t db_h, const char *uri, int32_t is_uri);
 int32_t sqn_wal_detach(int64_t h);
 int32_t sqn_wal_pause(int64_t h);
 int32_t sqn_wal_resume(int64_t h, int32_t whole);
@@ -43,7 +43,7 @@ void sqn_wal_test_hold(int32_t on);
 int32_t sqn_wal_supported(void);
 
 #include <errno.h>
-#if defined(_WIN32) && !defined(__MINGW32__)
+#ifdef _MSC_VER
 #include "win_pthread.h"
 #else
 #include <pthread.h>
@@ -93,6 +93,7 @@ typedef struct sqn_slot {
     uint32_t gen; // (atomic)
     int32_t used;
     char *uri;
+    int32_t is_uri;
     sqlite3 *wdb; // the worker's own connection (opened by the worker, taken under g_lock while not `busy`)
     int32_t frames; // the WAL's frames at the last commit (atomic)
     int64_t commits; // commits so far (atomic)
@@ -339,12 +340,12 @@ static void *work(void *arg) {
         test_hold_at(1);
         sqlite3 *w = s->wdb;
         const char *uri = s->uri;
+        int is_uri = s->is_uri;
         pthread_mutex_unlock(&g_lock);
 
         int rc = 0, log = -1, done = -1, opened = 1;
         if (w == NULL) {
-            int open_flags = SQN_OPEN_READWRITE | SQN_OPEN_NOMUTEX;
-            if (strncmp(uri, "file:", 5) == 0) open_flags |= SQN_OPEN_URI;
+            int open_flags = SQN_OPEN_READWRITE | SQN_OPEN_NOMUTEX | (is_uri ? SQN_OPEN_URI : 0);
             int orc = SQN_LOAD(g_test_fail) == 2 ? 14 : sf_sqlite3_open_v2(uri, &w, open_flags, NULL);
             if (orc == 0) {
                 orc = sf_sqlite3_exec(w, "PRAGMA busy_timeout = 0; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 33554432;",
@@ -428,8 +429,9 @@ static void *work(void *arg) {
 int32_t sqn_wal_supported(void) { return 1; }
 
 // Database `db_h` (the core's connection, its `wal_autocheckpoint` 0 already) checkpointed here from now: its slot's
-// handle (> 0, its WAL hook set), or -1 where no slot or hook is to be had (nothing changed).
-int64_t sqn_wal_attach(int64_t db_h, const char *uri) {
+// handle (> 0, its WAL hook set), or -1 where no slot or hook is to be had (nothing changed). `is_uri` selects
+// `SQLITE_OPEN_URI` explicitly (1 for `unix-excl` URIs on Unix, 0 for raw UTF-8 paths on Windows `win32`).
+int64_t sqn_wal_attach(int64_t db_h, const char *uri, int32_t is_uri) {
     if (uri == NULL) return -1;
     pthread_once(&g_once, init_conds);
     size_t n = strlen(uri);
@@ -455,6 +457,7 @@ int64_t sqn_wal_attach(int64_t db_h, const char *uri) {
     if (gen == 0) gen = 1;
     memset(s, 0, sizeof(*s));
     s->uri = copy;
+    s->is_uri = is_uri != 0;
     s->whole_at = -1;
     s->used = 1;
     SQN_STORE(s->gen, gen);

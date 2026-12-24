@@ -30,7 +30,7 @@ extern "C" fn sqn_win_lock_open(path : Ptr, wait_ms : Int) -> Int64
 extern "C" fn sqn_win_lock_close(h : Int64) -> Unit
 extern "C" fn sqn_utf8_valid(p : Ptr, len : Int64) -> Int
 extern "C" fn sqn_wal_supported() -> Int
-extern "C" fn sqn_wal_attach(db : Int64, uri : Ptr) -> Int64
+extern "C" fn sqn_wal_attach(db : Int64, uri : Ptr, is_uri : Int) -> Int64
 extern "C" fn sqn_wal_detach(h : Int64) -> Int
 extern "C" fn sqn_wal_pause(h : Int64) -> Int
 extern "C" fn sqn_wal_resume(h : Int64, whole : Int) -> Int
@@ -297,8 +297,8 @@ pub fn excl_uri(path : String) -> String {
 
 /// `db` (configured for the worker) handed to it: its slot, or 0 where it could not be, the database then as it is
 /// anywhere else (`EXCLUSIVE`, SQLite's own checkpoint).
-fn attach_worker(db : sqlite_ffi::Db, uri : String) -> Result[Int64, sqlite_ffi::SqliteError] {
-  let h = sqn_wal_attach(db.handle, uri.as_cstr())
+fn attach_worker(db : sqlite_ffi::Db, uri : String, is_uri : Bool) -> Result[Int64, sqlite_ffi::SqliteError] {
+  let h = sqn_wal_attach(db.handle, uri.as_cstr(), if is_uri { 1 } else { 0 })
   let _ = uri.length()
   if h > 0L { return Ok(h) }
   own_checkpoint(db)
@@ -320,13 +320,15 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     }
     Some(databases + "/" + name + ".db")
   }
+  let open_wait_ms = sqn_open_wait_ms()
+  let open_t0 = clock_monotonic_us()
   let has_excl = sqlite_ffi::has_vfs("unix-excl")
   let mut worker = path.is_some() && wal_worker_usable()
   let mut win_lock = 0L
   if worker && !has_excl {
     match path {
       Some(p) => {
-        let lk = sqn_win_lock_open(p.as_cstr(), sqn_open_wait_ms())
+        let lk = sqn_win_lock_open(p.as_cstr(), open_wait_ms)
         let _ = p.length()
         if lk == 0L { return fail("database is locked") }
         if lk < 0L { worker = false } else { win_lock = lk }
@@ -334,11 +336,16 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
       None => ()
     }
   }
+  let mut remaining_wait_ms = open_wait_ms
+  if open_wait_ms > 0 {
+    let elapsed_ms = ((clock_monotonic_us() - open_t0) / 1000L).to_int()
+    remaining_wait_ms = if elapsed_ms <= 0 { open_wait_ms } else if elapsed_ms >= open_wait_ms { 0 } else { open_wait_ms - elapsed_ms }
+  }
   // On Windows `win32`, pass the raw UTF-8 path without `OPEN_URI` so drive letters, UNC paths, `#`, `?` and `%` are untouched.
   let open_uri = has_excl || path.is_none()
   let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX | (if open_uri { sqlite_ffi::OPEN_URI } else { 0 })
   let target = match path { Some(p) if worker && has_excl => excl_uri(p); Some(p) => p; None => ":memory:" }
-  let db = match sqlite_ffi::Db::open(target, flags, busy_timeout_ms=sqn_open_wait_ms()) {
+  let db = match sqlite_ffi::Db::open(target, flags, busy_timeout_ms=remaining_wait_ms) {
     Ok(db) => db
     Err(e) => {
       if win_lock > 0L { sqn_win_lock_close(win_lock) }
@@ -346,7 +353,7 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     }
   }
   let made = match configure_db(db, worker) {
-    Ok(true) => attach_worker(db, target)
+    Ok(true) => attach_worker(db, target, open_uri)
     Ok(false) => if worker { own_checkpoint(db) } else { Ok(0L) }
     Err(e) => Err(e)
   }

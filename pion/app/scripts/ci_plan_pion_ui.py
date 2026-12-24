@@ -210,11 +210,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("pion/station/pion.toml", "pion/station/pion.lock"),
      ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
     (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
-    # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
-    # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
-    # (neither Windows host job sets Node up: check-native-host.sh windows calls neither Node nor native.ts)
+    # (the Node of every job that builds the app, runs the cores' node tests, or fetches prebuilt natives with
+    # scripts/native.ts, including pion-app-host-windows-arm64's real-SQLite WAL worker test)
     ((".node-version", ".github/actions/node/", "scripts/native.ts"),
-     ("web_build", "host", "client_core_test", "client_core_contract")),
+     ("web_build", "host", "host_win", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
     (("scripts/native.ts",), ("ui_check",)),
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
@@ -227,10 +226,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (what the live contract reads beside the API)
     (("station/src/mesh/serve.ts", "pion/station-host/host_sessions/src/scheduling_door.pion"),
      ("client_core_contract",)),
-    # (the native shell the live contract links, `scripts/native.ts`'s `shell` part, made of these: native.ts reads
-    # them by git whatever the checkout holds)
+    # (the native shell the live contract and Windows real-SQLite WAL worker test link, `scripts/native.ts`'s `shell`
+    # part, made of these: native.ts reads them by git whatever the checkout holds)
     (("client/shell/", "libs/mesh-transport/", "client/Cargo.toml", "client/Cargo.lock", "vendor/"),
-     ("client_core_contract",)),
+     ("client_core_contract", "host_win")),
 )
 
 

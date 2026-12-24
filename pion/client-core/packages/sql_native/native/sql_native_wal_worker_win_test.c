@@ -130,7 +130,7 @@ int main(void) {
 
     const char *raw_path = "C:\\tmp\\acct#1?x%2.db";
     stub_reset_counts();
-    int64_t h = sqn_wal_attach(1, raw_path);
+    int64_t h = sqn_wal_attach(1, raw_path, 0);
     CHECK(h > 0 && g_hook_db == 1 && g_hook_cb != NULL, "attach failed\n");
     int (*cb_h)(void *, sqlite3 *, const char *, int) = g_hook_cb;
     void *arg_h = g_hook_arg;
@@ -175,14 +175,26 @@ int main(void) {
     CHECK(st[9] >= 1 && st[5] >= 2, "expected busy + retry whole (busies=%lld wholes=%lld)\n",
           (long long)st[9], (long long)st[5]);
 
-    // Pause closes the worker connection; resume(0) reopens and catches up; resume(1) marks whole.
+    // Pause closes the worker connection; commits while paused return immediately without queueing or running a
+    // checkpoint, and kick refuses with -1. `resume(0)` reopens and catches up; `resume(1)` marks whole.
     CHECK(sqn_wal_pause(h) == 0, "pause failed\n");
     AcquireSRWLockExclusive(&g_stub_lock);
     CHECK(g_opens == g_closes, "pause must close worker conn (%d/%d)\n", g_opens, g_closes);
     int ckpt_before_pause = g_ckpt_calls;
     ReleaseSRWLockExclusive(&g_stub_lock);
-    g_hook_cb(g_hook_arg, NULL, "main", 6700);
-    Sleep(30);
+    stats_of(h, st);
+    int64_t commits_before_pause = st[1];
+    int64_t runs_before_pause = st[4];
+    cb_h(arg_h, NULL, "main", 6700);
+    int32_t pf = 0, pd = 0;
+    CHECK(sqn_wal_kick(h, &pf, &pd) == -1, "kick while paused must return -1\n");
+    stats_of(h, st);
+    CHECK(st[1] == commits_before_pause + 1 && st[4] == runs_before_pause,
+          "paused commit must record commit without running worker\n");
+    pthread_mutex_lock(&g_lock);
+    sqn_slot_t *sp = slot_of(h);
+    CHECK(sp != NULL && sp->pending == 0 && sp->busy == 0, "paused commit must not queue worker\n");
+    pthread_mutex_unlock(&g_lock);
     AcquireSRWLockExclusive(&g_stub_lock);
     CHECK(g_ckpt_calls == ckpt_before_pause, "paused worker must not checkpoint\n");
     ReleaseSRWLockExclusive(&g_stub_lock);
@@ -201,8 +213,8 @@ int main(void) {
     CHECK(st[10] >= 1, "high-water wait should increment hw_waits\n");
     CHECK(sqn_wal_settle(h, 0) == 1, "settle after high water\n");
 
-    // file: URI still sets SQN_OPEN_URI.
-    int64_t h2 = sqn_wal_attach(2, "file:///C:/tmp/uri.db?vfs=unix-excl");
+    // Explicit is_uri=1 sets SQN_OPEN_URI.
+    int64_t h2 = sqn_wal_attach(2, "file:///C:/tmp/uri.db?vfs=unix-excl", 1);
     CHECK(h2 > 0, "second attach failed\n");
     g_hook_cb(g_hook_arg, NULL, "main", 2100);
     CHECK(sqn_wal_settle(h2, 0) == 1, "settle h2\n");
@@ -223,7 +235,13 @@ int main(void) {
     InterlockedExchange(&g_detach_done, 0);
     pthread_t dt;
     CHECK(pthread_create(&dt, NULL, detach_waiter, NULL) == 0, "pthread_create detach_waiter failed\n");
-    Sleep(30);
+    pthread_mutex_lock(&g_lock);
+    sqn_slot_t *sh = slot_of(h);
+    while (sh != NULL && !sh->detaching) {
+        pthread_cond_wait(&g_done, &g_lock);
+    }
+    CHECK(sh != NULL && sh->detaching == 1 && sh->busy == 1, "detach waiter must block on busy slot\n");
+    pthread_mutex_unlock(&g_lock);
     CHECK(InterlockedCompareExchange(&g_detach_done, 0, 0) == 0, "detach returned while worker held busy\n");
     sqn_wal_test_hold(101);
     CHECK(pthread_join(dt, NULL) == 0, "pthread_join detach_waiter failed\n");
@@ -232,7 +250,7 @@ int main(void) {
 
     // Fallback on open failure.
     sqn_wal_test_fail(2);
-    int64_t h3 = sqn_wal_attach(3, "C:\\tmp\\fail.db");
+    int64_t h3 = sqn_wal_attach(3, "C:\\tmp\\fail.db", 0);
     CHECK(h3 > 0, "attach h3 failed\n");
     g_hook_cb(g_hook_arg, NULL, "main", 2100);
     CHECK(sqn_wal_settle(h3, 0) == -1, "open failure must fall back\n");
@@ -245,7 +263,7 @@ int main(void) {
 
     // Shutdown joins the worker thread; a later attach+commit restarts it cleanly.
     sqn_wal_shutdown();
-    int64_t h4 = sqn_wal_attach(4, "C:\\tmp\\restart.db");
+    int64_t h4 = sqn_wal_attach(4, "C:\\tmp\\restart.db", 0);
     CHECK(h4 > 0, "attach h4 failed\n");
     g_hook_cb(g_hook_arg, NULL, "main", 2100);
     CHECK(sqn_wal_settle(h4, 0) == 1, "settle h4 after restart\n");
