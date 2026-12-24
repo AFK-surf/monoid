@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { CodexDriver } from "../src/agents/codex.ts";
+import { GO_ON_AFTER_FAILED } from "../src/agents/instructions.ts";
 import { allLeft } from "../src/agents/runner.ts";
 import type { AgentSession, OpenOptions, RuntimeEvent, TurnOutcome } from "../src/agents/runtime.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -86,9 +87,10 @@ function rig(how: How = {}) {
   });
   const door = process.platform === "win32" ? `\\\\.\\pipe\\cxnever-${process.pid}-${made}` : join(data, "door");
   const lines = new Set<Socket>();
+  let gone = 0;
   const server = createServer((line) => {
     lines.add(line);
-    line.on("error", () => {}).on("data", happened).on("close", () => (lines.delete(line), happened()));
+    line.on("error", () => {}).on("data", happened).on("close", () => (lines.delete(line), gone++, happened()));
   }).listen(door);
   closing.push(async () => {
     for (const line of lines) line.destroy();
@@ -147,6 +149,8 @@ function rig(how: How = {}) {
         await settle(3);
       }
     },
+    /// An app-server has ended (its line to `door` closed).
+    gone: () => when(() => gone > 0),
     sleeps: (ms: number) => void (slept += ms),
     interrupted: () => calls("turn/interrupt").length > 0,
   };
@@ -356,6 +360,21 @@ for (const beside of ["a turn beside it", "a chat being opened beside it", "alon
   assert.equal(r.starts(), beside === "a turn beside it" ? 1 : 2);
 });
 
+test("retrying: a turn that does not confirm its stop, last on an app-server being replaced, ends with it at once", async () => {
+  const r = rig({ quiet: ["turn/interrupt", "thread/unsubscribe"] });
+  const session = await r.begun("chat:a");
+  await r.first.loginChanged("cx");
+  // (new turns go to a new one, its own ends there)
+  await r.open("chat:b");
+  assert.equal(r.starts(), 2);
+  await r.says(session, { say: [item("commandExecution", "it"), retrying("usageLimitExceeded", "You've hit your usage limit.")] });
+  await r.asked("turn/interrupt");
+  await r.pass(120 * SECOND, () => r.outcome() !== undefined);
+  assert.deepEqual(r.outcome(), { kind: "failed", reason: "rate_limit", message: "You've hit your usage limit." });
+  // (no more time goes by: its unsubscribe is not waited for)
+  await r.gone();
+});
+
 test("retrying: a lost connection by time alone, any output starting it anew", async () => {
   const r = rig();
   const session = await r.begun("chat:a");
@@ -430,6 +449,70 @@ test("never started: a spent account's turn goes on, its message not given again
     const prompts = r.codex.sessions.flatMap((s) => s.prompts);
     assert.equal(prompts.length, 2, "gone on on the other account");
     assert.deepEqual(prompts.map((p) => p.includes("the one task")), [true, false]);
+  } finally {
+    await r.close();
+  }
+});
+
+for (const meanwhile of ["one more message", "two more messages", "a job's notice"]) for (const then of ["they say more", "they press 重试"]) test(`never started: ${meanwhile} said while it was waited on is held until ${then}`, async () => {
+  const r = new Rig({ maxNudges: 0 });
+  try {
+    const m = message({ text: "start task" });
+    await r.accept(m, "gpt");
+    await settle();
+    const key = sessionKey("gpt", m.channel, m.threadTs);
+    const first = r.codex.last();
+    // (no turn id yet: it takes no steer)
+    first.unsteerable = true;
+    const waits = meanwhile === "one more message" ? ["still there?"] : meanwhile === "two more messages" ? ["still there?", "and do the tests too"] : ["the build job ended"];
+    for (const text of waits) {
+      if (meanwhile === "a job's notice") r.hub.notify(key, text);
+      else await r.accept(message({ text, threadTs: m.threadTs }), "gpt");
+      await settle();
+    }
+    // (true of that turn alone: a next one has its id as its prompt is answered)
+    first.unsteerable = false;
+    first.end({ kind: "failed", reason: "other", message: "Codex did not answer turn/start", unanswered: true });
+    await r.quiet();
+    const given = () => r.codex.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    assert.equal(given().length, 1, "nothing starts by itself");
+    const about = r.store.lastTurn(key)!.about!;
+    const all = then === "they say more" ? [...waits, "go on then"] : waits;
+    if (then === "they say more") await r.accept(message({ text: "go on then", threadTs: m.threadTs }), "gpt");
+    else await r.hub.retryFailed(key, about.thread, about.seq);
+    await r.quiet();
+    // (a notice comes after what people said, as that turn ends)
+    if (meanwhile === "a job's notice" && then === "they say more") {
+      assert.ok(!given().join("\n").includes(waits[0]!));
+      r.codex.last().complete();
+      await r.quiet();
+      all.reverse();
+    }
+    const after = given().slice(1).join("\n");
+    assert.deepEqual(all.map((text) => after.split(text).length - 1), all.map(() => 1), after);
+    assert.deepEqual(all.map((text) => after.indexOf(text)), all.map((text) => after.indexOf(text)).toSorted((a, b) => a - b), "in the order said");
+    assert.equal(after.includes("start task"), false);
+    if (then === "they press 重试") assert.ok(after.indexOf(GO_ON_AFTER_FAILED) >= 0 && after.indexOf(GO_ON_AFTER_FAILED) < after.indexOf(all[0]!), after);
+    assert.equal(r.store.hasPending(key), false);
+  } finally {
+    await r.close();
+  }
+});
+
+test("failed: what was said meanwhile goes on by itself where the turn is known to have ended", async () => {
+  const r = new Rig({ maxNudges: 0 });
+  try {
+    const m = message({ text: "start task" });
+    await r.accept(m, "gpt");
+    await settle();
+    const first = r.codex.last();
+    first.unsteerable = true;
+    await r.accept(message({ text: "still there?", threadTs: m.threadTs }), "gpt");
+    await settle();
+    first.end({ kind: "failed", reason: "other", message: "it broke" });
+    await r.quiet();
+    const prompts = r.codex.sessions.flatMap((s) => s.prompts);
+    assert.deepEqual(prompts.map((p) => p.includes("still there?")), [false, true]);
   } finally {
     await r.close();
   }

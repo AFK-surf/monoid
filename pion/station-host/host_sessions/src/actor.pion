@@ -2517,9 +2517,17 @@ fn actor_handle_ended_with(
     return true
   }
   if !is_compact && error.is_some() {
-    // Written steers are still in the inbox. Match the next delivery's complete
-    // input, including a batch that was waiting for its write when the turn failed.
-    if run.queue.written.length() > 0 {
+    // Given up on, it may be at work still: whatever waits is held with it, notices too, until a person presses 重试
+    // (`retry_failed_checked`) or says more, having read that it stopped.
+    if fail_kind is TurnFailKind::Unanswered {
+      match pending_newest_for(db, owner, key) {
+        Ok(Some(newest)) => fail_input(owner, key, newest)
+        Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
+        _ => ()
+      }
+    } else if run.queue.written.length() > 0 {
+      // Written steers are still in the inbox. Match the next delivery's complete
+      // input, including a batch that was waiting for its write when the turn failed.
       match pending_newest_for(db, owner, key, failed=Some(run)) {
         Ok(Some(newest)) => fail_input(owner, key, newest)
         Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }

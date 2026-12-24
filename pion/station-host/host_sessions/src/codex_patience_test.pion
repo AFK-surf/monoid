@@ -528,3 +528,72 @@ test "patience: a session not open in time is started again three times, then le
     debug_assert(cp_notices(db, key, code) == 1, key + " says " + code)
   }
 }
+
+// A turn given up on (`Unanswered`) with `texts` said and `told` told meanwhile, one of them steered unread if `steered`:
+// nothing starts by itself, and what waits is handed together, in order, once the person says more.
+fn cp_held(w : World, name : String, texts : Array[String], told : Array[String], steered : Bool) -> Unit {
+  station_sys::set_world(w)
+  let dir = fo_temp("patience-held-" + name)
+  let db = hr_open_db(dir)
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let key = "chat:held"
+  dreg_seed_base(db, key, "t1")
+  let run = Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), steerable: steered, opening: false, queue: steer_queue("codex") }
+  owner.active.set(key, run)
+  let started : Array[String] = []
+  for i in 0..<texts.length() {
+    dreg_insert_incoming(db, key, false, 100 + i, texts[i], 2000L + i.to_int64())
+    debug_assert(pt_deliver(db, owner, key, [], started, 2050L).is_ok(), "deliver")
+  }
+  for text in told { debug_assert(owner.notices.push(db, key, text, 2060L) is Ok(true), "told") }
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some("Codex did not answer turn/start"), dir, 2200L, 2200L, fail_kind=TurnFailKind::Unanswered)
+  debug_assert(!owner.active.contains(key), "ended")
+  debug_assert(pt_deliver(db, owner, key, [], started, 2300L).is_ok() && started.length() == 0, name + ": nothing starts by itself")
+  dreg_insert_incoming(db, key, false, 120, "go on then", 2400L)
+  debug_assert(pt_deliver(db, owner, key, [], started, 2450L).is_ok() && started.length() == 1, name + ": handed as they say more")
+  let mut rest = started[0]
+  let said = texts.copy()
+  said.push("go on then")
+  for text in said {
+    let parts = rest.split(text)
+    debug_assert(parts.length() == 2, name + ": " + text + " once, in order: " + started[0])
+    rest = parts[1]
+  }
+  for text in told { debug_assert(started[0].split(text).length() == 2, name + ": " + text + " once: " + started[0]) }
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "patience: what is said while a turn is waited on is held with its end, until a person says more" (w : World) {
+  cp_held(w, "one", ["still there?"], [], false)
+  cp_held(w, "one-steered", ["still there?"], [], true)
+  cp_held(w, "two", ["still there?", "do the tests too"], [], false)
+  cp_held(w, "two-steered", ["still there?", "do the tests too"], [], true)
+  cp_held(w, "notice", [], ["the build job ended"], false)
+  cp_held(w, "both", ["still there?"], ["the build job ended"], true)
+}
+
+test "patience: 重试 takes a turn given up on up again, what was held handed in it" (w : World) {
+  bpr_run(w, "held-retry", ["s1"], fn(s, engine, db, owner, told) {
+    debug_assert(db.exec("UPDATE turns SET detail='other: Codex did not answer turn/start'; INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','lin@example.com','still there?',2); INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')").is_ok(), "said meanwhile")
+    let newest = match pending_newest_for(db, owner, "s1") { Ok(Some(n)) => n; _ => panic("nothing waits") }
+    fail_input(owner, "s1", newest)
+    // (held for another reason: as before)
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Err((409, _)) => (); _ => panic("held for another reason") }
+    debug_assert(db.exec("UPDATE entries SET notice='{\"key\":\"station.notice.startUnanswered\"}' WHERE thread=1 AND n=1").is_ok(), "its notice")
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1 && launched[0].contains(station_drivers::GO_ON_AFTER_FAILED) && !launched[0].contains("still there?"), "taken up again: " + launched.join("|"))
+    let run = match owner.active.get("s1") { Some(r) => r; None => panic("no turn") }
+    let started : Array[String] = []
+    debug_assert(pt_deliver(db, owner, "s1", [], started, 3000L).is_ok() && started.length() == 0, "no turn beside it")
+    // (empty: `Err`)
+    debug_assert(run.input.try_recv() is Err(_), "not before its prompt is written")
+    debug_assert(handle_turn_written(db, owner, "s1", run.turn, 3100L) is Ok(true), "what was held is handed now")
+    debug_assert(pt_deliver(db, owner, "s1", [], started, 3200L).is_ok() && started.length() == 0, "in the turn under way")
+    match run.input.try_recv() { Ok(Some(line)) => debug_assert(line.contains("still there?"), line); _ => panic("not handed") }
+  })
+}

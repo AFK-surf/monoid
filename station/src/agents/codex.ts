@@ -1091,13 +1091,15 @@ export class CodexDriver implements AgentDriver {
   }
 
   /// An app-server that left what a turn's start asks unanswered: replaced, once for all that waited on it, unless
-  /// another turn runs on it. (At once in the same step: the next opening goes to a new one.)
+  /// another turn runs on it. (At once in the same step: the next opening goes to a new one.) One being replaced
+  /// already is waited on no more: its last turn, given up on, may be at work until it has ended.
   unanswered(host: Host) {
-    if (this.stopped || host.turns.size > 0 || this.hosts.get(host.key) !== host) return;
+    const current = this.hosts.get(host.key) === host;
+    if (this.stopped || host.turns.size > 0 || (!current && (host.hung || !this.draining.has(host)))) return;
     log.warn("agents::codex", "its codex app-server stopped answering; new turns go to a new one", { profile: host.profile, key: host.key });
     host.hung = true;
     host.draining = true;
-    this.hosts.delete(host.key);
+    if (current) this.hosts.delete(host.key);
     this.draining.add(host);
     void this.drain(host).catch((error) => log.warn("agents::codex", "a codex app-server being replaced not let go of", { profile: host.profile, error: String(error) }));
   }
