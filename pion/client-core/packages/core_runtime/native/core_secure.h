@@ -59,16 +59,33 @@ typedef struct cs_frame {
 static pthread_mutex_t cs_lock = PTHREAD_MUTEX_INITIALIZER;
 static cs_frame *cs_first, *cs_last;
 // Held across what changes what is kept and what a delete marks: a migration's write-back (with its look at the mark),
-// a set's write and its taking the mark away, and a delete. Never across what asks the person. (`core_secure_posix.c`
-// answers every call on the core's thread and migrates nothing, so it never takes it: GCC's `-Wunused-variable`.)
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((unused))
-#endif
+// a set's write and its taking the mark away, and a delete. Never across what asks the person.
 static pthread_mutex_t cs_keep_lock = PTHREAD_MUTEX_INITIALIZER;
+// Per-key delete sequence within the current generation (all touched only under cs_keep_lock): an async `user` set
+// captures a sequence before queuing and skips writing if a delete of the same key ran with a higher sequence.
+typedef struct cs_del_entry {
+  struct cs_del_entry *next;
+  uint64_t seq;
+  char *key;
+} cs_del_entry;
+static uint64_t cs_keep_seq;
+static uint64_t cs_del_gen;
+static cs_del_entry *cs_del_head;
 // Bumped by open and close: an answer to a call made under another is dropped.
 static uint64_t cs_gen = 1;
 // The data directory (malloc'd, NUL-ended), else NULL.
 static char *cs_dir;
+
+static void cs_del_clear_held(void) {
+  cs_del_entry *e = cs_del_head;
+  cs_del_head = NULL;
+  while (e) {
+    cs_del_entry *next = e->next;
+    free(e->key);
+    free(e);
+    e = next;
+  }
+}
 
 static void cs_wipe(void *p, size_t n) {
   volatile uint8_t *b = (volatile uint8_t *)p;
@@ -80,6 +97,67 @@ static uint64_t cs_now_gen(void) {
   uint64_t g = cs_gen;
   pthread_mutex_unlock(&cs_lock);
   return g;
+}
+
+static void cs_keep_clear_stale(void) {
+  pthread_mutex_lock(&cs_keep_lock);
+  uint64_t now = cs_now_gen();
+  if (now > cs_del_gen) {
+    cs_del_clear_held();
+    cs_del_gen = now;
+  }
+  pthread_mutex_unlock(&cs_keep_lock);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static uint64_t cs_keep_next_seq(uint64_t gen) {
+  pthread_mutex_lock(&cs_keep_lock);
+  if (gen > cs_del_gen) {
+    cs_del_clear_held();
+    cs_del_gen = gen;
+  }
+  uint64_t seq = ++cs_keep_seq;
+  pthread_mutex_unlock(&cs_keep_lock);
+  return seq;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static void cs_keep_note_delete_held(uint64_t gen, const char *key) {
+  if (gen < cs_del_gen) return;
+  if (gen > cs_del_gen) {
+    cs_del_clear_held();
+    cs_del_gen = gen;
+  }
+  uint64_t seq = ++cs_keep_seq;
+  for (cs_del_entry *e = cs_del_head; e; e = e->next) {
+    if (strcmp(e->key, key) == 0) {
+      e->seq = seq;
+      return;
+    }
+  }
+  cs_del_entry *e = (cs_del_entry *)malloc(sizeof *e);
+  if (!e) abort();
+  size_t n = strlen(key);
+  e->key = (char *)malloc(n + 1);
+  if (!e->key) abort();
+  memcpy(e->key, key, n + 1);
+  e->seq = seq;
+  e->next = cs_del_head;
+  cs_del_head = e;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static int cs_keep_deleted_after_held(uint64_t gen, const char *key, uint64_t seq) {
+  if (gen != cs_del_gen) return 0;
+  for (cs_del_entry *e = cs_del_head; e; e = e->next)
+    if (strcmp(e->key, key) == 0) return e->seq > seq;
+  return 0;
 }
 
 // The data directory (malloc'd, NUL-ended) and the generation together, as one call sees them: NULL when none is
@@ -213,6 +291,7 @@ static int32_t cs_open(const char *dir, int64_t dir_len) {
     free(left);
     left = next;
   }
+  cs_keep_clear_stale();
   return *d ? 1 : 0;
 }
 
@@ -231,6 +310,7 @@ static void cs_close(void) {
     free(left);
     left = next;
   }
+  cs_keep_clear_stale();
 }
 
 #ifndef CORE_SECURE_OWN_CLOSE

@@ -24,9 +24,25 @@ static void (*before_write_back)(void);
 // what Windows says)
 static int front_none;
 static int absent_said = -1;
+static int allow_person_set;
+static const char *test_person_cannot(void);
 #define CORE_SECURE_FRONT_WINDOW() (front_none ? NULL : own_window())
 #define CORE_SECURE_HELLO_ABSENT() (absent_said >= 0 ? absent_said : win_hello_definitely_no_lock())
+#define CORE_SECURE_PERSON_CANNOT() (allow_person_set ? test_person_cannot() : person_cannot())
 #include "core_secure_win.c"
+
+static HANDLE set_gate_entered;
+static HANDLE set_gate_release;
+
+static const char *test_person_cannot(void) {
+  if (set_gate_entered) {
+    HANDLE entered = set_gate_entered;
+    set_gate_entered = NULL;
+    SetEvent(entered);
+    WaitForSingleObject(set_gate_release, INFINITE);
+  }
+  return NULL;
+}
 
 #include <shellapi.h>
 
@@ -327,6 +343,69 @@ int main(void) {
   CHECK(t.kind == 2, "a sealed file whose key is not had taken as %s", t.text);
   snprintf(p, sizeof p, "%s\\secure\\6c6f636b2d62726f6b656e", data);
   CHECK(!file_there(p), "a sealed file that does not open was kept here");
+
+  // an async `user` set paused behind the person's thread must not resurrect a key deleted after the set was issued,
+  // nor remove its `.user.deleted` mark; a later `user` set after the delete, and sets of other keys, still write
+  {
+    const uint8_t stale[] = {1, 2, 3, 4};
+    const uint8_t other[] = {5, 6, 7};
+    const uint8_t fresh[] = {9, 8, 7, 6};
+    HANDLE entered = CreateEventA(NULL, FALSE, FALSE, NULL);
+    set_gate_release = CreateEventA(NULL, TRUE, FALSE, NULL);
+    set_gate_entered = entered;
+    allow_person_set = 1;
+    pion_core_secure_set(40, KEY("race-key"), 1, stale, sizeof stale);
+    pion_core_secure_set(41, KEY("other-key"), 1, other, sizeof other);
+    WaitForSingleObject(entered, INFINITE);
+    pion_core_secure_delete(42, KEY("race-key"));
+    t = take_one(42);
+    CHECK(t.kind == 0, "delete while user set queued: %s", t.text);
+    ResetEvent(woken);
+    SetEvent(set_gate_release);
+    for (int got_n = 0; got_n < 2; ) {
+      int64_t len = 0;
+      uint8_t *raw = (uint8_t *)pion_core_secure_take(&len);
+      if (!raw) {
+        WaitForSingleObject(woken, INFINITE);
+        continue;
+      }
+      uint64_t rid = 0;
+      for (int i = 0; i < 8; i++) rid |= (uint64_t)raw[i] << (8 * i);
+      CHECK((rid == 40 || rid == 41) && raw[8] == 0, "queued user set answer id=%llu kind=%d", (unsigned long long)rid, raw[8]);
+      pion_core_secure_free(raw, len);
+      got_n++;
+    }
+    snprintf(p, sizeof p, "%s\\secure\\726163652d6b6579.user", data);
+    CHECK(!file_there(p), "superseded user set resurrected deleted key");
+    snprintf(p, sizeof p, "%s\\secure\\726163652d6b6579.user.deleted", data);
+    CHECK(file_there(p), "superseded user set removed .user.deleted mark");
+    snprintf(p, sizeof p, "%s\\secure\\6f746865722d6b6579.user", data);
+    CHECK(file_there(p), "unrelated user set was skipped");
+    ResetEvent(woken);
+    pion_core_secure_set(43, KEY("race-key"), 1, fresh, sizeof fresh);
+    WaitForSingleObject(woken, INFINITE);
+    t = take_one(43);
+    CHECK(t.kind == 0, "user set after delete: %s", t.text);
+    snprintf(p, sizeof p, "%s\\secure\\726163652d6b6579.user", data);
+    CHECK(file_there(p), "user set after delete did not write");
+    snprintf(p, sizeof p, "%s\\secure\\726163652d6b6579.user.deleted", data);
+    CHECK(!file_there(p), "user set after delete kept .user.deleted mark");
+    uint8_t *out = NULL;
+    size_t out_len = 0;
+    char why[200] = "";
+    WCHAR *wsdir = wide(data);
+    WCHAR *sdir = (WCHAR *)malloc((wcslen(wsdir) + 8) * sizeof(WCHAR));
+    swprintf(sdir, wcslen(wsdir) + 8, L"%ls\\secure", wsdir);
+    CHECK(secure_get(sdir, "race-key", 1, &out, &out_len, why, sizeof why) == 1 && out_len == sizeof fresh && !memcmp(out, fresh, sizeof fresh),
+          "user set after delete read mismatch: %s", why);
+    if (out) SecureZeroMemory(out, out_len), free(out);
+    free(sdir);
+    free(wsdir);
+    allow_person_set = 0;
+    CloseHandle(entered);
+    CloseHandle(set_gate_release);
+    set_gate_release = NULL;
+  }
 
   // a call made before a close is dropped
   uint64_t old = cs_now_gen();

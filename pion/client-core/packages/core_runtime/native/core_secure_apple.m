@@ -304,9 +304,13 @@ static NSString *kept_set_held(NSString *sdir, NSString *key, BOOL user, NSData 
 }
 
 // kept_set_held under cs_keep_lock, while the call's generation is live (else nothing is written: "secure: closed").
-static NSString *kept_set(uint64_t gen, NSString *sdir, NSString *key, BOOL user, NSData *value) {
+// When `seq` is non-zero (an async `user` set), a delete of `key` with a higher sequence wins so the set does not
+// resurrect the deleted key or remove its `.deleted` mark.
+static NSString *kept_set(uint64_t gen, NSString *sdir, NSString *key, BOOL user, NSData *value, uint64_t seq) {
   pthread_mutex_lock(&cs_keep_lock);
-  NSString *why = live(gen) ? kept_set_held(sdir, key, user, value) : @"secure: closed";
+  NSString *why = nil;
+  if (!live(gen)) why = @"secure: closed";
+  else if (!seq || !cs_keep_deleted_after_held(gen, key.UTF8String, seq)) why = kept_set_held(sdir, key, user, value);
   pthread_mutex_unlock(&cs_keep_lock);
   return why;
 }
@@ -424,6 +428,9 @@ static NSString *person_cannot(void) {
   NSError *e = nil;
   return [[LAContext new] canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&e] ? nil : person_said(e);
 }
+#ifndef CORE_SECURE_PERSON_CANNOT
+#define CORE_SECURE_PERSON_CANNOT() person_cannot()
+#endif
 
 // The person asked, `reason` in the system's prompt, their answer waited for (so only on person_queue): nil once they
 // said yes, else why not.
@@ -588,13 +595,14 @@ void pion_core_secure_set(int64_t id, const char *key_p, int64_t key_len, int32_
       return;
     }
     BOOL user = user_i != 0;
+    uint64_t seq = user ? cs_keep_next_seq(gen) : 0;
     NSData *value = [NSData dataWithBytes:bytes length:(NSUInteger)(bytes && bytes_len > 0 ? bytes_len : 0)];
     run(gen, user, ^{
       @autoreleasepool {
-        NSString *error = user ? person_cannot() : nil;
+        NSString *error = user ? CORE_SECURE_PERSON_CANNOT() : nil;
         // (a close or another open meanwhile: this directory is no longer the core's to write)
         if (!error && !live(gen)) return;
-        if (!error) error = kept_set(gen, sdir, key, user, value);
+        if (!error) error = kept_set(gen, sdir, key, user, value, seq);
         if (error) answer_error(gen, id, error);
         else cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
       }
@@ -614,6 +622,7 @@ void pion_core_secure_delete(int64_t id, const char *key_p, int64_t key_len) {
     }
     NSString *error = nil;
     pthread_mutex_lock(&cs_keep_lock);
+    if (live(gen)) cs_keep_note_delete_held(gen, key.UTF8String);
     BOOL deleted = kept_delete(sdir, key, &error);
     pthread_mutex_unlock(&cs_keep_lock);
     if (deleted) cs_answer(gen, id, "{}", NULL, NULL, 0, 0);

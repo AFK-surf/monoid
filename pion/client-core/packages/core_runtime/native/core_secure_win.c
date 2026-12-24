@@ -190,9 +190,17 @@ static int secure_set_held(const WCHAR *sdir, const char *key, int user, const u
 }
 
 // secure_set_held under cs_keep_lock, while the call's generation `gen` is live (else nothing is written).
-static int secure_set(uint64_t gen, const WCHAR *sdir, const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
+// When `seq` is non-zero (an async `user` set), a delete of `key` with a higher sequence wins so the set does not
+// resurrect the deleted key or remove its `.deleted` mark.
+static int secure_set(uint64_t gen, const WCHAR *sdir, const char *key, int user, const uint8_t *bytes, size_t blen, uint64_t seq, char *why, size_t wl) {
   pthread_mutex_lock(&cs_keep_lock);
-  int ok = gen == cs_now_gen() ? secure_set_held(sdir, key, user, bytes, blen, why, wl) : (snprintf(why, wl, "secure: closed"), 0);
+  int ok = 1;
+  if (gen != cs_now_gen()) {
+    snprintf(why, wl, "secure: closed");
+    ok = 0;
+  } else if (!seq || !cs_keep_deleted_after_held(gen, key, seq)) {
+    ok = secure_set_held(sdir, key, user, bytes, blen, why, wl);
+  }
   pthread_mutex_unlock(&cs_keep_lock);
   return ok;
 }
@@ -307,6 +315,9 @@ static const char *person_ask(const char *reason) {
 }
 static const char *person_cannot(void) { return "not_in_front"; }
 #endif
+#ifndef CORE_SECURE_PERSON_CANNOT
+#define CORE_SECURE_PERSON_CANNOT() person_cannot()
+#endif
 
 // ── the person's thread: what asks the person, one prompt at a time, the core's thread going on ──
 
@@ -316,6 +327,7 @@ typedef struct person_job {
   struct person_job *next;
   place at;             // the call's generation and directories
   int64_t id;
+  uint64_t seq;         // PERSON_SET order relative to sync secure.delete
   int op;
   char *key, *reason;   // malloc'd
   char *keys;           // a getMany's NUL-ended keys, malloc'd
@@ -396,10 +408,10 @@ static void person_do(person_job *j) {
     get_many(at, j->id, j->keys, j->keys_len, 1, 1, j->reason);
   } else {
     static const uint8_t none = 0;
-    const char *no = person_cannot();
+    const char *no = CORE_SECURE_PERSON_CANNOT();
     if (no) cs_answer(at->gen, j->id, NULL, no, NULL, 0, 0);
     else if (!live(at->gen)) return;
-    else if (secure_set(at->gen, at->sdir, j->key, 1, j->bytes ? j->bytes : &none, j->bytes ? j->blen : 0, why, sizeof why))
+    else if (secure_set(at->gen, at->sdir, j->key, 1, j->bytes ? j->bytes : &none, j->bytes ? j->blen : 0, j->seq, why, sizeof why))
       cs_answer(at->gen, j->id, "{}", NULL, NULL, 0, 0);
     else cs_answer(at->gen, j->id, NULL, why, NULL, 0, 0);
   }
@@ -540,6 +552,7 @@ void pion_core_secure_set(int64_t id, const char *key_p, int64_t key_len, int32_
   if (user) {
     person_job *j = job(&at, id, PERSON_SET);
     j->key = key;
+    j->seq = cs_keep_next_seq(at.gen);
     if (blen) {
       j->bytes = (uint8_t *)malloc(blen);
       if (!j->bytes) abort();
@@ -551,7 +564,7 @@ void pion_core_secure_set(int64_t id, const char *key_p, int64_t key_len, int32_
   }
   static const uint8_t none = 0;
   char why[200] = "";
-  if (secure_set(at.gen, at.sdir, key, 0, blen ? bytes : &none, blen, why, sizeof why)) cs_answer(at.gen, id, "{}", NULL, NULL, 0, 0);
+  if (secure_set(at.gen, at.sdir, key, 0, blen ? bytes : &none, blen, 0, why, sizeof why)) cs_answer(at.gen, id, "{}", NULL, NULL, 0, 0);
   else cs_answer(at.gen, id, NULL, why, NULL, 0, 0);
   free(key);
   place_free(&at);
@@ -563,6 +576,7 @@ void pion_core_secure_delete(int64_t id, const char *key_p, int64_t key_len) {
   char *key = cs_str(key_p, key_len);
   char why[200] = "";
   pthread_mutex_lock(&cs_keep_lock);
+  if (live(at.gen)) cs_keep_note_delete_held(at.gen, key);
   int deleted = secure_delete(at.sdir, key, why, sizeof why);
   pthread_mutex_unlock(&cs_keep_lock);
   if (deleted) cs_answer(at.gen, id, "{}", NULL, NULL, 0, 0);

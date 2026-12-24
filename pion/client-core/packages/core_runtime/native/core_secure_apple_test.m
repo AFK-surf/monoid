@@ -53,6 +53,8 @@ static OSStatus safe_storage_copy(CFDictionaryRef query, CFTypeRef *out) {
   if (safe_storage_status == errSecSuccess) *out = CFBridgingRetain(safe_storage_password);
   return safe_storage_status;
 }
+static BOOL allow_person_set = NO;
+#define CORE_SECURE_PERSON_CANNOT() (allow_person_set ? nil : person_cannot())
 #define CORE_SECURE_SAFE_STORAGE_COPY(query, out) safe_storage_copy((query), (out))
 #include "core_secure_apple.m"
 
@@ -294,6 +296,53 @@ static void reopened_meanwhile(NSString *root) {
   pion_core_secure_close();
   unsetenv("STILLFAIL_KEYS_IN_FILES");
   printf("reopened meanwhile: %s\n", bad ? "FAILED" : "ok");
+}
+
+// An async `user` set queued behind another prompt must not resurrect a key that `secure.delete` deleted after the
+// set was issued, nor strip its `.user.deleted` mark; a later `user` set after the delete, and sets of other keys,
+// still write as normal.
+static void deleted_before_user_set(NSString *root) {
+  setenv("STILLFAIL_KEYS_IN_FILES", "1", 1);
+  allow_person_set = YES;
+  NSString *data = [root stringByAppendingPathComponent:@"del-set-order/core"];
+  NSString *sdir = [data stringByAppendingPathComponent:@"secure"];
+  open_dir(data);
+  dispatch_semaphore_t hold = dispatch_semaphore_create(0);
+  dispatch_async(person_queue(), ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
+  const uint8_t stale[] = {1, 2, 3, 4};
+  const uint8_t other[] = {5, 6, 7};
+  const uint8_t fresh[] = {9, 8, 7, 6};
+  pion_core_secure_set(40, KEY("race-key"), 1, stale, sizeof stale);
+  pion_core_secure_set(41, KEY("other-key"), 1, other, sizeof other);
+  pion_core_secure_delete(42, KEY("race-key"));
+  taken t = take_one(42);
+  CHECK(t.kind == 0 && [t.text isEqualToString:@"{}"], "delete while user set queued: %s", t.text.UTF8String);
+  dispatch_semaphore_signal(hold);
+  dispatch_sync(person_queue(), ^{});
+  t = take_next(40, NO);
+  CHECK(t.kind == 0 && [t.text isEqualToString:@"{}"], "superseded user set answer: %s", t.text.UTF8String);
+  t = take_one(41);
+  CHECK(t.kind == 0 && [t.text isEqualToString:@"{}"], "other key user set answer: %s", t.text.UTF8String);
+  NSString *race_file = secure_path(sdir, @"race-key", YES, @"");
+  NSString *race_mark = secure_path(sdir, @"race-key", YES, @".deleted");
+  NSString *other_file = secure_path(sdir, @"other-key", YES, @"");
+  CHECK(![NSFileManager.defaultManager fileExistsAtPath:race_file], "superseded user set resurrected deleted key");
+  CHECK([NSFileManager.defaultManager fileExistsAtPath:race_mark], "superseded user set removed .user.deleted mark");
+  CHECK([NSFileManager.defaultManager fileExistsAtPath:other_file], "unrelated user set was skipped");
+  // A subsequent `user` set issued after the delete writes normally and clears `.user.deleted`.
+  pion_core_secure_set(43, KEY("race-key"), 1, fresh, sizeof fresh);
+  dispatch_sync(person_queue(), ^{});
+  t = take_one(43);
+  CHECK(t.kind == 0 && [t.text isEqualToString:@"{}"], "user set after delete: %s", t.text.UTF8String);
+  CHECK([NSFileManager.defaultManager fileExistsAtPath:race_file], "user set after delete did not write");
+  CHECK(![NSFileManager.defaultManager fileExistsAtPath:race_mark], "user set after delete kept .user.deleted mark");
+  NSString *err = nil;
+  NSData *got = kept_get(cs_now_gen(), sdir, @"race-key", YES, &err);
+  CHECK(!err && [got isEqualToData:[NSData dataWithBytes:fresh length:sizeof fresh]], "user set after delete read mismatch");
+  pion_core_secure_close();
+  allow_person_set = NO;
+  unsetenv("STILLFAIL_KEYS_IN_FILES");
+  printf("deleted before user set: %s\n", bad ? "FAILED" : "ok");
 }
 
 // What still.fail's desktop app kept that is there but does not open is the call's failure, never none: taken as none, a
@@ -572,6 +621,7 @@ int main(void) {
     no_directory();
     files_round_trip(root);
     reopened_meanwhile(root);
+    deleted_before_user_set(root);
     sealed_errors(root);
     unreadable_files(root);
     kept_read_most(root);
