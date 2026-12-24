@@ -96,6 +96,40 @@ test "models_refresh: a round asks at most its share of the hour, oldest first" 
   debug_assert(!door.refresh_due_models(db, ps, now1 + 1000L), "one round a QUOTA_EVERY_MS")
 }
 
+test "models_refresh: an account used with a key is asked once a run, a borrowed one too, then each day" (w : World) {
+  station_sys::set_world(w)
+  let (door, pool) = br_make_door(rl_temp_dir("models-refresh-api"))
+  let db = sched_db()
+  let api = fn(id : String, borrowed : Bool, enabled : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("enabled", base_codec::json_bool(enabled)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("featherless"))])),
+      ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(borrowed))])),
+    ])
+  }
+  let start = 1800000000000L
+  let ps = [api("own", false, true), api("lent", true, true), api("off", false, false)]
+  // Checked a moment ago, by a station that kept no limits.
+  keep_checked_at(db, "own", mr_ok(["m"]), "", false, start)
+  keep_checked_at(db, "lent", mr_ok(["m"]), "", true, start + 1L)
+  debug_assert(!door.refresh_due_models(db, ps, start), "the first call only arms")
+  let mut now = start
+  for id in ["own", "lent"] {
+    now += QUOTA_EVERY_MS
+    debug_assert(door.refresh_due_models(db, ps, now), "asks " + id)
+    let asked = mr_checks_asked(pool)
+    debug_assert(asked.length() == 1 && asked[0] == id, "one a round: " + id)
+    door.tokens.undo_check(id, None)
+  }
+  now += MODELS_EVERY_MS
+  debug_assert(!door.refresh_due_models(db, ps, now), "not each hour")
+  now = start + QUOTA_EVERY_MS + API_MODELS_EVERY_MS
+  debug_assert(door.refresh_due_models(db, ps, now), "a day later")
+  let again = mr_checks_asked(pool)
+  debug_assert(again.length() == 1 && again[0] == "own", "the oldest")
+}
+
 fn mr_agy_profile(id : String) -> base_codec::Json {
   base_codec::json_obj([
     ("id", base_codec::json_str(id)),
