@@ -1,0 +1,558 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// A native app's `station` and `stationPart` come typed, the JSON beside them an empty head: whatever still reads that
+// head sees a station of nothing, and no fixture says so (theirs are the web's JSON). Here the fixture's are stripped as
+// the native bus strips them, and each page that reads one is drawn both ways.
+
+///|
+/// The heads handed out, each with its typed view, and what they were made of (a value said again is its same head).
+struct StrippedSaid {
+  heads : Array[(codec::Json, core_bus::TypedView)]
+  by_text : collections::OrderedMap[String, codec::Json]
+}
+
+fn StrippedSaid::new() -> StrippedSaid {
+  StrippedSaid::{ heads: [], by_text: collections::ordered_map_new() }
+}
+
+fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : codec::Json) -> codec::Json {
+  let text = v.stringify()
+  let key = topic + "/" + part + "/" + text
+  match collections::ordered_map_get_mapkey(self.by_text, key) {
+    Some(h) => return h
+    Option::None => ()
+  }
+  let base = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + text)
+  }
+  let view = if topic == "station" {
+    if v is codec::Json::Object(_) { Some(core_bus::TypedView::Station(core_bus::typed_station_from_base(base))) } else { Option::None }
+  } else {
+    collections::opt_map(core_bus::typed_station_part_from_base(part, base), fn(p) { core_bus::TypedView::StationPart(p) })
+  }
+  let head = match view {
+    Some(tv) => {
+      let h = if v is codec::Json::Array(_) { codec::Json::Array([]) } else { codec::Json::Object(collections::ordered_map_new()) }
+      self.heads.push((h, tv))
+      h
+    }
+    Option::None => v
+  }
+  self.by_text.set(key, head)
+  head
+}
+
+/// `s`, its stations and their parts stripped.
+fn StrippedSaid::over(self : StrippedSaid, s : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let got = (s.topic_read)(name, params)
+    if name != "station" && name != "stationPart" {
+      return got
+    }
+    let part = settings::text(Some(codec::Json::Object(params)), "part")
+    sfbase::Topic::{ ..got, value: collections::opt_map(got.value, fn(v) { self.strip(name, part, v) }) }
+  } }
+}
+
+/// What `run` gives while the heads are found by who they are, as the native core finds them.
+fn[T] StrippedSaid::found(self : StrippedSaid, run : () -> T) -> T {
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    for h in self.heads {
+      if physical_equal(h.0, v) {
+        return Some(h.1)
+      }
+    }
+    was(v)
+  }
+  let out = run()
+  sfbase::chats_typed_lookup.v = was
+  out
+}
+
+fn stripped_drawn(t : ui::Tester) -> Array[String] {
+  let out = collections::arr_map(t.words(), fn(w) { "\{w.0}@\{w.1.to_int()},\{w.2.to_int()} \{w.3.to_int()}x\{w.4.to_int()}" })
+  out.extend(collections::arr_map(t.drawn_rects(), fn(r) { "rect \{r.0.to_int()},\{r.1.to_int()} \{r.2.to_int()}x\{r.3.to_int()}" }))
+  out
+}
+
+fn stripped_first_apart(a : Array[String], b : Array[String]) -> String {
+  let mut i = 0
+  while i < a.length() && i < b.length() {
+    if a[i] != b[i] { return "JSON \{a[i]} / stripped \{b[i]}" }
+    i += 1
+  }
+  "JSON \{a.length()} things / stripped \{b.length()}"
+}
+
+///|
+test "each page that reads a station or a part of one draws a stripped one as it draws its JSON" {
+  let st = "ws1/st1"
+  // (its name, its route, the station's part shown, the fixture's mode, whether it reads a typed one)
+  let pages : Array[(String, settings::Route, String, String, Bool)] = [
+    ("overview", .Station(st), "overview", "settings", true),
+    ("station settings", .Station(st), "settings", "settings", true),
+    ("station settings, its versions", .Station(st), "settings", "settings-station-versions", true),
+    ("processes", .Station(st), "processes", "settings", true),
+    ("station offline", .Station(st), "overview", "settings-station-offline", true),
+    ("station only running tasks", .Station(st), "overview", "settings-station-tasks", false),
+    ("profiles of one", .Profiles(st), "", "settings", true),
+    ("profiles of one, their states", .Profiles(st), "", "settings-profiles-states", true),
+    ("profiles", .Profiles(""), "", "settings", false),
+    ("profiles managed", .ProfilesManage(st), "", "settings-profiles-manage", false),
+    ("profiles overview", .ProfilesOverview, "", "settings", false),
+    ("new profile", .NewProfile(st), "", "settings", true),
+    ("profile", .Profile(st, "cc"), "", "settings", false),
+    ("mcp", .McpServers, "", "settings-mcp", true),
+    ("archiving", .Archiving, "", "settings", true),
+    ("station archiving", .StationArchiving(st), "", "settings", true),
+    ("backup", .Backup, "", "settings-backup", true),
+    ("station backup", .StationBackup(st), "", "settings-backup-station", true),
+    ("move", .StationMove(st), "", "settings", true),
+    ("stations", .Stations, "", "settings", false),
+    ("stations overview", .StationsOverview, "", "settings", false),
+    ("about", .About, "", "settings", false),
+  ]
+  let faults : Array[String] = []
+  for page in pages {
+    let (name, route, part, mode, reads) = page
+    for at in [(390.0, 2), (1280.0, 0)] {
+      let (w, platform) = at
+      let ready = fn() { if part != "" { settings::station_parts.put(st, part) } }
+      let json = setting_tester(route, w, platform=platform, mode=mode, h=2400.0, ready=ready)
+      json.run_for(ui::move_most_ms)
+      let as_json = stripped_drawn(json)
+      let said = StrippedSaid::new()
+      let as_typed = said.found(fn() {
+        let t = setting_tester(route, w, platform=platform, mode=mode, h=2400.0, ready=ready, over_pages=fn(s) { said.over(s) })
+        t.run_for(ui::move_most_ms)
+        stripped_drawn(t)
+      })
+      if as_json != as_typed {
+        faults.push("\{name} \{w.to_int()}: " + stripped_first_apart(as_json, as_typed))
+      }
+      if reads && said.heads.is_empty() {
+        faults.push("\{name} \{w.to_int()}: no station was read")
+      }
+    }
+  }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "a station's card over its name in a chat draws a stripped station as it draws its JSON, in every state" {
+  let faults : Array[String] = []
+  for case in peek_cases() {
+    let (name, change) = case
+    let body = fn(b : view::View) { settings::station_peek_card_node(b, peek_at, fn() { 0 }) }
+    let as_json = peek_drawn(peek_new(change, body))
+    let said = StrippedSaid::new()
+    let as_typed = said.found(fn() {
+      peek_drawn(peek_new(fn(topic, v) {
+        let got = change(topic, v)
+        if topic == "station" { collections::opt_map(got, fn(x) { said.strip("station", "", x) }) } else { got }
+      }, body))
+    })
+    if said.heads.is_empty() { faults.push(name + ": no station was read") }
+    if as_json != as_typed { faults.push(name + ": " + stripped_first_apart(as_json, as_typed)) }
+  }
+  // (its 文件 rested on: its folders beside it)
+  let menu = "android-misc.drive.title"
+  let body = fn(b : view::View) { settings::station_peek_card_node(b, peek_at, fn() { 0 }) }
+  let as_json = peek_drawn(peek_new(fn(_, v) { v }, body, menu=menu))
+  let said = StrippedSaid::new()
+  let as_typed = said.found(fn() {
+    peek_drawn(peek_new(fn(topic, v) { if topic == "station" { collections::opt_map(v, fn(x) { said.strip("station", "", x) }) } else { v } }, body, menu=menu))
+  })
+  if as_json != as_typed { faults.push("its folders: " + stripped_first_apart(as_json, as_typed)) }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "opening a stripped station's page waits for what opening its JSON waits for" {
+  let asked = fn(stripped : Bool, part : String) -> Array[String] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let src = sffixture::fixture("settings")
+    settings::station_parts.put("ws1/st1", part)
+    let said = StrippedSaid::new()
+    let v = settings::station_of(sfbase::settings_core(src, rig_workspace), settings::here_of(sfbase::settings_core(src, rig_workspace), rig_workspace.id, rig_workspace.name), "ws1/st1")
+    guard v is Some(whole) else { panic("the fixture's station") }
+    said.found(fn() {
+      let s = if stripped { said.strip("station", "", whole) } else { whole }
+      collections::arr_map((sfbase::station_open_more.v)(src, rig_workspace, "ws1/st1", s), fn(a) { a.0 + codec::Json::Object(a.1).stringify() })
+    })
+  }
+  for part in ["overview", "settings", "processes"] {
+    let json = asked(false, part)
+    let typed = asked(true, part)
+    if json != typed { panic("\{part}: JSON " + json.join(" ") + " / stripped " + typed.join(" ")) }
+    if part == "overview" && json.is_empty() { panic(part + ": nothing asked") }
+  }
+}
+
+///|
+test "a station's archiving: still connecting until its part comes, an older station's once it says none" {
+  let row = settings::obj([("station", settings::str("ws1/st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("overview", settings::obj([]))])
+  let words = fn(part : (Bool, Option[core_bus::TypedArchivingView])) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let t = station_part_tester(fn(p) {
+      archiving_row_node(p, core, fn() { 0 }, fn() { Some(row) }, fn() { part })
+    }, w=390.0, h=200.0, platform=2)
+    (t.find(sf::t("common.connecting")) is Some(_), t.find(sf::t("web-pages.archiving.upgrade")) is Some(_))
+  }
+  if words((false, Option::None)) != (true, false) { panic("its part not come: connecting") }
+  if words((true, Option::None)) != (false, true) { panic("its part come, saying none: to be updated") }
+}
+
+///|
+test "a joined station's home said empty is a name, one not said is another workspace's" {
+  sf::set_words(sfbase::fill)
+  let of = fn(kv : Array[(String, codec::Json)]) { joined_text(typed_station_of(settings::obj(kv))) }
+  let joined = ("joined", codec::Json::True)
+  if of([joined, ("home", settings::str(""))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "")]) { panic("home said empty") }
+  if of([joined, ("home", settings::str("Maple"))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "Maple")]) { panic("home named") }
+  if of([joined]) != sf::t("web-pages.stations.joinedElsewhere") || of([joined, ("home", codec::Json::Null)]) != sf::t("web-pages.stations.joinedElsewhere") { panic("home not said") }
+  if of([("home", settings::str("Maple"))]) != "" { panic("its home is here") }
+}
+
+/// `run` over the app's own client of its core, which says JSON as the web's does: each value read typed, by what it was
+/// read as, with how many times it was, and how many times one was asked for.
+fn ssr_reads(read : Array[(codec::Json, String, Int)], run : ((sfbase::Source) -> sfbase::Source) -> Unit) -> Int {
+  let asked = signals::ref_new(0)
+  let was = sfbase::json_read_once.v
+  sfbase::json_read_once.v = fn(v, kind, f) {
+    asked.v += 1
+    core::json_read_once(v, kind, fn() {
+      let mut at = -1
+      for i, r in read { if physical_equal(r.0, v) && r.1 == kind { at = i } }
+      if at < 0 { read.push((v, kind, 1)) } else { read[at] = (v, kind, read[at].2 + 1) }
+      f()
+    })
+  }
+  run(fn(src) { sffixture::round_trip_again(src, 0.0) })
+  sfbase::json_read_once.v = was
+  core::serve_end()
+  core::client.reset()
+  asked.v
+}
+
+/// `s` with a third station, `Birch`, offline and taking no other's copies.
+fn ssr_offline(s : sfbase::Source) -> sfbase::Source {
+  let set = fn(j : codec::Json, pairs : Array[(String, codec::Json)]) -> codec::Json {
+    guard j is codec::Json::Object(m) else { return j }
+    let o = m.copy()
+    for p in pairs { o.set(p.0, p.1) }
+    codec::Json::Object(o)
+  }
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let birch = settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st9"
+    let asked = params.copy()
+    if birch { asked.set("station", settings::str("ws1/st2")) }
+    let t = s.topic(name, asked).get().snapshot()
+    match t.value {
+      Some(codec::Json::Array(rows)) if name == "stations" && rows.length() == 2 => {
+        let more = rows.copy()
+        more.push(set(rows[1], [("station", settings::str("ws1/st9")), ("id", settings::str("st9")), ("name", settings::str("Birch")), ("online", codec::Json::False)]))
+        sfbase::Topic::{ ..t, value: Some(codec::Json::Array(more)) }
+      }
+      Some(v) if birch && settings::text(Some(codec::Json::Object(params)), "part") == "copies" =>
+      sfbase::Topic::{ ..t, value: Some(set(v, [("backup", set(settings::field(Some(v), "backup").unwrap_or(codec::Json::Null), [("acceptOthers", codec::Json::False)]))])) }
+      _ => t
+    }
+  } }
+}
+
+///|
+test "the workspace's backup page reads each station's copies once for its rows, its summary and the dialog, one offline too" {
+  let read : Array[(codec::Json, String, Int)] = []
+  let copies = fn() { collections::arr_filter(read, fn(r) { r.1 == "stationPart copies" }).length() }
+  let asked = ssr_reads(read, fn(over_pages) {
+    let t = setting_tester(.Backup, 1100.0, platform=2, mode="settings-backup", h=2600.0, over=ssr_offline, host=fn(t) { sffixture::fix_ctx.v = Some(t.ctx()) }, over_pages~)
+    t.run_for(ui::move_most_ms)
+    if copies() != 2 { panic("copies read of a page with its dialog shut: " + copies().to_string()) }
+    t.click(.Button, label="批量设置")
+    presented_in(t)
+    t.click(.Button, label="备份方式: 保持各台原样")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("手动选择")
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.stations.copies.peerDeclined")) is Option::None { panic("Birch takes no copies: not said") }
+  })
+  sffixture::fix_ctx.v = Option::None
+  if copies() != 3 || asked < 12 { panic("stations' copies read: " + copies().to_string() + ", asked for " + asked.to_string()) }
+  for r in read { if r.2 != 1 { panic(r.1 + " read " + r.2.to_string() + " times: " + r.0.stringify()) } }
+}
+
+///|
+/// The station "ws1/st1" as the fixture says it, with `perms` for its permissions (none where null) and reached or not;
+/// null as a whole while `away`.
+struct GrantsSaid {
+  perms : codec::Json
+  online : Bool
+  away : Bool
+}
+
+fn grants_patched(v : codec::Json, now : GrantsSaid) -> codec::Json {
+  if now.away { return codec::Json::Null }
+  guard v is codec::Json::Object(o) else { panic("the fixture's station") }
+  let st = o.copy()
+  st.set("online", if now.online { codec::Json::True } else { codec::Json::False })
+  guard collections::ordered_map_get_mapkey(st, "overview") is Some(codec::Json::Object(was)) else { panic("the fixture's overview") }
+  let ov = was.copy()
+  if now.perms is codec::Json::Null { ov.remove("permissions") |> ignore } else { ov.set("permissions", now.perms) }
+  st.set("overview", codec::Json::Object(ov))
+  codec::Json::Object(st)
+}
+
+/// Where a station's own screen is, as the core says it (`permissions.screen`).
+fn grants_screen() -> String { "/w/ws1/s/st1/screen/desktop" }
+
+/// Permissions whose grants not given are `asking` or not, with a screen to open or none: their ids the core's
+/// (present_overview's PO_GRANTS), two of them the Helper's own too.
+fn grants_perms(granted~ : Bool, asking~ : Bool, screen~ : String, can~ : Bool) -> codec::Json {
+  let yes = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+  let grant = fn(id : String, name : String, given : Bool) {
+    settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("line", settings::str("What " + name + " is for")), ("granted", yes(given)), ("asking", yes(asking && !given))])
+  }
+  let kv = [
+    ("grants", codec::Json::Array([grant("capture", "Screen", true), grant("control", "Control", granted), grant("documents", "Documents", granted), grant("localNetwork", "Local network", granted)])),
+    ("canRequest", yes(can)),
+  ]
+  if screen != "" { kv.push(("screen", settings::str(screen))) }
+  settings::obj(kv)
+}
+
+///|
+test "the permissions of this Mac's station, on their page and on the station's, draw a stripped station as they draw its JSON, in every state" {
+  let st = "ws1/st1"
+  let yes = fn(perms : codec::Json) { GrantsSaid::{ perms: perms, online: true, away: false } }
+  let open = grants_perms(granted=false, asking=true, screen=grants_screen(), can=true)
+  let ask = grants_perms(granted=false, asking=false, screen=grants_screen(), can=true)
+  let of = "web-pages.stations.permissions."
+  // (its name, this machine's station, what it says one after the other, the words the last must show on the two pages)
+  let states : Array[(String, String, Array[GrantsSaid], String, String)] = [
+    ("granted", "st1", [yes(grants_perms(granted=true, asking=false, screen="", can=true))], of + "granted", of + "granted"),
+    ("asking, a screen to open", "st1", [yes(open)], of + "openScreen", of + "openScreen"),
+    ("asking, no screen", "st1", [yes(grants_perms(granted=false, asking=true, screen="", can=true))], of + "waiting", of + "waiting"),
+    ("may be asked for", "st1", [yes(ask)], "web-pages.permissions.allow", of + "request"),
+    ("may not be asked for", "st1", [yes(grants_perms(granted=false, asking=false, screen="", can=false))], of + "missing", of + "missing"),
+    ("offline", "st1", [GrantsSaid::{ perms: ask, online: false, away: false }], of + "missing", of + "missing"),
+    ("no station here", "st9", [yes(ask)], "", of + "request"),
+    ("a station that says none", "st1", [yes(codec::Json::Null)], "", ""),
+    ("asked for, then given", "st1", [yes(ask), yes(open), yes(grants_perms(granted=true, asking=false, screen="", can=true))], of + "granted", of + "granted"),
+    ("gone", "st1", [yes(ask), GrantsSaid::{ perms: ask, online: true, away: true }], "", ""),
+    ("gone, then back", "st1", [yes(ask), GrantsSaid::{ perms: ask, online: true, away: true }, yes(open)], of + "openScreen", of + "openScreen"),
+  ]
+  let faults : Array[String] = []
+  for state in states {
+    let (name, local, steps, on_page, on_station) = state
+    for helper in [false, true] {
+      for page in [(settings::Route::Permissions, on_page), (settings::Route::Station(st), on_station)] {
+        let (route, must) = page
+        // (the Helper asked by the app itself is a matter of the device's own page)
+        if helper && !(route is .Permissions) { continue }
+        // (a Mac's grants are said on a Mac alone)
+        for at in [(390.0, if route is .Permissions { 0 } else { 2 }), (1280.0, 0)] {
+          let (w, platform) = at
+          let host = fn(t : ui::Tester) {
+            let own = if helper { ",\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"}]}" } else { "" }
+            t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"microphone\",\"state\":\"denied\"}]}" + own + "}")
+            settings::grants_posted()
+            t.set_app_said("local_station", "{\"data\":\"/x\",\"workspace\":{\"id\":\"ws1\",\"station\":\"" + local + "\"}}")
+          }
+          // each step's picture, and what its first button asks of the station
+          let run = fn(strip : (codec::Json) -> codec::Json) -> (Array[Array[String]], Array[String], Bool) {
+            let now = signals::signal(0)
+            let asked : Array[String] = []
+            let over_pages = fn(s : sfbase::Source) {
+              sfbase::Source::{ ..s, topic_read: fn(topic, params) {
+                let got = (s.topic_read)(topic, params)
+                if topic != "station" || settings::text(Some(codec::Json::Object(params)), "station") != st { return got }
+                let said = steps[now.get()]
+                // (each a message of its own, as the core counts them: two empty heads are equal but for that)
+                sfbase::Topic::{ ..got, version: got.version + now.get(), value: collections::opt_map(got.value, fn(v) { strip(grants_patched(v, said)) }) }
+              }, call: fn(act, params, done) {
+                if act == "permissions.request" { asked.push(params.stringify()) }
+                // (told alone: the screen's own page is not this test's)
+                if act == "link.parse" {
+                  asked.push(settings::text(Some(params), "url"))
+                  return
+                }
+                (s.call)(act, params, done)
+              } }
+            }
+            let t = setting_tester(route, w, platform=platform, h=3600.0, ready=fn() { settings::station_parts.put(st, "settings") }, host=host, over_pages=over_pages)
+            let pictures : Array[Array[String]] = []
+            for i in 0..<steps.length() {
+              now.set(i)
+              t.run_for(ui::move_most_ms)
+              pictures.push(stripped_drawn(t))
+            }
+            let shown = must == "" || t.find(sf::t(must)) is Some(_)
+            if must == "web-pages.permissions.allow" || must == of + "request" || must == of + "openScreen" {
+              let buttons = t.all(.Button, label=sf::t(must))
+              if buttons.is_empty() {
+                asked.push("no button " + sf::t(must))
+              } else {
+                let (x, y, bw, bh) = buttons[0].rect
+                t.tap(x + bw / 2.0, y + bh / 2.0)
+                t.run_for(ui::move_most_ms)
+              }
+            }
+            (pictures, asked, shown)
+          }
+          let here = "\{name}, \{if route is .Permissions { "权限" } else { "station" }}\{if helper { ", the Helper's own" } else { "" }} \{w.to_int()}"
+          let json = run(fn(v) { v })
+          let said = StrippedSaid::new()
+          let typed = said.found(fn() { run(fn(v) { said.strip("station", "", v) }) })
+          if !json.2 { faults.push(here + ": its JSON does not show " + must) }
+          for i in 0..<steps.length() {
+            if json.0[i] != typed.0[i] { faults.push("\{here}, step \{i}: " + stripped_first_apart(json.0[i], typed.0[i])) }
+          }
+          if json.1 != typed.1 { faults.push(here + ": asked " + json.1.join(" ") + " / stripped " + typed.1.join(" ")) }
+          // (the first not given: the Helper's own say of `control` stands before the station's)
+          let want = if must == of + "openScreen" {
+            [grants_screen()]
+          } else if must == "web-pages.permissions.allow" || must == of + "request" {
+            [settings::obj([("station", settings::str(st)), ("grant", settings::str(if helper { "documents" } else { "control" }))]).stringify()]
+          } else {
+            []
+          }
+          if json.1 != want { faults.push("\{here}: asked \{json.1.join(" ")} for \{want.join(" ")}") }
+        }
+      }
+    }
+  }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "a grant that the Helper and this Mac's station both say is one row, as the Helper itself says it" {
+  let yes = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+  let screen = "core-views.permissions.capture.name"
+  let control = "core-views.permissions.control.name"
+  let faults : Array[String] = []
+  for w in [390.0, 1280.0] {
+    for strip in [false, true] {
+      let at = "\{w.to_int()}\{if strip { " stripped" } else { "" }}"
+      // (the station says the opposite of each)
+      let grant = fn(id : String, name : String, given : Bool) {
+        settings::obj([("id", settings::str(id)), ("name", settings::str(sf::t(name))), ("line", settings::str("the station's " + id)), ("granted", yes(given)), ("asking", codec::Json::False)])
+      }
+      let asked : Array[String] = []
+      let said = StrippedSaid::new()
+      said.found(fn() {
+        let t = setting_tester(.Permissions, w, h=2400.0, over_pages=fn(s) {
+          sfbase::Source::{ ..s, topic_read: fn(topic, params) {
+            let got = (s.topic_read)(topic, params)
+            if topic != "station" { return got }
+            let perms = settings::obj([("grants", codec::Json::Array([grant("capture", screen, false), grant("control", control, true)])), ("canRequest", codec::Json::True)])
+            sfbase::Topic::{ ..got, value: collections::opt_map(got.value, fn(v) {
+              let st = grants_patched(v, GrantsSaid::{ perms: perms, online: true, away: false })
+              if strip { said.strip("station", "", st) } else { st }
+            }) }
+          }, call: fn(act, params, done) {
+            if act == "permissions.request" { asked.push(params.stringify()) }
+            (s.call)(act, params, done)
+          } }
+        }, host=fn(t : ui::Tester) {
+          t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"microphone\",\"state\":\"granted\"}]},\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"default\"}]}}")
+          settings::grants_posted()
+          t.set_app_said("local_station", "{\"data\":\"/x\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}")
+        })
+        t.run_for(ui::move_most_ms)
+        let tops = fn(key : String) { collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.0 == sf::t(key) }), fn(x) { x.2 }) }
+        if tops(screen).length() != 1 || tops(control).length() != 1 {
+          faults.push("\{at}: \{tops(screen).length()} and \{tops(control).length()} rows")
+          return
+        }
+        if collections::arr_iter(t.words()).any(fn(x) { x.0.contains("the station's ") }) { faults.push(at + ": the station's words") }
+        // (what the Helper lacks is first, with the one button)
+        if !(tops(control)[0] < tops(screen)[0]) { faults.push(at + ": the one not given is not first") }
+        let buttons = t.all(.Button, label=sf::t("web-pages.permissions.allow"))
+        if buttons.length() != 1 {
+          faults.push("\{at}: \{buttons.length()} buttons")
+          return
+        }
+        let (x, y, bw, bh) = buttons[0].rect
+        if !(y < tops(screen)[0]) { faults.push(at + ": the button is the screen's") }
+        t.tap(x + bw / 2.0, y + bh / 2.0)
+        t.run_for(ui::move_most_ms)
+        let told = t.app_told("permissions.ask")
+        if told != ["{\"owner\":\"helper\",\"grant\":\"control\"}"] { faults.push(at + ": told the app " + told.join(" ")) }
+      })
+      if !asked.is_empty() { faults.push(at + ": asked the station " + asked.join(" ")) }
+      if strip && said.heads.is_empty() { faults.push(at + ": no station was read") }
+    }
+  }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "of this Mac's station, what reads its permissions runs again for them alone, and what reads whether it is reached for that alone" {
+  let now = signals::signal(0)
+  let ask = grants_perms(granted=false, asking=false, screen="", can=true)
+  let given = grants_perms(granted=true, asking=false, screen="", can=true)
+  // (as it was; its host alone; not reached; a grant given)
+  let said_at = fn(v : codec::Json, step : Int) -> codec::Json {
+    let st = grants_patched(v, GrantsSaid::{ perms: if step >= 3 { given } else { ask }, online: step < 2, away: false })
+    guard st is codec::Json::Object(o) else { panic("the fixture's station") }
+    let host = match collections::ordered_map_get_mapkey(o, "host") {
+      Some(codec::Json::Object(h)) => h.copy()
+      _ => collections::ordered_map_new()
+    }
+    host.set("summary", settings::str(if step >= 1 { "busy" } else { "idle" }))
+    o.set("host", codec::Json::Object(host))
+    st
+  }
+  let source : Array[sfbase::Source] = []
+  setting_tester(.About, 1280.0, over_pages=fn(s) {
+    let over = sfbase::Source::{ ..s, topic_read: fn(topic, params) {
+      let got = (s.topic_read)(topic, params)
+      if topic != "station" { return got }
+      let step = now.get()
+      sfbase::Topic::{ ..got, version: got.version + step, value: collections::opt_map(got.value, fn(v) { said_at(v, step) }) }
+    } }
+    source.push(over)
+    over
+  }, host=fn(t : ui::Tester) { t.set_app_said("local_station", "{\"data\":\"/x\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}") })
+  |> ignore
+  let core = sfbase::settings_core(source[0], rig_workspace)
+  let (perms, _, online) = this_machine_grants(core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) })
+  let of_perms : Array[Bool] = []
+  let of_online : Array[Bool] = []
+  let stop_perms = signals::effect(fn() { of_perms.push(station_grant(perms(), "documents") is Some(g) && g.granted) })
+  let stop_online = signals::effect(fn() { of_online.push(online()) })
+  let ran : Array[(Int, Int)] = [(of_perms.length(), of_online.length())]
+  for step in 1..=3 {
+    now.set(step)
+    ran.push((of_perms.length(), of_online.length()))
+  }
+  stop_perms()
+  stop_online()
+  if ran != [(1, 1), (1, 1), (1, 2), (2, 2)] {
+    panic("runs of (permissions, reached) at first, then its host, reached and a grant changed: " + collections::arr_map(ran, fn(r) { "\{r.0},\{r.1}" }).join(" / "))
+  }
+  if of_perms != [false, true] || of_online != [true, false] { panic("what they read") }
+}

@@ -1795,6 +1795,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let mut resolved_auto : Option[AutoRun] = None
   let mut auto_text = ""
   let mut auto_ws : Option[String] = None
+  let mut heard : Option[host_connects::ConnectInboundEvent] = None
   let peer_forwarded = !from_hub && imported.is_none() && !(prop(request, "kept") is Bool(true))
   let cfg_json = if field(ev, "type") == "message" {
     base_codec::json_obj(read_config_obj(w, self.data))
@@ -1804,6 +1805,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
   let console_only = effective_console_only(owner.borrow.share, self.data)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
+    heard = Some(ev)
     let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
     let runtime = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
     let skip_auto = ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != ""
@@ -1875,6 +1877,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       if !is_dup {
         // (each chat this event began, its rows committed: the plugins' `chat.created`)
         for k in made { chat_made(owner, k, now) }
+        // (said by the station the chat begins on, whichever holds the connect: the one that passed it here says none)
+        match heard {
+          Some(e) => say_new_session_link(w, self.db, owner, connect_mode_of(self.data, e.connect_id), e, made, now)
+          None => ()
+        }
         if field(ev, "type") == "message" && resolved_auto.is_some() {
           for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
         }

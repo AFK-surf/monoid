@@ -637,8 +637,12 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       Option::None => ""
     }
     let ch = changes()
-    !collections::arr_iter(settings::items(settings::station_of(core, here(), station), "runtimes"))
-    .any(fn(r) { (ch || settings::text(Some(r), "runtime") == runtime) && settings::strings(Some(r), "models").length() > 0 })
+    let runtimes = match sfbase::station_view_of(settings::station_of(core, here(), station)) {
+      Some(sv) => sv.runtimes
+      Option::None => [].take_imm()
+    }
+    !collections::arr_iter(runtimes.to_array())
+    .any(fn(r) { (ch || r.runtime == runtime) && r.models.length() > 0 })
   }
   let bind_on = [("station", station), ("connect", id)]
   let binding = fn() { settings::is_doing(core, ["connect.bindSession"], bind_on) }

@@ -311,6 +311,7 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
     }
   }
   let has_sw = fn() { sw() is Some(_) }
+  let sw_said = signals::computed(fn(_) { collections::opt_map(sw(), sfbase::software_version_from_json) }, same=sfbase::opt_software_same, loc="src/sfpages/station_rig.pion@stillfail")
   let on_rig = fn() { [("rig", id)] }
   let updating = fn() { settings::is_doing(core, ["rig.update"], on_rig()) }
   let toggling_auto = fn() { settings::is_doing(core, ["rig.setAutoUpdate"], on_rig()) }
@@ -352,7 +353,7 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
               }, loc="src/sfpages/station_rig.pion@stillfail")
             }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
           }, fn(u) {
-            u.pick(fn() { (software_end(sw()), mine() && reached() && settings::flag(sw(), "updatable")) }, fn(e, state) {
+            u.pick(fn() { (software_end(sw_said.get()), mine() && reached() && settings::flag(sw(), "updatable")) }, fn(e, state) {
               let (end, can_act) = state
               sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_rig.pion@stillfail")
               match end {
@@ -388,8 +389,8 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
                 _ => ()
               }
             }, loc="src/sfpages/station_rig.pion@stillfail")
-            u.show(fn() { software_said(sw()) != "" }, fn(w) {
-              sf::words_node(w, fn() { software_said(sw()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            u.show(fn() { software_said(sw_said.get()) != "" }, fn(w) {
+              sf::words_node(w, fn() { software_said(sw_said.get()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
             }, loc="src/sfpages/station_rig.pion@stillfail")
             u.show(fn() { settings::text(sw(), "note") != "" }, fn(w) {
               sf::words_node(w, fn() { settings::text(sw(), "note") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
@@ -400,8 +401,8 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
             u.show(fn() { settings::text(sw(), "overrideNote") != "" }, fn(w) {
               sf::words_node(w, fn() { settings::text(sw(), "overrideNote") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
             }, loc="src/sfpages/station_rig.pion@stillfail")
-            u.show(fn() { software_override_auto_note(sw()) != "" }, fn(w) {
-              sf::words_node(w, fn() { software_override_auto_note(sw()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            u.show(fn() { software_override_auto_note(sw_said.get()) != "" }, fn(w) {
+              sf::words_node(w, fn() { software_override_auto_note(sw_said.get()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
             }, loc="src/sfpages/station_rig.pion@stillfail")
             u.show(fn() { settings::text(sw(), "state") == "failed" && settings::text(sw(), "message") != "" }, fn(w) {
               sf::words_node(w, fn() { settings::text(sw(), "message") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore

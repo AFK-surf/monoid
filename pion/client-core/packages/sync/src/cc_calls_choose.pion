@@ -479,7 +479,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         }
         set("model", base_codec::json_str(mm))
       }
-      None => ()
+      // (an ACP agent's default model, which has no name: the one picked before is let go of)
+      None => if ch_given(params, "model") && cj_string(params, "runtime") == Some("acp") { set("model", base_codec::Json::Null) }
     }
     match present::cj_text(params, "runtime") {
       Some(rt) => {

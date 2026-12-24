@@ -319,11 +319,18 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
   assert.equal(pa1.status, 0);
   assert.equal(pa1.stdout, na1.stdout);
   assert.equal(pa1.stdout, "{}");
+  // Each marks its conversation for PostInvocation's shell (station/src/agents/repo-rules.ts `agyPostInvocationCommand`).
+  const agyMark = (cid: string) => join(tmpdir(), "stillfail-repo-rules", "agy-waiting", `agy-${cid}-main`);
+  stateFiles.push(agyMark(agyNode), agyMark(agyPion));
+  assert.equal(existsSync(agyMark(agyNode)), true);
+  assert.equal(existsSync(agyMark(agyPion)), true);
 
   const na2 = runSyncWithInput(process.execPath, [repoRulesMjs], agyPostInv(agyNode), {}, repo);
   const pa2 = runSyncWithInput(bin, ["repo-rules-hook"], agyPostInv(agyPion), {}, repo);
   assert.equal(pa2.status, 0);
   assert.equal(pa2.stdout, na2.stdout, "Antigravity PostInvocation injectSteps must match Node byte-for-byte");
+  assert.equal(existsSync(agyMark(agyNode)), false);
+  assert.equal(existsSync(agyMark(agyPion)), false);
 
   // (j) State file respects process umask on create (077 -> 0600) and preserves mode on update under umask 022
   if (process.platform !== "win32") {

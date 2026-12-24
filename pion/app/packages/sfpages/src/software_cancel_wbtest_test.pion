@@ -60,7 +60,7 @@ fn cancel_rig(rows : Array[codec::Json], manager? : Bool, online? : Bool, busy? 
   } }
   let t = station_part_tester(fn(p) {
     p.each(fn() { rows }, fn(r) { settings::text(Some(r), "id") }, fn(row, r) {
-      software_row_node(row, core, "ws1/st1", fn() { Some(r.get()) }, manager, fn() { busy }, fn() { false }, fn() { online }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(row, core, "ws1/st1", fn() { typed_software_of(r.get()) }, manager, fn() { busy }, fn() { false }, fn() { online }, sf::TipLayer::new(fn() { Option::None }))
     }, loc="src/sfpages/station_node.pion@stillfail")
   }, w=w, h=600.0, platform=2)
   if font_scale != 1.0 {

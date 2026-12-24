@@ -416,7 +416,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   codex_renew_register(data, key, slot, account.renew, account.renew_asked, account.draining)
   let sessions = owner.box
   let interrupted = interrupted.take_imm()
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("codex_followed", fn() -> Unit {
     let followed = move followed
     let interrupts : Map[String,FollowedInterrupt] = Map::new()
     for t in interrupted { codex_restore_interrupt(interrupts, t.0, t.1, t.2, t.3, t.4) }
@@ -438,7 +438,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     codex_rate_limits_unregister(data, key, slot)
     codex_serving_told(data, key, false)
     if sessions.send(Request::AccountClosed(key, slot)) { wake() }
-  })
+  }) })
   Ok(())
 }
 

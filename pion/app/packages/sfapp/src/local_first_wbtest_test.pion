@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -353,4 +354,48 @@ test "on a key set up in the terminal the first page says so, and nothing is ask
   r.opened()
   lf_expect(r.t.find("用你在终端里给") is Some(_), "whose key it is not said")
   lf_expect(r.t.find("使用 API key") is None, "a key asked for again")
+}
+
+/// Page `mode` opened over the app's own client of its core, which says JSON as the web's does: each value read typed
+/// with how many times it was, and how many times one was asked for.
+fn lf_reads(mode : String, src : sfbase::Source) -> (Array[(codec::Json, String, Int)], Int, ui::Tester) {
+  let src = sffixture::round_trip_again(src, 0.0)
+  let unwire = wire_core_client(core::client, src)
+  let read : Array[(codec::Json, String, Int)] = []
+  let asked = signals::ref_new(0)
+  let was = sfbase::json_read_once.v
+  sfbase::json_read_once.v = fn(v, kind, f) {
+    asked.v += 1
+    was(v, kind, fn() {
+      let mut at = -1
+      for i, r in read { if physical_equal(r.0, v) && r.1 == kind { at = i } }
+      if at < 0 { read.push((v, kind, 1)) } else { read[at] = (v, kind, read[at].2 + 1) }
+      f()
+    })
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_first_wbtest_test.pion:1@stillfail")
+  if mode.starts_with("newchat-local") {
+    t.set_app_said("local_door", lf_door)
+    sfbase::local_space_reset()
+  } else {
+    open_mode(mode)
+  }
+  t.frame()
+  t.run_for(ui::move_most_ms * 2.0)
+  sfbase::json_read_once.v = was
+  unwire()
+  (read, asked.v, t)
+}
+
+test "the first page and a new chat with no profile read the machine's logins once, however many places say them" {
+  for mode in ["newchat-local-many", "newchat-noprofile-offer"] {
+    new_run()
+    let (read, asked, t) = lf_reads(mode, sffixture::fixture(mode))
+    lf_expect(t.find(if mode == "newchat-local-many" { "使用 API key" } else { "使用此账号" }) is Some(_), mode + " not opened: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+    let logins = collections::arr_filter(read, fn(r) { r.1 == "stationPart machineLogins" })
+    lf_expect(logins.length() > 0 && asked > logins.length(), mode + ": read " + logins.length().to_string() + " of " + asked.to_string())
+    for r in read { lf_expect(r.2 == 1, mode + ": " + r.1 + " read " + r.2.to_string() + " times") }
+    core::serve_end()
+    core::client.reset()
+  }
 }

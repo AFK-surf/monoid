@@ -5,21 +5,25 @@ import "base_codec"
 import "effect"
 import "views"
 
-fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : Int, view : base_codec::Json, requested : Bool = false, cut : Int64 = -1L) -> Bool {
+fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : Int, view : base_codec::Json, requested : Bool = false, cut : Int64 = -1L, pending : Option[SummaryRead] = None) -> Bool {
   if j_opt_u64(view, "id") != Some(th.to_int64()) { return false }
   let ev = match self.station_events(st) { Some(events) => events; None => return false }
   let raced = cut >= 0L && ev.revisions.since(th, cut)
+  let mut counts_only = false
   let summary = if !requested && (raced || ev.revisions.changed.contains(th) || attachment_versions(view) != (0L, 0L)) {
     match self.page_summary(st, th) {
       Some((held, last)) => {
-        if raced && !revision_ahead(attachment_versions(view), attachment_versions(held)) { return true }
-        preserve_revisions(view, held, last.unwrap_or(0))
+        if raced && !revision_ahead(attachment_versions(view), attachment_versions(held)) {
+          if pending.is_none() { return true }
+          counts_only = true
+          view
+        } else { preserve_revisions(view, held, last.unwrap_or(0)) }
       }
       None if raced => return false
       None => view
     }
   } else { view }
-  let (read, affected) = match ev.write_thread_one(summary, None, true, requested=requested) {
+  let (read, affected) = match ev.write_thread_one(summary, None, true, requested=requested, pending~, counts_only~) {
     Some(result) => result
     None => return false
   }
@@ -35,6 +39,7 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
     }
     None => ()
   }
+  if pending is Some(r) && r.counts_changed { self.page_thread_changed(st, th) }
   if affected.length() > 0 {
     self.mark_thread_rows_dirty(st, th)
   }
@@ -42,32 +47,66 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
   true
 }
 
+struct SummaryRead {
+  account : Int64
+  auth : Int
+  mut sent : Bool
+  mut again : Bool
+  mut counts : Option[(Int, Int)]
+  mut counts_changed : Bool
+}
+
+fn letter_counts(view : base_codec::Json) -> (Int, Int) {
+  (j_int(view, "letters"), j_int(view, "lettersLast"))
+}
+
+fn with_letter_counts(view : base_codec::Json, source : base_codec::Json) -> base_codec::Json {
+  let (total, last) = letter_counts(source)
+  j_set_field(j_set_field(view, "letters", base_codec::json_int(total)), "lettersLast", base_codec::json_int(last))
+}
+
 fn ClientCore::schedule_read_summary(self : ClientCore, st : String, th : Int, request : Int64) -> Unit {
   let key = rr_thread_key(st, th)
   let due = self.read_recovery.summary_due
-  if due.get(key).is_some() { return }
-  due.set(key, request)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let acct = self.account_epoch
+  if due.get(key) is Some(old) && old.account == acct && old.auth == gen {
+    if old.sent { old.again = true }
+    return
+  }
+  let read = SummaryRead::{ account: acct, auth: gen, sent: false, again: false, counts: None, counts_changed: false }
+  due.set(key, read)
+  let mine = fn() -> Bool { match due.get(key) { Some(r) => physical_equal(r, read); None => false } }
+  let finish = fn() -> Unit {
+    if !mine() { return }
+    due.remove(key)
+    if read.again && self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen {
+      self.schedule_read_summary(st, th, request)
+    }
+  }
   let _ = self.rt.fork_quiet_named("read-summary:" + st + ":" + th.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: coalesce a burst of partial reads of the same thread.
     effect::sleep_k(views::EVENTS_COALESCE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
-      if due.get(key) == Some(request) {
-        due.remove(key)
+      if mine() {
         if ex is effect::Exit::Succeeded(_) && self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen {
           let summary_cut = self.revision_cut(st)
-          let _ = self.station_get_k(st, "/threads/" + th.to_string(), "read-summary", fn(got : StationGot) -> Unit {
+          if self.page_summary(st, th) is Some((held, _)) { read.counts = Some(letter_counts(held)) }
+          read.sent = true
+          let started = self.station_get_k(st, "/threads/" + th.to_string(), "read-summary", fn(got : StationGot) -> Unit {
+            if !mine() { return }
             match got {
               StationGot::Answered(status, view) if status >= 200 && status < 300 => {
-                if self.put_station_thread_summary(st, th, view, cut=summary_cut) {
+                if self.put_station_thread_summary(st, th, view, cut=summary_cut, pending=Some(read)) {
                   self.refresh_open_chat_subs(st, th)
                 }
               }
               _ => ()
             }
-          }, bounded=true)
-        }
+            finish()
+          }, bounded=true, may=mine, on_drop=finish)
+          if !started { finish() }
+        } else { finish() }
       }
       k(effect::Exit::Succeeded(()))
     })

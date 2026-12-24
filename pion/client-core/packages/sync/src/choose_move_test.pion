@@ -275,3 +275,200 @@ test "choose move: with every account used up, the station chosen is still the o
   let _ = ch_ok(core, 5, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st3") + "\""))
   ch_must(ch_text(ch_pick(core, 6, ch_st("st1"), of), ["borrow", "station", "name"]) == "Elm", "an older one takes no chat")
 }
+
+test "choose move: used up here with some left elsewhere, it stays till a station is chosen, and can be put back" {
+  let gem = fn(id : String, used : Int) -> String {
+    "\"profiles\":[{\"id\":\"" + id + "\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + used.to_string() + "}]}}]}"
+  }
+  let head = "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":true,"
+  for role in ["owner", "member"] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = cm_core(rt, st1)
+    core.viewer_role = role
+    let s1 = "{\"key\":\"s-1\",\"connect\":\"chat\",\"runtime\":\"agy\",\"model\":\"gemini-4-neon\",\"profile\":\"g0\"}"
+    cm_session(core, "")
+    let _ = store::session_detail_put(core.db, ch_st("st1"), "s-1", pk_json("{\"session\":" + s1 + "}"))
+    ch_overview(core, "st1", head + gem("g0", 100))
+    ch_overview(core, "st2", head + gem("g1", 10))
+    ch_overview(core, "st3", head + gem("g2", 100))
+    let of = "session:s-1"
+    let names = fn(p : base_codec::Json, f : String) -> String {
+      let xs : Array[String] = []
+      for s in present::cj_arr(present::cj_at(p, f), "at") { xs.push(ch_s(s, "name")) }
+      present::mn_join(xs, " ")
+    }
+    ch_must(ch_s(ch_pick(core, 1, ch_st("st1"), of), "stay") == "absent", "closed: no other station read")
+    let _ = ch_ok(core, 2, "pick.set", cm_of(of, ",\"open\":true"))
+    let p = ch_pick(core, 3, ch_st("st1"), of)
+    let here = ch_text(p, ["stay", "station", "name"])
+    ch_must(ch_text(p, ["stay", "station", "station"]) == ch_st("st1") && names(p, "stay") == here + " Elm" && present::cj_none(present::cj_at(p, "borrow")), role + " stays: " + base_codec::json_stringify(ch_at(p, ["stay"])))
+    ch_must(ch_text(p, ["stay", "there"]) == i18n::tr("zh", "core-logic.choose.stay.there"), "says why")
+    let _ = ch_ok(core, 4, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+    for listed in [false, true] {
+      let _ = ch_ok(core, 5, "pick.set", cm_of(of, ",\"otherStations\":" + (if listed { "true" } else { "false" })))
+      let q = ch_pick(core, 6, ch_st("st1"), of)
+      ch_must(ch_text(q, ["borrow", "route"]) == "move" && ch_text(q, ["borrow", "station", "name"]) == "Elm" && names(q, "borrow") == here + " Elm" && ch_s(q, "stay") == "absent", role + " goes: " + base_codec::json_stringify(ch_at(q, ["borrow"])))
+    }
+    let _ = ch_ok(core, 7, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st1") + "\""))
+    let back = ch_pick(core, 8, ch_st("st1"), of)
+    ch_must(present::cj_none(present::cj_at(back, "borrow")) && names(back, "stay") == here + " Elm", role + " put back")
+    let _ = ch_ok(core, 9, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+    let way = ch_text(ch_pick(core, 10, ch_st("st1"), of), ["borrow", "way"])
+    // (used up there too by the press: nothing is moved)
+    ch_overview(core, "st2", head + gem("g1", 100))
+    let (_, why) = ch_refused(core, 11, "pick.borrow", cm_of(of, ",\"way\":\"" + way + "\""))
+    let none = ch_pick(core, 12, ch_st("st1"), of)
+    ch_must(why == i18n::tr("zh", "core-logic.choose.way_changed") && ch_s(none, "stay") == "absent" && present::cj_none(present::cj_at(none, "borrow")), role + " none left: " + why)
+    ch_overview(core, "st2", head + gem("g1", 10))
+    let _ = ch_call(core, 13, "pick.borrow", cm_of(of, ",\"way\":\"" + way + "\""))
+    let _ = rt.run_ready()
+    let body = st1.body_of("POST", "/sessions/s-1/handoff")
+    ch_must(body.contains("\"to\":\"st2\"") && body.contains("\"model\":\"gemini-4-neon\""), role + " asked: " + body)
+    ch_overview(core, "st1", head + gem("g0", 10))
+    let _ = ch_ok(core, 14, "pick.set", cm_of(of, ",\"open\":true"))
+    ch_must(ch_s(ch_pick(core, 15, ch_st("st1"), of), "stay") == "absent", role + " some left here")
+    // (kept to an account used up, another with some left beside it)
+    let two = gem("g0", 100)
+    ch_overview(core, "st1", head + two.slice(0, two.length() - 2) + ",{\"id\":\"g9\",\"name\":\"Spare\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+    ch_must(ch_s(ch_pick(core, 24, ch_st("st1"), of), "stay") == "absent", role + " kept to none: the station takes the other")
+    let _ = ch_ok(core, 25, "pick.set", cm_of(of, ",\"profile\":\"g0\""))
+    let kept = ch_pick(core, 16, ch_st("st1"), of)
+    ch_must(names(kept, "stay") == here + " Elm" && ch_text(kept, ["stay", "there"]) == i18n::tr("zh", "core-logic.choose.stay.accounts"), role + " its account: " + base_codec::json_stringify(ch_at(kept, ["draft"])) + base_codec::json_stringify(ch_at(kept, ["accounts"])))
+    let _ = ch_ok(core, 17, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+    let gone = ch_pick(core, 18, ch_st("st1"), of)
+    ch_must(ch_text(gone, ["borrow", "station", "name"]) == "Elm" && names(gone, "borrow") == here + " Elm", role + " goes from its account")
+    let _ = ch_ok(core, 19, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st1") + "\""))
+    let _ = ch_ok(core, 20, "pick.set", cm_of(of, ",\"profile\":\"g9\""))
+    ch_must(ch_s(ch_pick(core, 21, ch_st("st1"), of), "stay") == "absent", role + " the other account has some")
+    let _ = ch_ok(core, 22, "pick.set", cm_of(of, ",\"open\":false"))
+    let shut = ch_pick(core, 23, ch_st("st1"), of)
+    ch_must(ch_s(shut, "stay") == "absent" && ch_s(shut, "otherStations") == "absent", role + " closed: no other station read")
+  }
+}
+
+test "choose move: a new chat begins on another station's ACP agent, on its account; no chat is handed over to one" {
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  cm_session(core, "")
+  let agent = fn(id : String, name : String, models : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"models\":[" + models + "],\"access\":{\"kind\":\"env\"},\"check\":{\"state\":\"ok\"}}"
+  }
+  ch_overview(core, "st2", "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":true,\"profiles\":[" + agent("a1", "Inner", "") + "," + agent("a2", "Coder", "\"claude-opus-5-5\"") + "]}")
+  let _ = ch_ok(core, 1, "pick.set", cm_of("session:s-1", ",\"open\":true"))
+  let _ = ch_ok(core, 2, "pick.set", cm_of("session:s-1", ",\"otherStations\":true"))
+  ch_must(!cm_models(ch_pick(core, 3, ch_st("st1"), "session:s-1")).contains("@Elm"), "a chat lists none")
+  let start = fn(id : Int, pick : String) -> base_codec::Json {
+    let _ = ch_ok(core, id, "pick.set", cm_of("new", ",\"open\":true"))
+    let _ = ch_ok(core, id + 1, "pick.set", cm_of("new", ",\"otherStations\":true"))
+    let listed = cm_models(ch_pick(core, id + 2, ch_st("st1"), "new"))
+    ch_must(listed.contains("claude-opus-5-5@Elm") && listed.ends_with("@Elm"), "both, the one with no model named last: " + listed)
+    let _ = ch_ok(core, id + 3, "pick.set", cm_of("new", pick))
+    let p = ch_pick(core, id + 4, ch_st("st1"), "new")
+    let _ = ch_ok(core, id + 5, "pick.borrow", cm_of("new", ",\"way\":\"" + ch_text(p, ["borrow", "way"]) + "\""))
+    p
+  }
+  // (a model of the same name runs here on another runtime: the agent's is the one picked)
+  let p = start(10, ",\"model\":\"claude-opus-5-5\",\"runtime\":\"acp\"")
+  ch_must(ch_text(p, ["borrow", "route"]) == "start" && ch_text(p, ["draft", "profile"]) == "a2" && (ch_s(p, "dropped") == "null" || ch_s(p, "dropped") == "absent"), "picked: " + base_codec::json_stringify(ch_at(p, ["draft"])))
+  let v = ch_at(ch_pick(core, 20, ch_st("st2"), "new"), ["value"])
+  ch_must(core.choose_kept_station(CH_WS) == "st2" && ch_s(v, "model") == "claude-opus-5-5" && ch_s(v, "runtime") == "acp" && ch_s(v, "profile") == "a2", "on Coder: " + base_codec::json_stringify(v))
+  let _ = core.choose_pick_new(CH_WS, pk_json("{\"station\":\"st1\",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"profile\":\"\"}"))
+  let q = start(30, ",\"model\":null,\"runtime\":\"acp\",\"profile\":\"a1\"")
+  ch_must(ch_s(q, "modelText") == "Inner" && ch_text(q, ["draft", "profile"]) == "a1", "its own model: " + ch_s(q, "modelText"))
+  let w = ch_at(ch_pick(core, 40, ch_st("st2"), "new"), ["value"])
+  ch_must(core.choose_kept_station(CH_WS) == "st2" && ch_s(w, "runtime") == "acp" && present::cj_text(w, "model").is_none() && ch_s(w, "profile") == "a1", "on Inner: " + base_codec::json_stringify(w))
+  // (on two stations: the other one chosen, it is still the agent's; an agent that names its models has no default row)
+  ch_overview(core, "st3", "{\"features\":[\"scheduling\"],\"sharing\":true,\"profiles\":[" + agent("a3", "Other", "\"claude-opus-5-5\"") + "]}")
+  let _ = ch_ok(core, 50, "pick.set", cm_of("new", ",\"open\":true"))
+  let _ = ch_ok(core, 51, "pick.set", cm_of("new", ",\"otherStations\":true"))
+  let _ = ch_ok(core, 52, "pick.set", cm_of("new", ",\"model\":\"claude-opus-5-5\",\"runtime\":\"acp\""))
+  for at in [("st3", "Oak", "a3"), ("st2", "Elm", "a2")] {
+    let _ = ch_ok(core, 53, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st(at.0) + "\""))
+    let x = ch_pick(core, 54, ch_st("st1"), "new")
+    ch_must(ch_text(x, ["borrow", "station", "name"]) == at.1 && ch_text(x, ["draft", "runtime"]) == "acp" && ch_text(x, ["draft", "profile"]) == at.2, "the agent's on " + at.1 + ": " + base_codec::json_stringify(ch_at(x, ["draft"])))
+  }
+  let defaults = fn(p : base_codec::Json) -> String {
+    let xs : Array[String] = []
+    for o in present::cj_arr(p, "options") { if present::cj_true(o, "acpDefault") { xs.push(ch_s(o, "acpProfile")) } }
+    present::mn_join(xs, " ")
+  }
+  ch_must(defaults(ch_pick(core, 55, ch_st("st1"), "new")) == "a1", "the one that names no model alone: " + defaults(ch_pick(core, 56, ch_st("st1"), "new")))
+}
+
+test "choose move: a model is told apart by its runtime: an agent's here, one used up while another has some, one not installed" {
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  let acct = fn(id : String, runtime : String, model : String, used : Int) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"" + model + "\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + used.to_string() + "}]}}"
+  }
+  let says = fn(st : String, more : String, accounts : String) -> Unit {
+    ch_overview(core, st, "{\"features\":[\"scheduling\",\"chatModelHandoff\"]," + more + "\"sharing\":true,\"profiles\":[" + accounts + "]}")
+  }
+  let names = fn(p : base_codec::Json, f : String) -> String {
+    let xs : Array[String] = []
+    for s in present::cj_arr(present::cj_at(p, f), "at") { xs.push(ch_s(s, "station")) }
+    present::mn_join(xs, " ")
+  }
+  let open = fn(id : Int, pick : String) -> base_codec::Json {
+    let _ = ch_ok(core, id, "pick.set", cm_of("new", ",\"open\":true"))
+    let _ = ch_ok(core, id + 1, "pick.set", cm_of("new", ",\"otherStations\":true"))
+    let _ = ch_ok(core, id + 2, "pick.set", cm_of("new", pick))
+    ch_pick(core, id + 3, ch_st("st1"), "new")
+  }
+  let m = "claude-opus-5-5"
+  // (an agent here has one of its name: the other station's is the one picked, and gone to)
+  says("st1", "", acct("a0", "acp", m, 0))
+  says("st2", "", acct("c1", "claude", m, 0))
+  let _ = core.choose_pick_new(CH_WS, pk_json("{\"station\":\"st1\",\"model\":\"" + m + "\",\"runtime\":\"acp\",\"profile\":\"a0\"}"))
+  let p = open(1, ",\"model\":\"" + m + "\",\"runtime\":\"claude\"")
+  ch_must(ch_text(p, ["borrow", "station", "name"]) == "Elm" && ch_text(p, ["draft", "runtime"]) == "claude", "theirs: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
+  let _ = ch_ok(core, 5, "pick.borrow", cm_of("new", ",\"way\":\"" + ch_text(p, ["borrow", "way"]) + "\""))
+  ch_must(core.choose_kept_station(CH_WS) == "st2", "begun there")
+  // (used up on the runtime it is set to, some left on another here)
+  says("st1", "", acct("g0", "agy", m, 100) + "," + acct("c0", "claude", m, 0))
+  says("st2", "", acct("g1", "agy", m, 0))
+  let q = open(10, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
+  ch_must(names(q, "stay") == ch_st("st1") + " " + ch_st("st2") && ch_text(q, ["stay", "there"]) == i18n::tr("zh", "core-logic.choose.stay.accounts"), "offered: " + base_codec::json_stringify(ch_at(q, ["stay"])))
+  let _ = ch_ok(core, 14, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+  let gone = ch_pick(core, 15, ch_st("st1"), "new")
+  ch_must(ch_text(gone, ["borrow", "station", "name"]) == "Elm" && ch_text(gone, ["draft", "runtime"]) == "agy" && names(gone, "borrow") == ch_st("st1") + " " + ch_st("st2"), "goes: " + base_codec::json_stringify(ch_at(gone, ["borrow"])))
+  let _ = ch_ok(core, 16, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st("st1") + "\""))
+  let _ = ch_ok(core, 17, "pick.set", cm_of("new", ",\"runtime\":\"claude\""))
+  ch_must(ch_s(ch_pick(core, 18, ch_st("st1"), "new"), "stay") == "absent", "some left on the other runtime")
+  // (its station has it on two runtimes, whichever is listed first; the way shown is of the one it runs on)
+  says("st2", "", acct("c1", "claude", m, 0) + "," + acct("g1", "agy", m, 0))
+  let _ = open(30, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
+  let _ = ch_ok(core, 34, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+  let two = ch_pick(core, 35, ch_st("st1"), "new")
+  ch_must(ch_text(two, ["draft", "runtime"]) == "agy" && ch_text(two, ["borrow", "station", "name"]) == "Elm", "on its runtime: " + base_codec::json_stringify(ch_at(two, ["draft"])))
+  says("st2", "", acct("c1", "claude", m, 0))
+  let (_, why) = ch_refused(core, 36, "pick.borrow", cm_of("new", ",\"way\":\"" + ch_text(two, ["borrow", "way"]) + "\""))
+  ch_must(why == i18n::tr("zh", "core-logic.choose.way_changed"), "another runtime is another way: " + why)
+  // (the runtime alone picked, its model found for it: the station chosen is for that one)
+  says("st1", "", acct("c0", "claude", m, 0) + "," + acct("g0", "agy", "gemini-4-neon", 100))
+  says("st2", "", acct("g1", "agy", "gemini-4-neon", 0))
+  let _ = core.choose_pick_new(CH_WS, pk_json("{\"station\":\"st1\",\"model\":\"" + m + "\",\"runtime\":\"claude\",\"profile\":\"\"}"))
+  let _ = ch_ok(core, 40, "pick.set", cm_of("new", ",\"open\":true"))
+  let _ = ch_ok(core, 41, "pick.set", cm_of("new", ",\"runtime\":\"agy\""))
+  let found = ch_pick(core, 42, ch_st("st1"), "new")
+  ch_must(ch_text(found, ["draft", "model"]) == "gemini-4-neon" && names(found, "stay") == ch_st("st1") + " " + ch_st("st2"), "its model: " + base_codec::json_stringify(ch_at(found, ["draft"])))
+  let _ = ch_ok(core, 43, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+  let its = ch_pick(core, 44, ch_st("st1"), "new")
+  ch_must(ch_text(its, ["draft", "model"]) == "gemini-4-neon" && ch_text(its, ["borrow", "station", "name"]) == "Elm", "goes with it: " + base_codec::json_stringify(ch_at(its, ["draft"])))
+  says("st2", "", acct("g1", "agy", m, 0))
+  // (one station after another: the first has it on the runtime with some left here, and the next is still gone to)
+  says("st1", "", acct("g0", "agy", m, 100) + "," + acct("c0", "claude", m, 0))
+  says("st2", "", acct("c1", "claude", m, 0))
+  says("st3", "", acct("g3", "agy", m, 0))
+  let _ = open(50, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
+  for at in [("st2", "Elm", "claude"), ("st3", "Oak", "agy"), ("st2", "Elm", "claude")] {
+    let _ = ch_ok(core, 54, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st(at.0) + "\""))
+    let x = ch_pick(core, 55, ch_st("st1"), "new")
+    ch_must(ch_text(x, ["borrow", "station", "name"]) == at.1 && ch_text(x, ["draft", "runtime"]) == at.2 && names(x, "borrow").starts_with(ch_st("st1") + " "), "goes to " + at.1 + ": " + base_codec::json_stringify(ch_at(x, ["borrow"])))
+  }
+  says("st3", "", acct("g3", "agy", "glm-5", 0))
+  says("st2", "", acct("g1", "agy", m, 0))
+  // (its runtime not installed here: this station is no choice)
+  says("st1", "\"updates\":[{\"id\":\"agy\",\"installed\":false}],", acct("g0", "agy", m, 100))
+  let r = open(20, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
+  ch_must(ch_text(r, ["borrow", "station", "name"]) == "Elm" && !names(r, "borrow").contains(ch_st("st1")) && ch_s(r, "stay") == "absent", "only there: " + base_codec::json_stringify(ch_at(r, ["borrow"])))
+}

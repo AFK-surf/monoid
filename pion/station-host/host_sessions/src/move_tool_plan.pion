@@ -642,9 +642,9 @@ fn MoveHandle::move_single_connect(
 fn MoveHandle::spawn_move_tool(self : MoveHandle, w : World, s : Scope, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], eff_ws : String, at_id : String, at_name : String, action : String, rest_json : String, session : String, rid : String, done : host_http::Pending) -> Unit {
   let soon = move_soon_ms(w)
   let what = if at_id == "" { action } else { action + " on " + at_name }
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("move_plan", fn() -> Unit {
     let ch : Channel[Result[String, String]] = Channel::new(1)
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("move_tool", fn() -> Unit {
       if at_id == "" {
         let _ = ch.send(self.tool_in(w,lang,data,plane,session,eff_ws,rest_json,true,box=Some(box)))
         return
@@ -664,7 +664,7 @@ fn MoveHandle::spawn_move_tool(self : MoveHandle, w : World, s : Scope, lang : h
       }
       let out = match res { Ok(ans) => Ok(base_codec::json_stringify(ans)); Err(e) => Err(e) }
       let _ = ch.send(out)
-    })
+    }) })
     match ch.recv_timeout(soon) {
       Ok(Some(res)) => answer(rid, res, done)
       Ok(None) => answer(rid, Err(move_words(lang, "station.move.why.stopping", [])), done)
@@ -689,7 +689,7 @@ fn MoveHandle::spawn_move_tool(self : MoveHandle, w : World, s : Scope, lang : h
         }
       }
     }
-  })
+  }) })
 }
 
 // GET /moved (api/routes/hub.ts): the chats of the viewer's workspace handed to other stations and shown there, a page

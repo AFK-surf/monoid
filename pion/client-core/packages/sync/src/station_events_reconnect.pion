@@ -710,11 +710,43 @@ fn StationEvents::write_thread_one(
   listed : Option[Int],
   confirmed : Bool,
   requested : Bool = false,
+  pending : Option[SummaryRead] = None,
+  counts_only : Bool = false,
 ) -> Option[(Option[Int], Array[String])] {
   let due : Array[Int] = []
   let affected : Array[String] = []
   if confirmed { self.rows_told_clear() }
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
+    // Read staged letters and compare inside the same burst that replaces the summary.
+    let mut incoming = view
+    if pending is Some(read) {
+      let th = j_int(view, "id")
+      match store::read_thread(b.db, self.station, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(row) => if row.rec is Some(rec) {
+          if base_codec::json_parse(rec.json) is base_codec::JsonParseResult::Ok(held) {
+            if Some(letter_counts(held)) != read.counts {
+              read.again = true
+              if counts_only { return sql::SqlResult::Ok(None) }
+              incoming = with_letter_counts(view, held)
+            } else if letter_counts(held) != letter_counts(view) {
+              read.counts_changed = true
+              match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[base_codec::json_str(self.station), base_codec::json_int(th)]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(rows) => { for r in rows { affected.push(sql::col_text(r, 0)) } }
+              }
+            }
+            if counts_only {
+              if !read.counts_changed { return sql::SqlResult::Ok(None) }
+              let json = base_codec::json_stringify(with_letter_counts(held, view))
+              if store::put_thread_json_soon(b, self.station, th, json) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+              return sql::SqlResult::Ok(None)
+            }
+          } else if counts_only { return sql::SqlResult::Ok(None) }
+        } else if counts_only || read.counts.is_some() { return sql::SqlResult::Ok(None) }
+      }
+    }
+    let view = incoming
     let (id, n) = (j_opt_u64(view, "id"), j_opt_u64(view, "read"))
     if id is Some(v) {
       if note_revisions(b, self.station, v.to_int(), view, due, requested=requested) is sql::SqlResult::Err(e) {

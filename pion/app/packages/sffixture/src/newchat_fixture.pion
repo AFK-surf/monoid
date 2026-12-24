@@ -57,6 +57,11 @@ pub struct NewFix {
   pub mut borrow : Bool
   // how the model of another station is had (`borrow.route`): "" shared, "move", "start"
   pub mut route : String
+  // the model it runs on used up on this station, others with some left (`stay`), and whether one of them is chosen
+  pub mut used_up : Bool
+  pub mut gone : Bool
+  // Maple's ACP agent listed after its model: one of its models and its default
+  pub mut agents_there : Bool
   // whether Cedar has that model too, and whether it is the one chosen
   pub mut ways : Bool
   pub mut at_cedar : Bool
@@ -600,7 +605,7 @@ fn fix_shown_models() -> Array[codec::Json] {
     } else {
       [sourced("claude-opus-5-5", "here"), sourced("claude-sonnet-5", "borrowed")]
     }
-    if n.other_stations { collections::arr_concat(here, [fix_from_maple(sourced("gpt-6", "borrowable"))]) } else { here }
+    if n.other_stations { collections::arr_concat(here, collections::arr_concat([fix_from_maple(sourced("gpt-6", "borrowable"))], if n.agents_there { [fix_from_maple(fix_agent_there("qoder-max")), fix_from_maple(fix_agent_there(""))] } else { [] })) } else { here }
   } else if n.ultrafast {
     collections::arr_concat(collections::arr_map(fix_crowded_models, fix_model), [fix_model("gpt-6.2-sol")])
   } else if n.tall {
@@ -640,6 +645,22 @@ fn fix_cedar() -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st3")), ("name", codec::Json::String("Cedar"))]))
 }
 
+fn fix_willow() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Willow"))]))
+}
+
+/// A model of Maple's ACP agent, by its name; "" the agent's default.
+fn fix_agent_there(model : String) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let o = collections::ordered_map_from_array([("model", s(model)), ("name", s(if model == "" { "Internal ACP" } else { "Qoder Max · Qoder" })), ("ids", codec::Json::Array([])), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", s("acp")), ("name", s("ACP"))]))), ("runtimes", codec::Json::Array([s("acp")])), ("availability", s("borrowable"))])
+  if model == "" {
+    o.set("acpDefault", codec::Json::True)
+    o.set("acpProfile", s("a1"))
+    o.set("usualText", s("默认模型"))
+  }
+  codec::Json::Object(o)
+}
+
 /// The station the model of another station is had from now.
 fn fix_way() -> (String, codec::Json) {
   if new_fix.at_cedar { ("Cedar", fix_cedar()) } else { ("Maple", fix_maple()) }
@@ -664,7 +685,7 @@ fn fix_route_ask(route : String) -> codec::Json {
   } else {
     ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用")
   }
-  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("way", s(route + " at")), ("station", fix_way().1), ("at", codec::Json::Array(if new_fix.ways { [fix_maple(), fix_cedar()] } else { [] })), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("way", s(route + " at")), ("station", fix_way().1), ("at", codec::Json::Array(if new_fix.used_up { [fix_willow(), fix_maple(), fix_cedar()] } else if new_fix.ways { [fix_maple(), fix_cedar()] } else { [] })), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
 }
 
 ///|
@@ -809,7 +830,7 @@ pub fn fix_pick() -> codec::Json {
       }
       codec::Json::Array(collections::arr_map(makers, fn(m) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(m.0)), ("title", codec::Json::String(m.1)), ("count", codec::Json::Number(m.2.to_double(), Option::None))])) }))
   }), ("runtimeFixed", codec::Json::False), (// (the model drafted another station's: borrowed first, asked, from the panel's foot)
-    "borrow", if n.route != "" && n.d_model == "gpt-6" && n.model != "gpt-6" {
+    "borrow", if n.route != "" && ((n.d_model == "gpt-6" && n.model != "gpt-6") || (n.used_up && n.gone) || (n.agents_there && n.d_runtime == "acp")) {
       fix_route_ask(n.route)
     } else if n.borrow {
       codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("将账号分享至此 station")), ("lines", codec::Json::Array([codec::Json::String("此 station 当前没有可用于 Fable 5.1 的账号。确认后，会将 Maple 的 Profile「Claude Max」分享至此 station，供此 station 上的对话使用。"), codec::Json::String("这是订阅账号：此 station 每次启动 agent 都需要连接 Maple 获取登录，Maple 离线时无法使用。"), codec::Json::String("不同 station 的环境可能不同（已安装的运行时和工具、网络、文件），分享前请确认此 station 能正常使用这个账号。")])), ("action", codec::Json::String("去分享")), ("confirmAction", codec::Json::String("确认分享")), ("allowed", codec::Json::True), ("note", codec::Json::String("此 Profile 位于 Maple，尚未分享给此 station。"))]))
@@ -829,7 +850,9 @@ pub fn fix_pick() -> codec::Json {
       codec::Json::Array(settings::items(Some(fix_model(n.d_model)), "runtimes"))
     } else {
       codec::Json::Array([codec::Json::String(n.d_runtime)])
-  }), ("efforts", if n.tall {
+  }), ("efforts", if n.d_runtime == "acp" {
+    codec::Json::Array([])
+  } else if n.tall {
     codec::Json::Array([codec::Json::String("minimal"), codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high"), codec::Json::String("xhigh"), codec::Json::String("max"), codec::Json::String("ultra")])
   } else if n.crowded {
     codec::Json::Array([codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high"), codec::Json::String("max")])
@@ -857,6 +880,7 @@ pub fn fix_pick() -> codec::Json {
       "p1" => "Claude 订阅"
       "p2" => "团队 API key"
       "p3" => "Claude 备用订阅"
+      "a1" => "Internal ACP"
       "" => "全选"
       s => s
     })
@@ -894,6 +918,9 @@ pub fn fix_pick() -> codec::Json {
   }
   if n.runtimes_shown && result is codec::Json::Object(o) {
     o.set("showRuntime", codec::Json::True)
+  }
+  if n.used_up && !n.gone && n.d_model == n.model && result is codec::Json::Object(o) {
+    o.set("stay", codec::Json::Object(collections::ordered_map_from_array([("station", fix_willow()), ("at", codec::Json::Array([fix_willow(), fix_maple(), fix_cedar()])), ("there", codec::Json::String("该模型在此 station 的额度已用完，可选择其他 station 继续使用。"))])))
   }
   if n.station_models && result is codec::Json::Object(o) {
     o.set("otherStations", (if n.other_stations { codec::Json::True } else { codec::Json::False }))
@@ -977,6 +1004,7 @@ fn fix_pick_options(all : Array[codec::Json]) -> codec::Json {
         let m = m.copy()
         let model = settings::text(Some(o), "model")
         m.set("liked", (if n.liked.contains(model) { codec::Json::True } else { codec::Json::False }))
+        if n.used_up && model == n.model { m.set("spent", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("额度已用完，约 3 小时后恢复"))]))) }
         let many = settings::items(Some(o), "runtimes").length() > 1
         let ran = if model == n.d_model { Some((n.d_runtime, n.d_effort)) } else { used.get(model) }
         match ran {
@@ -1405,10 +1433,12 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
         _ => ()
       }
-      take("elsewhere", fn(s) { n.at_cedar = s == "ws1/st3" })
+      if settings::field(p, "open") is Some(_) { n.gone = false }
+      take("elsewhere", fn(s) { n.at_cedar = s == "ws1/st3"; n.gone = s != "ws1/st1" })
       take("model", fn(s) {
         n.d_model = s
         n.at_cedar = false
+        n.gone = false
         n.d_runtime = fix_runtime_of(s)
         n.d_speed = ""
         n.d_effort = ""

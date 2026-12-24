@@ -55,7 +55,10 @@ static int electron_sealed_open_status(NSData *blob, NSData *password, BOOL user
   CCCryptorStatus cs = CCCrypt(kCCDecrypt, kCCAlgorithmAES128, kCCOptionPKCS7Padding, key, sizeof key, iv, sealed + 3,
                                n - 3, plain.mutableBytes, plain.length, &got);
   electron_sealed_wipe(key, sizeof key);
-  if (cs != kCCSuccess) {
+  // (CCCrypt answers success for text whose padding is wrong, a file cut at a block's end, and macOS 27.3's for a last
+  // block cut short too, which it drops: sealed text is whole blocks, and PKCS #7 takes 1 to 16 bytes off them)
+  size_t text = n - 3;
+  if (cs != kCCSuccess || text % kCCBlockSizeAES128 != 0 || got >= text || text - got > kCCBlockSizeAES128) {
     electron_sealed_wipe(plain.mutableBytes, plain.length);
     return -1;
   }

@@ -1004,12 +1004,12 @@ fn comma_stands_at(
     Ok(_) => match s_opt {
       Some(s) => {
         let label = connect_id + "/" + tts
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_stands_at", fn() -> Unit {
           match comma_recv_reply(reply_ch, stop, 35000L, "comma worker closed", "comma standsAt timed out") {
             Ok(_) => ()
             Err(e) => io_eprintln(w, "comma standsAt remote rejected (" + label + "): " + e)
           }
-        })
+        }) })
       }
       None => ()
     }

@@ -1,0 +1,511 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// Stripped-head TypedView::Station & TypedView::StationPart vs web JSON rendering tests,
+// plus UI-triggered RPC payload tests for station writes whose value source moved to typed views.
+// Expected strings and RPC payloads are hard-coded from baseline d383938eb99.
+
+fn str_parse_app(text : String) -> codec::Json {
+  match codec::parse_json(text) {
+    Ok(v) => v
+    Err(e) => panic("bad app json: " + e + " in " + text)
+  }
+}
+
+fn str_parse_base(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad base json: " + text)
+  }
+}
+
+fn str_words(t : ui::Tester) -> Array[String] {
+  collections::arr_map(t.words(), fn(w) { w.0 })
+}
+
+fn str_words_joined(t : ui::Tester) -> String {
+  str_words(t).join(" | ")
+}
+
+fn str_assert_obj(what : String, got : codec::Json, expected : Array[(String, codec::Json)]) -> Unit {
+  guard got is codec::Json::Object(m) else { panic(what + ": expected object, got " + got.stringify()) }
+  if m.length() != expected.length() {
+    panic(what + ": key count mismatch got=" + got.stringify() + " want_keys=" + expected.length().to_string())
+  }
+  for pair in expected {
+    let (k, exp) = pair
+    match m.get(k) {
+      Some(v) =>
+      if !json_same(v, exp) {
+        panic(what + ": key `" + k + "` mismatch got=" + v.stringify() + " want=" + exp.stringify() + " full=" + got.stringify())
+      }
+      Option::None => panic(what + ": missing key `" + k + "` in " + got.stringify())
+    }
+  }
+}
+
+fn str_calls_named(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for pair in calls {
+    if pair.0 == name {
+      out.push(pair.1)
+    }
+  }
+  out
+}
+
+fn str_click_menu(t : ui::Tester, label : String) -> Unit {
+  let role : view::Role = if t.query(.MenuItem, label=label) is Some(_) { .MenuItem } else { .Button }
+  t.click(role, label=label)
+  t.run_for(ui::move_most_ms)
+}
+
+fn str_rich_station_raw(with_disabled_runtimes? : Bool) -> String {
+  let with_dr = match with_disabled_runtimes { Some(v) => v, None => true }
+  let dr_line = if with_dr { "    \"disabledRuntimes\": [],\n" } else { "" }
+  let head_part =
+  #|{
+  #|  "station": "ws1/st1",
+  #|  "id": "st1",
+  #|  "name": "Willow",
+  #|  "emoji": "",
+  #|  "online": true,
+  #|  "reconnecting": false,
+  #|  "stateText": "空闲",
+  #|  "stateBusy": false,
+  #|  "problems": [],
+  #|  "safeModeBlock": {"reason": "tooOld", "canManage": true, "canProtect": false, "canUpdate": true},
+  #|  "runtimes": [{"runtime": "claude", "models": ["claude-opus"]}],
+  #|  "overview": {
+  #|    "scheduling": {"station": {"labels": {"tier": "gpu"}, "hasScreen": true}, "canEdit": true},
+  #|    "archiving": {"days": 2, "slackDays": 0, "canEdit": true, "mode": "idle", "daysOffered": [1, 2], "slackDaysOffered": [0], "daysOfferedText": ["1d", "2d"], "slackDaysOfferedText": ["off"], "lineText": "2d", "modes": [], "modeNote": "note"},
+  let tail_part =
+  #|    "agentEnv": [],
+  #|    "connects": [],
+  #|    "profiles": [{"id": "p1", "name": "Work", "email": "", "runtimes": ["claude"], "access": {"kind": "subscription", "key": "", "login": true}, "enabled": false, "serves": false, "makers": {}, "names": {}}],
+  #|    "processes": [],
+  #|    "counts": {"sessions": 3, "running": 1, "warm": 1},
+  #|    "machineLogins": [{"runtime": "claude", "installed": true, "loggedIn": true, "usable": true, "offered": true, "email": "", "planText": "Max"}],
+  #|    "sharing": true,
+  #|    "shareAllowAuto": false,
+  #|    "updates": [
+  #|      {"id": "station", "name": "Station", "installed": true, "latest": "1.3.0", "newer": true, "updatable": true, "state": "idle", "shownText": "1.2.0", "channel": "stable", "auto": true, "overridden": false, "earlier": ["1.1.0"]},
+  #|      {"id": "claude", "name": "Claude Code", "installed": true, "latest": "2.0.0", "newer": false, "updatable": false, "uninstallable": false, "state": "idle", "shownText": "2.0.0"}
+  #|    ],
+  #|    "processesText": "1 running",
+  #|    "mcpServers": [],
+  #|    "drive": {"roots": [], "anywhere": true},
+  #|    "search": {"files": "spotlight", "personal": false},
+  #|    "network": {"congestion": "cubic", "canEdit": true},
+  #|    "context": {"afreshWhenCold": true, "afreshAbove": 1.5, "agyColdAfterHour": false, "afreshAfterCompactions": 3},
+  #|    "diagnostics": {"logs": false},
+  #|    "permissions": {"grants": [{"id": "capture", "name": "Screen Capture", "line": "Allows screen", "granted": false, "asking": false}], "note": "", "canRequest": true},
+  #|    "copies": {
+  #|      "line": "ok", "level": "ok", "keepers": [], "offers": [], "canRestore": true, "formerly": [], "canRetire": true, "taking": [],
+  #|      "backup": {"mode": "auto", "stations": [], "acceptOthers": true, "uploadMbps": 5.5, "s3Version": "v2", "peers": [], "s3": [{"id": "s1", "name": "OmittedFlags", "endpoint": "https://r2.example.com", "region": "auto", "bucket": "bkt", "prefix": ""}], "settingsSummary": "auto"}
+  #|    },
+  #|    "move": {"offered": true},
+  #|    "features": ["scheduling"]
+  #|  },
+  #|  "profileGroups": [{"group": "claude", "title": "Claude", "profiles": ["p1"], "attention": 0}],
+  #|  "profileStates": {"p1": {"text": "Paused State", "tone": "neutral", "kind": "manual"}},
+  #|  "betaOffered": true,
+  #|  "host": {"hostname": "willow", "os": "macOS", "arch": "arm64", "cpus": 8, "cpuModel": "M", "load": 0.25, "uptimeSec": 50, "memory": {"totalBytes": 100, "usedBytes": 40}, "disk": {"path": "/", "totalBytes": 200, "freeBytes": 80}, "stationRssBytes": 10, "checkedAt": 9, "summary": "s", "line": "l", "facts": [], "meters": [], "gpus": [], "identity": "M", "uptimeText": "50s", "madeOf": "M", "usage": "u", "stationText": "10", "egressText": ""},
+  #|  "way": {"path": "direct", "via": "direct"},
+  #|  "joined": true,
+  #|  "home": "",
+  #|  "mine": true
+  #|}
+  head_part + "\n" + dr_line + tail_part
+}
+
+fn str_station_tester(
+  part : String,
+  station_val : codec::Json,
+  calls : Array[(String, codec::Json)],
+  reply? : (String, codec::Json) -> Option[Result[codec::Json, codec::Json]],
+  over_topic? : (String, collections::OrderedMap[String, codec::Json], sfbase::Topic) -> sfbase::Topic,
+) -> ui::Tester {
+  let reply = match reply { Some(f) => f, None => fn(_, _) { Option::None } }
+  let over_topic = match over_topic { Some(f) => f, None => fn(_, _, t) { t } }
+  setting_tester(.Station("ws1/st1"), 1280.0, platform=0, h=3000.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", part)
+  }, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        let base = if name == "station" {
+          sfbase::Topic::{ value: Some(station_val), error: Option::None, version: 1 }
+        } else {
+          (s.topic_read)(name, params)
+        }
+        over_topic(name, params, base)
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        match reply(name, params) {
+          Some(r) => done(r)
+          Option::None => (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+}
+
+fn str_assert_station_rendered(what : String, words : Array[String], part : String) -> String {
+  let joined = words.join(" | ")
+  if !words.contains("Willow") { return what + ": missing Willow in " + joined }
+  if part == "overview" {
+    if !joined.contains("tier: gpu") { return what + ": missing label tier: gpu in " + joined }
+    if !joined.contains(sf::t("web-pages.stations.screensTitle")) && !joined.contains(sf::t("web-pages.stations.screensAndTerminals")) {
+      return what + ": missing screens section in " + joined
+    }
+  } else {
+    if !joined.contains("Station") || !joined.contains("1.2.0") { return what + ": missing Station 1.2.0 in " + joined }
+    if !joined.contains("Screen Capture") { return what + ": missing permission grant in " + joined }
+    if !joined.contains("tier: gpu") { return what + ": missing label tier: gpu in " + joined }
+    if !joined.contains(sf::t("web-main.versions.beta")) {
+      return what + ": missing software beta label in " + joined
+    }
+  }
+  ""
+}
+
+test "station: stripped TypedView::Station head renders identical baseline output to web JSON" {
+  let raw = str_rich_station_raw()
+  let snap = core_bus::typed_station_from_base(str_parse_base(raw))
+  let head = codec::Json::Object(collections::ordered_map_new())
+  let full_json = str_parse_app(raw)
+  let was = sfbase::chats_typed_lookup.v
+  let mut err = ""
+  for part in ["overview", "settings"] {
+    let calls_t : Array[(String, codec::Json)] = []
+    sfbase::chats_typed_lookup.v = fn(v) {
+      if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+    }
+    let tt = str_station_tester(part, head, calls_t)
+    let wt = str_words(tt)
+    let e1 = str_assert_station_rendered("typed-" + part, wt, part)
+    let calls_j : Array[(String, codec::Json)] = []
+    sfbase::chats_typed_lookup.v = fn(_) { Option::None }
+    let tj = str_station_tester(part, full_json, calls_j)
+    let wj = str_words(tj)
+    let e2 = str_assert_station_rendered("json-" + part, wj, part)
+    sfbase::chats_typed_lookup.v = was
+    if err == "" && e1 != "" { err = e1 }
+    if err == "" && e2 != "" { err = e2 }
+    if err == "" && wt != wj {
+      err = "typed vs json mismatch on " + part + "\n  typed=" + wt.join(" | ") + "\n  json =" + wj.join(" | ")
+    }
+  }
+  sfbase::chats_typed_lookup.v = was
+  if err != "" { panic(err) }
+}
+
+test "station: software row percent and overridden match baseline on typed and json paths" {
+  let raw_ov = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"betaOffered\":true,\"overview\":{\"updates\":[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.3.0\",\"newer\":true,\"updatable\":true,\"state\":\"updating\",\"percent\":42,\"updatingText\":\"42% done\",\"shownText\":\"1.2.0\",\"channel\":\"beta\",\"auto\":true,\"overridden\":true,\"earlier\":[\"1.1.0\"]}]}}"
+  let snap = core_bus::typed_station_from_base(str_parse_base(raw_ov))
+  let head = codec::Json::Object(collections::ordered_map_new())
+  let full = str_parse_app(raw_ov)
+  let was = sfbase::chats_typed_lookup.v
+  let calls_t : Array[(String, codec::Json)] = []
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+  }
+  let tt = str_station_tester("settings", head, calls_t)
+  let wt = str_words(tt)
+  let calls_j : Array[(String, codec::Json)] = []
+  sfbase::chats_typed_lookup.v = fn(_) { Option::None }
+  let tj = str_station_tester("settings", full, calls_j)
+  let wj = str_words(tj)
+  sfbase::chats_typed_lookup.v = was
+  if wt != wj { panic("software overridden mismatch\n  typed=" + wt.join(" | ") + "\n  json =" + wj.join(" | ")) }
+  let joined = wt.join(" | ")
+  // When overridden=true, auto switch must stay hidden (baseline station_node.pion:2244)
+  if wt.contains(sf::t("web-main.versions.auto")) { panic("overridden station must hide auto switch: " + joined) }
+  if !joined.contains("42% done") { panic("missing updatingText 42% done: " + joined) }
+}
+
+test "station: profileStates fallback on stripped head and copies S3 omitted vs explicit false flags" {
+  let raw = str_rich_station_raw()
+  let snap = core_bus::typed_station_from_base(str_parse_base(raw))
+  let head = codec::Json::Object(collections::ordered_map_new())
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+  }
+  let base_src = sfbase::Source::{
+    ..sffixture::fixture("settings"),
+    topic_read: fn(name, params) {
+      if name == "station" {
+        sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
+      } else {
+        (sffixture::fixture("settings").topic_read)(name, params)
+      }
+    },
+  }
+  let core = sfbase::settings_core(base_src, rig_workspace)
+  let tk = station_part_tester(fn(p) {
+    station_kind_node(p, core, settings::here_of(core, rig_workspace.id, rig_workspace.name), "ws1/st1", "claude", false, fn() { })
+  }, w=640.0, h=400.0, platform=0)
+  let wk = str_words_joined(tk)
+  let copies_raw = "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"OmittedFlags\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"bkt\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"bkt2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"
+  let st_s3_raw = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"reconnecting\":false,\"stateText\":\"ok\",\"stateBusy\":false,\"problems\":[],\"runtimes\":[],\"profileGroups\":[],\"profileStates\":{},\"betaOffered\":false,\"joined\":false,\"mine\":true,\"overview\":{\"copies\":" + copies_raw + "}}"
+  let st_s3_snap = core_bus::typed_station_from_base(str_parse_base(st_s3_raw))
+  let st_s3_head = codec::Json::Object(collections::ordered_map_new())
+  guard core_bus::typed_station_part_from_base("copies", str_parse_base(copies_raw)) is Some(cp_snap) else { panic("cp_snap") }
+  let cp_head = codec::Json::Object(collections::ordered_map_new())
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) }
+    else if physical_equal(v, st_s3_head) { Some(core_bus::TypedView::Station(st_s3_snap)) }
+    else if physical_equal(v, cp_head) { Some(core_bus::TypedView::StationPart(cp_snap)) }
+    else { Option::None }
+  }
+  let tb = setting_tester(.StationBackup("ws1/st1"), 900.0, platform=0, h=2400.0, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "station" {
+          sfbase::Topic::{ value: Some(st_s3_head), error: Option::None, version: 1 }
+        } else if name == "stationPart" && collections::ordered_map_get_mapkey(params, "part") == Some(settings::str("copies")) {
+          sfbase::Topic::{ value: Some(cp_head), error: Option::None, version: 1 }
+        } else {
+          (s.topic_read)(name, params)
+        }
+      },
+    }
+  })
+  let wb = str_words_joined(tb)
+  sfbase::chats_typed_lookup.v = was
+  if !wk.contains("Paused State") { panic("station_kind_node missing profileStates fallback: " + wk) }
+  if !wb.contains("OmittedFlags") || !wb.contains("ExplicitFalse") { panic("station_backup_node missing S3 targets: " + wb) }
+  if !wb.contains(sf::t("web-pages.backup.noHistory")) { panic("explicit includeTranscripts=false must show noHistory: " + wb) }
+}
+
+test "stationPart: stripped TypedView::StationPart heads render backup upgrade vs connecting and all parts" {
+  let copies_raw = "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[],\"settingsSummary\":\"auto\"}}"
+  guard core_bus::typed_station_part_from_base("copies", str_parse_base(copies_raw)) is Some(cp_snap) else { panic("cp_snap") }
+  let cp_head = codec::Json::Object(collections::ordered_map_new())
+  let ml_raw = "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Max\"}]"
+  guard core_bus::typed_station_part_from_base("machineLogins", str_parse_base(ml_raw)) is Some(ml_snap) else { panic("ml_snap") }
+  let ml_head : codec::Json = codec::Json::Array([])
+  let prof_raw = "[{\"id\":\"p1\",\"name\":\"TypedProfile\",\"email\":\"\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"enabled\":true,\"serves\":true}]"
+  guard core_bus::typed_station_part_from_base("profiles", str_parse_base(prof_raw)) is Some(pf_snap) else { panic("pf_snap") }
+  let pf_head : codec::Json = codec::Json::Array([])
+  let arch_raw = "{\"days\":2,\"slackDays\":0,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1,2],\"slackDaysOffered\":[0],\"daysOfferedText\":[\"1d\",\"2d\"],\"slackDaysOfferedText\":[\"off\"],\"lineText\":\"2d\",\"modes\":[],\"modeNote\":\"n\"}"
+  guard core_bus::typed_station_part_from_base("archiving", str_parse_base(arch_raw)) is Some(ar_snap) else { panic("ar_snap") }
+  let ar_head = codec::Json::Object(collections::ordered_map_new())
+  let lg_raw = "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"
+  guard core_bus::typed_station_part_from_base("logins", str_parse_base(lg_raw)) is Some(lg_snap) else { panic("lg_snap") }
+  let lg_head : codec::Json = codec::Json::Array([])
+  let up_raw = "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.2.0\",\"newer\":false,\"updatable\":false,\"state\":\"idle\",\"shownText\":\"1.2.0\"}]"
+  guard core_bus::typed_station_part_from_base("updates", str_parse_base(up_raw)) is Some(up_snap) else { panic("up_snap") }
+  let up_head : codec::Json = codec::Json::Array([])
+
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, cp_head) { Some(core_bus::TypedView::StationPart(cp_snap)) }
+    else if physical_equal(v, ml_head) { Some(core_bus::TypedView::StationPart(ml_snap)) }
+    else if physical_equal(v, pf_head) { Some(core_bus::TypedView::StationPart(pf_snap)) }
+    else if physical_equal(v, ar_head) { Some(core_bus::TypedView::StationPart(ar_snap)) }
+    else if physical_equal(v, lg_head) { Some(core_bus::TypedView::StationPart(lg_snap)) }
+    else if physical_equal(v, up_head) { Some(core_bus::TypedView::StationPart(up_snap)) }
+    else { Option::None }
+  }
+  let ok_parts =
+  sfbase::station_part_archiving_of(Some(ar_head)) is Some(_) &&
+  sfbase::station_part_view_of("logins", Some(lg_head)) is Some(_) &&
+  sfbase::station_part_updates_of(Some(up_head)) is Some(_) &&
+  sfbase::station_part_profiles_of(Some(pf_head)) is Some(_) &&
+  sfbase::station_part_machine_logins_of(Some(ml_head)) is Some(_) &&
+  sfbase::station_part_copies_of(Some(cp_head)) is Some(_)
+  let base_core = sfbase::settings_core(sfbase::Source::{ ..sffixture::fixture("settings") }, rig_workspace)
+  let st_row = str_parse_app("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
+  let t_up = station_part_tester(fn(p) {
+    backup_row_node(p, base_core, fn() { 0 }, fn() { Some(st_row) }, fn() { (true, Option::None) })
+  }, w=640.0, h=200.0, platform=0)
+  let w_up = str_words_joined(t_up)
+  let t_conn = station_part_tester(fn(p) {
+    backup_row_node(p, base_core, fn() { 0 }, fn() { Some(st_row) }, fn() { (false, Option::None) })
+  }, w=640.0, h=200.0, platform=0)
+  let w_conn = str_words_joined(t_conn)
+  let t_typed = station_part_tester(fn(p) {
+    backup_row_node(p, base_core, fn() { 0 }, fn() { Some(st_row) }, fn() { (true, sfbase::station_part_copies_of(Some(cp_head))) })
+  }, w=640.0, h=200.0, platform=0)
+  let w_typed = str_words_joined(t_typed)
+  let t_ml = station_part_tester(fn(p) {
+    machine_offers_list_node(p, base_core, "ws1/st1", fn() { "Logins" }, fn() { sfbase::station_part_machine_logins_of(Some(ml_head)) }, fn(_) { }, fn(_) { }, Option::None)
+  }, w=640.0, h=300.0, platform=0)
+  let w_ml = str_words_joined(t_ml)
+  sfbase::chats_typed_lookup.v = was
+  if !ok_parts { panic("stripped stationPart lookups failed") }
+  if !w_up.contains(sf::t("web-pages.backup.stations.upgrade")) { panic("Some(Null) must render upgrade: " + w_up) }
+  if !w_conn.contains(sf::t("common.connecting")) { panic("None must render connecting: " + w_conn) }
+  if w_typed.contains(sf::t("web-pages.backup.stations.upgrade")) || w_typed.contains(sf::t("common.connecting")) {
+    panic("typed copies must not render upgrade/connecting: " + w_typed)
+  }
+  if !w_ml.contains("Max") { panic("machineLogins stripped head missing Max: " + w_ml) }
+}
+
+test "RPC station writes: software.channel, runtime.setEnabled, search.setPersonal, context.setAfresh, network.setCongestion, permissions.request, scheduling.setStation, rig.setMode" {
+  let raw = str_rich_station_raw(with_disabled_runtimes=false)
+  let snap = core_bus::typed_station_from_base(str_parse_base(raw))
+  let head = codec::Json::Object(collections::ordered_map_new())
+  let was = sfbase::chats_typed_lookup.v
+  let calls : Array[(String, codec::Json)] = []
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) } else { Option::None }
+  }
+  let t = str_station_tester("settings", head, calls, reply=fn(name, _) {
+    if name == "scheduling.station" {
+      Some(Ok(str_parse_app("{\"supported\":true,\"canEdit\":true,\"scheduling\":{\"labels\":{\"tier\":\"gpu\"}}}")))
+    } else if name == "scheduling.setStation" {
+      Some(Ok(str_parse_app("{\"supported\":true}")))
+    } else if name == "permissions.request" {
+      Some(Ok(str_parse_app("{\"window\":\"down\",\"screen\":false}")))
+    } else {
+      Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }
+  })
+  // 1. software.channel
+  t.click(.Switch, label=sf::t("web-main.versions.betaStation"))
+  t.run_for(ui::move_most_ms)
+  // 2. runtime.setEnabled (Claude Code more menu -> Disable -> confirm)
+  t.click(.Switch, label=sf::t("web-pages.stations.search.personal"))
+  t.run_for(ui::move_most_ms)
+  // 3. context.setAfresh toggle (Claude row inside folded pick)
+  t.tap_text(sf::t("web-pages.stations.context.afresh"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label=sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))]))
+  t.run_for(ui::move_most_ms)
+  // 4. permissions.request
+  t.click(.Button, label=sf::t("web-pages.stations.permissions.request"))
+  t.run_for(ui::move_most_ms)
+  // 5. scheduling.setStation via labels fold -> Save
+  t.tap_text(sf::t("web-pages.labels.title"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("common.save"))
+  t.run_for(ui::move_most_ms)
+  // 6. rig.setMode via head More menu
+  t.click(.Button, label=sf::t("common.more"))
+  t.run_for(ui::move_most_ms)
+  str_click_menu(t, sf::t("web-pages.rigs.toTasks"))
+  t.click(.Button, label=sf::t("web-pages.rigs.toTasks"))
+  t.run_for(ui::move_most_ms)
+  // 7. network.setCongestion via station_network_node directly (not mounted in station_settings_keys)
+  let nw_calls : Array[(String, codec::Json)] = []
+  let nw_core = sfbase::settings_core(sfbase::Source::{
+    ..sffixture::fixture("settings"),
+    call: fn(name, params, done) {
+      nw_calls.push((name, params))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  }, rig_workspace)
+  let net_val = typed_network_of(str_parse_app("{\"congestion\":\"cubic\",\"canEdit\":true}"))
+  settings::station_network_open.set("ws1/st1", true)
+  let tnw = station_part_tester(fn(p) {
+    station_network_node(p, nw_core, "ws1/st1", fn() { net_val }, true)
+  }, w=640.0, h=400.0, platform=0)
+  tnw.run_for(ui::move_most_ms)
+  let (cx, cy) = collections::opt_unwrap(tnw.find(sf::t("web-pages.stations.network.cubic")))
+  tnw.tap(cx, cy)
+  tnw.run_for(ui::move_most_ms)
+  let (bx, by) = collections::opt_unwrap(tnw.find(sf::t("web-pages.stations.network.bbr")))
+  tnw.tap(bx, by)
+  tnw.run_for(ui::move_most_ms)
+  settings::station_network_open.set("ws1/st1", false)
+  sfbase::chats_typed_lookup.v = was
+
+  let ch = str_calls_named(calls, "software.channel")
+  if ch.length() != 1 { panic("software.channel count=" + ch.length().to_string()) }
+  str_assert_obj("software.channel", ch[0], [("station", settings::str("ws1/st1")), ("channel", settings::str("beta"))])
+
+  let sp = str_calls_named(calls, "search.setPersonal")
+  if sp.length() != 1 { panic("search.setPersonal count=" + sp.length().to_string()) }
+  str_assert_obj("search.setPersonal", sp[0], [("station", settings::str("ws1/st1")), ("personal", codec::Json::True)])
+
+  let ca = str_calls_named(calls, "context.setAfresh")
+  if ca.length() != 1 { panic("context.setAfresh count=" + ca.length().to_string()) }
+  str_assert_obj("context.setAfresh", ca[0], [("station", settings::str("ws1/st1")), ("afreshWhenCold", codec::Json::False)])
+
+  let pr = str_calls_named(calls, "permissions.request")
+  if pr.length() != 1 { panic("permissions.request count=" + pr.length().to_string()) }
+  str_assert_obj("permissions.request", pr[0], [("station", settings::str("ws1/st1")), ("grant", settings::str("capture"))])
+
+  let ls = str_calls_named(calls, "scheduling.setStation")
+  if ls.length() != 1 { panic("scheduling.setStation count=" + ls.length().to_string()) }
+  str_assert_obj("scheduling.setStation", ls[0], [("station", settings::str("ws1/st1")), ("scheduling", str_parse_app("{\"labels\":{\"tier\":\"gpu\"}}"))])
+
+  let nw = str_calls_named(nw_calls, "network.setCongestion")
+  if nw.length() != 1 { panic("network.setCongestion count=" + nw.length().to_string()) }
+  str_assert_obj("network.setCongestion", nw[0], [("station", settings::str("ws1/st1")), ("congestion", settings::str("bbr"))])
+
+  let rg = str_calls_named(calls, "rig.setMode")
+  if rg.length() != 1 { panic("rig.setMode count=" + rg.length().to_string()) }
+  str_assert_obj("rig.setMode", rg[0], [("workspace", settings::str("ws1")), ("station", settings::str("st1")), ("mode", settings::str("tasks"))])
+}
+
+test "RPC runtime.setEnabled and profile.useMachineLogin emit exact baseline payloads" {
+  let raw = str_rich_station_raw()
+  let snap = core_bus::typed_station_from_base(str_parse_base(raw))
+  let ml_raw = "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Max\"}]"
+  guard core_bus::typed_station_part_from_base("machineLogins", str_parse_base(ml_raw)) is Some(ml_snap) else { panic("ml_snap") }
+  let ml_head : codec::Json = codec::Json::Array([])
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, ml_head) { Some(core_bus::TypedView::StationPart(ml_snap)) }
+    else { Option::None }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let rt_src = sfbase::Source::{
+    ..sffixture::fixture("settings"),
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  }
+  let core_rt = sfbase::settings_core(rt_src, rig_workspace)
+  let updates = match snap.overview { Some(ov) => ov.updates.to_array(); Option::None => [] }
+  let t = station_part_tester(fn(p) {
+    let tips = sf::TipLayer::new(fn() { Some(p) })
+    software_list_node(p, core_rt, "ws1/st1", fn() { updates }, true, fn() { true }, fn() { true }, fn() { true }, fn(_) { false }, tips)
+  }, w=640.0, h=400.0, platform=0)
+  t.click(.Button, label=sf::t("common.more"))
+  t.run_for(ui::move_most_ms)
+  str_click_menu(t, sf::t("web-main.versions.runtimeDisable"))
+  t.click(.Button, label=sf::t("web-main.versions.runtimeDisable"))
+  t.run_for(ui::move_most_ms)
+
+  let ml_calls : Array[(String, codec::Json)] = []
+  let base_src = sfbase::Source::{
+    ..sffixture::fixture("settings"),
+    call: fn(name, params, done) {
+      ml_calls.push((name, params))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  }
+  let core_ml = sfbase::settings_core(base_src, rig_workspace)
+  let t2 = station_part_tester(fn(p) {
+    machine_offers_list_node(p, core_ml, "ws1/st1", fn() { "Logins" }, fn() { sfbase::station_part_machine_logins_of(Some(ml_head)) }, fn(_) { }, fn(_) { }, Option::None)
+  }, w=640.0, h=300.0, platform=0)
+  t2.click(.Button, label=sf::t("android-settings.machine.use"))
+  t2.run_for(ui::move_most_ms)
+  sfbase::chats_typed_lookup.v = was
+
+  let rt = str_calls_named(calls, "runtime.setEnabled")
+  if rt.length() != 1 { panic("runtime.setEnabled count=" + rt.length().to_string()) }
+  str_assert_obj("runtime.setEnabled", rt[0], [("station", settings::str("ws1/st1")), ("runtime", settings::str("claude")), ("enabled", codec::Json::False)])
+
+  let um = str_calls_named(ml_calls, "profile.useMachineLogin")
+  if um.length() != 1 { panic("profile.useMachineLogin count=" + um.length().to_string()) }
+  str_assert_obj("profile.useMachineLogin", um[0], [("station", settings::str("ws1/st1")), ("runtime", settings::str("claude"))])
+}

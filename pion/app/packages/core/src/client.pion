@@ -1572,7 +1572,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
   let cur_vault = self.current_vault_gen(s.topic)
   let shown = match self.kept_of(s.look) {
     Some((value, _, _)) => {
-      let clean = (self.kept_sanitizer)(name, value)
+      let clean = sanitize_kept_typed(name, (self.kept_sanitizer)(name, value))
       s.held = Some(clean)
       Some(clean)
     }
@@ -1592,7 +1592,8 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
       }
       collections::opt_bind(last, fn(o) {
         o.catch_up()
-        collections::opt_map(o.value, fn(v) { (self.kept_sanitizer)(name, v) })
+        self.sensitive_let_go()
+        collections::opt_map(o.value, fn(v) { sanitize_kept_typed(name, (self.kept_sanitizer)(name, v)) })
       })
     }
   }
@@ -3386,6 +3387,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           _ => ()
         }
         self.keep_settled(id)
+        self.sensitive_let_go()
         return
       }
       // (what came for it unread before this, read first: what this does, it does to what those did)
@@ -4077,7 +4079,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   }
   let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
     match value.now(topic=name) {
-      Some(j) => Later::{ base: Some((self.kept_sanitizer)(name, j)), items: [], whole: false }
+      Some(j) => Later::{ base: Some(sanitize_kept_typed(name, (self.kept_sanitizer)(name, j))), items: [], whole: false }
       Option::None => return
     }
   } else {

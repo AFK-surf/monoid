@@ -15,9 +15,11 @@ public protocol PermissionStatusProviding: Sendable {
 @MainActor
 public enum PermissionStatusRegistry {
     private static let lock = NSLock()
+    /// stillfail: no Calendars or Reminders of upstream's: the helper asks for neither, and does not link EventKit.
     private static var registeredProviders: [PermissionFlowPane: any PermissionStatusProviding] = [
         .accessibility: AccessibilityPermissionStatusProvider(),
         .fullDiskAccess: FullDiskAccessPermissionStatusProvider(),
+        .microphone: MicrophonePermissionStatusProvider(),
     ]
 
     /// Registers or replaces a provider for a specific permission pane.
