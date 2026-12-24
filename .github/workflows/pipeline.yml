@@ -3916,7 +3916,7 @@ jobs:
           echo "PION_HOST_PIONC=$compiler" >> "$GITHUB_ENV"
           # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
           # same `(toolchain_rev, shell_key, pionc_sha)` tuple; `cache_prune.pion` collapses `<shell_key><pionc_sha>-<run_id>-<attempt>`.
-          echo "prefix=pion-station-reach-host-sessions-darwin-arm64-v2-${toolchain_rev}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
+          echo "prefix=pion-station-reach-host-sessions-darwin-arm64-v3-${toolchain_rev}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
       - name: Hash what else host_sessions tests read, and start taking the merge queue's snapshot
         id: queue-reach
         env:

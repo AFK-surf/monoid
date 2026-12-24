@@ -1473,7 +1473,7 @@ echo ${shellKey}
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
     assert.equal(kv.cas_sessions, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-srcs");
     assert.equal(kv.cas_build, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-srcs");
-    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v2-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
+    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v3-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
     assert.equal(kv.reach_macos_prefix, `pion-station-reach-station-host-macos-darwin-arm64-v2-${rev}-${shellKey}`, "reach_macos_prefix must use 40-char git rev and 24-char shell_key");
   } finally {
     rmSync(reachTmp, { recursive: true, force: true });
@@ -1488,7 +1488,7 @@ echo ${shellKey}
       HIT_MACOS: "true",
       HIT_SESSIONS: "true",
       HIT_BUILD: "true",
-      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v2-tc-sha-1-1",
+      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v3-tc-sha-1-1",
       HIT_REACH_MACOS: "pion-station-reach-station-host-macos-darwin-arm64-v2-tc-sha-1-1",
     },
     encoding: "utf8",
@@ -1626,15 +1626,15 @@ echo ${shellKey}
       assert.ok(list.includes(`/pion/app/scripts/${script}`), `${what} checks out ${script}`);
     }
   }
-  assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
-  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
 
   // Verify incremental reach-key and prev-reach restore wiring match the save path verbatim and align with pipeline.yml.
   const reachKeyBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-key\n"));
   assert.ok(reachKeyBlk, "reach-key step present in macos-pion-cache.yml");
   assert.match(reachKeyBlk, /if: github\.ref == 'refs\/heads\/main' && \(matrix\.name == 'macos' \|\| matrix\.name == 'macos-sessions'\) && steps\.install\.outputs\.ready == 'true'/);
   assert.match(reachKeyBlk, /prefix="pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
-  assert.match(reachKeyBlk, /prefix="pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
+  assert.match(reachKeyBlk, /prefix="pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
   const prevReachBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: prev-reach\n"));
   const saveReachBlk = warmer.split("\n      - ").find((step) => step.startsWith("name: Save darwin-arm64 reach cache (main)\n"));
   assert.ok(prevReachBlk, "prev-reach step present in macos-pion-cache.yml");

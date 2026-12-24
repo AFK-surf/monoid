@@ -1,7 +1,9 @@
 # Pre-warms and keeps alive main's hosted macos-26 Pion toolchain (`pion-station-host-toolchain-macOS-*`),
 # git checkouts (`pion-station-git-host-v3-*`), per-slot CAS caches
 # (`pion-cas-v2-pipeline-station-host-macos{,-sessions,-build}-*`), and darwin-arm64 pion-reach snapshots
-# (`pion-station-reach-{station-host-macos,host-sessions}-darwin-arm64-v2-*`) used by PR branches in `pipeline.yml`.
+# (`pion-station-reach-station-host-macos-darwin-arm64-v2-*`, `pion-station-reach-host-sessions-darwin-arm64-v3-*`) used by
+# PR branches in `pipeline.yml`. (Each of host_sessions' is made from the one before. v2's could hold a test as passed that
+# passed only when run again by itself: never go back to it.)
 # Ordinary main pushes skip those jobs. Keep their hosted caches warm even with Mini1 off.
 # A lightweight `ubuntu-24.04` `check` job probes all seven keys with `lookup-only: true` so already-warm runs
 # spend 0 macOS VMs; only slots with a cache miss spawn `macos-26`.
@@ -120,7 +122,7 @@ jobs:
           echo "cas_macos=pion-cas-v2-pipeline-station-host-macos-$tc-$host_sources" >> "$GITHUB_OUTPUT"
           echo "cas_sessions=pion-cas-v2-pipeline-station-host-macos-sessions-$tc-$host_sources" >> "$GITHUB_OUTPUT"
           echo "cas_build=pion-cas-v2-pipeline-station-host-macos-build-$tc-$host_sources" >> "$GITHUB_OUTPUT"
-          echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v2-$tc_rev-$shell_key" >> "$GITHUB_OUTPUT"
+          echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v3-$tc_rev-$shell_key" >> "$GITHUB_OUTPUT"
           echo "reach_macos_prefix=pion-station-reach-station-host-macos-darwin-arm64-v2-$tc_rev-$shell_key" >> "$GITHUB_OUTPUT"
       - id: hit-git
         uses: actions/cache/restore@v6
@@ -316,7 +318,7 @@ jobs:
           if [ "${{ matrix.name }}" = "macos" ]; then
             prefix="pion-station-reach-station-host-macos-darwin-arm64-v2-${tc_sha}-${shell_key}${pionc_sha}"
           else
-            prefix="pion-station-reach-host-sessions-darwin-arm64-v2-${tc_sha}-${shell_key}${pionc_sha}"
+            prefix="pion-station-reach-host-sessions-darwin-arm64-v3-${tc_sha}-${shell_key}${pionc_sha}"
           fi
           echo "PION_TOOLCHAIN_FILE=$toolchain_file" >> "$GITHUB_ENV"
           echo "PION_HOST_PIONC=$compiler" >> "$GITHUB_ENV"
@@ -545,7 +547,7 @@ jobs:
                 [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
                 rm -f "$reach_out" "$ext_out"
                 printf '%s\n' "$ext_now" > "$ext_out"
-                echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v2-${tc_sha}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
+                echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v3-${tc_sha}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
                 prev_reach="$HOME/.cache/pion-reach/host-sessions-darwin-arm64/reach.json"
                 prev_ext="$HOME/.cache/pion-reach/host-sessions-darwin-arm64/ext.sha256"
                 reach_args=()
