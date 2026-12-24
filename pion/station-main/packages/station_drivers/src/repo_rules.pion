@@ -86,6 +86,21 @@ pub fn agy_hook_command(node : String, file : String, os_name : String, native :
   first + run(node) + (if windows { "echo {}" } else { "printf '{}'" })
 }
 
+/// The repository rules hook as Antigravity CLI's PostInvocation runs it, after every step of its model: started only
+/// while a conversation has rules its PostToolUse queued, each such one marked by a file in `agy-waiting` beside the
+/// hook's state (the hook's `tmpdir()`: TMPDIR, else TMP, else TEMP, else /tmp), `{}` without a program otherwise. A
+/// mark left by a conversation gone only starts the hook as before. `cmd /c` on Windows starts it every time
+/// (`station/src/agents/repo-rules.ts` `agyPostInvocationCommand`).
+pub fn agy_post_invocation_command(node : String, file : String, os_name : String, native : Option[String] = None) -> String {
+  let run = agy_hook_command(node, file, os_name, native=native)
+  if is_windows_os(os_name) {
+    return run
+  }
+  "set -- \"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\"/stillfail-repo-rules/agy-waiting/*; if [ -e \"$1\" ]; then " +
+  run +
+  "; else printf '{}'; fi"
+}
+
 /// Transition-period compatibility: recognize `claude-tui.mjs` in a runner's `args[0]`.
 pub fn is_claude_tui_runner_args(args : Array[String]) -> Bool {
   if args.length() == 0 {
@@ -108,6 +123,7 @@ fn agy_stillfail_hooks_json(
   native : Option[String] = None,
 ) -> base_codec::Json {
   let repo_cmd = agy_hook_command(node, repo_hook_file, os_name, native=native)
+  let invocation_cmd = agy_post_invocation_command(node, repo_hook_file, os_name, native=native)
   let stop_cmd = agy_hook_command(node, stop_hook_file, os_name)
   base_codec::json_obj([
     (
@@ -133,7 +149,7 @@ fn agy_stillfail_hooks_json(
       base_codec::json_arr([
         base_codec::json_obj([
           ("type", base_codec::json_str("command")),
-          ("command", base_codec::json_str(repo_cmd)),
+          ("command", base_codec::json_str(invocation_cmd)),
           ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
         ]),
       ]),
