@@ -141,6 +141,10 @@ test "message first: a call begun with a message unread is put off once" (w : Wo
   debug_assert(put_off_call(w, owner, "chat:a", "station_task", mf_args("get", "k")).is_some(), "another call")
   debug_assert(put_off_call(w, owner, "chat:a", "station_task", log).is_none(), "asked again, it runs")
   run.queue.written.push(unread(2))
+  let to = ("to", base_codec::json_str("C/1"))
+  let files = base_codec::json_obj([to, ("fetch", base_codec::json_arr([base_codec::json_str("F1")]))])
+  debug_assert(put_off_call(w, owner, "chat:a", "chat_history", files).is_none(), "files asked for are brought")
+  debug_assert(put_off_call(w, owner, "chat:a", "chat_history", base_codec::json_obj([to])).is_some())
   debug_assert(put_off_call(w, owner, "chat:a", "station_task", log).is_some(), "a newer message")
   let codex = Running::{ ..hpa_make_run("turn-2", 2L), queue: steer_queue("codex") }
   codex.queue.written.push(unread(1))

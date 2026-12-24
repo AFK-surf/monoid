@@ -50,6 +50,8 @@ fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
       "run" | "prepare" | "start" if field(args, "key").trim() != "" && field(args, "station").trim() != "" && !sched_task_auto(args) => Some(true)
       _ => None
     }
+    // (one that asks for files brings them here: more than a read)
+    "chat_read" | "chat_history" if !(prop(args, "fetch") is Null) => None
     "station_list" | "chat_read" | "chat_history" | "chat_list" | "session_history" | "session_usage" | "search" => Some(false)
     _ => None
   }
