@@ -1,25 +1,23 @@
 import "codec"
 import "collections"
-import "paint"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
-// Inline prompt card for a single-station native chat stuck on local account unavailability
-// (rate limit, quota, auth, disabled/unknown/no usable profile): lets any workspace member
-// switch to another online station while unlocking automatic cross-station handoff (`auto = 1`)
-// and resuming unanswered messages, or unlock automatic handoff in place.
+// A chat whose agent is stuck on its account (its quota spent, rate limited, signed out, disabled): one card that says
+// why and offers the ways on: go on now, stop waiting, or go on at another station, which station asked only once that
+// is pressed.
 
 fn switch_station_reason_key(reason : String) -> String {
   match reason {
-    "rate_limit" => "web-main.chat.switchStation.reason.rate_limit"
-    "limit" => "web-main.chat.switchStation.reason.limit"
+    // (a turn's `rate_limit` is its account's quota spent, as its notice says it)
+    "rate_limit" | "limit" => "web-main.chat.switchStation.reason.limit"
     "auth" => "web-main.chat.switchStation.reason.auth"
     "profile_disabled" => "web-main.chat.switchStation.reason.profile_disabled"
-    "profile_unknown" => "web-main.chat.switchStation.reason.profile_unknown"
     "no_usable_profile" => "web-main.chat.switchStation.reason.no_usable_profile"
     _ => "web-main.chat.switchStation.reason.profile_unknown"
   }
@@ -40,21 +38,86 @@ fn switch_station_selected_target(sw : sfbase::ChatSwitchStation, picked : Strin
 }
 
 ///|
-/// Dismissible amber card at the foot of a chat's list (`Entry::SwitchStation`):
-/// first-line aligned alert icon, fixed concise title, dismiss `×`, wrapped reason,
-/// optional station chooser (`>= 2` targets), and reverse-wrap footer buttons
-/// (Primary bottom-left on wrap: switch & unlock; Secondary: unlock only).
-fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, sw_of : () -> Option[sfbase::ChatSwitchStation]) -> Unit {
+/// Whether notice `m` in chat view `v` is drawn as the card of a stuck chat (chat_stuck_node), not as a pill: its turn
+/// waits for its account's quota (both 继续 and 停止 offered), or it carries the switch to another station.
+fn chat_stuck_notice(m : sfbase::Message, v : sfbase::ChatView) -> Bool {
+  guard m.system && m.notice_failed && !(m.install is Some(_)) && !(m.notice_software is Some(_)) else { return false }
+  if m.notice_continue_session != "" && m.notice_retry_session != "" {
+    return true
+  }
+  match v.switch_station {
+    Some(sw) => !v.archived && !v.offline && v.moving is Option::None && sfbase::notice_carries_switch(m, sw)
+    Option::None => false
+  }
+}
+
+///|
+/// The longest a failure's own words are shown whole on the card; longer or of several lines, they fold under 详情.
+let stuck_detail_whole : Int = 160
+
+///|
+let stuck_card_room : ui::Style = ui::css("w=Full max_w=Fixed(440)")
+
+///|
+/// A stuck chat's card in `v`: why it is stuck (its notice `m`'s words, else `sw_of`'s reason) as its title, what failed
+/// said under it, and its ways on in its tray: the notice's own (notice_after: 继续, 停止, 重试…) and, where `sw_of`
+/// offers it, 在其他 station 继续. Pressed, that one takes the tray: which station, whether the chat may change station
+/// by itself from now on, and the act; 返回 puts the ways on back. Its `×` only where nothing else on it puts the offer
+/// away (停止 does).
+fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> Option[sfbase::Message], sw_of : () -> Option[sfbase::ChatSwitchStation], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
+  let loc = "src/sfpages/chat_switch_station_node.pion@stillfail"
   let row = chat_row_view(v, here)
   let picked : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let auto_on : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
   let switching : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
-  let unlocking : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
-  let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
-  let head = fn(b : view::View) { sf::dmax(meta_line(b), 28.0) }
+  // (which stuck turn's stations are being chosen: the card's row taken for another's shows that one's ways on)
+  let choosing_of : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let turn_id = fn() {
+    match sw_of() {
+      Some(sw) => sw.session + "@" + sw.at.to_int64().to_string()
+      Option::None => ""
+    }
+  }
+  let choosing = fn() { turn_id() != "" && choosing_of.get() == turn_id() }
+  let after = fn() -> Option[NoticeAction] {
+    match m() {
+      Some(n) => notice_after(n)
+      Option::None => Option::None
+    }
+  }
+  let title = fn() {
+    match (m(), sw_of()) {
+      // (its words as they are, but where they hold a link: a title says none)
+      (Some(n), sw) if sw is Option::None || !n.notice_words.contains("](") => n.notice_words
+      (_, Some(sw)) => sf::t(switch_station_reason_key(sw.reason))
+      _ => ""
+    }
+  }
+  let detail = fn() {
+    match m() {
+      Some(n) => n.notice_detail
+      Option::None => ""
+    }
+  }
+  let long = fn() { utf16::len(detail()) > stuck_detail_whole || detail().contains("\n") }
+  let ts = fn() {
+    match m() {
+      Some(n) => n.ts
+      Option::None => ""
+    }
+  }
+  let detail_open = fn() { opened.get(ts()).unwrap_or(false) }
   let chosen = fn() -> Option[sfbase::ChatSwitchTarget] {
     match sw_of() {
       Some(sw) => switch_station_selected_target(sw, picked.get())
       Option::None => Option::None
+    }
+  }
+  let name_of = fn(t : sfbase::ChatSwitchTarget) { if t.name != "" { t.name } else { t.id } }
+  let target_name = fn() {
+    match chosen() {
+      Some(t) => name_of(t)
+      Option::None => ""
     }
   }
   let target_id = fn() {
@@ -63,46 +126,59 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
       Option::None => ""
     }
   }
-  let target_name = fn() {
-    match chosen() {
-      Some(t) => if t.name != "" { t.name } else { t.id }
-      Option::None => ""
-    }
-  }
-  let reason_words = fn() {
-    match sw_of() {
-      Some(sw) => sf::t(switch_station_reason_key(sw.reason))
-      Option::None => ""
-    }
-  }
   let choices = fn() -> Array[(String, String)] {
     match sw_of() {
-      Some(sw) => collections::arr_map(sw.targets, fn(t) { (t.id, if t.name != "" { t.name } else { t.id }) })
+      Some(sw) => collections::arr_map(sw.targets, fn(t) { (t.id, name_of(t)) })
       Option::None => []
     }
   }
-  let many_targets = fn() {
-    match sw_of() {
-      Some(sw) => sw.targets.length() >= 2
-      Option::None => false
-    }
+  let many_targets = fn() { choices().length() >= 2 }
+  let act_key = fn(call : String, session : String) { "notice/" + here.station + "/" + session + "/" + call }
+  let act_busy = fn(call : String, session : String) {
+    sfbase::doing(act_key(call, session)) || sfbase::core_doing(src, [call], [("station", here.station), ("key", session)])
   }
-  let off = fn() { src.read_only || (row.offline)() || (row.moving)() || switching.get() || unlocking.get() }
-  let switch_and_unlock = fn() {
-    guard !signals::untracked(off) && !here_moving_refused(here) else { return }
+  let any_busy = fn() {
+    switching.get() || (match after() {
+      Some(a) => act_busy(a.call, a.session) || (a.second_call != "" && act_busy(a.second_call, a.second_session))
+      Option::None => false
+    })
+  }
+  let dismiss = fn() {
+    guard signals::untracked(sw_of) is Some(sw) else { return }
+    (src.call)("chat.dismissSwitchStation", settings::obj([
+      ("station", settings::str(here.station)),
+      ("session", settings::str(sw.session)),
+      ("at", codec::Json::Number(sw.at, Option::None)),
+    ]), sfbase::answer_unread)
+  }
+  let run = fn(label : String, call : String, session : String) {
+    guard !signals::untracked(any_busy) && !here_moving_refused(here) else { return }
+    guard signals::untracked(m) is Some(n) else { return }
+    sfbase::act(src, label, act_key(call, session), call, settings::obj([
+      ("station", settings::str(here.station)),
+      ("key", settings::str(session)),
+      ("thread", codec::Json::Number(n.thread, Option::None)),
+      ("seq", codec::Json::Number(n.notice_last_seq, Option::None)),
+    ]), ok=fn(_) {
+      // (stopped: the switch is not offered again for the turn the person let go of)
+      if call == "session.cancelRetry" {
+        dismiss()
+      }
+    })
+  }
+  let switch = fn() {
+    guard !signals::untracked(any_busy) && !here_moving_refused(here) else { return }
     guard signals::untracked(sw_of) is Some(sw) else { return }
     guard signals::untracked(chosen) is Some(t) else { return }
-    let to_id = t.id
-    let to_name = if t.name != "" { t.name } else { t.id }
+    let to_name = name_of(t)
     switching.set(true)
-    let params = settings::obj([
+    (src.call)("session.handoff", settings::obj([
       ("station", settings::str(here.station)),
       ("key", settings::str(sw.session)),
-      ("to", settings::str(to_id)),
-      ("unlockAuto", codec::Json::True),
+      ("to", settings::str(t.id)),
+      ("unlockAuto", if signals::untracked(fn() { auto_on.get() }) { codec::Json::True } else { codec::Json::False }),
       ("resumeUnanswered", codec::Json::True),
-    ])
-    (src.call)("session.handoff", params, fn(res) {
+    ]), fn(res) {
       switching.set(false)
       match res {
         Ok(res_val) => {
@@ -120,122 +196,103 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
       }
     })
   }
-  let unlock_only = fn() {
-    guard !signals::untracked(off) && !here_moving_refused(here) else { return }
-    guard signals::untracked(sw_of) is Some(sw) else { return }
-    unlocking.set(true)
-    let params = settings::obj([
-      ("station", settings::str(here.station)),
-      ("keys", codec::Json::Array([settings::str(sw.session)])),
-    ])
-    (src.call)("session.unlockAuto", params, fn(res) {
-      unlocking.set(false)
-      match res {
-        Ok(res_val) => if settings::number(Some(res_val), "unlocked").to_int() > 0 {
-          sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+  let acts_shown = fn() { !src.read_only && !(row.offline)() && !(row.moving)() && (after() is Some(_) || sw_of() is Some(_)) }
+  let more = fn(what : view::View) {
+    what.show(fn() { detail() != "" && long() }, fn(d) {
+      sf::link_node(d, fn() { sf::t("web-main.history.details") }, fn() {
+        let k = signals::untracked(ts)
+        opened.put(k, !opened.get(k).unwrap_or(false))
+      }, style=fn() { sf::ask_note }, ink=fn() { sf::theme().p.muted }, chevron=true, loc=loc)
+      |> ignore
+      sf::fold_part_node(d, detail_open, fn(f) {
+        sf::words_node(f, detail, fn() { notice_detail }, loc=loc) |> ignore
+        notice_copy_node(f, fn() { m().unwrap_or(chat_body_none) }, fn() { .Muted }, copied)
+      }, loc=loc)
+    }, loc=loc)
+  }
+  let dismissable = signals::computed(fn(_) { sw_of() is Some(_) && !(after() is Some(a) && (a.call == "session.cancelRetry" || a.second_call == "session.cancelRetry")) }, same=fn(a, b) { a == b }, loc=loc)
+  // (as wide whichever it asks, so the choice opens under the same title; clear of the time under the message before)
+  v.fills_across(.Is(true), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
+  v.pick(fn() { dismissable.get() }, fn(slot, dismisses) {
+    slot.fills_across(.Is(true), loc=loc) |> ignore
+    slot.box(fn(room) {
+      sf::style_node(room, fn() { stuck_card_room }, loc=loc)
+      let foot = fn(tray : view::View) {
+        let comma = sf::comma_look_now()
+        let quiet_tone : sf::Tone = if comma { .Plain } else { .Ghost }
+        let button = fn(label : () -> String, press : () -> Unit, tone : sf::Tone, busy : () -> Bool) -> (view::View) -> Unit {
+          let disabled = fn() { any_busy() && !busy() }
+          fn(at) {
+            if comma {
+              sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, pad_x=settings::comma_ask_btn_pad_x, min_width=settings::comma_ask_btn_min_w, loc=loc) |> ignore
+            } else {
+              sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, card_words=tone == sf::Tone::Primary, loc=loc) |> ignore
+            }
+          }
         }
-        Err(e) => {
-          ui::haptic(.Reject)
-          sfbase::toast_later(sfbase::error_words(e))
-        }
+        // (over the buttons, its words in line with the title, as a secret's card has its own)
+        sf::fold_part_node(tray, choosing, fn(f) {
+          f.padding(.Is((0.0, 0.0, 0.0, 4.0)), loc=loc) |> ignore
+          sf::check_row_node(f, fn() { sf::t("web-main.chat.switchStation.auto") }, fn() { auto_on.get() }, fn(on) { auto_on.set(on) }, disabled=any_busy, card_words=true, loc=loc)
+        }, loc=loc)
+        tray.pick(fn() { (choosing(), many_targets(), after(), sw_of() is Some(_)) }, fn(f, now) {
+          f.width_share(.Is(1.0), loc=loc) |> ignore
+          let (choosing_now, many, does, switches) = now
+          if choosing_now {
+            let words = fn() {
+              if many { sf::t("web-main.chat.switchStation.go") } else { sf::t("web-main.chat.switchStation.goTo", args=[("station", target_name())]) }
+            }
+            let go = button(words, switch, .Primary, fn() { switching.get() })
+            let back = button(fn() { sf::t("common.back") }, fn() { choosing_of.set("") }, quiet_tone, fn() { false })
+            if many {
+              settings::decision_foot_node(f, go, [back], choice=fn(at) {
+                sf::foot_chooser_node(at, target_name, choices, target_id, fn(id) { picked.set(id) }, disabled=any_busy, flush=comma, loc=loc) |> ignore
+              })
+            } else {
+              settings::decision_foot_node(f, go, [back])
+            }
+            return
+          }
+          let own : Array[(view::View) -> Unit] = []
+          match does {
+            Some(a) => {
+              let one = fn(label : String, call : String, session : String, tone : sf::Tone) {
+                button(fn() { label }, fn() { run(label, call, session) }, tone, fn() { act_busy(call, session) })
+              }
+              if a.second_call != "" {
+                own.push(one(a.second_label, a.second_call, a.second_session, quiet_tone))
+              }
+              own.push(one(a.label, a.call, a.session, if switches { quiet_tone } else { .Primary }))
+            }
+            Option::None => ()
+          }
+          let act = if switches {
+            button(fn() { sf::t("web-main.chat.switchStation.elsewhere") }, fn() {
+              auto_on.set(true)
+              choosing_of.set(signals::untracked(turn_id))
+            }, .Primary, fn() { false })
+          } else {
+            match own.pop() {
+              Some(o) => o
+              Option::None => return
+            }
+          }
+          settings::decision_foot_node(f, act, own)
+        }, loc=loc)
       }
-    })
-  }
-  let dismiss = fn() {
-    guard !here_moving_refused(here) else { return }
-    guard signals::untracked(sw_of) is Some(sw) else { return }
-    let params = settings::obj([
-      ("station", settings::str(here.station)),
-      ("session", settings::str(sw.session)),
-      ("at", codec::Json::Number(sw.at, Option::None)),
-    ])
-    (src.call)("chat.dismissSwitchStation", params, sfbase::answer_unread)
-  }
-  v.box(fn(card) {
-    let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
-    let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
-    card
-    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-    .padding(.By(fn() { (start_pad(), end_pad(), end_pad(), end_pad()) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
+      let note = fn() { if long() { "" } else { detail() } }
+      if dismisses {
+        settings::decision_card_node(room, title, note, acts_shown, foot, more=more, dismiss=(fn() { sf::t("web-main.chat.switchStation.dismiss") }, fn() { false }, fn() { false }, fn() {
+          if !here_moving_refused(here) {
+            dismiss()
+          }
+        }))
+      } else {
+        settings::decision_card_node(room, title, note, acts_shown, foot, more=more)
+      }
+    }, loc=loc)
     |> ignore
-    sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-    // Header row: icon aligned to first line + fixed title + dismiss ×
-    card.box(fn(line) {
-      line
-      .row(.Is(true), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      |> ignore
-      line.box(fn(m) {
-        m
-        .width(.By(fn() { Some(sf::theme().items.mark) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .height(.By(fn() { Some(head(m)) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .lies_along(.Is(.Middle), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .shrink(.Is(0.0), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        |> ignore
-        sf::icon_node(m, "info", 16.0, .By(fn() { sf::theme().p.warn_ink }), loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      |> ignore
-      line.box(fn(words) {
-        words
-        .grow(.Is(1.0), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .padding(.By(fn() {
-          let v_pad = sf::dmax(0.0, (head(words) - meta_line(words)) / 2.0)
-          (0.0, v_pad, 0.0, v_pad)
-        }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        |> ignore
-        sf::words_node(words, fn() { sf::t("web-main.chat.switchStation.title") }, fn() { ui::text_style(size=.Meta, weight=.Medium, wrap=true) }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      |> ignore
-      line.box(fn(acts) {
-        acts
-        .row(.Is(true), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .height(.By(fn() { Some(head(acts)) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        .shrink(.Is(0.0), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        |> ignore
-        sf::icon_button_node(acts, "close", fn() { sf::t("web-main.chat.switchStation.dismiss") }, dismiss, tips=here.tips, size=28.0, icon_size=16.0, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-    |> ignore
-    // Reason body aligned under title
-    card.box(fn(d) {
-      d.padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S1.px(), ui::Space::S1.px(), ui::Space::S2.px()) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-      sf::words_node(d, reason_words, fn() { cache_cold_detail }, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-    |> ignore
-    // Optional target chooser when >= 2 peer stations exist
-    card.show(many_targets, at_once=true, fn(pick_row) {
-      pick_row
-      .row(.Is(true), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), 0.0, ui::Space::S1.px(), ui::Space::S2.px()) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      |> ignore
-      sf::words_node(pick_row, fn() { sf::t("web-main.station.batchChats.target") }, fn() { cache_cold_detail }, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-      sf::capsule_chooser_node(pick_row, target_name, choices, target_id, fn(v) { picked.set(v) }, side=view::Side::Top, disabled=off, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-    // Reverse-wrap action footer: Primary first (bottom-left when wrapped), Secondary second
-    card.show(fn() { !src.read_only && !(row.offline)() && !(row.moving)() }, at_once=true, fn(foot) {
-      foot
-      .row(.Is(true), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .lies_along(.Is(.Start), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .wraps(.Is(Some(ui::Space::S1_5.px())), reverse=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S1.px(), 0.0, 0.0) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      |> ignore
-      sf::style_node(foot, fn() { ui::css("w=Full") }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      sf::button_node(foot, fn() { sf::t("web-main.chat.switchStation.switchAndUnlock", args=[("station", target_name())]) }, switch_and_unlock, tone=.Ink, busy=fn() { switching.get() }, disabled=fn() { unlocking.get() || target_id() == "" }, wrap=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-      sf::button_node(foot, fn() { sf::t("web-main.chat.switchStation.unlockOnly") }, unlock_only, tone=.Ghost, busy=fn() { unlocking.get() }, disabled=fn() { switching.get() }, wrap=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-  }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-  |> ignore
+  }, loc=loc)
 }
 
 ///|
