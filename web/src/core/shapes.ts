@@ -946,6 +946,8 @@ export interface PrefsView {
 	classic?: Record<string, boolean>;
 	/** Per-account classic mode switches keyed by signed-in account sub; each signed-in account maps to its currently enabled switches (`{}` when all are off); omitted when signed out. */
 	classicByAccount?: Record<string, Record<string, boolean>>;
+	/** Every signed-in account is at most 15 days old, or its age is not known yet; omitted otherwise. */
+	newcomer?: boolean;
 }
 
 /** A moment in words, fresh each minute: 3 分钟前 (`ago`), 9/20 14:05:09 (`full`), 3 小时后 (`until`), whether it has come. */

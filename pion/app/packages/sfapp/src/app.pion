@@ -1230,7 +1230,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       settings::feature_from(p, "cmdQuote"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
-      (settings::feature_from(p, "agentClickModel"), cm),
+      (settings::feature_from(p, "agentClickModel"), cm, p is Some(_) && !settings::flag(p, "newcomer")),
     )
   }, fn(_) {
     root_prefs_features_runs.v = root_prefs_features_runs.v + 1
