@@ -190,7 +190,7 @@ fn DevicePairActor::begin(self : DevicePairActor, s : Scope, pair : DevicePair) 
   if pair.kind == "android_tv" {
     let address = if pair.address == "" { pair.identifier } else { pair.address }
     if pair.protocols[pair.index] == "atv_remote" {
-      match host_devices::android_remote_pair(self.w,self.stop,address,pair.pair_port,given_remote_port=pair.remote_port) {
+      match host_devices::android_remote_pair(self.w,self.stop,host_upkeep::config_lang(self.w,self.data).product.name,address,pair.pair_port,given_remote_port=pair.remote_port) {
         Ok(remote) => { pair.remote = Some(remote); pair.device_pin = true; return Ok(()) }
         Err(e) => return Err(tv_pair_error(e))
       }

@@ -1031,7 +1031,7 @@ export class Jobs {
         log.warn("jobs", "job not stopped", { job: job.id, error: (error as Error).message });
         continue;
       }
-      await appendFile(job.log, `\n[still.fail] stopped: ${why}\n`).catch(() => undefined);
+      await appendFile(job.log, `\n[station] stopped: ${why}\n`).catch(() => undefined);
     }
   }
 

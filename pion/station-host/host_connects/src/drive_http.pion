@@ -342,7 +342,7 @@ fn check_helper_watch_refusal(files : HelperFiles, mounts : Array[String], root 
   let trimmed = root.trim()
   let asked = if clean_rel == "" { trimmed } else { drive_join(trimmed, clean_rel) }
   if files.protected_top_soon(trimmed, mounts).is_some() || files.protected_top_soon(asked, mounts).is_some() {
-    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through still.fail Helper is not watched")))
+    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through the Helper is not watched")))
   }
   Ok(())
 }

@@ -1367,7 +1367,7 @@ fn JobsCtx::admit_next_k(
                               "append",
                               [
                                 sessions_core::field_of(job, "log"),
-                                sessions_core::jstr("[still.fail] could not start: " + m + "\n"),
+                                sessions_core::jstr("[station] could not start: " + m + "\n"),
                               ],
                               fn(ex_a : effect::Exit[base_codec::Json]) -> Unit {
                                 match ex_a {

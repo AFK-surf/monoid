@@ -466,7 +466,7 @@ test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-
   let s_done = match station_store::get_job(db, j_done.id) { Ok(Some(r)) => r.state; _ => "" }
   jp_jobs_must(s_long == "stopped" && s_svc == "stopped" && s_done == "exited", "long/web stopped, done stays exited")
   let log_txt = match (station_jobs::sys_fs().read_file)(j_long.log_path) { Some(s) => s; None => "" }
-  jp_jobs_must(log_txt.ends_with("[still.fail] stopped: the station was removed from its workspace\n"), "log ends with stop reason, got: " + log_txt)
+  jp_jobs_must(log_txt.ends_with("[station] stopped: the station was removed from its workspace\n"), "log ends with stop reason, got: " + log_txt)
   for msg in said {
     jp_jobs_must(!msg.contains("was stopped"), "agents not woken for workspace-leave stop")
   }
@@ -498,7 +498,7 @@ test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-
   let probe = station_sys::proc_kill(prev_pgid, station_sys::SIG_PROBE, true)
   jp_jobs_must(station_sys::proc_kill_is_esrch(probe), "adopted job pgid killed (ESRCH)")
   let log_prev = match (station_jobs::sys_fs().read_file)(j_prev.log_path) { Some(s) => s; None => "" }
-  jp_jobs_must(log_prev.ends_with("[still.fail] stopped: the station was removed from its workspace\n"), "adopted job log ends with stop reason")
+  jp_jobs_must(log_prev.ends_with("[station] stopped: the station was removed from its workspace\n"), "adopted job log ends with stop reason")
   jp_jobs_must(said2.length() == 0, "no agent notices on stop_all_live_jobs")
 
   st.close()

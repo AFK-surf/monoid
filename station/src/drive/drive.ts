@@ -232,7 +232,7 @@ function failed(e: unknown): DriveError {
     case "protected":
       return new DriveError("protected", "the station's own data is not part of its drive");
     case "grant": {
-      const d = new DriveError("permission", "macOS has not let still.fail Helper open that folder");
+      const d = new DriveError("permission", "macOS has not let the Helper open that folder");
       d.need = { grant: err.grant!, top: err.top ?? "", window: "none" };
       return d;
     }
@@ -730,7 +730,7 @@ export class Drive {
   /// no window is put up for it: watching is nobody's asking).
   async folderToWatch(root: string, path: string, anywhere = false): Promise<string> {
     const at = await this.place(root, path, anywhere);
-    if (at.fs.helper) throw new DriveError("permission", "a folder reached through still.fail Helper is not watched");
+    if (at.fs.helper) throw new DriveError("permission", "a folder reached through the Helper is not watched");
     try {
       if (!(await stat(at.found)).isDirectory()) throw new DriveError("not_a_directory", "that is a file");
     } catch (e) {

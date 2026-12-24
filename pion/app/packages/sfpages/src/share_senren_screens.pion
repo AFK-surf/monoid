@@ -450,7 +450,7 @@ fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     })
     |> ignore
     c.box(style=tt_under(), left=tt_logo_left, top=tt_edition_top, fn(c) {
-      gc_edged(c, fn() { [text::span("still", color=tt_brand_ink, weight=700, italic=false), text::span(".", color=sf::share_orange, weight=700), text::span("fail", color=tt_brand_ink, weight=700), text::span(" " + sf::t("web-main.stations.shareSenren.title.edition"), italic=true)] }, tt_edition, gc_white, tt_glow)
+      gc_edged(c, fn() { collections::arr_concat(product_runs(fn(s, dot) { text::span(s, color=if dot { sf::share_orange } else { tt_brand_ink }, weight=700) }), [text::span(" " + sf::t("web-main.stations.shareSenren.title.edition"), italic=true)]) }, tt_edition, gc_white, tt_glow)
       c.box(style=tt_star(), fn(c) {
         gc_edged(c, fn() { gc_plain(sr_said("web-main.stations.shareSenren.title.star1", args(), tt_rose), sr_arg(args(), "model")) }, tt_star_words, gc_white, tt_glow)
         gc_edged(c, fn() { sr_said("web-main.stations.shareSenren.title.star2", args(), tt_rose) }, tt_star_words, gc_white, tt_glow)

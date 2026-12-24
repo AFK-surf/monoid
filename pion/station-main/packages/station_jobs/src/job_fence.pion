@@ -163,7 +163,7 @@ fn mib_rounded(bytes : Int64) -> String {
 
 /// linux-cgroup.ts killedNote: at the job's own ceiling, or (`total`) at all the jobs' together.
 pub fn job_killed_note(limits : JobMemoryLimits, total : Option[Int64] = None) -> String {
-  let own = "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib_rounded(limits.max) + " MiB"
+  let own = "[station] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib_rounded(limits.max) + " MiB"
   match total {
     Some(t) => own + " or at all jobs' together of " + mib_rounded(t) + " MiB"
     None => own
@@ -541,7 +541,7 @@ test "fenced job args are the Node station's" {
     }
   }
   let note = job_killed_note(limits)
-  if note != "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 300 MiB" {
+  if note != "[station] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 300 MiB" {
     panic(note)
   }
   let base = lasting_job_args("make", "/e", "/l")
@@ -576,7 +576,7 @@ test "all the jobs' ceiling together follows the Node station's" {
     panic("slice args")
   }
   let note = job_killed_note(JobMemoryLimits::{ max: gib, high: None }, total=Some(gib * 3L))
-  if note != "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 1024 MiB or at all jobs' together of 3072 MiB" {
+  if note != "[station] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 1024 MiB or at all jobs' together of 3072 MiB" {
     panic(note)
   }
 }
@@ -852,7 +852,7 @@ test "a job's own fence stays within the station's" {
   if own.limits.max != 4294967296L || own.limits.high != Some(limit_aligned(4294967296L * 85L / 100L)) || own.argv.contains("CPUQuota=100%") {
     panic("own ceiling in whole pages, MemoryHigh 85% of it: " + own.limits.max.to_string())
   }
-  if job_killed_note(own.limits, total=own.total) != "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 4096 MiB or at all jobs' together of 14336 MiB" {
+  if job_killed_note(own.limits, total=own.total) != "[station] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 4096 MiB or at all jobs' together of 14336 MiB" {
     panic(job_killed_note(own.limits, total=own.total))
   }
   if job_fence_for(fence, JobResourceLimits::{ cpu_quota_percent: None, memory_max_bytes: Some(1000L) }).limits.max != JOB_MEMORY_LEAST {

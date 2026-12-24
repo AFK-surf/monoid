@@ -39,7 +39,7 @@ export function installScript(origin: string, channel: "stable" | "beta" = "stab
 function productCases(): string {
   return PRODUCTS.map(({ zones, product }) => {
     const hosts = zones.flatMap((zone) => [`*://${zone}`, `*://${zone}:*`, `*://*.${zone}`, `*://*.${zone}:*`]);
-    return `  ${hosts.join("|")}) product=${product.id} reverse=${product.reverse} ;;`;
+    return `  ${hosts.join("|")}) product=${product.id} reverse=${product.reverse} product_name=${product.name} ;;`;
   }).join("\n");
 }
 
@@ -239,7 +239,7 @@ rig="\${3:-}"
 case "$lock" in rig:*) rig="$lock" lock="" ;; esac
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a
 # service of its own beside still.fail's on the same machine (monoid's: ~/.monoid, \`monoid\`, build.monoid.station).
-product=stillfail reverse=fail.still
+product=stillfail reverse=fail.still product_name=still.fail
 case "$origin" in
 __PRODUCTS__
 esac
@@ -921,7 +921,7 @@ elif user_systemd; then
   # station running; systemd's default stops the whole service then, every session and job with it.
   cat > "$tmp/service" <<UNIT
 [Unit]
-Description=still.fail station
+Description=$product_name station
 After=network-online.target
 
 [Service]
@@ -1121,8 +1121,8 @@ if [ -f "$station_json" ]; then
     pid=""
   fi
 fi
-# The service's definition, less its PATH: what makes a service "changed".
-without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
+# The service's definition, less its PATH and the name it is shown by: what makes a service "changed".
+without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' -e '/^Description=/d' "$1"; }
 # (another product's service beside it for the same data is a change too: taken away by a restart)
 same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
 # Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
@@ -1420,7 +1420,7 @@ RPLIST
     mkdir -p "$unit_dir"
     cat > "$tmp/rescue.service" <<RUNIT
 [Unit]
-Description=still.fail rescue daemon
+Description=$product_name rescue daemon
 After=network-online.target
 
 [Service]
@@ -1438,6 +1438,11 @@ StandardError=append:$rescue_dir/rescue.log
 [Install]
 WantedBy=default.target
 RUNIT
+    if [ -f "$unit_dir/$rescue_unit" ] && ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit" && [ "$(without_path "$tmp/rescue.service")" = "$(without_path "$unit_dir/$rescue_unit")" ]; then
+      # (only the name people read in systemctl is another: put right without a restart)
+      cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
+      systemctl --user daemon-reload 2>/dev/null || true
+    fi
     if [ ! -f "$unit_dir/$rescue_unit" ] || ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit"; then
       cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
       systemctl --user daemon-reload 2>/dev/null || true
