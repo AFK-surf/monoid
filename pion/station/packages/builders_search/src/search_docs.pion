@@ -506,7 +506,8 @@ fn ReadingStepper::take_thread(
   db : sql_db::Db,
   ids : Array[base_codec::Json],
   idx : Int,
-) -> Result[Option[ThreadMsgState], String] {
+) -> Result[(Option[ThreadMsgState], Bool), String] {
+  let mut loaded = false
   if self.win_page != self.thread_page || idx < self.win_start || idx >= self.win_end {
     let size = self.win_size()
     let bound = (idx / size + 1) * size
@@ -518,14 +519,15 @@ fn ReadingStepper::take_thread(
     self.win_page = self.thread_page
     self.win_start = idx
     self.win_end = end
+    loaded = true
   }
   let k = thread_key(ids[idx])
   let prep = self.thread_win.get(k)
   self.thread_win.remove(k)
   match prep {
-    Some(ThreadPrep::Ready(st)) => Ok(Some(st))
+    Some(ThreadPrep::Ready(st)) => Ok((Some(st), loaded))
     Some(ThreadPrep::Broken(e)) => Err(e)
-    _ => Ok(None)
+    _ => Ok((None, loaded))
   }
 }
 
@@ -734,14 +736,33 @@ pub fn ReadingStepper::sidecar_telemetry(self : ReadingStepper) -> (String, Int,
   )
 }
 
-fn pin_snapshot_matches(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Bool, String] {
+/// Acquires the savepoint's read snapshot and checks whether it matches `sc`.
+/// Returns `Ok(Some((dv, tc)))` on match so callers in the same read-only savepoint can reuse it, or `Ok(None)` on drift/error.
+fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Option[(Int64, Int64)], String] {
   match tx.each_row("SELECT 1 FROM entries LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
   match tx.data_version() {
-    Ok(v) => Ok(v == sc.snap_dv && tx.total_changes() == sc.snap_tc)
-    Err(_) => Ok(false)
+    Ok(v) => {
+      let tc = tx.total_changes()
+      if v == sc.snap_dv && tc == sc.snap_tc { Ok(Some((v, tc))) } else { Ok(None) }
+    }
+    Err(_) => Ok(None)
+  }
+}
+
+fn ReadingStepper::sidecar_fresh_with(
+  self : ReadingStepper,
+  dv : Result[Int64, sql_db::SqlError],
+  tc : Int64,
+) -> Bool {
+  match self.sidecar_state {
+    Some(sc) => match dv {
+      Ok(v) => v == sc.snap_dv && tc == sc.snap_tc
+      Err(_) => false
+    }
+    None => false
   }
 }
 
@@ -850,7 +871,7 @@ fn ReadingStepper::step_thread_sidecar_blocks(
   db.savepoint_swallow_err(
     "search_sidecar_blocks",
     fn(tx : sql_db::Db) -> Result[Unit, String] {
-      if !pin_snapshot_matches(tx, sc)? {
+      if pin_snapshot_rev(tx, sc)?.is_none() {
         drifted = true
         return Ok(())
       }
@@ -958,11 +979,12 @@ fn ReadingStepper::step_thread_batch(
   self : ReadingStepper,
   db : sql_db::Db,
   st : ThreadMsgState,
+  sidecar_checked_fresh~ : Bool = false,
 ) -> Result[Bool, String] {
   match st.prefetched {
     Some(ms) => {
       st.prefetched = None
-      if self.sidecar_state.is_some() && !self.sidecar_fresh(db) {
+      if !sidecar_checked_fresh && self.sidecar_state.is_some() && !self.sidecar_fresh(db) {
         self.drop_sidecar_on_drift()
       }
       match self.window_revision {
@@ -1467,12 +1489,13 @@ fn ReadingStepper::step_one(
         self.stop_threads()
         return None
       }
-      if self.win_used_sidecar && !self.sidecar_fresh(db) {
+      let checked_sc = self.win_used_sidecar
+      if checked_sc && !self.sidecar_fresh(db) {
         self.drop_sidecar_on_drift()
       }
       match self.take_thread(db, ids, idx) {
-        Ok(Some(st)) => {
-          match self.step_thread_batch(db, st) {
+        Ok((Some(st), loaded)) => {
+          match self.step_thread_batch(db, st, sidecar_checked_fresh=checked_sc && !loaded) {
             Ok(true) => {
               self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
               self.emit_pending(client)
@@ -1500,7 +1523,7 @@ fn ReadingStepper::step_one(
             }
           }
         }
-        Ok(None) => {
+        Ok((None, _)) => {
           let next_idx = idx + 1
           self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
           if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -1532,15 +1555,26 @@ fn ReadingStepper::step_one(
         self.stop_threads()
         return None
       }
+      let need_sc = self.win_used_sidecar || self.sidecar_state.is_some()
+      let mut rev_checked_sc = false
+      let mut sc_ok = true
       // Later threads can see edits made during P1, even if the edit is past their original end.
       match self.window_revision {
-        Some((version, changes)) => match db.data_version() {
-          Ok(v) if v == version && db.total_changes() == changes => ()
-          _ => self.window_revision = None
+        Some((version, changes)) => {
+          let dv = db.data_version()
+          let tc = db.total_changes()
+          match dv {
+            Ok(v) if v == version && tc == changes => ()
+            _ => self.window_revision = None
+          }
+          if need_sc {
+            rev_checked_sc = true
+            sc_ok = self.sidecar_fresh_with(dv, tc)
+          }
         }
         None => ()
       }
-      if (self.win_used_sidecar || self.sidecar_state.is_some()) && !self.sidecar_fresh(db) {
+      if need_sc && (if rev_checked_sc { !sc_ok } else { !self.sidecar_fresh(db) }) {
         self.drop_sidecar_on_drift()
         st.sidecar_blocks = None
         st.sidecar_block_idx = 0
@@ -1555,7 +1589,7 @@ fn ReadingStepper::step_one(
           return Some(ReadStepResult::Yielded) // P2
         }
       } else {
-        match self.step_thread_batch(db, st) {
+        match self.step_thread_batch(db, st, sidecar_checked_fresh=need_sc) {
           Ok(true) => {
             self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
             self.emit_pending(client)
