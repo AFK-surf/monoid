@@ -416,6 +416,8 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
           fv.box(fn(row) {
             style_node(row, fn() { dialog_foot().then(dialog_corner_foot(dialog_pad)) }, loc="src/controls/panel_centred_node.pion@ui")
             row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
+            // (its look a wide panel's, as its body's: what its foot holds asks it, look_node, as a body's part does)
+            look_lent(row, Look::Wide)
             f(row, close)
           }, loc="src/controls/panel_centred_node.pion@ui")
           |> ignore

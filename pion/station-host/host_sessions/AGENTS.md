@@ -95,9 +95,11 @@
   lane's word (`sql_db::Db::stop_on`), said as it closes before its queues: no statement starts after it, the one
   running and any wait for a lock end at SQLite's next look, and what was read then is answered as the station
   stopping, never as read.
-- A wait pool job that only reads the store on a connection of its own (session_usage, the pace, a notice's report) opens
+- A wait pool job that only reads the store on a connection of its own (a tool's, another station's read, the pace) opens
   it with `stopped_store_open` on the pool's word (`WaitPool::say_stop`, as the actor begins to stop), and looks at the word
-  again before it answers, reads once more or keeps anything: many reads here take a refused statement for no rows.
+  again before it answers, reads once more or keeps anything: many reads here take a refused statement for no rows. Every
+  wait of a tool (the mesh, a file, a program) takes its stop. One cut short after a write was asked ends the wait alone,
+  and says it may have been done.
 - Every connection of the Comma indexes' keeper and builder is opened stopped on their one word (`IndexStop`,
   `comma_index_stop.pion`), said as the actor begins to stop, before its turns are settled: nothing opens one without
   it. A build it cuts short is no failed build (not said, retried or counted), and what either thread read since is

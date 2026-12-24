@@ -35,12 +35,13 @@ pub fn serverless_down(core : settings::Core, here : settings::Here) -> Option[c
 }
 
 ///|
-/// A person's retry of station `id` (`client.wake`): every station at once (the Hub's and cloud's connections too), a
-/// serverless one also asked to wake (`asleep`), which the core has the Hub wake where it sleeps.
+/// A person's retry of station `id` (`client.wake`): scoped to that station (`station`) so other healthy stations stay
+/// untouched, except a serverless station (`asleep`) which retries every station and asks the Hub to wake it where it
+/// sleeps.
 pub fn retry_params(core : settings::Core, here : settings::Here, id : String) -> Array[(String, codec::Json)] {
   let out : Array[(String, codec::Json)] = [("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]
   match asleep_of(core, here, id) {
-    "" => ()
+    "" => if here.workspace != "" && id != "" { out.push(("station", settings::str(here.workspace + "/" + id))) }
     asleep => out.push(("asleep", settings::str(asleep)))
   }
   out

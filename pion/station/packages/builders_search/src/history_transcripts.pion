@@ -1114,7 +1114,15 @@ fn Tail::begin(self : Tail, stamp : Option[String], size : Int64) -> Option[Tail
   Some(TailRun::{ tail: self, had: self.count, read: 0 })
 }
 
+/// Reads on from where it is to the transcript's end. An error once `client` is told to stop (`ShellClient::going`),
+/// asked at each piece and at the end: how far it got is then nobody's to keep, a read cut short passing for the end.
 fn Tail::read(self : Tail, client : builders_core::ShellClient) -> Result[Unit, String] {
+  self.read_pieces(client)?
+  client.going()
+}
+
+fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result[Unit, String] {
+  client.going()?
   if self.runtime == "mar" {
     let delta = match transcript_io::mar_delta(client,self.path,self.offset,self.packed_stamp.unwrap_or(""))? {
       None => return Ok(())
@@ -1171,6 +1179,7 @@ fn Tail::read(self : Tail, client : builders_core::ShellClient) -> Result[Unit, 
     Some(b) => {
       let mut at = self.offset
       while at < size {
+        client.going()?
         let e = if at + PIECE_SIZE < size { at + PIECE_SIZE } else { size }
         self.offset = e
         match run.take(host_shim::slice_bytes_range(b, at.to_int(), e.to_int())) {
@@ -1190,6 +1199,7 @@ fn Tail::read(self : Tail, client : builders_core::ShellClient) -> Result[Unit, 
           Some(size),
           false,
           fn(piece : Bytes) -> Result[Bool, String] {
+            client.going()?
             self.offset = self.offset + piece.length().to_int64()
             match run.take(piece) {
               Ok(_) => Ok(true)
@@ -1199,6 +1209,7 @@ fn Tail::read(self : Tail, client : builders_core::ShellClient) -> Result[Unit, 
         )
       } else {
         while self.offset < size {
+          client.going()?
           let rem = size - self.offset
           let n = if PIECE_SIZE < rem { PIECE_SIZE } else { rem }
           match tr_bytes_of(client, self.path, from=self.offset, length=Some(n)) {

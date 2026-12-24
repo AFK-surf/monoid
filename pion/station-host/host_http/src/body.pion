@@ -88,6 +88,8 @@ pub struct Pending {
   gone : Option[AtomicInt]
   cancel : Option[host_runtime::CancelToken]
   observe : Option[(TraceObserver, String, String, Int64, Int64)]
+  // The answers given it, where two may be (`Pending::once`): the first alone goes and is observed.
+  once : Option[AtomicInt]
 }
 
 // A reply with the headers it was given (`Pending::headed`).
@@ -114,11 +116,11 @@ fn Pending::kept(self : Pending, a : Answered) -> Option[Bool] {
 
 pub struct Answered { client : Int; serial : Int64; reply : Reply; headers : ImmArray[(String, String)] }
 
-pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:None,cancel:None,observe:None} }
+pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:None,cancel:None,observe:None,once:None} }
 
-pub fn Pending::waiting_with_gone(ch : Channel[Reply], gone : AtomicInt) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:Some(gone),cancel:None,observe:None} }
+pub fn Pending::waiting_with_gone(ch : Channel[Reply], gone : AtomicInt) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:Some(gone),cancel:None,observe:None,once:None} }
 
-pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None,gone:None,cancel:None,observe:None} }
+pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None,gone:None,cancel:None,observe:None,once:None} }
 
 fn reply_is_mcp_error(status : Int, body : String) -> Bool {
   if status >= 400 { return true }
@@ -138,6 +140,10 @@ pub fn Pending::with_observer(self : Pending, obs : TraceObserver, tool : String
   Pending::{..self, observe: Some((obs, tool, runtime, start_wall_ns, start_mono_ns))}
 }
 
+pub fn Pending::once(self : Pending) -> Pending { Pending::{..self, once: Some(AtomicInt::new(0))} }
+
+pub fn Pending::answered(self : Pending) -> Bool { match self.once { Some(n) => n.load() > 0; None => false } }
+
 pub fn Pending::cancel_token(self : Pending) -> Option[host_runtime::CancelToken] {
   self.cancel
 }
@@ -154,6 +160,7 @@ pub fn Pending::is_gone(self : Pending) -> Bool {
 }
 
 pub fn Pending::send(self : Pending, r : Reply) -> Bool {
+  match self.once { Some(n) if n.fetch_add(1) > 0 => return false; _ => () }
   if let Some((obs, tool, runtime, start_wall_ns, start_mono_ns)) = self.observe {
     let _ = obs.push(TraceSample::{
       tool,
@@ -174,6 +181,7 @@ pub fn Pending::send(self : Pending, r : Reply) -> Bool {
 }
 
 pub fn Pending::send_raw(self : Pending, status : Int, headers : Array[(String, String)], body : String) -> Bool {
+  match self.once { Some(n) if n.fetch_add(1) > 0 => return false; _ => () }
   if let Some((obs, tool, runtime, start_wall_ns, start_mono_ns)) = self.observe {
     let _ = obs.push(TraceSample::{
       tool,
@@ -260,7 +268,7 @@ fn held_later(c : Client, answers : host_runtime::Mailbox[Answered], serial : In
   c.held = serial
   c.gone = Some(gone)
   c.cancel = Some(cancel)
-  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot)),gone:Some(gone),cancel:Some(cancel),observe:None})
+  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot)),gone:Some(gone),cancel:Some(cancel),observe:None,once:None})
   // (a reply counted before the return is in the channel, or about to be: a send into a channel of one left empty)
   if count.fetch_add(INLINE_SHUT) == 0 { return }
   match slot.recv() {

@@ -1138,6 +1138,7 @@ pub fn ClientCore::new(
 }
 
 fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.local_outbox.on_summary_needed = fn(st : String, th : Int) -> Unit { self.schedule_read_summary(st, th, self.rt.now()) }
   self.local_outbox.on_thread_outbox = fn(st : String, th : Int) -> Unit { self.page_outbox_changed(st, th) }
   self.local_outbox.on_archive_changed = fn(st : String) -> Unit { self.archive_changed(st) }
   self.composers.resolve_alias = fn(st : String, sess : String) -> Option[(String, String)] {

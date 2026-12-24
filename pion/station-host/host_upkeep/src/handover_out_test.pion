@@ -146,3 +146,64 @@ test "handover marks pending messages before and after ANALYZE and without the i
   ho_check(changed == 1, "only the pending message")
   db.close()
 }
+
+test "hand_chat_out refuses to overwrite an existing handed_over row at commit time" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("no-overwrite")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let ws_dir = data + "/room-s1"
+  ho_check(station_sys::mkdir_p(ws_dir), "ws dir")
+  ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','s1','claude','cc',?1,'t',1,1,'ws-1')", [base_codec::json_str(ws_dir)]).is_ok(), "session")
+  ho_check(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'s1')", []).is_ok(), "thread")
+  ho_check(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','chat',1)", []).is_ok(), "join")
+  db.close()
+
+  let mut dropped = false
+  let ask = fn(req : base_codec::Json, _body : Option[String]) -> Result[base_codec::Json, String] {
+    let m = jstr(req, "method")
+    if m == "handover.begin" {
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("rowsBody", base_codec::json_bool(true))]))
+    } else if m == "handover.counts" {
+      // Simulate a concurrent zero-file handoff committing `handed_over` to `st-b` just before full move's `gone` TX.
+      let cdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      ho_check(cdb.run("INSERT INTO handed_over(session,station,ws,at) VALUES('s1','st-b','ws-1',9)", []).is_ok(), "concurrent commit")
+      cdb.close()
+      Ok(base_codec::json_obj([
+        ("counts", base_codec::json_obj([
+          ("sessions", base_codec::json_int(1)),
+          ("threads", base_codec::json_int(1)),
+          ("thread_sessions", base_codec::json_int(1)),
+          ("homes", base_codec::json_obj([("s1", base_codec::json_int(10))])),
+        ])),
+      ]))
+    } else if m == "handover.drop" {
+      dropped = true
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    } else {
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+  }
+  let ask_file = fn(_req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    let _ = f.close()
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  }
+  let hooks = HandoverHooks::{
+    hold: fn(_k : String) -> Bool { true },
+    release: fn(_k : String) -> Unit { () },
+    release_stopped: fn(_k : String) -> Unit { () },
+    changed: fn(_ks : Array[String]) -> Unit { () },
+  }
+  let o = HandOut::{
+    data, here: "st-a", home: "ws-1", id: "ho-no-overwrite", to: "st-c", to_name: "Station C",
+    ws: "ws-1", keys: ["s1"], lang: config_lang(w, data), stopped_for: "", no_history: true,
+  }
+  let res = hand_over(w, o, hooks, ask, ask_file)
+  ho_check(res.is_err(), "hand_chat_out must fail instead of overwriting st-b")
+  ho_check(dropped, "failed full move drops target staging on st-c")
+  let vdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let row = match vdb.first("SELECT station FROM handed_over WHERE session='s1'", []) { Ok(Some(r)) => r; _ => panic("handed_over missing") }
+  ho_check(row_text(row, "station") == "st-b", "original st-b handed_over row preserved, got " + row_text(row, "station"))
+  vdb.close()
+  ch_upkeep_cleanup(data)
+}

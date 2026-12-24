@@ -20,6 +20,9 @@ struct ClientReports {
   /// The app's last word, one voice of the decision alone (`reports_consent.pion` `consent`).
   mut on : Option[Bool]
   mut device : ReportsConsent
+  /// What `settle_client_reporting` last saw: off, and how often the device had been turned off (`ReportsConsent.offs`).
+  mut settled_off : Bool
+  mut settled_offs : Int
   shell : shell::Shell
   mut generation : Int64
   mut random_fallback : Int64
@@ -57,7 +60,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, device: ReportsConsent::new(), shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {

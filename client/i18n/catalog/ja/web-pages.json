@@ -2081,13 +2081,14 @@
   "web-pages.profiles.backgroundOn": "Claude Code がコマンドや subagent の完了を待っている間に新しいメッセージが届くと、それらをバックグラウンドへ移行して実行を続けます（Ctrl+B と同様）。agent はメッセージを即座に読み取り、実行完了後に結果を処理します。",
   "web-pages.profiles.batch.all": "すべて選択",
   "web-pages.profiles.batch.applies": {
-    "one": "1 件のプロファイルに適用されます",
-    "other": "{n} 件のプロファイルに適用されます"
+    "one": "1 件のアカウントに適用されます",
+    "other": "{n} 件のアカウントに適用されます"
   },
+  "web-pages.profiles.batch.appliesSkip": "{n} 件のアカウントに適用されます（共有できない {skip} 件はスキップ）",
   "web-pages.profiles.batch.autoOld": "一部のアカウントは古い station 上にあるため、ワークスペースのホワイトリストに従うにはアップデートが必要です",
   "web-pages.profiles.batch.done": {
-    "one": "1 件のプロファイルを更新しました",
-    "other": "{n} 件のプロファイルを更新しました"
+    "one": "1 件のアカウントを更新しました",
+    "other": "{n} 件のアカウントを更新しました"
   },
   "web-pages.profiles.batch.mixed": "共有と station",
   "web-pages.profiles.batch.none": "選択を解除",
@@ -2095,8 +2096,12 @@
   "web-pages.profiles.batch.partial": "{ok} 件を更新、{failed} 件が失敗：{why}",
   "web-pages.profiles.batch.selected": "{n} 件選択中",
   "web-pages.profiles.batch.share": "共有をオンにする",
-  "web-pages.profiles.batch.sharesToo": "未共有のアカウントも共有をオンにし、利用可能な station を一括設定します",
-  "web-pages.profiles.batch.stations": "利用可能な station",
+  "web-pages.profiles.batch.sharesAll": {
+    "one": "1 件のアカウントの共有をオンにし、利用可能な station を設定します",
+    "other": "{n} 件のアカウントの共有をオンにし、利用可能な station を一括設定します"
+  },
+  "web-pages.profiles.batch.sharesSkip": "{said}（共有できない {skip} 件はスキップ）",
+  "web-pages.profiles.batch.sharesSome": "未共有の {u} 件の共有をオンにし、{n} 件すべての利用可能な station を一括設定します",
   "web-pages.profiles.batch.stop": "共有を停止",
   "web-pages.profiles.batch.stopBody": "他の station ではこれらのアカウントを使用できなくなり、コピーも削除されます",
   "web-pages.profiles.batch.stopTitle": "アカウントの共有を停止",
@@ -2106,8 +2111,8 @@
   "web-pages.profiles.batch.why.unshareable": "共有に対応していません",
   "web-pages.profiles.batch.why.unsupported": "所属 station が共有に対応していません",
   "web-pages.profiles.bulk.add": "追加",
-  "web-pages.profiles.bulk.adjust": "共有先を変更",
-  "web-pages.profiles.bulk.adjustNote": "個別のリストで選択した共有先だけを変更します。ホストと他の共有先は変わりません。",
+  "web-pages.profiles.bulk.adjust": "現在のリストに追加・削除",
+  "web-pages.profiles.bulk.adjustNote": "カスタムリストがあるアカウントにのみ適用されます",
   "web-pages.profiles.bulk.apply": "{n} 件に適用",
   "web-pages.profiles.bulk.count": "{n} 件",
   "web-pages.profiles.bulk.disableNote": "最後のワークスペースで無効にすると、すべてで無効になります。実行中のセッションは他のアカウントに切り替わるか、なければ停止します。",
@@ -2305,10 +2310,6 @@
   "web-pages.profiles.manage.reset": "リセット",
   "web-pages.profiles.manage.search": "アカウントを検索",
   "web-pages.profiles.manage.singleUnavailable": "このアカウントの最新の共有設定を読み込めませんでした。もう一度お試しください",
-  "web-pages.profiles.manage.skipShare": {
-    "one": "{ok} 件のアカウントに適用し、共有非対応の 1 件をスキップします",
-    "other": "{ok} 件のアカウントに適用し、共有非対応の {skip} 件をスキップします"
-  },
   "web-pages.profiles.manage.stationGone": "この station はワークスペースから削除されています",
   "web-pages.profiles.manage.statusCol": "ステータス",
   "web-pages.profiles.manage.statusIssue": "要確認",
@@ -2458,7 +2459,6 @@
   },
   "web-pages.profiles.share.followAutoOld": "この station はバージョンが古いため、アップデート後に利用できます",
   "web-pages.profiles.share.futureIn": "今後追加される station でも利用可能になります",
-  "web-pages.profiles.share.futureOut": "今後追加される station は自動的に含まれません",
   "web-pages.profiles.share.goHost": "{station} へ移動",
   "web-pages.profiles.share.here": "この station",
   "web-pages.profiles.share.hereNote": "この station のチャットでこの共有アカウントの使用を許可します",
@@ -2474,6 +2474,7 @@
   "web-pages.profiles.share.moveTo": "どの station に移動しますか？",
   "web-pages.profiles.share.moved": "{station} に移動しました",
   "web-pages.profiles.share.onlyHere": "現在は {station} でのみ使用中",
+  "web-pages.profiles.share.pickedNote": "選んだ station だけが使えます",
   "web-pages.profiles.share.pickedStations": "指定した station",
   "web-pages.profiles.share.poolArtifactsOffNote": "Monoid が提供するアカウントは Claude Code Artifacts に対応していません",
   "web-pages.profiles.share.poolContextCapNote": "Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます",
@@ -2511,7 +2512,6 @@
   "web-pages.profiles.sharing.filter.unshared": "未共有",
   "web-pages.profiles.sharing.filter.whitelist": "ホワイトリスト",
   "web-pages.profiles.sharing.filterEmpty": "この条件に一致するアカウントはありません",
-  "web-pages.profiles.sharing.mixedOverride": "保存すると、選択したすべてのアカウントにこの設定が適用されます",
   "web-pages.profiles.sharing.policy.all": "すべての station",
   "web-pages.profiles.sharing.policy.stations": {
     "one": "1 台を指定",

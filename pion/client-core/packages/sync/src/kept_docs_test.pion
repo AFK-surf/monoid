@@ -305,7 +305,7 @@ test "every way shared rows come reads the workspace's record and the rows they 
     })
     // (one told on the stream, `chat-shared`)
     way("one", fn() {
-      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] { ev.upsert_chat_shared_in_burst(b, kd_shared(0, "四"), viewer=Some(viewer)) })
+      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] { ev.upsert_chat_shared_in_burst(b, kd_shared(0, "四"), ChatWriteSource::Listed, viewer=Some(viewer)) })
     })
     co_must(core.workspace_members(CO_WS).keyed == keyed && keyed <= 1, n.to_string() + " rows: the members' key made once: " + core.workspace_members(CO_WS).keyed.to_string())
     counted.push(line)

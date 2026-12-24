@@ -416,6 +416,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   let prompt = dl.prompt
   let input = dl.input
   let spec = dl.spec
+  let profile_id = dl.profile_id
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
   owner.active.set(key,dl.run)
@@ -434,7 +435,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     _ => ()
   }
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
-    match run_child_typed(w,move spec,prompt,stop,input) {
+    match run_child_typed(w,move spec,prompt,stop,input,profile_id~) {
       Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
       Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
     }
