@@ -45,17 +45,17 @@
         <span>{{SITE_HEAD}}<span class="brand-tail">{{SITE_TAIL}}</span></span>
       </a>
       <a class="nav-link nav-anchor" href="#install">安装</a>
-      <a class="nav-link for-android" href="{{ANDROID_URL}}">下载</a>
+      <a class="nav-link for-android" href="{{ANDROID_URL}}" data-monoid="{{NEXT_ANDROID}}">下载</a>
       <span class="menu for-computer">
         <button type="button" class="nav-link" aria-haspopup="true">下载</button>
         <span class="menu-card">
           <span class="menu-list">
-            <a class="menu-row" href="{{MAC_URL}}">
+            <a class="menu-row" href="{{MAC_URL}}" data-monoid="{{NEXT_MAC}}">
               <svg class="menu-ico" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/></svg>
               <span class="menu-meta"><b>Mac</b><span>Apple 芯片</span></span>
               <span class="menu-arrow" aria-hidden="true">→</span>
             </a>
-            <a class="menu-row" href="{{WIN_URL}}">
+            <a class="menu-row" href="{{WIN_URL}}" data-monoid="{{NEXT_WIN}}">
               <svg class="menu-ico" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.35 4.5v7.05H3V5.55zm0 12.9 7.35 1.05v-7H3v5.95zm8.2 1.18L21 21v-8.45h-9.8v7.08zm0-15.26v7.18H21V3l-9.8 1.37z"/></svg>
               <span class="menu-meta"><b>Windows</b><span>x64</span></span>
               <span class="menu-arrow" aria-hidden="true">→</span>
@@ -78,7 +78,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 A8.5 8.5 0 1 0 20 14.5Z"/></svg>
         </button>
       </div>
-      <a class="button nav-button" data-kind="primary" href="{{APP_URL}}">打开 {{SITE}}</a>
+      <a class="button nav-button" data-kind="primary" href="{{APP_URL}}" data-monoid="{{NEXT_APP}}">打开 {{SITE}}</a>
     </div>
   </nav>
 
@@ -105,7 +105,7 @@
         <p class="hero-sub">把你所有电脑上的 Claude Code、Codex 与 Cursor 接成一队。你在聊天里拍板，它们在本地一直干。</p>
 
         <div class="actions hero-actions">
-          <a class="button" data-kind="primary" data-size="large" href="{{APP_URL}}">
+          <a class="button" data-kind="primary" data-size="large" href="{{APP_URL}}" data-monoid="{{NEXT_APP}}">
             <span class="roll"><span>我来指挥</span><span aria-hidden="true">开喷</span></span>
           </a>
           <a class="button" data-kind="secondary" data-size="large" href="#install">一行命令接入 Station →</a>
@@ -217,9 +217,9 @@
               <p>所有会话、审批卡片与产物实时同步到你的手机与网页端。通勤路上点一下批准、回一句「还是不行」，家里的机器继续跑。</p>
               <div class="bento-downloads">
                 <div class="bento-btns">
-                  <a class="button" data-kind="primary" href="{{MAC_URL}}">下载 Mac</a>
-                  <a class="button" data-kind="secondary" href="{{WIN_URL}}">Windows</a>
-                  <a class="button" data-kind="secondary" href="{{APP_URL}}">打开网页版</a>
+                  <a class="button" data-kind="primary" href="{{MAC_URL}}" data-monoid="{{NEXT_MAC}}">下载 Mac</a>
+                  <a class="button" data-kind="secondary" href="{{WIN_URL}}" data-monoid="{{NEXT_WIN}}">Windows</a>
+                  <a class="button" data-kind="secondary" href="{{APP_URL}}" data-monoid="{{NEXT_APP}}">打开网页版</a>
                 </div>
                 <div class="bento-qr">
                   <img class="scan-code-sm" src="{{ANDROID_QR}}" alt="下载 Android 版的二维码" width="76" height="76">
@@ -257,7 +257,7 @@
               <button type="button" class="terminal-tab" role="tab" data-os="unix" aria-selected="true">macOS · Linux</button>
               <button type="button" class="terminal-tab" role="tab" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
             </span>
-            <button type="button" class="terminal-copy">
+            <button type="button" class="terminal-copy" data-monoid="{{NEXT_SITE}}">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span class="terminal-copy-label">复制</span>
             </button>
@@ -279,10 +279,10 @@
     <footer class="footer band">
       <div class="inner footer-row">
         <span class="footer-first">© 2026 {{SITE}}</span>
-        <a class="nav-link" href="{{APP_URL}}">网页版</a>
-        <a class="nav-link" href="{{MAC_URL}}">Mac</a>
-        <a class="nav-link" href="{{WIN_URL}}">Windows</a>
-        <a class="nav-link" href="{{ANDROID_URL}}">Android</a>
+        <a class="nav-link" href="{{APP_URL}}" data-monoid="{{NEXT_APP}}">网页版</a>
+        <a class="nav-link" href="{{MAC_URL}}" data-monoid="{{NEXT_MAC}}">Mac</a>
+        <a class="nav-link" href="{{WIN_URL}}" data-monoid="{{NEXT_WIN}}">Windows</a>
+        <a class="nav-link" id="android" href="{{ANDROID_URL}}" data-monoid="{{NEXT_ANDROID}}">Android</a>
         <a class="nav-link" href="https://github.com/AFK-surf/monoid">GitHub</a>
         <a class="nav-link" href="{{STATUS_URL}}">状态</a>
         <a class="nav-link" href="/terms">服务条款</a>
@@ -292,6 +292,16 @@
     </footer>
   </div>
 </div>
+<!-- Shown before a download, the web app or the install command (main.js): someone new goes to monoid. -->
+<dialog class="ask" tabindex="-1" aria-labelledby="ask-title" aria-describedby="ask-body">
+  <form method="dialog"><button class="ask-close" aria-label="关闭"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18"/></svg></button></form>
+  <h2 id="ask-title">第一次使用？请用 monoid</h2>
+  <p id="ask-body"><span>两者功能相同，账号通用。</span><span>老用户可以继续。</span></p>
+  <div class="ask-ways">
+    <a class="button" data-kind="primary" data-size="large" data-ask="monoid" href="{{NEXT_SITE}}">前往 monoid</a>
+    <a class="button" data-kind="secondary" data-size="large" data-ask="stay" href="{{APP_URL}}">继续用 {{SITE}}</a>
+  </div>
+</dialog>
 <script src="main.js" defer></script>
 </body>
 </html>

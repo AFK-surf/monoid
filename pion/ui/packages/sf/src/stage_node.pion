@@ -89,21 +89,34 @@ fn stage_node(parent : view::View, open : () -> Bool, x : PanelOf, close : () ->
 // moved to 00_init_order.pion: stage_scroll_slot
 
 ///|
-/// Shared poster layout box inside a stage's `by_room`: laid out `most` wide out of flow, horizontally centered in
-/// `room.width()`, scaled by `scale_fn` about its top center, with a companion spacer reserving `room.tall * across`.
-/// Returns the measured poster node so callers can read `room.tall(whole)` directly.
+/// Shared poster layout box inside a stage's `by_room`: laid out `most` wide at its unscaled natural height out of
+/// flow, horizontally centered in `room.width()`, scaled by `scale_fn` about its top center, with a companion spacer
+/// reserving `room.tall * across`. Returns the measured poster node so callers can read `room.tall(whole)` directly.
 
 fn stage_poster_box(holder : view::View, room : view::Room, most : Double, scale_fn : (view::View) -> () -> Double, body : (view::View) -> Unit, loc~ : String = "") -> view::View {
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  holder.box(made_for=loc, fn(b) {
-    made.v = Some(b)
-    b.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/controls/stage_node.pion@ui").width(.Is(Some(most)), loc="src/controls/stage_node.pion@ui") |> ignore
-    body(b)
+  let frame : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  holder.box(made_for=loc, fn(outer) {
+    frame.v = Some(outer)
+    outer.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/controls/stage_node.pion@ui").width(.Is(Some(most)), loc="src/controls/stage_node.pion@ui") |> ignore
+    outer.box(fn(b) {
+      made.v = Some(b)
+      b.width(.Is(Some(most)), loc="src/controls/stage_node.pion@ui").shrink(.Is(0.0), loc="src/controls/stage_node.pion@ui") |> ignore
+      body(b)
+    }, loc="src/controls/stage_node.pion@ui")
+    |> ignore
   }, loc="src/controls/stage_node.pion@ui")
   |> ignore
+  let outer = collections::opt_unwrap(frame.v)
   let whole = collections::opt_unwrap(made.v)
   let across = fn() { dmin(1.0, room.width() / most) }
-  whole.offset(.By(fn() { ((room.width() - most) / 2.0, 0.0) }), loc="src/controls/stage_node.pion@ui").scale(.By(scale_fn(whole)), about=view::Pivot::At(0.5, 0.0), loc="src/controls/stage_node.pion@ui")
+  // Decouple the poster's vertical sizing from `holder`'s scaled height (`room.tall(whole) * across()`):
+  // when `across() < 1.0`, `place_absolute` otherwise passes `holder`'s shorter height as `avail_h`,
+  // shrinking flexible children inside `body` before visual scaling is applied.
+  outer
+  .height(.By(fn() { Some(room.tall(whole)) }), loc="src/controls/stage_node.pion@ui")
+  .offset(.By(fn() { ((room.width() - most) / 2.0, 0.0) }), loc="src/controls/stage_node.pion@ui")
+  .scale(.By(scale_fn(whole)), about=view::Pivot::At(0.5, 0.0), loc="src/controls/stage_node.pion@ui")
   |> ignore
   holder.box(fn(r) { r.height(.By(fn() { Some(room.tall(whole) * across()) }), loc="src/controls/stage_node.pion@ui") |> ignore }, loc="src/controls/stage_node.pion@ui") |> ignore
   whole

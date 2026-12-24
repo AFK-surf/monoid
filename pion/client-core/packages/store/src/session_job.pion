@@ -1,15 +1,115 @@
+import "base_codec"
 import "sql"
+
+let SESSION_JOB_TABLE_SQL : String = "CREATE TABLE IF NOT EXISTS session_job (station TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, jid TEXT, json TEXT NOT NULL, PRIMARY KEY (station, key, ord)) WITHOUT ROWID"
+let SESSION_JOB_JID_SQL : String = "CREATE INDEX IF NOT EXISTS session_job_jid ON session_job (station, key, jid) WHERE jid IS NOT NULL"
+
+pub let SESSION_JOB_META_NAME : String = "session_job_meta"
+let SESSION_JOB_META_TABLE_SQL : String = "CREATE TABLE IF NOT EXISTS session_job_meta (station TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, jid TEXT, is_service INTEGER NOT NULL, tone TEXT NOT NULL, ended_at INTEGER NOT NULL, PRIMARY KEY (station, key, ord)) WITHOUT ROWID"
+pub let SESSION_JOB_META_CURRENT_NAME : String = "session_job_meta_current"
+let SESSION_JOB_META_CURRENT_SQL : String = "CREATE INDEX IF NOT EXISTS session_job_meta_current ON session_job_meta (station, key, ord, jid, is_service, tone, ended_at) WHERE is_service < 0 OR (tone <> 'off' AND (is_service = 1 OR tone = 'live'))"
+pub let SESSION_JOB_COLS_TASK : String = "session.jobCols"
+let SESSION_JOB_COLS_CURSOR_KEY : String = "session_job_meta_cursor"
+let SESSION_JOB_COLS_REPAIR_FLAG : String = "session.jobCols.repair"
+let SESSION_JOB_COLS_REPAIR_PREFIX : String = "session.jobCols.k:"
+let SESSION_JOB_COLS_REPAIR_MAX : Int = 256
+let SESSION_JOB_META_CLEAR_START : String = "[\"c\"]"
+let SESSION_JOB_META_FILL_START : String = "[\"b\"]"
+
+fn session_job_repair_key(st : String, key : String) -> String {
+  SESSION_JOB_COLS_REPAIR_PREFIX + st.length().to_string() + ":" + st + ":" + key
+}
+
+fn parse_session_job_repair_key(rk : String) -> Option[(String, String)] {
+  if !rk.starts_with(SESSION_JOB_COLS_REPAIR_PREFIX) { return None }
+  let body = rk.slice(SESSION_JOB_COLS_REPAIR_PREFIX.length(), rk.length())
+  let sep = body.index_of(":")
+  if sep <= 0 { return None }
+  let st_len = match base_codec::parse_int64_str(body.slice(0, sep)) {
+    Some(v) if v >= 0L && v <= 2147483647L => v.to_int()
+    _ => return None
+  }
+  let rest = body.slice(sep + 1, body.length())
+  if rest.length() <= st_len || rest.slice(st_len, st_len + 1) != ":" { return None }
+  Some((rest.slice(0, st_len), rest.slice(st_len + 1, rest.length())))
+}
+
+fn has_any_session_job_repair_key(db : sql::Sql, exclude : String = "") -> Bool {
+  for k in db.tasks_later.keys() {
+    if k != exclude && k.starts_with(SESSION_JOB_COLS_REPAIR_PREFIX) { return true }
+  }
+  false
+}
+
+fn clear_session_job_meta_repairs(db : sql::Sql) -> Unit {
+  let drop : Array[String] = []
+  for k in db.tasks_later.keys() {
+    if k == SESSION_JOB_COLS_REPAIR_FLAG || k.starts_with(SESSION_JOB_COLS_REPAIR_PREFIX) {
+      drop.push(k)
+    }
+  }
+  for k in drop { db.tasks_later.remove(k) }
+}
+
+fn drop_session_job_repair_key(db : sql::Sql, rk : String) -> Unit {
+  db.tasks_later.remove(rk)
+  if !has_any_session_job_repair_key(db) {
+    db.tasks_later.remove(SESSION_JOB_COLS_REPAIR_FLAG)
+  }
+}
+
+/// Record `(st, key)` for lazy `session.jobCols` repair when a read encounters `is_service = -1`
+/// (e.g. rows written by a downgraded core with triggers matching and no `meta` cursor).
+/// Kept strictly in per-handle `db.tasks_later` (never writes SQLite on read; never flips
+/// `session_job_meta_ready` false so other keys stay on the fast path). Account switch uses a
+/// separate `Sql` handle; DB close discards the map (a future cold read re-discovers any `-1`
+/// rows); rollbacks and concurrent edits are guarded by `Within::Done` and `WHERE sj.json = ?7`.
+/// Capped at `SESSION_JOB_COLS_REPAIR_MAX` deduplicated keys (overflow dropped; re-noted on a later
+/// cold read after earlier repairs bump `session_job_meta` generation).
+pub fn session_job_meta_note_pending(db : sql::Sql, st : String, key : String) -> Unit {
+  if db.is_read_only() || db.is_closed() || key == "" { return }
+  let rk = session_job_repair_key(st, key)
+  if db.tasks_later.contains(rk) { return }
+  let mut count = 0
+  for k in db.tasks_later.keys() {
+    if k.starts_with(SESSION_JOB_COLS_REPAIR_PREFIX) {
+      count += 1
+      if count >= SESSION_JOB_COLS_REPAIR_MAX { return }
+    }
+  }
+  db.tasks_later.set(rk, true)
+  db.tasks_later.set(SESSION_JOB_COLS_REPAIR_FLAG, true)
+}
+
+/// Whether this writable handle has read-discovered `-1` keys waiting for `session.jobCols` repair.
+pub fn session_job_meta_repair_pending(db : sql::Sql) -> Bool {
+  !db.is_read_only() && db.tasks_later.contains(SESSION_JOB_COLS_REPAIR_FLAG)
+}
 
 // REPLACE does not run delete triggers with recursive_triggers off. A legacy
 // insert must discard the old slots too, even when it replaced the marker.
 fn session_job_defs() -> Array[(String, String)] {
   let clear = " BEGIN DELETE FROM session_job WHERE station = new.station AND key = new.key; END"
   [
-    ("session_job", "CREATE TABLE IF NOT EXISTS session_job (station TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, jid TEXT, json TEXT NOT NULL, PRIMARY KEY (station, key, ord)) WITHOUT ROWID"),
-    ("session_job_jid", "CREATE INDEX IF NOT EXISTS session_job_jid ON session_job (station, key, jid) WHERE jid IS NOT NULL"),
+    ("session_job", SESSION_JOB_TABLE_SQL),
+    ("session_job_jid", SESSION_JOB_JID_SQL),
     ("session_job_drop", "CREATE TRIGGER session_job_drop AFTER DELETE ON session_detail_jobs BEGIN DELETE FROM session_job WHERE station = old.station AND key = old.key; END"),
     ("session_job_legacy_upd", "CREATE TRIGGER session_job_legacy_upd AFTER UPDATE OF jobs ON session_detail_jobs WHEN new.jobs <> 's'" + clear),
     ("session_job_legacy_ins", "CREATE TRIGGER session_job_legacy_ins AFTER INSERT ON session_detail_jobs WHEN new.jobs <> 's'" + clear),
+  ]
+}
+
+// Narrow side-table projection kept beside untouched 5-column `session_job`.
+// Triggers live on `session_job` so any writer (including downgraded cores with
+// `recursive_triggers=OFF`) marks changed rows `-1`, drops deleted/old-PK rows,
+// and cascades `session_detail_jobs` deletes without duplicate cleanup triggers.
+fn session_job_meta_defs() -> Array[(String, String)] {
+  [
+    (SESSION_JOB_META_NAME, SESSION_JOB_META_TABLE_SQL),
+    (SESSION_JOB_META_CURRENT_NAME, SESSION_JOB_META_CURRENT_SQL),
+    ("session_job_meta_ins", "CREATE TRIGGER session_job_meta_ins AFTER INSERT ON session_job BEGIN INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) VALUES (new.station, new.key, new.ord, new.jid, -1, '', 0) ON CONFLICT(station, key, ord) DO UPDATE SET jid = excluded.jid, is_service = -1, tone = '', ended_at = 0 WHERE session_job_meta.jid IS NOT excluded.jid OR session_job_meta.is_service IS NOT excluded.is_service OR session_job_meta.tone IS NOT excluded.tone OR session_job_meta.ended_at IS NOT excluded.ended_at; END"),
+    ("session_job_meta_upd", "CREATE TRIGGER session_job_meta_upd AFTER UPDATE ON session_job WHEN old.station IS NOT new.station OR old.key IS NOT new.key OR old.ord IS NOT new.ord OR old.json IS NOT new.json OR old.jid IS NOT new.jid BEGIN DELETE FROM session_job_meta WHERE (old.station IS NOT new.station OR old.key IS NOT new.key OR old.ord IS NOT new.ord) AND station = old.station AND key = old.key AND ord = old.ord; INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) VALUES (new.station, new.key, new.ord, new.jid, -1, '', 0) ON CONFLICT(station, key, ord) DO UPDATE SET jid = excluded.jid, is_service = -1, tone = '', ended_at = 0 WHERE session_job_meta.jid IS NOT excluded.jid OR session_job_meta.is_service IS NOT excluded.is_service OR session_job_meta.tone IS NOT excluded.tone OR session_job_meta.ended_at IS NOT excluded.ended_at; END"),
+    ("session_job_meta_del", "CREATE TRIGGER session_job_meta_del AFTER DELETE ON session_job BEGIN DELETE FROM session_job_meta WHERE station = old.station AND key = old.key AND ord = old.ord; END"),
   ]
 }
 
@@ -26,17 +126,89 @@ fn has_session_job(db : sql::Sql) -> Bool {
   }
 }
 
+fn has_session_job_meta(db : sql::Sql) -> Bool {
+  match db.verified_tables.get(SESSION_JOB_META_NAME) {
+    Some(v) => v
+    None => match db.all("SELECT type, tbl_name, name, sql FROM sqlite_master WHERE name GLOB 'session_job_meta*'") {
+      sql::SqlResult::Ok(rows) => {
+        let seen : Map[String, (String, String, String)] = Map::new()
+        for r in rows {
+          seen.set(sql::col_text(r, 2), (sql::col_text(r, 0), sql::col_text(r, 1), sql::col_text(r, 3)))
+        }
+        let mut ok = true
+        let mut idx_ok = false
+        for pair in session_job_meta_defs() {
+          let expected_type = if pair.0 == SESSION_JOB_META_NAME {
+            "table"
+          } else if pair.0 == SESSION_JOB_META_CURRENT_NAME {
+            "index"
+          } else {
+            "trigger"
+          }
+          let expected_tbl = if expected_type == "trigger" { "session_job" } else { SESSION_JOB_META_NAME }
+          let matched = match seen.get(pair.0) {
+            Some((typ, tbl, ddl)) if typ == expected_type && tbl == expected_tbl && ddl == pair.1.replace(" IF NOT EXISTS", "") => true
+            _ => false
+          }
+          if pair.0 == SESSION_JOB_META_CURRENT_NAME {
+            idx_ok = matched
+          } else if !matched {
+            ok = false
+          }
+        }
+        if ok {
+          match db.all("SELECT 1 FROM meta WHERE key = '" + SESSION_JOB_COLS_CURSOR_KEY + "' LIMIT 1") {
+            sql::SqlResult::Ok(rs) => if !rs.is_empty() { db.tasks_later.set(SESSION_JOB_COLS_TASK, true) }
+            sql::SqlResult::Err(_) => ok = false
+          }
+        }
+        db.verified_tables.set(SESSION_JOB_META_NAME, ok)
+        db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, ok && idx_ok)
+        ok
+      }
+      _ => false
+    }
+  }
+}
+
+fn has_session_job_meta_index(db : sql::Sql) -> sql::SqlResult[Bool] {
+  let want = SESSION_JOB_META_CURRENT_SQL.replace(" IF NOT EXISTS", "")
+  match row_typed(
+    db,
+    "SELECT type, tbl_name, sql FROM sqlite_master WHERE name = ?1",
+    [sql::SqlParam::Text(SESSION_JOB_META_CURRENT_NAME)],
+    fn(r : sql::SqlRow) -> (String, String, String) { (r.col_text(0), r.col_text(1), r.col_text(2)) },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((typ, tbl, ddl))) =>
+    sql::SqlResult::Ok(typ == "index" && tbl == SESSION_JOB_META_NAME && ddl == want)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(false)
+  }
+}
+
+fn has_session_job_meta_ready(db : sql::Sql) -> Bool {
+  has_session_job_meta(db) &&
+  db.verified_tables.get(SESSION_JOB_META_CURRENT_NAME) == Some(true) &&
+  !db.tasks_later.contains(SESSION_JOB_COLS_TASK)
+}
+
 fn ensure_session_job(db : sql::Sql, seen : Map[String, String]) -> sql::SqlResult[Unit] {
   let todo : Array[String] = []
+  let mut need_orphan_clean = false
+  let table_seen = seen.get("session_job")
   for pair in session_job_defs() {
     if seen.get(pair.0) == Some(pair.1.replace(" IF NOT EXISTS", "")) { continue }
     if pair.0 != "session_job" {
-      todo.push((if pair.0 == "session_job_jid" { "DROP INDEX IF EXISTS " } else { "DROP TRIGGER IF EXISTS " }) + pair.0)
+      let is_index = pair.0 == "session_job_jid"
+      if !is_index { need_orphan_clean = true }
+      todo.push((if is_index { "DROP INDEX IF EXISTS " } else { "DROP TRIGGER IF EXISTS " }) + pair.0)
     }
     todo.push(pair.1)
   }
   if !todo.is_empty() {
-    todo.push("DELETE FROM session_job WHERE station >= '' AND NOT EXISTS (SELECT 1 FROM session_detail_jobs d WHERE d.station=session_job.station AND d.key=session_job.key AND d.jobs='s')")
+    if need_orphan_clean && table_seen.is_some() {
+      todo.push("DELETE FROM session_job WHERE station >= '' AND NOT EXISTS (SELECT 1 FROM session_detail_jobs d WHERE d.station=session_job.station AND d.key=session_job.key AND d.jobs='s')")
+    }
     match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for stmt in todo {
         match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
@@ -49,4 +221,516 @@ fn ensure_session_job(db : sql::Sql, seen : Map[String, String]) -> sql::SqlResu
   }
   db.verified_tables.set("session_job", true)
   sql::SqlResult::Ok(())
+}
+
+fn ensure_session_job_meta(db : sql::Sql, seen : Map[String, String]) -> sql::SqlResult[Unit] {
+  let todo : Array[String] = []
+  let table_clean = SESSION_JOB_META_TABLE_SQL.replace(" IF NOT EXISTS", "")
+  let cur_clean = SESSION_JOB_META_CURRENT_SQL.replace(" IF NOT EXISTS", "")
+  let table_seen = seen.get(SESSION_JOB_META_NAME)
+  let table_ok = table_seen == Some(table_clean)
+  let idx_ok = seen.get(SESSION_JOB_META_CURRENT_NAME) == Some(cur_clean)
+  let mut retrigger = false
+  let mut defer_idx = false
+  let mut meta_empty_opt : Option[Bool] = None
+  if !table_ok {
+    // Table-schema drift only happens on incompatible DDL changes; SQLite cannot replace the table
+    // in place without leaving a second copy. `DROP TABLE` touches only the narrow side-table pages
+    // (freelist linking, zero `session_job` JSON overflow reads; 237 freed pages / 5.6 ms at 20k rows)
+    // and recreates both empty.
+    if table_seen.is_some() { todo.push("DROP TABLE IF EXISTS " + SESSION_JOB_META_NAME) }
+    todo.push(SESSION_JOB_META_TABLE_SQL)
+    todo.push(SESSION_JOB_META_CURRENT_SQL)
+    meta_empty_opt = Some(true)
+  } else if !idx_ok {
+    let empty = table_is_empty(db, "SELECT 1 FROM session_job_meta WHERE station >= '' LIMIT 1")
+    meta_empty_opt = Some(empty)
+    if empty {
+      if seen.get(SESSION_JOB_META_CURRENT_NAME).is_some() {
+        todo.push("DROP INDEX IF EXISTS " + SESSION_JOB_META_CURRENT_NAME)
+      }
+      todo.push(SESSION_JOB_META_CURRENT_SQL)
+    } else {
+      // Never drop/build `session_job_meta_current` synchronously on a non-empty side table:
+      // reuse `session.jobCols`'s `["c"]` clear phase and rebuild the index once empty.
+      defer_idx = true
+    }
+  }
+  for pair in session_job_meta_defs() {
+    if pair.0 == SESSION_JOB_META_NAME || pair.0 == SESSION_JOB_META_CURRENT_NAME { continue }
+    if seen.get(pair.0) == Some(pair.1.replace(" IF NOT EXISTS", "")) { continue }
+    todo.push("DROP TRIGGER IF EXISTS " + pair.0)
+    todo.push(pair.1)
+    retrigger = true
+  }
+  let had_cursor = seen.contains(SESSION_JOB_COLS_CURSOR_KEY)
+  let mut need_task = had_cursor
+  if !table_ok || retrigger || defer_idx {
+    // Clearing stale/orphan rows stays strictly O(1) on open: reset cursor to `["c"]`
+    // and let `session.jobCols` wipe `session_job_meta` in bounded steps before rebuilding any index or backfilling.
+    let meta_empty = match meta_empty_opt {
+      Some(v) => v
+      None => table_is_empty(db, "SELECT 1 FROM session_job_meta WHERE station >= '' LIMIT 1")
+    }
+    let src_empty = table_is_empty(db, "SELECT 1 FROM session_job WHERE station >= '' LIMIT 1")
+    let next_cursor = if (retrigger || defer_idx) && !meta_empty {
+      Some(SESSION_JOB_META_CLEAR_START)
+    } else if !src_empty {
+      Some(SESSION_JOB_META_FILL_START)
+    } else {
+      None
+    }
+    match next_cursor {
+      Some(cur) => {
+        todo.push("INSERT INTO meta (key, value) VALUES ('" + SESSION_JOB_COLS_CURSOR_KEY + "', '" + cur + "') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value")
+        need_task = true
+      }
+      None => {
+        if had_cursor {
+          todo.push("DELETE FROM meta WHERE key = '" + SESSION_JOB_COLS_CURSOR_KEY + "'")
+        }
+        need_task = false
+      }
+    }
+  }
+  if !todo.is_empty() {
+    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for stmt in todo {
+        match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      sql::SqlResult::Ok(())
+    }) {
+      sql::SqlResult::Err(e) => {
+        db.verified_tables.set(SESSION_JOB_META_NAME, false)
+        db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, false)
+        db.tasks_later.remove(SESSION_JOB_COLS_TASK)
+        return sql::SqlResult::Err(e)
+      }
+      _ => ()
+    }
+  }
+  db.verified_tables.set(SESSION_JOB_META_NAME, true)
+  db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, !defer_idx)
+  if need_task {
+    db.tasks_later.set(SESSION_JOB_COLS_TASK, true)
+  } else {
+    db.tasks_later.remove(SESSION_JOB_COLS_TASK)
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Whether `session.jobCols` still has rows left to clear, backfill, or repair into `session_job_meta`.
+pub fn maint_session_job_cols_pending(db : sql::Sql) -> Bool {
+  !db.is_read_only() && (db.tasks_later.contains(SESSION_JOB_COLS_TASK) || session_job_meta_repair_pending(db)) && has_session_job(db) && has_session_job_meta(db)
+}
+
+/// One paginated, budgeted step for `session_job_meta` maintenance (`["c", ...]` clears stale/orphan rows
+/// after trigger loss; `["b", ...]` fills missing or `-1` rows; when no `meta` cursor exists, repairs
+/// read-discovered `-1` keys from `db.tasks_later` without ever overwriting computed `0`/`1`/`-2` rows
+/// or losing concurrent edits). Dropping a repair key from `db.tasks_later` on `Out` at `limit <= 1`,
+/// `Failed`, or `Refused` affects only speed (preventing one stuck key from blocking others or looping
+/// on re-enqueue), not correctness: rolled-back steps leave rows at `-1` for fallback reads, and a
+/// future cold read re-registers the key.
+pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  if db.is_read_only() || !has_session_job(db) || !has_session_job_meta(db) {
+    db.tasks_later.remove(SESSION_JOB_COLS_TASK)
+    clear_session_job_meta_repairs(db)
+    return MaintStepped::More(false)
+  }
+  let limit = if n < 1 { 1 } else { n }
+  let mut rebuilt_idx = false
+  let mut attempted_rk : Option[String] = None
+  let mut finished_rk : Option[String] = None
+  let mut cleared_repair_flag = false
+  let w = maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let burst = sql::Burst::in_step(d)
+    let cursor_opt = match row_typed(
+      d,
+      "SELECT json_array_length(value), json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM meta WHERE key = ?1",
+      [sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)],
+      fn(r : sql::SqlRow) -> (Int, String, String, String, Int64) {
+        let len = r.col_int(0)
+        let phase = if len >= 1 { r.col_text(1) } else { "b" }
+        if len == 4 {
+          (4, phase, r.col_text(2), r.col_text(3), r.col_int64(4))
+        } else {
+          (1, phase, "", "", 0L)
+        }
+      },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(c) => c
+    }
+    let cursor = match cursor_opt {
+      Some(c) => c
+      None => {
+        let mut pick : Option[String] = None
+        for k in d.tasks_later.keys() {
+          if k.starts_with(SESSION_JOB_COLS_REPAIR_PREFIX) {
+            match pick {
+              None => pick = Some(k)
+              Some(cur) => if k < cur { pick = Some(k) }
+            }
+          }
+        }
+        let rk = match pick {
+          Some(k) => k
+          None => {
+            cleared_repair_flag = true
+            return sql::SqlResult::Ok(false)
+          }
+        }
+        attempted_rk = Some(rk)
+        let (rep_st, rep_key) = match parse_session_job_repair_key(rk) {
+          Some(pair) => pair
+          None => {
+            finished_rk = Some(rk)
+            let more = has_any_session_job_repair_key(d, exclude=rk)
+            if !more { cleared_repair_flag = true }
+            return sql::SqlResult::Ok(more)
+          }
+        }
+        let rep_rows : Array[(Int64, Option[String], Option[String])] = []
+        match burst.query_each(
+          "SELECT m.ord, sj.jid, sj.json " +
+          "FROM session_job_meta m INDEXED BY session_job_meta_current " +
+          "LEFT JOIN session_job sj ON sj.station = m.station AND sj.key = m.key AND sj.ord = m.ord " +
+          "WHERE m.station = ?1 AND m.key = ?2 AND m.is_service < 0 AND m.is_service = -1 " +
+          "ORDER BY m.ord LIMIT ?3",
+          [sql::SqlParam::Text(rep_st), sql::SqlParam::Text(rep_key), sql::SqlParam::Int(limit)],
+          fn(r : sql::SqlRow) -> Bool {
+            rep_rows.push((r.col_int64(0), r.col_opt_text(1), r.col_opt_text(2)))
+            true
+          },
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        for row in rep_rows {
+          match row.2 {
+            None =>
+            match burst.run_typed(
+              "DELETE FROM session_job_meta WHERE station=?1 AND key=?2 AND ord=?3",
+              [sql::SqlParam::Text(rep_st), sql::SqlParam::Text(rep_key), sql::SqlParam::Int64(row.0)],
+            ) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              _ => ()
+            }
+            Some(raw) => {
+              let cols = match base_codec::json_parse(raw) {
+                base_codec::JsonParseResult::Ok(v) => session_job_cols(v)
+                base_codec::JsonParseResult::Err(_) => (-2, "", 0L)
+              }
+              let jid_param = match row.1 { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
+              match burst.run_typed(
+                "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) " +
+                "SELECT sj.station, sj.key, sj.ord, sj.jid, ?4, ?5, ?6 " +
+                "FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord " +
+                "WHERE sj.station = ?1 AND sj.key = ?2 AND sj.ord = ?3 AND sj.json = ?7 AND sj.jid IS ?8 AND (m.is_service IS NULL OR m.is_service = -1) " +
+                "ON CONFLICT(station, key, ord) DO UPDATE SET jid = excluded.jid, is_service = excluded.is_service, tone = excluded.tone, ended_at = excluded.ended_at WHERE session_job_meta.is_service = -1",
+                [
+                  sql::SqlParam::Text(rep_st),
+                  sql::SqlParam::Text(rep_key),
+                  sql::SqlParam::Int64(row.0),
+                  sql::SqlParam::Int(cols.0),
+                  sql::SqlParam::Text(cols.1),
+                  sql::SqlParam::Int64(cols.2),
+                  sql::SqlParam::Text(raw),
+                  jid_param,
+                ],
+              ) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                _ => ()
+              }
+            }
+          }
+        }
+        if rep_rows.length() < limit {
+          finished_rk = Some(rk)
+          let more = has_any_session_job_repair_key(d, exclude=rk)
+          if !more { cleared_repair_flag = true }
+          return sql::SqlResult::Ok(more)
+        }
+        return sql::SqlResult::Ok(true)
+      }
+    }
+    if cursor.1 == "c" {
+      let drop_rows : Array[(String, String, Int64)] = []
+      let mut last_st = cursor.2
+      let mut last_key = cursor.3
+      let mut last_ord = cursor.4
+      let q = if cursor.0 == 4 {
+        "SELECT station, key, ord FROM session_job_meta WHERE (station, key, ord) > (?1, ?2, ?3) ORDER BY station, key, ord LIMIT ?4"
+      } else {
+        "SELECT station, key, ord FROM session_job_meta WHERE station >= '' ORDER BY station, key, ord LIMIT ?1"
+      }
+      let params = if cursor.0 == 4 {
+        [sql::SqlParam::Text(cursor.2), sql::SqlParam::Text(cursor.3), sql::SqlParam::Int64(cursor.4), sql::SqlParam::Int(limit)]
+      } else {
+        [sql::SqlParam::Int(limit)]
+      }
+      match burst.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+        let st = r.col_text(0)
+        let key = r.col_text(1)
+        let ord = r.col_int64(2)
+        last_st = st
+        last_key = key
+        last_ord = ord
+        drop_rows.push((st, key, ord))
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      for row in drop_rows {
+        match burst.run_typed(
+          "DELETE FROM session_job_meta WHERE station=?1 AND key=?2 AND ord=?3",
+          [sql::SqlParam::Text(row.0), sql::SqlParam::Text(row.1), sql::SqlParam::Int64(row.2)],
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      if drop_rows.length() >= limit {
+        match burst.run_typed(
+          "UPDATE meta SET value = json_array('c', ?1, ?2, ?3) WHERE key = ?4",
+          [sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key), sql::SqlParam::Int64(last_ord), sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)],
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => return sql::SqlResult::Ok(true)
+        }
+      }
+      if !table_is_empty(d, "SELECT 1 FROM session_job_meta WHERE station >= '' LIMIT 1") {
+        // Concurrent insert landed before the last clear step; restart clear so index rebuild runs only when empty.
+        return match burst.run_typed(
+          "UPDATE meta SET value = ?1 WHERE key = ?2",
+          [sql::SqlParam::Text(SESSION_JOB_META_CLEAR_START), sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)],
+        ) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          _ => sql::SqlResult::Ok(true)
+        }
+      }
+      match has_session_job_meta_index(d) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(true) => ()
+        sql::SqlResult::Ok(false) => {
+          match d.exec("DROP INDEX IF EXISTS " + SESSION_JOB_META_CURRENT_NAME) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+          match d.exec(SESSION_JOB_META_CURRENT_SQL) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => rebuilt_idx = true
+          }
+        }
+      }
+      if table_is_empty(d, "SELECT 1 FROM session_job WHERE station >= '' LIMIT 1") {
+        return match burst.run_typed("DELETE FROM meta WHERE key = ?1", [sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)]) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          _ => {
+            let more = has_any_session_job_repair_key(d)
+            if !more { cleared_repair_flag = true }
+            sql::SqlResult::Ok(more)
+          }
+        }
+      }
+      return match burst.run_typed(
+        "UPDATE meta SET value = ?1 WHERE key = ?2",
+        [sql::SqlParam::Text(SESSION_JOB_META_FILL_START), sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)],
+      ) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        _ => sql::SqlResult::Ok(true)
+      }
+    }
+    let pending : Array[(String, String, Int64, Option[String], String, Bool)] = []
+    let mut last_st = cursor.2
+    let mut last_key = cursor.3
+    let mut last_ord = cursor.4
+    let q = if cursor.0 == 4 {
+      "SELECT sj.station, sj.key, sj.ord, sj.jid, sj.json, m.is_service FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord WHERE (sj.station, sj.key, sj.ord) > (?1, ?2, ?3) ORDER BY sj.station, sj.key, sj.ord LIMIT ?4"
+    } else {
+      "SELECT sj.station, sj.key, sj.ord, sj.jid, sj.json, m.is_service FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord WHERE sj.station >= '' ORDER BY sj.station, sj.key, sj.ord LIMIT ?1"
+    }
+    let params = if cursor.0 == 4 {
+      [sql::SqlParam::Text(cursor.2), sql::SqlParam::Text(cursor.3), sql::SqlParam::Int64(cursor.4), sql::SqlParam::Int(limit)]
+    } else {
+      [sql::SqlParam::Int(limit)]
+    }
+    match burst.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+      let st = r.col_text(0)
+      let key = r.col_text(1)
+      let ord = r.col_int64(2)
+      let jid = r.col_opt_text(3)
+      let raw = r.col_text(4)
+      let needs_fill = r.col_is_null(5) || r.col_int(5) == -1
+      last_st = st
+      last_key = key
+      last_ord = ord
+      pending.push((st, key, ord, jid, raw, needs_fill))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    for row in pending {
+      if !row.5 { continue }
+      let cols = match base_codec::json_parse(row.4) {
+        base_codec::JsonParseResult::Ok(v) => session_job_cols(v)
+        base_codec::JsonParseResult::Err(_) => (-2, "", 0L)
+      }
+      let jid_param = match row.3 { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
+      match burst.run_typed(
+        "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) " +
+        "SELECT sj.station, sj.key, sj.ord, sj.jid, ?4, ?5, ?6 " +
+        "FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord " +
+        "WHERE sj.station = ?1 AND sj.key = ?2 AND sj.ord = ?3 AND sj.json = ?7 AND sj.jid IS ?8 AND (m.is_service IS NULL OR m.is_service = -1) " +
+        "ON CONFLICT(station, key, ord) DO UPDATE SET jid = excluded.jid, is_service = excluded.is_service, tone = excluded.tone, ended_at = excluded.ended_at WHERE session_job_meta.is_service = -1",
+        [
+          sql::SqlParam::Text(row.0),
+          sql::SqlParam::Text(row.1),
+          sql::SqlParam::Int64(row.2),
+          sql::SqlParam::Int(cols.0),
+          sql::SqlParam::Text(cols.1),
+          sql::SqlParam::Int64(cols.2),
+          sql::SqlParam::Text(row.4),
+          jid_param,
+        ],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    if pending.length() >= limit {
+      match burst.run_typed(
+        "UPDATE meta SET value = json_array('b', ?1, ?2, ?3) WHERE key = ?4",
+        [sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key), sql::SqlParam::Int64(last_ord), sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => return sql::SqlResult::Ok(true)
+      }
+    }
+    match burst.run_typed("DELETE FROM meta WHERE key = ?1", [sql::SqlParam::Text(SESSION_JOB_COLS_CURSOR_KEY)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => {
+        let more = has_any_session_job_repair_key(d)
+        if !more { cleared_repair_flag = true }
+        sql::SqlResult::Ok(more)
+      }
+    }
+  })
+  match w {
+    sql::Within::Done(more) => {
+      match finished_rk {
+        Some(rk) => db.tasks_later.remove(rk)
+        None => ()
+      }
+      if cleared_repair_flag || !has_any_session_job_repair_key(db) {
+        db.tasks_later.remove(SESSION_JOB_COLS_REPAIR_FLAG)
+      }
+      if !more { db.tasks_later.remove(SESSION_JOB_COLS_TASK) }
+      if rebuilt_idx { db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, true) }
+    }
+    sql::Within::Out(_) =>
+    if limit <= 1 {
+      match attempted_rk {
+        Some(rk) => drop_session_job_repair_key(db, rk)
+        None => ()
+      }
+    }
+    sql::Within::Failed(_) | sql::Within::Refused(_) =>
+    match attempted_rk {
+      Some(rk) => drop_session_job_repair_key(db, rk)
+      None => ()
+    }
+  }
+  maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}
+
+/// Whether `session_job_meta` and its partial covering index are verified and backfill is idle.
+pub fn session_job_meta_ready(db : sql::Sql) -> Bool {
+  has_session_job_meta_ready(db)
+}
+
+/// Return which of the given split (`jobs='s'`) agents hold each candidate job id using the covering
+/// `session_job_jid` index only (never reads `session_job.json` or `session_detail_jobs`). Callers
+/// pass only keys already proved to be served from `session_job_meta_current`. Keys in the outer
+/// map are raw job `id` strings; inner maps contain each owning agent `key`.
+/// Note: query work is O(keys.length() * ids.length()) covering-index probes (measured ~2.2 ms at 100x100).
+pub fn session_job_owners_many(
+  db : sql::Sql,
+  st : String,
+  keys : Array[String],
+  ids : Array[String],
+) -> sql::SqlResult[Map[String, Map[String, Bool]]] {
+  let out : Map[String, Map[String, Bool]] = Map::new()
+  let uniq_keys : Array[String] = []
+  let seen_keys : Map[String, Bool] = Map::new()
+  for k in keys {
+    if k != "" && !seen_keys.contains(k) {
+      seen_keys.set(k, true)
+      uniq_keys.push(k)
+    }
+  }
+  let uniq_jids : Array[String] = []
+  let jid_to_id : Map[String, String] = Map::new()
+  for id in ids {
+    if id == "" { continue }
+    let jid = base_codec::json_stringify(base_codec::json_str(id))
+    if !jid_to_id.contains(jid) {
+      jid_to_id.set(jid, id)
+      uniq_jids.push(jid)
+    }
+  }
+  if uniq_keys.is_empty() || uniq_jids.is_empty() || !has_session_job(db) {
+    return sql::SqlResult::Ok(out)
+  }
+  // Keep `json_each(keys)` and `json_each(jids)` outer so SQLite probes the covering
+  // `session_job_jid` index directly instead of scanning the station.
+  let q = "SELECT k.value, j.value " +
+  "FROM json_each(?1) AS k " +
+  "CROSS JOIN json_each(?2) AS j " +
+  "WHERE EXISTS (" +
+  "SELECT 1 FROM session_job sj INDEXED BY session_job_jid " +
+  "WHERE sj.station = ?3 AND sj.key = k.value AND sj.jid = j.value)"
+  let mut ki = 0
+  while ki < uniq_keys.length() {
+    let kbatch : Array[base_codec::Json] = []
+    while ki < uniq_keys.length() && kbatch.length() < 200 {
+      kbatch.push(base_codec::json_str(uniq_keys[ki]))
+      ki += 1
+    }
+    let kjson = base_codec::json_stringify(base_codec::json_arr(kbatch))
+    let mut ji = 0
+    while ji < uniq_jids.length() {
+      let jbatch : Array[base_codec::Json] = []
+      while ji < uniq_jids.length() && jbatch.length() < 200 {
+        jbatch.push(base_codec::json_str(uniq_jids[ji]))
+        ji += 1
+      }
+      let jjson = base_codec::json_stringify(base_codec::json_arr(jbatch))
+      match db.query_each(q, [sql::SqlParam::Text(kjson), sql::SqlParam::Text(jjson), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+        let key = r.col_text(0)
+        let jid = r.col_text(1)
+        match jid_to_id.get(jid) {
+          Some(id) => {
+            let owners = match out.get(id) {
+              Some(m) => m
+              None => {
+                let m : Map[String, Bool] = Map::new()
+                out.set(id, m)
+                m
+              }
+            }
+            owners.set(key, true)
+          }
+          None => ()
+        }
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
 }

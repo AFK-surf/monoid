@@ -1,0 +1,387 @@
+import "base_codec"
+import "readops_core"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn ic_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("identities_cache_test: " + msg)
+  }
+}
+
+fn ic_arr_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+test "identities_cache: hit, unrelated writes, identities write invalidation, uncommitted tx, external write past 15s, ASCII lower, order, caller copy" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "id-cache")
+  let p = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match station_store::init_schema(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  let db2 = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  ic_must(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES('Alice@Example.com','U-A2',20),('alice@example.com','U-A1',10),('ALICE@EXAMPLE.COM','U-A3',30),('Älice@example.com','U-UNI-UP',1),('älice@example.com','U-UNI-LO',2)", []).is_ok(), "seed")
+
+  let queries : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { queries[0] = queries[0] + 1 }
+  }))
+
+  let t0 = 100000L
+  // 1. Cold fill + ORDER BY at + ASCII-only lower().
+  let a1 = match readops_core::viewer_slack_users_at(db, "aLiCe@eXaMpLe.CoM", t0) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a1, ["U-A1", "U-A2", "U-A3"]), "order by at and ASCII lower")
+  ic_must(queries[0] == 1, "first call loads once")
+
+  // Non-ASCII case MUST NOT fold (matches SQLite ASCII-only lower()).
+  let u_up = match readops_core::viewer_slack_users_at(db, "ÄLICE@EXAMPLE.COM", t0 + 10L) { Ok(v) => v; Err(e) => panic(e.message) }
+  let u_lo = match readops_core::viewer_slack_users_at(db, "äLICE@EXAMPLE.COM", t0 + 20L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(u_up, ["U-UNI-UP"]), "non-ASCII upper stays distinct")
+  ic_must(ic_arr_eq(u_lo, ["U-UNI-LO"]), "non-ASCII lower stays distinct")
+  ic_must(queries[0] == 1, "warm hits run 0 SQL")
+
+  // Caller mutating returned array must not corrupt cache.
+  a1.push("MUTATED")
+  let a2 = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 30L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a2, ["U-A1", "U-A2", "U-A3"]), "cached array immune to caller mutation")
+  ic_must(queries[0] == 1, "still 0 extra SQL")
+
+  // 2. Unrelated write on db2 must NOT invalidate cache (in-window and past 15s window).
+  ic_must(db2.run("INSERT INTO usage(id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output) VALUES('u-unrel',1,'s1','claude',1,0,0,0,1)", []).is_ok(), "unrelated usage write")
+  let a3 = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 100L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a3, ["U-A1", "U-A2", "U-A3"]), "unrelated write keeps hit in window")
+  ic_must(queries[0] == 1, "no reload after unrelated write")
+  let a4 = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a4, ["U-A1", "U-A2", "U-A3"]), "unrelated write keeps hit past 15s window via external stamp")
+  ic_must(queries[0] == 1, "no reload past 15s after unrelated in-process write")
+
+  // 3. Write to identities on db2 immediately invalidates cache (even inside 15s window).
+  ic_must(db2.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-A0',5)", []).is_ok(), "write identities on db2")
+  let a5 = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20010L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a5, ["U-A0", "U-A1", "U-A2", "U-A3"]), "immediate invalidation on identities write")
+  ic_must(queries[0] == 2, "reloaded once after identities write")
+
+  // 4. Same-connection uncommitted transaction sees its own uncommitted write and leaves cache clean.
+  ic_must(db.exec("BEGIN IMMEDIATE").is_ok(), "begin tx")
+  ic_must(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-TX',40)", []).is_ok(), "tx insert")
+  let in_tx = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20020L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(in_tx, ["U-A0", "U-A1", "U-A2", "U-A3", "U-TX"]), "tx sees uncommitted row")
+  ic_must(db.exec("ROLLBACK").is_ok(), "rollback tx")
+  let after_rb = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20030L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(after_rb, ["U-A0", "U-A1", "U-A2", "U-A3"]), "rollback leaves no phantom row")
+
+  // 5. External writer bypassing sql_db: caught once 15s window expires.
+  let q_before_ext = queries[0]
+  let ext = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(ext.exec("INSERT INTO identities(viewer, slack_user, at) VALUES('LIN@Example.com','U-LIN-EXT',99)").is_ok(), "external insert")
+  let _ = ext.close()
+  let lin_in_win = match readops_core::viewer_slack_users_at(db, "lin@example.com", t0 + 20100L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(lin_in_win.length() == 0, "external write deferred inside 15s window")
+  let lin_after_exp = match readops_core::viewer_slack_users_at(db, "lin@example.com", t0 + 40000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(lin_after_exp, ["U-LIN-EXT"]), "external write caught past 15s window")
+  ic_must(queries[0] > q_before_ext, "reloaded after external write past 15s window")
+
+  db.set_query_observer(None)
+  db2.close()
+  db.close()
+  ds_rm_rf(dir)
+}
+
+test "identities_cache: falls back to direct SQL when table exceeds 4096 rows" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "id-cache-overflow")
+  let p = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match station_store::init_schema(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<4097 {
+        let _ = t.run(
+          "INSERT INTO identities(viewer, slack_user, at) VALUES(?1, ?2, ?3)",
+          [base_codec::json_str("user" + i.to_string() + "@example.com"), base_codec::json_str("U" + i.to_string()), sql_db::int64_to_json(i.to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 4097 rows",
+  )
+
+  let seen : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { seen.push(sql) }
+  }))
+  let t0 = 500000L
+  let r1 = match readops_core::viewer_slack_users_at(db, "USER4096@EXAMPLE.COM", t0) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(r1, ["U4096"]), "overflow row returned accurately")
+  let r2 = match readops_core::viewer_slack_users_at(db, "user0@example.com", t0 + 10L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(r2, ["U0"]), "second overflow call accurate")
+  db.set_query_observer(None)
+  // First call: LIMIT 4097 detects overflow + direct per-viewer query; second call: goes straight to direct per-viewer query.
+  ic_must(seen.length() == 3, "expected LIMIT 4097 + 2 direct queries, got " + seen.length().to_string())
+  ic_must(seen[0].contains("LIMIT 4097"), "first query probes 4097 limit")
+  ic_must(seen[1].contains("WHERE lower(viewer) = lower(?)"), "first fallback uses direct query")
+  ic_must(seen[2].contains("WHERE lower(viewer) = lower(?)"), "subsequent call bypasses full scan")
+  db.close()
+  ds_rm_rf(dir)
+}
+
+test "identities_cache: works inside read_snapshot_err and read_snapshot_within, handles concurrent writes, inode swap, and deferred external write" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "id-cache-snap")
+  let p = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match station_store::init_schema(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  let db2 = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-S1',10)", []).is_ok(), "seed")
+
+  let queries : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { queries[0] = queries[0] + 1 }
+  }))
+
+  let t0 = 900000L
+  // 1. Cold fill + warm hit inside read_snapshot_err (matches reader_data Reader::read_result).
+  let r_err : Result[Unit, sql_db::SqlError] = db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Unit, sql_db::SqlError] {
+    let a = readops_core::viewer_slack_users_at(db, "alice@example.com", t0)?
+    let b = readops_core::viewer_slack_users_at(db, "ALICE@EXAMPLE.COM", t0 + 10L)?
+    ic_must(ic_arr_eq(a, ["U-S1"]) && ic_arr_eq(b, ["U-S1"]), "read_snapshot_err returns row")
+    Ok(())
+  })
+  ic_must(r_err.is_ok(), "read_snapshot_err ok")
+  ic_must(queries[0] == 1, "read_snapshot_err cold fill = 1 SQL, warm hit = 0 SQL, got " + queries[0].to_string())
+
+  // Warm hit inside read_snapshot_within.
+  let b = sql_db::budget(steps=100000L, ms=5000L)
+  let r_w = db.read_snapshot_within(b, fn() -> Result[Array[String], sql_db::SqlError] {
+    readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20L)
+  })
+  match r_w {
+    sql_db::Within::Done(Ok(rows)) => ic_must(ic_arr_eq(rows, ["U-S1"]), "read_snapshot_within hit")
+    _ => panic("read_snapshot_within unexpected result")
+  }
+  ic_must(queries[0] == 1, "read_snapshot_within served from cache with 0 SQL")
+
+  // 2. Concurrent writes inside read_snapshot_err:
+  //    - unrelated write keeps 0 SQL cache hit;
+  //    - identities write drops db.identities_cache_gen() to None -> direct SQL without polluting cache.
+  let r_conc : Result[Unit, sql_db::SqlError] = db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Unit, sql_db::SqlError] {
+    // Take SQLite read snapshot before db2 commits so tx snapshot stays at U-S1.
+    let _ = db.first("SELECT count(*) AS c FROM identities", [])?
+    ic_must(db2.run("INSERT INTO usage(id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output) VALUES('u-snap',1,'s1','claude',1,0,0,0,1)", []).is_ok(), "unrelated write")
+    let hit = readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 30L)?
+    ic_must(ic_arr_eq(hit, ["U-S1"]), "unrelated write keeps hit")
+    ic_must(queries[0] == 2, "unrelated write ran 0 extra viewer_slack_users SQL (only count probe), got " + queries[0].to_string())
+    ic_must(db2.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-S2',20)", []).is_ok(), "concurrent identities write")
+    let tx_view = readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 40L)?
+    ic_must(ic_arr_eq(tx_view, ["U-S1"]), "tx keeps its own snapshot via direct SQL")
+    ic_must(queries[0] == 3, "concurrent identities write bypassed cache to direct SQL")
+    Ok(())
+  })
+  ic_must(r_conc.is_ok(), "r_conc ok")
+  // Post-snapshot read must see U-S2 (cache was NOT polluted with stale U-S1 under the new generation).
+  let after_conc = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 50L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(after_conc, ["U-S1", "U-S2"]), "post-snapshot read loads fresh U-S2")
+  ic_must(queries[0] == 4, "reloaded once after concurrent write")
+
+  // 3. Deferred read_snapshot_err past 15s window with external write between BEGIN and first SELECT.
+  let r_ext : Result[Unit, sql_db::SqlError] = db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Unit, sql_db::SqlError] {
+    let ext = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    ic_must(ext.exec("INSERT INTO identities(viewer, slack_user, at) VALUES('lin@example.com','U-EXT-SNAP',99)").is_ok(), "ext snap write")
+    let _ = ext.close()
+    let got = readops_core::viewer_slack_users_at(db, "lin@example.com", t0 + 25000L)?
+    ic_must(ic_arr_eq(got, ["U-EXT-SNAP"]), "external write after deferred BEGIN caught past 15s window")
+    Ok(())
+  })
+  ic_must(r_ext.is_ok(), "r_ext ok")
+  ic_must(queries[0] == 5, "reloaded on external write past 15s window inside read_snapshot_err")
+  // Because `r_ext` ran inside `read_snapshot_err` after expiry, it MUST NOT have re-cached its snapshot at t0 + 25000L.
+  let after_ext = match readops_core::viewer_slack_users_at(db, "lin@example.com", t0 + 25010L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(after_ext, ["U-EXT-SNAP"]), "autocommit read sees external row")
+  ic_must(queries[0] == 6, "expired read_snapshot_err did not re-cache; autocommit reloaded once")
+
+  // 4. Same-path DB swap (new inode, IDENTICAL SHARED_IDENTITIES_GEN) inside 15s window must miss immediately.
+  // Prepare `p_alt` before warming `db` so swapping via `rename` + `Db::attach` does NOT bump SHARED_IDENTITIES_GEN.
+  let p_alt = dir + "/alt.db"
+  let db_alt = match sql_db::Db::create(p_alt) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match station_store::init_schema(db_alt) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(db_alt.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-NEW-INODE',1)", []).is_ok(), "seed alt db")
+  db_alt.close()
+  // Warm cache for `p` under the current generation.
+  let warm_old = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 25050L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(warm_old, ["U-S1", "U-S2"]), "warm old inode cache")
+  let gen_before_swap = sql_db::identities_write_gen()
+  let fk_old = db.opened_file_key()
+  let db_hold = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  db2.close()
+  db.close()
+  let _ = station_sys::unlink(p + "-wal")
+  let _ = station_sys::unlink(p + "-shm")
+  ic_must(station_sys::unlink(p), "unlink old db")
+  let _ = station_sys::unlink(p_alt + "-wal")
+  let _ = station_sys::unlink(p_alt + "-shm")
+  ic_must(station_sys::rename(p_alt, p), "rename alt db onto p")
+  let db_new = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fk_new = db_new.opened_file_key()
+  ic_must(sql_db::identities_write_gen() == gen_before_swap, "swap kept SHARED_IDENTITIES_GEN unchanged")
+  ic_must(fk_old.is_some() && fk_new.is_some() && fk_old != fk_new, "recreated db has distinct inode file_key")
+  let q_new : Array[Int] = [0]
+  db_new.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { q_new[0] = q_new[0] + 1 }
+  }))
+  // Still well inside the 15s window (t0 + 25100L vs t0 + 25050L): MUST miss old inode entry solely via file_key.
+  let from_new = match readops_core::viewer_slack_users_at(db_new, "alice@example.com", t0 + 25100L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(from_new, ["U-NEW-INODE"]), "new inode inside 15s window reads new data, not old cache")
+  ic_must(q_new[0] == 1, "new inode missed old cache and loaded once")
+  // Verify :memory: and closed Db return None from identities_cache_gen().
+  let mem = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(mem.identities_cache_gen() == None && mem.opened_file_key() == None, ":memory: ineligible")
+  mem.close()
+  db_new.set_query_observer(None)
+  db_new.close()
+  ic_must(db_new.identities_cache_gen() == None, "closed db ineligible")
+  db_hold.close()
+  ds_rm_rf(dir)
+}
+
+test "identities_cache: ext_token None renewal hits past 15s when unchanged and invalidates when data_version moves" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "id-cache-notok")
+  let p = dir + "/plain.db"
+  let p_moved = dir + "/plain-moved.db"
+  // Create a DELETE-journal-mode DB (single file, no WAL/SHM sidecars) so renaming isolates `ext_token == None`.
+  let init = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(init.exec("CREATE TABLE identities(viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(viewer, slack_user)); INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-NT1',10)").is_ok(), "init plain db")
+  let _ = init.close()
+  let db = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  // Rename file while `db` remains open on the original inode -> `external_write_token()` returns `None`.
+  ic_must(station_sys::rename(p, p_moved), "move db aside")
+  ic_must(db.external_write_token().is_none(), "moved db returns ext_token == None")
+
+  let queries : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { queries[0] = queries[0] + 1 }
+  }))
+  let t0 = 700000L
+  let a1 = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a1, ["U-NT1"]), "initial fill under ext_token == None")
+  ic_must(queries[0] == 1, "initial fill ran 1 SQL")
+
+  // Unchanged past 15s window: renews via data_version with 0 extra FROM identities SQL.
+  let a2 = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(a2, ["U-NT1"]), "unchanged renewal past 15s returns cached row")
+  ic_must(queries[0] == 1, "unchanged renewal past 15s ran 0 FROM identities SQL")
+
+  // Move file back onto `p` so `upgraded_ext` becomes `Some(...)`, then write via raw sqlite_ffi to bump `data_version`.
+  // Capturing `upgraded_ext` BEFORE `data_version` ensures the changed `dv` rejects renewal and forces reload.
+  ic_must(station_sys::rename(p_moved, p), "move db back")
+  let ext = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(ext.exec("INSERT INTO identities(viewer, slack_user, at) VALUES('lin@example.com','U-NT-EXT',99)").is_ok(), "external write bumps data_version")
+  let _ = ext.close()
+  let lin = match readops_core::viewer_slack_users_at(db, "lin@example.com", t0 + 40000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(lin, ["U-NT-EXT"]), "data_version change invalidates ext_token == None renewal")
+  ic_must(queries[0] == 2, "reloaded once after data_version change")
+  // Subsequent read hits the newly upgraded cache with 0 extra SQL.
+  let lin2 = match readops_core::viewer_slack_users_at(db, "lin@example.com", t0 + 40050L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(lin2, ["U-NT-EXT"]), "post-upgrade cache hit")
+  ic_must(queries[0] == 2, "post-upgrade hit ran 0 SQL")
+
+  db.set_query_observer(None)
+  db.close()
+  ds_rm_rf(dir)
+}
+
+test "identities_cache: unrelated external write lets consecutive new snapshots refill cache once" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "id-cache-r4-unrelated")
+  let p = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match station_store::init_schema(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-R4-A',10)", []).is_ok(), "seed")
+
+  let queries : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { queries[0] = queries[0] + 1 }
+  }))
+
+  let t0 = 1200000L
+  let r0 : Result[Array[String], sql_db::SqlError] = db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Array[String], sql_db::SqlError] {
+    readops_core::viewer_slack_users_at(db, "alice@example.com", t0)
+  })
+  match r0 {
+    Ok(rows) => ic_must(ic_arr_eq(rows, ["U-R4-A"]), "initial snapshot row")
+    Err(e) => panic(e.message)
+  }
+  ic_must(queries[0] == 1, "initial fill ran 1 SQL")
+
+  // External process writes to an unrelated table (moves file stamp without bumping SHARED_IDENTITIES_GEN).
+  let ext = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(ext.exec("INSERT INTO usage(id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output) VALUES('u-ext-unrel',1,'s1','claude',1,0,0,0,1)").is_ok(), "external unrelated write")
+  let _ = ext.close()
+
+  // Past 15s window, 10 consecutive NEW snapshots must reload exactly once total (not 10 times).
+  for i in 0..<10 {
+    let ts = t0 + 20000L + i.to_int64()
+    let ri : Result[Array[String], sql_db::SqlError] = db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Array[String], sql_db::SqlError] {
+      readops_core::viewer_slack_users_at(db, "alice@example.com", ts)
+    })
+    match ri {
+      Ok(rows) => ic_must(ic_arr_eq(rows, ["U-R4-A"]), "snapshot row at " + i.to_string())
+      Err(e) => panic(e.message)
+    }
+  }
+  ic_must(queries[0] == 2, "expected 1 initial + 1 refill across 10 new snapshots after unrelated external write, got " + queries[0].to_string())
+
+  db.set_query_observer(None)
+  db.close()
+  ds_rm_rf(dir)
+}
+
+test "identities_cache: old snapshot does not cache stale pre-write rows after external identities write" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "id-cache-r4-oldsnap")
+  let p = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = match station_store::init_schema(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  let db2 = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  ic_must(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-OLD',10)", []).is_ok(), "seed")
+
+  let queries : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM identities") { queries[0] = queries[0] + 1 }
+  }))
+
+  let t0 = 1500000L
+  let warm = match readops_core::viewer_slack_users_at(db, "alice@example.com", t0) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(warm, ["U-OLD"]), "initial warm cache")
+  ic_must(queries[0] == 1, "initial fill ran 1 SQL")
+
+  // Old snapshot freezes MVCC view at U-OLD before external writer appends U-NEW.
+  let r_old : Result[Unit, sql_db::SqlError] = db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Unit, sql_db::SqlError] {
+    let _ = db.first("SELECT 1 FROM usage LIMIT 1", [])?
+    let ext = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    ic_must(ext.exec("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-NEW',20)").is_ok(), "external identities write")
+    let _ = ext.close()
+    let got_old = readops_core::viewer_slack_users_at(db, "alice@example.com", t0 + 20000L)?
+    ic_must(ic_arr_eq(got_old, ["U-OLD"]), "old snapshot sees its own pre-write view")
+    Ok(())
+  })
+  ic_must(r_old.is_ok(), "old snapshot ok")
+  ic_must(queries[0] == 2, "old snapshot reloaded once")
+
+  // Only 50ms later (inside 15s of t0 + 20000L), another connection MUST NOT see stale U-OLD cached by r_old.
+  let got_new = match readops_core::viewer_slack_users_at(db2, "alice@example.com", t0 + 20050L) { Ok(v) => v; Err(e) => panic(e.message) }
+  ic_must(ic_arr_eq(got_new, ["U-OLD", "U-NEW"]), "other connection must read fresh U-NEW, not stale U-OLD")
+
+  db.set_query_observer(None)
+  db2.close()
+  db.close()
+  ds_rm_rf(dir)
+}

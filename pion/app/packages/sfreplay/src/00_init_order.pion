@@ -180,6 +180,9 @@ let init_source_3 : Unit = {
     match scope_ {
       .Global => {
         (sfbase::clear_vault_secrets.v)("", "")
+        (sfbase::clear_account_ui_secrets.v)()
+        sfbase::board_reset()
+        sfbase::writings_reset()
         sfbase::kept_left_invalidate_global()
       }
       .VaultAll => (sfbase::clear_vault_secrets.v)("", "")

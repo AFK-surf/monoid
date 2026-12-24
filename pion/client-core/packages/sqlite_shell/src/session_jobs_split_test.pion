@@ -53,7 +53,7 @@ test "job changes read the jobs key and reuse the split detail metadata" {
           sar_must(q.contains("SELECT jobs FROM session_detail_jobs"), "probe jobs first")
           probed = true
         } else {
-          sar_must(q.contains("FROM session_job WHERE") || q.contains("FROM session_job INDEXED BY session_job_jid"), q)
+          sar_must(q.contains("FROM session_job WHERE") || q.contains("FROM session_job INDEXED BY session_job_jid") || q.contains("FROM session_job sj INDEXED BY session_job_jid"), q)
         }
       }
     }
@@ -118,6 +118,7 @@ test "lazy jobs survive legacy migration and reject stale trigger rows" {
     sar_ok(db.exec("BEGIN IMMEDIATE"))
     run(q)
     sar_must(sar_ok(db.all("SELECT * FROM session_job")).is_empty(), "cascade " + q)
+    sar_must(sar_ok(db.all("SELECT * FROM session_job_meta")).is_empty(), "meta cascade " + q)
     sar_must(count() == 0 && store::session_jobs(db, "ws/a", "k").is_none(), q)
     sar_ok(db.exec("ROLLBACK"))
     sar_must(count() == 1 && store::session_jobs(db, "ws/a", "k").unwrap_or([]).length() == 1, "rollback")
@@ -202,8 +203,8 @@ test "one job changes one slot, duplicates and typed ids keep their order" {
   sar_must(num("SELECT count(*) FROM session_job WHERE jid IS NULL") == 2 && num("SELECT ord FROM session_job WHERE jid='null'") == 4, "missing and null")
   let marker = db.table_generation("session_detail_jobs")
   let before = changes()
-  sar_must(sj_patch(db, "1", 3) && changes() == before + 1, "one update")
-  sar_must(!sj_patch(db, "1", 3) && changes() == before + 1, "same")
+  sar_must(sj_patch(db, "1", 3) && changes() == before + 3, "one slot + trigger + meta update")
+  sar_must(!sj_patch(db, "1", 3) && changes() == before + 3, "same")
   sar_must(jte_split(db, "k") == Some("[{\"id\":1},{\"id\":\"1\",\"n\":3},{\"id\":\"1\"},{},{\"id\":null},42]"), "first string id")
   sar_must(sj_patch(db, "head", 0) && num("SELECT min(ord) FROM session_job") == -1, "prepend")
   sar_must(sj_patch(db, "1", -1) && !sj_patch(db, "1", -1), "all matches")
@@ -226,8 +227,8 @@ test "a snapshot restores a single changed slot without rewriting its siblings" 
   sar_must(sj_patch(db, "b", 1), "event")
   let changes = fn() -> Int { sql::col_int(sar_ok(db.all("SELECT total_changes()"))[0], 0) }
   let before = changes()
-  sar_must(store::session_detail_put(db, "ws/a", "k", snapshot) && changes() == before + 1, "only b")
-  sar_must(!store::session_detail_put(db, "ws/a", "k", snapshot) && changes() == before + 1, "nothing")
+  sar_must(store::session_detail_put(db, "ws/a", "k", snapshot) && changes() == before + 3, "only b + trigger + meta")
+  sar_must(!store::session_detail_put(db, "ws/a", "k", snapshot) && changes() == before + 3, "nothing")
   sh.dispose()
 }
 
@@ -235,8 +236,9 @@ test "a query-only database without session_job reads legacy jobs" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let db = sar_ok(store::open_account_db(sh.sh, "old-job-reader")).db
   jte_seed(db, "k", "[1]", true)
-  sar_ok(db.exec("DROP TRIGGER session_job_drop; DROP TRIGGER session_job_legacy_upd; DROP TRIGGER session_job_legacy_ins; DROP TABLE session_job; PRAGMA query_only=ON"))
+  sar_ok(db.exec("DROP TRIGGER session_job_drop; DROP TRIGGER session_job_legacy_upd; DROP TRIGGER session_job_legacy_ins; DROP TABLE session_job; DROP TABLE session_job_meta; PRAGMA query_only=ON"))
   db.verified_tables.remove("session_job")
+  db.verified_tables.remove("session_job_meta")
   db.set_read_only(true)
   let at = sh.ran.length()
   sar_must(sar_jobs(store::session_jobs(db, "ws/a", "k")) == "[1]", "old array")
@@ -254,7 +256,7 @@ test "drifted job slot triggers are repaired, orphan slots dropped, and a settle
   sar_must(sj_patch(db, "a", 1) && num(db, "SELECT count(*) FROM session_job") == 2, "slots made")
   // (a trigger that no longer drops the slots, and slots no marker names)
   sar_ok(db.exec("DROP TRIGGER session_job_drop; CREATE TRIGGER session_job_drop AFTER DELETE ON session_detail_jobs BEGIN SELECT 1; END"))
-  let _ = sar_ok(db.run("INSERT INTO session_job VALUES ('ws/a','orphan',0,'x','{}')"))
+  let _ = sar_ok(db.run("INSERT INTO session_job (station,key,ord,jid,json) VALUES ('ws/a','orphan',0,'x','{}')"))
   let reopened = sar_ok(store::open_account_db(sh.sh, "slot-repair")).db
   sar_must(num(reopened, "SELECT count(*) FROM session_job WHERE key='orphan'") == 0, "orphan dropped")
   sar_must(sar_jobs(store::session_jobs(reopened, "ws/a", "k")) == "[{\"id\":\"a\",\"n\":1},{\"id\":\"b\"}]", "live slots kept")
@@ -278,7 +280,7 @@ test "a job slot table that cannot be made opens on the marker's arrays, one kep
   let db = sar_ok(store::open_account_db(sh.sh, "slot-unmade")).db
   jte_seed(db, "k", "[{\"id\":\"a\"}]", true)
   // (its index's name taken: the slots' table cannot be made, the open goes on without it)
-  sar_ok(db.exec("DROP TRIGGER session_job_drop; DROP TRIGGER session_job_legacy_upd; DROP TRIGGER session_job_legacy_ins; DROP TABLE session_job; CREATE VIEW session_job_jid AS SELECT 1"))
+  sar_ok(db.exec("DROP TRIGGER session_job_drop; DROP TRIGGER session_job_legacy_upd; DROP TRIGGER session_job_legacy_ins; DROP TABLE session_job; DROP TABLE session_job_meta; CREATE VIEW session_job_jid AS SELECT 1"))
   let fresh = sar_ok(store::open_account_db(sh.sh, "slot-unmade")).db
   sar_must(fresh.verified_tables.get("session_job") != Some(true), "not verified")
   sar_must(sar_ok(fresh.all("SELECT 1 FROM sqlite_master WHERE name='session_job'")).is_empty(), "none made")

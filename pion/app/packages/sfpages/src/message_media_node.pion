@@ -15,8 +15,8 @@ import "view"
 // moment it is decoded; one sent from here, or one the device had, as it is. Asked of its station and not here yet,
 // all of what stands in for it breathes (@sf.breathe_node), back to whole once it is; how far it has come in a pill at
 // its foot's end from 300 ms after it was first said to be on its way (fading in over 200), from that moment on the
-// timeline, never from when its row was made. One that cannot be had says so; one its station could not be reached
-// for, pressed, is asked again. Pressed, the preview; right clicked, its menu where; held by a finger, its menu, the
+// timeline, never from when its row was made. One that cannot be had says so and is asked again when
+// pressed, in its own box (a preview of it would open on nothing). Pressed else, the preview; right clicked, its menu where; held by a finger, its menu, the
 // picture lifted over the menu's scrim while it is up (@sf.lift_node). Its box is the end of the preview's flight that
 // stays (View::shared), by its thumbnail's id: the preview's picture flies from it and back into it, out from under
 // the chat's bar or composer first where they cover it.
@@ -112,6 +112,8 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
   let pressed = fn() {
     if unreached() {
       src.images.again(station())
+    } else if key() == "!" && sent() is Option::None {
+      src.images.retry(id())
     } else {
       open_file(place.here(), a(), at=at())
     }

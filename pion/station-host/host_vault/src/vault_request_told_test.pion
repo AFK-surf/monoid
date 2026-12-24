@@ -148,7 +148,7 @@ test "requests let go as the list is read, or as their chat ends, are told and t
   db.close()
 }
 
-test "a browse asked, a request withdrawn and one expired are each told" {
+test "a browse asked, a request withdrawn and one expired are each told" (w : World) {
   let path = told_path("life")
   let db = told_db(path)
   let door = told_door(path)
@@ -160,10 +160,10 @@ test "a browse asked, a request withdrawn and one expired are each told" {
   let (s1, to1) = told_one(door, asked.request, "browse")
   debug_assert(s1 == "pending" && to1 == TO_ALICE, "a browse asked: its owner: " + s1 + " " + to1)
   told_seed(db, "r_c", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
-  debug_assert(door.cancel_request(caller, "w", "r_c").is_ok(), "withdrawn")
+  debug_assert(door.cancel_request(w, caller, "w", "r_c").is_ok(), "withdrawn")
   let (s2, to2) = told_one(door, "r_c", "cancel")
   debug_assert(s2 == "withdrawn" && to2 == TO_VAULT, "withdrawn, to its vault: " + s2 + " " + to2)
-  debug_assert(door.cancel_request(caller, "w", "r_c").is_err() && door.actor.take_browser_changes().length() == 0, "nothing withdrawn: nothing told")
+  debug_assert(door.cancel_request(w, caller, "w", "r_c").is_err() && door.actor.take_browser_changes().length() == 0, "nothing withdrawn: nothing told")
   told_seed(db, "r_e", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
   debug_assert(door.expire_pending_request(db, "w", "r_e", 1000000000L).is_some(), "expired")
   let (s3, to3) = told_one(door, "r_e", "expire")

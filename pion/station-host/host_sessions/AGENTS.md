@@ -37,7 +37,7 @@
   is believed, so a list would only keep a chat off one that is well again.
 - Only a real request tells whether a refused Gemini Team account is well again (`team_limits.pion`): with chats that
   need it, one turn tries it every host_upkeep `TEAM_TRY_MS` for all stations together, and none tries it with no chat
-  that does. Until then a turn no person asked for (a job's end, an agent's letter) waits, kept pending. A person's
+  that does. Until then a turn no person asked for (a job's end, an agent's letter, a wait that is over) waits. A person's
   立即重试 or a new sign-in tries it at once (`team_try.pion`), never one a person turned off, and nothing here ever turns
   one on. Its coming through, or the person's next message, ends the chats' lists of what refused them. Every step
   asks for such a mark first: no other account's limit, recovery or pick goes through it.
@@ -94,6 +94,18 @@
   lane's word (`sql_db::Db::stop_on`), said as it closes before its queues: no statement starts after it, the one
   running and any wait for a lock end at SQLite's next look, and what was read then is answered as the station
   stopping, never as read.
+- A wait pool job that only reads the store on a connection of its own (session_usage, the pace, a notice's report) opens
+  it with `stopped_store_open` on the pool's word (`WaitPool::say_stop`, as the actor begins to stop), and looks at the word
+  again before it answers, reads once more or keeps anything: many reads here take a refused statement for no rows.
+- Every connection of the Comma indexes' keeper and builder is opened stopped on their one word (`IndexStop`,
+  `comma_index_stop.pion`), said as the actor begins to stop, before its turns are settled: nothing opens one without
+  it. A build it cuts short is no failed build (not said, retried or counted), and what either thread read since is
+  answered as the station stopping, never as read. Why: one index write is one transaction of up to thousands of
+  statements, and a stop waiting for it ran out its 20 s, was killed and lost it all again.
+- A pass of the usage counter records calls in one transaction and says them in `session_usage` in the next, a session
+  each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
+  other session's, and the first pass of a process, or the one after a failed pass or save, says those left
+  (`unsaved_sessions`).
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
 - A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
@@ -128,3 +140,7 @@
 - Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
+- A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
+  turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
+  `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
+  with the full move offered, and nothing ever turns a light move into a full one by itself.

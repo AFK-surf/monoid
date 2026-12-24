@@ -1493,7 +1493,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = req.answer.send(result)
                 }
               }
-              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices)
+              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices,remoting=Some(remoting))
               Some(DeleteSessionDone(op_id, key, rep)) => finish_delete_session_done(owner, op_id, key, rep)
               Some(CascadeDeleteStep(op_id)) => cascade_delete_step_at(Some(w),clock_now_ms(w),db,jobs,owner,op_id,connects,passwords,copies,devices=devices,waits=Some(waits),remoting=Some(remoting))
               Some(CascadeCommitShared(req)) => handle_cascade_commit_shared(Some(w),clock_now_ms(w),db,jobs,owner,req,connects,passwords,copies,devices=devices,remoting=Some(remoting))
@@ -1748,11 +1748,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err.text()) }
                   SessionHandoff(key, body) => {
-                    let to = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
-                      Ok(j) => field(j, "to").trim()
-                      Err(_) => ""
+                    let (to, move_turn) = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+                      Ok(j) => (field(j, "to").trim(), prop(j, "moveTurn") is Bool(true))
+                      Err(_) => ("", false)
                     }
-                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true) {
+                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
                       Ok(_) => continue
                       Err(err) => reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
                     }
@@ -2064,6 +2064,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       watch.at(STEP_STOPPING)
       watch.at_sub(SUB_STOP_SETTLE)
       let stopping_since = clock_monotonic_us()
+      // (the Comma indexes' build given up now, not once their asks close: it would have run on through the settling)
+      comma_lazy_pools.say_stop()
+      // (nor waited on: the wait pool's reads of the store on connections of their own)
+      waits.say_stop()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
       engine.hooks.close()
       hooks_pool.stop()

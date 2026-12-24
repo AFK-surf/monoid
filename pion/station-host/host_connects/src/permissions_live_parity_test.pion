@@ -165,12 +165,13 @@ test "parity(permissions): failing Helper launch backoff, force retry on ask, an
   let mut looks = 0
   let fetch_status = fn(force : Bool) -> Result[base_codec::Json, String] {
     looks = looks + 1
-    helper.ensure_with(
+    helper.ensure_with_attempt(
       force,
-      fn() -> Bool { !failing },
+      fn() -> Bool { false },
+      fn() -> HelperHello { if failing { HelloDown } else { HelloUp(100L) } },
       fn() -> Result[HelperInstallResult, String] { install_helper_bundle_fs(app, data + "/helper") },
-      fn() -> Unit { () },
-      fn(_bundle : String) -> Result[Unit, String] {
+      fn(_old_pid : Int64) -> Bool { true },
+      fn(_bundle : String, _attempt : Array[Int64]) -> Result[Unit, String] {
         launches = launches + 1
         if failing { Err("LSOpenURLsWithRole() failed with error -610") } else { Ok(()) }
       },

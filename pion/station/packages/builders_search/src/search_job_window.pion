@@ -102,6 +102,48 @@ fn same_rev(kept : Option[(Result[Int64, sql_db::SqlError], Int64)], now : (Resu
   }
 }
 
+/// Proves `jsc.rowids` remains exact under a newer `PRAGMA data_version` at unchanged `total_changes`:
+/// no in-process write touched `jobs`/`sessions`/`thread_sessions`/`threads`/`handed_over`,
+/// `search_jobs_sidecar_epoch.epoch` matches `jsc.snap_epoch`, and no external write (nor in-flight commit) touched the file.
+fn jobs_sidecar_reval_ok(tx : sql_db::Db, jsc : JobsSidecarActiveState) -> Bool {
+  let (g0, fk, eg) = match jsc.reval_guard {
+    Some(g) => g
+    None => return false
+  }
+  if sql_db::search_jobs_committing() || sql_db::search_jobs_write_gen() != g0 {
+    return false
+  }
+  match read_jobs_sidecar_epoch(tx) {
+    Ok(ep) if ep == jsc.snap_epoch => ()
+    _ => return false
+  }
+  if !(tx.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged) {
+    return false
+  }
+  !sql_db::search_jobs_committing() && sql_db::search_jobs_write_gen() == g0
+}
+
+fn jobs_sidecar_pin_fresh(tx : sql_db::Db, jsc : JobsSidecarActiveState) -> Result[Bool, String] {
+  match tx.each_row("SELECT 1 FROM jobs LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match tx.data_version() {
+    Ok(dv) => {
+      let tc = tx.total_changes()
+      if dv == jsc.snap_dv && tc == jsc.snap_tc {
+        Ok(true)
+      } else if tc == jsc.snap_tc && jobs_sidecar_reval_ok(tx, jsc) {
+        jsc.snap_dv = dv
+        Ok(true)
+      } else {
+        Ok(false)
+      }
+    }
+    Err(_) => Ok(false)
+  }
+}
+
 /// One turn of a bounded job walk, in one snapshot of the store taken as it was before (`rev`): where the store changed
 /// since the last turn, every session found before is looked at again (any moved or gone fails the search); in time,
 /// the next page is read. `rev` is kept only once all of that holds, so every session found holds as of it. The next
@@ -135,14 +177,7 @@ fn ReadingStepper::step_bounded_jobs_turn(
       if expired { return Ok(None) }
       match self.jobs_sidecar_state {
         Some(jsc) => {
-          let fresh = match tx.each_row("SELECT 1 FROM jobs LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
-            Ok(_) => match tx.data_version() {
-              Ok(dv) => dv == jsc.snap_dv && tx.total_changes() == jsc.snap_tc
-              Err(_) => false
-            }
-            Err(e) => return Err(e.message)
-          }
-          if fresh {
+          if jobs_sidecar_pin_fresh(tx, jsc)? {
             return self.bounded_jobs_sidecar_batch(tx, jsc)
           }
           self.jobs_sidecar_state = None

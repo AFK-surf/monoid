@@ -165,7 +165,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
           |> ignore
           foot.pick(answers, fn(p, yes) {
             match (yes, core) {
-              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask, still, comma=comma)
+              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask, still, answers, comma=comma)
               _ =>
               if comma {
                 // (its words where the card's are: 8pt in from the tray's own)
@@ -197,6 +197,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
 #derive(Eq)
 enum SignInButtons {
   NoButtons
+  SaveFailed
   Filling
   Code
   Person
@@ -209,7 +210,7 @@ enum SignInButtons {
 ///|
 /// What is answered at the card's foot now (signin_foot's, as nodes) in `v`: a line saying how it goes, a code's field
 /// where the page asks one, and its buttons. Answered with `core` on `station`'s chat's tab.
-fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> sfbase::SignInAsk, still : () -> Bool, comma? : Bool) -> Unit {
+fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> sfbase::SignInAsk, still : () -> Bool, answers : () -> Bool, comma? : Bool) -> Unit {
   let comma = match comma { Some(c) => c, None => false }
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
@@ -257,7 +258,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   // (signed in and to be kept: approved here as the core says so, once; the request is this device's to approve)
   v.reacts(fn() {
     let a = ask()
-    if a.status == "done" && a.save != "" && a.kept == "" && !signin_saving.contains(a.save) {
+    if answers() && a.status == "done" && a.save != "" && a.kept == "" && !signin_saving.contains(a.save) {
       a.save
     } else {
       ""
@@ -265,24 +266,17 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   }, fn(save) {
     if save != "" {
       signals::untracked(fn() {
-        signin_saving.put(save, "asked")
-        (core.call)("vault.approve", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::workspace_of(station))), ("request", codec::Json::String(save))])), fn(r) {
-          match r {
-            Err(e) => {
-              signin_saving.put(save, "failed")
-              (core.say)(sf::t("android-misc.signin.saveFailed", args=[("why", settings::error_text(e))]))
-            }
-            Ok(_) => ()
-          }
-        })
+        signin_save_approve(core, station, save)
       })
     }
   })
   let note = fn() {
     let a = ask()
     match a.status {
-      "done" =>
-      sf::t(if signin_saving.get(a.save) == Some("failed") { "android-misc.signin.saveFailedShort" } else { "android-misc.signin.saving" })
+      "done" => {
+        let st = signin_saving.get(a.save)
+        sf::t(if st == Some("failed") || st == Some("denying") { "android-misc.signin.saveFailedShort" } else { "android-misc.signin.saving" })
+      }
       "left" => sf::t("android-misc.signin.left")
       "filling" => ""
       "code" => {
@@ -316,7 +310,16 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   }
   let buttons = fn() {
     match ask().status {
-      "done" | "left" => SignInButtons::NoButtons
+      "done" => {
+        let a = ask()
+        let st = signin_saving.get(a.save)
+        if a.save != "" && a.kept == "" && (st == Some("failed") || st == Some("denying")) {
+          SignInButtons::SaveFailed
+        } else {
+          SignInButtons::NoButtons
+        }
+      }
+      "left" => SignInButtons::NoButtons
       "filling" => SignInButtons::Filling
       "code" => SignInButtons::Code
       "person" => SignInButtons::Person
@@ -429,6 +432,23 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
           }
           let parts = match kind {
             .NoButtons => []
+            .SaveFailed => {
+              let save_state = fn() { signin_saving.get(ask().save).unwrap_or("") }
+              let retrying = fn() { save_state() == "asked" }
+              let denying_save = fn() { save_state() == "denying" }
+              let save_busy = fn() { retrying() || denying_save() }
+              [button(fn() { sf::t("common.retry") }, fn() {
+                let a = now()
+                if signals::untracked(answers) && a.status == "done" && a.save != "" && a.kept == "" {
+                  signin_save_approve(core, station, a.save)
+                }
+              }, sf::Tone::Primary, retrying, save_busy), button(fn() { sf::t("android-settings.vault.act.dontSave") }, fn() {
+                let a = now()
+                if signals::untracked(answers) && a.status == "done" && a.save != "" && a.kept == "" {
+                  signin_save_deny(core, station, a.save)
+                }
+              }, sf::Tone::Ghost, denying_save, save_busy)]
+            }
             .Filling => [button(fn() { sf::t("android-misc.signin.filling") }, fn() { }, sf::Tone::Primary, fn() { true }, fn() { true })]
             SignInButtons::Code =>
             [button(fn() { sf::t("android-misc.signin.codeSend") }, fn() { send(field.commit_composing()) }, sf::Tone::Primary, sending, fn() { utf16::trim(field.composed_said(), chars=" ") == "" || busy_end() }), button(fn() { sf::t("android-misc.signin.openScreen") }, screen, sf::Tone::Ghost, never, denying)]
@@ -487,7 +507,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
             // (Comma's QuestionCard foot: 保持登录 first, at the start where it is chosen; at the end 取消, the quiet
             // ones, then the one that answers, the one to go on last at the end; each line over the one before it)
             let cancel = button(fn() { sf::t("common.cancel") }, fn() { signin_deny(core, station, now()) }, sf::Tone::Plain, denying, busy_end)
-            let ordered : Array[(view::View, Bool) -> Unit] = if parts.is_empty() { [] } else { [cancel] }
+            let ordered : Array[(view::View, Bool) -> Unit] = if parts.is_empty() || kind is SignInButtons::SaveFailed { [] } else { [cancel] }
             let mut i = parts.length() - 1
             while i >= 0 {
               ordered.push(parts[i])

@@ -48,12 +48,17 @@
   <key>NSMicrophoneUsageDescription</key><string>在你按住麦克风时听写你在输入框里说的话；在你打开时，把麦克风共享给你正在控制的远程屏幕。</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>在你按住麦克风时，把你说的话在本机转成输入框里的文字。</string>
   <key>NSFaceIDUsageDescription</key><string>查看密钥库里的密钥、批准 agent 使用前确认是你本人。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>在同一局域网时直接连接你的 Station。</string>
+  <key>NSBonjourServices</key><array>
+    <string>_stillfail._udp</string>
+  </array>
   <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>LSApplicationQueriesSchemes</key><array>
     <string>comma</string>
     <string>comma-staging</string>
     <string>comma-dev</string>
+    <string>itms-beta</string>
     <string>slack</string>
   </array>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

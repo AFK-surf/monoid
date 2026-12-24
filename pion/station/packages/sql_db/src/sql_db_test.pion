@@ -640,6 +640,53 @@ test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing ba
   expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
 }
 
+test "identities_write_gen tracks identities writes and DDL alone with committing barrier" {
+  let db = Db::mock_for_test(43L)
+  for sql in [
+    "INSERT INTO identities (viewer, slack_user, at) VALUES ('alice@example.com', 'U1', 1)",
+    "INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES ('alice@example.com', 'U1', 1)",
+    "UPDATE identities SET at = 2 WHERE viewer = 'alice@example.com' AND slack_user = 'U1'",
+    "DELETE FROM identities WHERE lower(viewer) = lower('alice@example.com') AND slack_user = 'U1'",
+    "CREATE TABLE IF NOT EXISTS identities (viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, slack_user))",
+    "DROP TABLE IF EXISTS identities",
+    "WITH x AS (SELECT 1) DELETE FROM identities",
+    "ROLLBACK",
+  ] {
+    let before = identities_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(identities_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output) VALUES ('u1', 1, 's', 'claude', 1, 0, 0, 0, 1)",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('w', 'r', '{}', NULL)",
+    "UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1",
+  ] {
+    let before = identities_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(identities_write_gen() == before, "stays: " + sql)
+  }
+  let bc = identities_write_gen()
+  db.begin_identities_commit()
+  expect(identities_committing() && identities_cache_gen() == None && identities_write_gen() == bc + 1, "held while committing")
+  db.end_identities_commit()
+  expect(!identities_committing() && identities_cache_gen() == Some(bc + 2), "released after commit")
+}
+
+test "Db::opened_file_key defaults to None and identities_cache_gen respects committing barrier" {
+  let db = Db::mock_for_test(44L)
+  expect(db.opened_file_key() == None, "mock db has no opened_file_key")
+  expect(db.read_snap_identities_gen == None, "mock db starts with no read_snap_identities_gen")
+  let g0 = match identities_cache_gen() { Some(g) => g; None => panic("identities_cache_gen") }
+  db.begin_identities_commit()
+  expect(identities_cache_gen() == None, "committing clears identities_cache_gen")
+  db.end_identities_commit()
+  expect(identities_write_gen() == g0 + 2, "commit moved identities_write_gen twice")
+}
+
 test "session_paths_write_gen tracks path writes and uncertain changes with committing barrier" {
   let db = Db::mock_for_test(42L)
   for sql in [
@@ -2761,7 +2808,7 @@ test "opened_file_id, handle exposure, and iter_depth defaults on Db" {
   expect(db.is_handle_exposed(), "handle_id marks exposed")
 }
 
-test "is_non_outflow_chats_table excludes the 9 hub, enroll, folder, and vault repair tables" {
+test "is_non_outflow_chats_table excludes hub, enroll, folder, vault repair, and search_jobs_sidecar_epoch tables" {
   let tables = [
     "hub_inbox_receipts",
     "hub_inbox_pending",
@@ -2772,6 +2819,7 @@ test "is_non_outflow_chats_table excludes the 9 hub, enroll, folder, and vault r
     "enroll_requests",
     "folder_organize_proposals",
     "vault_card_repair",
+    "search_jobs_sidecar_epoch",
   ]
   let db = Db::mock_for_test(99L)
   let g0 = outflow_chats_write_gen()
@@ -2779,6 +2827,7 @@ test "is_non_outflow_chats_table excludes the 9 hub, enroll, folder, and vault r
     expect(outflow_chats_excludes(t), "excluded: " + t)
     for sql in [
       "INSERT INTO " + t + "(id, v) VALUES(1, 'a')",
+      "INSERT OR IGNORE INTO " + t + "(id, v) VALUES(1, 'a')",
       "INSERT OR REPLACE INTO " + t + "(id, v) VALUES(1, 'a')",
       "UPDATE " + t + " SET v = 'b' WHERE id = 1",
       "DELETE FROM " + t + " WHERE id = 1",

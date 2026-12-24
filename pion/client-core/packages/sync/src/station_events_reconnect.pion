@@ -504,6 +504,7 @@ pub let STREAM_QUIET_MS : Int64 = 30000L
 
 /// A handover or a quiet reopen under way let go of: the next stream opened is opened as any other.
 fn StationEvents::clear_handover(self : StationEvents) -> Unit {
+  self.handoff.skip_through = None
   self.handing_over = false
   self.reopening = false
   self.handoff_drop()
@@ -661,7 +662,9 @@ pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime
     rt.now() - self.heard_at < STREAM_QUIET_MS
   })
   // (one open and heard goes on till a new one opens in its place: `station_events_handoff.pion`)
-  if heard {
+  self.heard_sync_soon_losses()
+  let lost = self.handle_deferred_commit_loss_if_any()
+  if heard && !lost {
     self.probe_open(rt)
     return
   }

@@ -25,6 +25,7 @@
     { "name": "slack.bot", "tier": "steps", "force": "never", "kind": "once", "after": ["index", "chat.remake", "slack.fill"], "n": 1, "min": 1 },
     { "name": "chat.opened", "tier": "steps", "force": "never", "kind": "once", "after": ["chat.derive"], "n": 32, "min": 1 },
     { "name": "session.detailMeta", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 16, "min": 1 },
+    { "name": "session.jobCols", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 16, "min": 1 },
     { "name": "shared.reword", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 64, "min": 1 },
     { "name": "md.copy", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 64, "min": 1 },
     { "name": "md.swap", "tier": "whole", "force": "never", "kind": "once", "after": ["md.copy"], "n": 1, "min": 1 },

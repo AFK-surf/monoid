@@ -6,6 +6,7 @@
 // owed), the core skips re-reading the station's lists afresh and preserves the cursor.
 
 import "effect"
+import "shell"
 import "sql"
 import "store"
 
@@ -16,6 +17,7 @@ let HEARD_FLUSH_MS : Int = 5000
 let MIRROR_FLUSH_MS : Int = 2000
 
 struct MirrorSoon {
+  mut soon_batch : Int64
   mut commit_timer : Option[(() -> Unit) -> (() -> Unit)]
   mut flush_ms : Int
   mut soon_commits : Int64
@@ -27,6 +29,7 @@ struct MirrorSoon {
 
 fn MirrorSoon::new(db : sql::Sql) -> MirrorSoon {
   MirrorSoon::{
+    soon_batch: 0L,
     commit_timer: None,
     flush_ms: MIRROR_FLUSH_MS,
     soon_commits: db.soon_commit_count(),
@@ -67,24 +70,39 @@ pub fn StationEvents::set_should_flush_soon(self : StationEvents, cb : () -> Boo
   self.mirror.should_flush_soon = cb
 }
 
-fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Unit {
+fn StationEvents::mirror_note_pending(self : StationEvents) -> Unit {
+  self.mirror.soon_batch = self.db.soon_batch()
+  self.mirror.soon_commits = self.db.soon_commit_count()
+  self.mirror.soon_losses = self.db.soon_rollback_count()
+  self.mirror.pending_commit = true
+}
+
+fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Bool {
   if !self.mirror.pending_commit {
-    return
+    return false
   }
-  if self.db.soon_commit_count() != self.mirror.soon_commits {
-    self.mirror.pending_commit = false
-    self.mirror.soon_commits = self.db.soon_commit_count()
-    self.mirror.soon_losses = self.db.soon_rollback_count()
-    return
+  let losses = self.db.soon_rollback_count()
+  let commits = self.db.soon_commit_count()
+  if losses == self.mirror.soon_losses {
+    if commits != self.mirror.soon_commits && (!self.db.has_soon_open() || self.db.soon_batch() != self.mirror.soon_batch) {
+      self.mirror.pending_commit = false
+    }
+    return false
   }
-  if self.db.soon_rollback_count() != self.mirror.soon_losses {
-    self.mirror.pending_commit = false
-    self.mirror.soon_losses = self.db.soon_rollback_count()
-    self.clear_overview_baselines(clear_disk=false)
-    self.rd.let_go_kept()
-    self.replay_reset_from_sqlite()
-    (self.on_rows_untracked)(self.station, None, None, None)
+  // An independent ROLLBACK counts too. A later commit alone cannot prove
+  // this burst survived. Every batch that ended since it must have committed.
+  let ended = self.db.soon_batch() - self.mirror.soon_batch + (if self.db.has_soon_open() { 0L } else { 1L })
+  let settled = ended > 0L && commits - self.mirror.soon_commits == ended
+  self.mirror.pending_commit = false
+  if settled {
+    return false
   }
+  self.mirror.soon_losses = losses
+  self.clear_overview_baselines(clear_disk=false)
+  self.rd.let_go_kept()
+  self.replay_reset_from_sqlite()
+  (self.on_rows_untracked)(self.station, None, None, None)
+  true
 }
 
 fn StationEvents::arm_stream_sql_fail(
@@ -104,15 +122,30 @@ fn StationEvents::arm_stream_sql_fail(
 }
 
 fn StationEvents::handle_deferred_commit_loss(self : StationEvents) -> Unit {
-  if !self.mirror.pending_commit || self.db.soon_rollback_count() == self.mirror.soon_losses {
-    return
+  let _ = self.handle_deferred_commit_loss_if_any()
+}
+
+fn StationEvents::handle_deferred_commit_loss_if_any(self : StationEvents) -> Bool {
+  if !self.mirror_sync_soon_losses() {
+    return false
   }
-  self.mirror_sync_soon_losses()
   match self.mirror.on_stream_sql_fail {
     Some(cb) => cb()
     None => if self.stream_fiber.is_some() {
       self.woke.sql_failed_in_stream = true
       self.cancel_active_stream()
+    }
+  }
+  true
+}
+
+fn ClientCore::sync_soon_losses_all(self : ClientCore) -> Unit {
+  self.events.heard_sync_soon_losses()
+  self.events.handle_deferred_commit_loss()
+  for station in self.extra_events.keys() {
+    if let Some(ev) = self.extra_events.get(station) {
+      ev.heard_sync_soon_losses()
+      ev.handle_deferred_commit_loss()
     }
   }
 }
@@ -158,7 +191,9 @@ fn StationEvents::mirror_in_tx_held[T](
   f : (sql::Burst) -> sql::SqlResult[T],
   released : Option[() -> sql::SqlResult[Unit]],
 ) -> sql::SqlResult[T] {
-  self.mirror_sync_soon_losses()
+  if self.handle_deferred_commit_loss_if_any() && (self.stream_fiber.is_some() || self.mirror.on_stream_sql_fail.is_some()) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before this burst" })
+  }
   let burst = sql::Burst::new(self.db)
   match self.mirror.commit_timer {
     None => burst.in_tx(f)
@@ -174,14 +209,12 @@ fn StationEvents::mirror_in_tx_held[T](
             }
             None => ()
           }
-          if burst.committed() > 0 {
-            self.mirror.soon_commits = self.db.soon_commit_count()
-            self.mirror.soon_losses = self.db.soon_rollback_count()
-            self.mirror.pending_commit = true
+          if burst.committed() > 0 && self.db.has_soon_open() {
+            self.mirror_note_pending()
             if (self.mirror.should_flush_soon)() {
               match self.db.flush_soon() {
                 sql::SqlResult::Err(e) => {
-                  self.mirror_sync_soon_losses()
+                  let _ = self.handle_deferred_commit_loss_if_any()
                   return sql::SqlResult::Err(e)
                 }
                 sql::SqlResult::Ok(_) => self.mirror.pending_commit = false
@@ -367,10 +400,17 @@ fn StationEvents::heard_shared_snapshot(self : StationEvents, epoch : Int, ok : 
 }
 
 pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch : Int, ok : Bool) -> Unit {
+  self.heard_sync_soon_losses()
+  if self.handle_deferred_commit_loss_if_any() {
+    return
+  }
+  // The sessions reply writes through the account cache outside mirror_in_tx.
+  if ok && self.db.has_soon_open() {
+    self.mirror_note_pending()
+  }
   if list == "chats" && ok {
     self.handoff.restored_shared_pending = false
   }
-  self.heard_sync_soon_losses()
   match self.heard_readings.get(epoch) {
     Some(left) => if left.get(list).is_some() {
       left.remove(list)
@@ -398,6 +438,10 @@ pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch
 
 // (never past frames held unwritten, `heard_held`: offered again once they are written)
 fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Unit {
+  self.heard_sync_soon_losses()
+  if self.handle_deferred_commit_loss_if_any() {
+    return
+  }
   match keep {
     Some(id) =>
     if self.heard_held() {

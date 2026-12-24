@@ -29,10 +29,12 @@ struct BuilderConns {
   // (how many were opened and how many taken again: for tests)
   mut opened : Int
   mut reused : Int
+  // What every connection opened here is stopped on (comma_index_stop.pion; None: a test's, never stopped).
+  stop : Option[IndexStop]
 }
 
-fn BuilderConns::new() -> BuilderConns {
-  BuilderConns::{ store: None, index: Map::new(), tick: 0L, opened: 0, reused: 0 }
+fn BuilderConns::new(stop~ : Option[IndexStop] = None) -> BuilderConns {
+  BuilderConns::{ store: None, index: Map::new(), tick: 0L, opened: 0, reused: 0, stop: stop }
 }
 
 // The file at `path` as the device and inode it is now; None when it cannot be told.
@@ -97,6 +99,7 @@ fn BuilderConns::with_store[T](self : BuilderConns, data : String, f : (sql_db::
   let path = data + "/stillfail.db"
   builder_with(self.store, path, self.tick, fn() -> Result[sql_db::Db, String] {
     let db = ix(sql_db::Db::attach(path, wait_ms=5000))?
+    index_stop_on(self.stop, db)?
     // (a long-lived read connection's page cache and temporary b-trees: `sql_db::READ_CONN_PRAGMAS`; never `query_only`,
     // as a store from before has a read make `usage_span` or the chat order on it first)
     let _ = db.set_read_pragmas()
@@ -115,7 +118,7 @@ fn BuilderConns::with_index[T](self : BuilderConns, path : String, busy_ms : Int
     match self.index.get(oldest) { Some(k) => k.db.close(); None => () }
     let _ = self.index.remove(oldest)
   }
-  builder_with(self.index.get(path), path, self.tick, fn() -> Result[sql_db::Db, String] { comma_open_index_db(path, busy_ms) }, f, fn(k : Option[KeptDb]) -> Unit {
+  builder_with(self.index.get(path), path, self.tick, fn() -> Result[sql_db::Db, String] { comma_open_index_db(path, busy_ms, stop=self.stop) }, f, fn(k : Option[KeptDb]) -> Unit {
     match k { Some(v) => self.index.set(path, v); None => { let _ = self.index.remove(path) } }
   }, fn(r : Bool) -> Unit { self.count(r) }, true)
 }

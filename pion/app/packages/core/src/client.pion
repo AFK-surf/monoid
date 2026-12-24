@@ -898,13 +898,16 @@ fn is_control_call(name : String) -> Bool {
 
 ///|
 /// Protected sensitive-return read/setup calls whose late `ok` replies must be invalidated when their
-/// scope's generation advances (`vault.setup` returns recovery words). Committed ordinary writes and
-/// non-vaultGen reads (`vault.state`/`vault.prompts`) are NOT in this set.
+/// scope's generation advances (`vault.setup`, `vault.revealPendingRecovery`, and `vault.reset` return
+/// recovery words). Committed ordinary writes and non-vaultGen reads (`vault.state`/`vault.prompts`)
+/// are NOT in this set.
 fn is_protected_read_call(name : String) -> Bool {
   name == "vault.open" ||
   name == "vault.openItem" ||
   name == "vault.export" ||
-  name == "vault.setup"
+  name == "vault.setup" ||
+  name == "vault.revealPendingRecovery" ||
+  name == "vault.reset"
 }
 
 ///|

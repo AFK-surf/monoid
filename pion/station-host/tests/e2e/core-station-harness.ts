@@ -198,14 +198,13 @@ export class Core {
 class Cloud {
   server = http.createServer((req, res) => this.#take(req, res));
   origin = "";
-  access = randomBytes(24).toString("base64url");
-  refresh = randomBytes(24).toString("base64url");
+  users = [{ sub: "user-lin", email: "lin@example.com", name: "Lin", access: randomBytes(24).toString("base64url") }];
   station: string;
   ips: string[];
   relay: string;
-  sign: (ws: string, device: string) => string;
+  sign: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"];
   hub: Hub | null;
-  constructor(station: string, ips: string[], relay: string, sign: (ws: string, device: string) => string, hub: Hub | null = null) {
+  constructor(station: string, ips: string[], relay: string, sign: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"], hub: Hub | null = null) {
     this.station = station;
     this.ips = ips;
     this.relay = relay;
@@ -239,11 +238,14 @@ class Cloud {
       const p = new URL(req.url!, this.origin).pathname;
       const now = Math.floor(Date.now() / 1000);
       const hub = this.hub ? { hub_url: this.hubUrl() } : {};
+      const account = this.users.find((u) => req.headers.authorization === "Bearer " + u.access);
+      if (!account && this.users.length > 1) return this.#json(res, 401, { error: "unauthorized" });
+      const { sub, email, name } = account ?? this.users[0];
       if (p === "/v1/me") {
-        return this.#json(res, 200, { user: { sub: "user-lin", email: "lin@example.com", name: "Lin" }, workspaces: [{ id: WS, name: "Probe", role: "owner", created_at: 1700000000, stations: 1, members: 1, ...hub }], relay_urls: [this.relay], invitations: [] });
+        return this.#json(res, 200, { user: { sub, email, name }, workspaces: [{ id: WS, name: "Probe", role: "owner", created_at: 1700000000, stations: 1, members: this.users.length, ...hub }], relay_urls: [this.relay], invitations: [] });
       }
       if (p === `/v1/workspaces/${WS}`) {
-        return this.#json(res, 200, { id: WS, name: "Probe", rev: 1, role: "owner", ...hub, members: [{ sub: "user-lin", email: "lin@example.com", role: "owner" }], stations: [{ id: this.station, name: "probe-station", online: true, ips: this.ips, endpoint_id: this.station, relay: this.relay }] });
+        return this.#json(res, 200, { id: WS, name: "Probe", rev: 1, role: "owner", ...hub, members: this.users.map(({ sub, email }) => ({ sub, email, role: "owner" })), stations: [{ id: this.station, name: "probe-station", online: true, ips: this.ips, endpoint_id: this.station, relay: this.relay }] });
       }
       if (this.hub && req.method === "POST" && p === "/v1/hub/token") {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
@@ -252,7 +254,7 @@ class Cloud {
       }
       if (req.method === "POST" && p === `/v1/workspaces/${WS}/credential`) {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-        return this.#json(res, 200, { credential: this.sign(WS, String(body.device)), issued_at: now, expires_at: now + 3000, relay_url: this.relay });
+        return this.#json(res, 200, { credential: this.sign(WS, String(body.device), "owner", { sub, email, sid: this.users.length > 1 ? sub : undefined }), issued_at: now, expires_at: now + 3000, relay_url: this.relay });
       }
       if (p === "/v1/changelog") return this.#json(res, 200, { entries: [] });
       if (p === "/v1/auth/sessions") return this.#json(res, 200, { sessions: [] });
@@ -406,8 +408,9 @@ export type World = { station: Launched; data: string; id: string; door: Connect
 /// A station of workspace WS with one Claude account and the core of an owner signed in, linked to it over the mesh.
 /// `claude`: what the station's Claude Code is instead of the fake that answers (fault-replica-retire-harness.ts `binOf`).
 /// `hub`: a made-up Monoid Hub the cloud names for the workspace, and the core's env (its Hub timers shortened).
+/// `secondAccount`: sign in a second member of the same workspace on this device.
 /// `refuseKey`: answer this station's Anthropic model probes with a 401 on the local plane.
-export async function coreAndStation(coreBin: string, claude?: string, options?: { hub?: Hub; env?: Record<string, string>; refuseKey?: () => boolean }): Promise<World> {
+export async function coreAndStation(coreBin: string, claude?: string, options?: { secondAccount?: boolean; hub?: Hub; env?: Record<string, string>; refuseKey?: () => boolean }): Promise<World> {
   const relay = await relayUp();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const s = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
@@ -444,7 +447,10 @@ export async function coreAndStation(coreBin: string, claude?: string, options?:
   const cloud = await new Cloud(s.id, [`127.0.0.1:${port}`], relay, signMemberJwt, options?.hub ?? null).listen();
   closers.push(() => { void cloud.close(); void ep.close(); });
   const dataDir = fresh("core-data");
-  fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "user-lin", email: "lin@example.com", name: "Lin", picture: "", access: cloud.access, refresh: cloud.refresh, access_expires: 1900000000, session: WS }]));
+  if (options?.secondAccount) cloud.users.push({ sub: "user-kai", email: "kai@example.com", name: "Kai", access: randomBytes(24).toString("base64url") });
+  fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify(cloud.users.map((user, i) => ({
+    ...user, picture: "", refresh: randomBytes(24).toString("base64url"), access_expires: 1900000000, session: i === 0 ? WS : "01BX5ZZKBKACTAV9WEVGEMMVRZ",
+  }))));
   const core = await coreAt(coreBin, dataDir, cloud.origin, options?.env ?? {});
   return { station, data: s.data, id: s.id, door, core, cloud, st: `${WS}/${s.id}` };
 }

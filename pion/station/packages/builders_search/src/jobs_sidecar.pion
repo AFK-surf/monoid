@@ -42,6 +42,7 @@ pub struct JobsSidecarCandidates {
   pub query_grams : Int
   pub used_grams : Int
   pub schema_sv_stale : Bool
+  pub snap_epoch : Int64
 }
 
 pub enum JobsSidecarLookup {
@@ -1596,10 +1597,11 @@ pub fn with_jobs_sidecar_candidates[T](
         }
         schema_sv_stale = true
       }
-      let snap_epoch = match read_epoch(main_db) {
-        Ok(v) => v.to_string()
+      let snap_epoch_i64 = match read_epoch(main_db) {
+        Ok(v) => v
         Err(e) => return Err("epoch_error:" + e)
       }
+      let snap_epoch = snap_epoch_i64.to_string()
       if snap_epoch != p1.meta.main_epoch {
         return Err("epoch_changed")
       }
@@ -1687,6 +1689,7 @@ pub fn with_jobs_sidecar_candidates[T](
         query_grams: unique_grams.length(),
         used_grams: p1.used_grams,
         schema_sv_stale,
+        snap_epoch: snap_epoch_i64,
       })))
       Ok(())
     },

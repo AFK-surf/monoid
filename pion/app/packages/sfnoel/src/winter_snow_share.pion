@@ -1,0 +1,180 @@
+import "pixels"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The picture of a snowball that got away, shown on a stage as it is out of the window: the ball as it was, how big it
+// got and the biggest on this device. It is copied or downloaded from there, sent nowhere.
+
+///|
+/// A ball let go of: the control's crest it was rolled on, how big across it was, the biggest so far, and how it looked
+/// (its radius, how far it had turned).
+struct WsShare {
+  key : String
+  size : Int64
+  best : Int64
+  r : Double
+  turn : Double
+}
+
+///| The picture (pt), the ball on it (its radius, its middle from the top) and where the snow it lies on begins.
+let ws_share_w : Double = 360.0
+
+let ws_share_h : Double = 440.0
+
+let ws_share_ball_r : Double = 96.0
+
+let ws_share_ball_y : Double = 278.0
+
+let ws_share_snow_y : Double = 366.0
+
+///| Its pixels a point, whatever the screen.
+let ws_share_scale : Double = 3.0
+
+///|
+/// The ball of `share` drawn in `v`, in the middle of it across: a big one's look as at 400, all of it seen.
+fn ws_share_ball_node(v : view::View, share : WsShare) -> Unit {
+  guard ws_compile(ws_ball_shader_src()) is Some(sh) else { return }
+  sh.bind(v)
+  let r = share.r.min(400.0)
+  let winding = ws_ball_winding(r)
+  let soft = 5.0 + r * 0.08
+  let down = 3.0 + r * 0.03
+  let side = (r + winding * 0.6 + soft + down + 2.0) * 2.0
+  let shown = side * ws_share_ball_r / r
+  let px = (shown * ws_share_scale).ceil().to_int().max(1)
+  let tgt = ui::ShaderTarget::new(px, px)
+  tgt.bind(v)
+  let turn = share.turn - (share.turn / ws_tau).floor() * ws_tau
+  let u = [side, side, side * 0.5, side * 0.5, r, winding, turn, 0.0, px.to_double() / side, soft, down, 0.30]
+  if sh.run(tgt, uniforms=u) {
+    v.box(fn(b) {
+      b
+      .over_at(.Is((Some((ws_share_w - shown) * 0.5), Some(ws_share_ball_y - shown * 0.5), None, None)), loc=ws_loc)
+      .width(.Is(Some(shown)), loc=ws_loc)
+      .height(.Is(Some(shown)), loc=ws_loc)
+      |> ignore
+      ui::shader_view(b, tgt) |> ignore
+    }, loc=ws_loc)
+    |> ignore
+  }
+}
+
+///|
+/// The picture of `share` in `v`, the same in either theme. `flat`: handed out, its ground to its edges.
+fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
+  v.box(fn(card) {
+    card.width(.Is(Some(ws_share_w)), loc=ws_loc).height(.Is(Some(ws_share_h)), loc=ws_loc).ground(.Is(0x1A2230FFL), loc=ws_loc).clips(.Is(true), loc=ws_loc) |> ignore
+    if !flat {
+      card.radius(.Is(sf::look_corner(sf::pane_corner)), loc=ws_loc) |> ignore
+    }
+    let dot = fn(x : Double, y : Double, side : Double, ink : Int64, high : Double) {
+      card.box(fn(b) {
+        b
+        .over_at(.Is((Some(x), Some(y), None, None)), loc=ws_loc)
+        .width(.Is(Some(side)), loc=ws_loc)
+        .height(.Is(Some(high)), loc=ws_loc)
+        .radius(.Is(side.min(high) * 0.5), loc=ws_loc)
+        .ground(.Is(ink), loc=ws_loc)
+        |> ignore
+      }, loc=ws_loc)
+      |> ignore
+    }
+    for f in [(318.0, 40.0, 4.0), (276.0, 88.0, 3.0), (334.0, 132.0, 3.0), (244.0, 30.0, 2.5), (300.0, 196.0, 4.0), (26.0, 214.0, 3.5), (58.0, 262.0, 2.5), (22.0, 312.0, 3.0), (332.0, 268.0, 2.5), (222.0, 142.0, 2.5)] {
+      dot(f.0, f.1, f.2, 0xFFFFFF70L, f.2)
+    }
+    // (the snow it lies on: one wide drift, its middle the highest)
+    dot(-140.0, ws_share_snow_y, 640.0, 0xE8ECF2FFL, 640.0)
+    ws_share_ball_node(card, share)
+    let line = fn(said : () -> String, x : Double, y : Double, size : Double, weight : Int, ink : Int64) {
+      card.box(fn(w) {
+        w
+        .over_at(.Is((Some(x), Some(y), None, None)), loc=ws_loc)
+        .words(.By(said), look=view::WordsLook::{ ..view::words_plain, size, weight, line: (size * 1.2).ceil(), wrap: false, tabular: Some(true) }, loc=ws_loc)
+        .ink(.Is(ink), loc=ws_loc)
+        |> ignore
+      }, loc=ws_loc)
+      |> ignore
+    }
+    let size = share.size.to_string()
+    // (as many figures as there are, in one line of it)
+    let big = (300.0 / (0.64 * size.length().to_double())).min(64.0)
+    line(fn() { sf::t("web-main.snowball.title") }, 28.0, 26.0, 15.0, 500, 0xFFFFFFA8L)
+    line(fn() { size }, 28.0, 46.0, big, 700, 0xFFFFFFFFL)
+    line(fn() { sf::t("web-main.snowball.best", args=[("size", share.best.to_string())]) }, 28.0, 50.0 + (big * 1.2).ceil(), 15.0, 500, 0xFFFFFFA8L)
+    line(sf::product, 28.0, ws_share_h - 34.0, 13.0, 600, 0x3A4456FFL)
+  }, loc=ws_loc)
+  |> ignore
+}
+
+///|
+/// The picture of `share` as a PNG, told once. A browser's host reads no frame of its own back (`ui::take_picture` tells
+/// none there), only a layer: the picture is drawn into one then.
+fn ws_share_png(share : WsShare, key : String, told : (Option[Bytes]) -> Unit) -> Unit {
+  ui::take_picture(key, ws_share_w, fn(paper) { ws_share_card_node(paper, share, true) }, fn(png) {
+    if png is Some(_) {
+      told(png)
+      return
+    }
+    match ui::capture_subtree_snapshot(ws_share_w, ws_share_h, fn(paper) { ws_share_card_node(paper, share, true) }, scale=ws_share_scale) {
+      Some(snap) =>
+      snap.read_rgba_async(fn(got) {
+        snap.release()
+        match got {
+          Some((w, h, rgba)) => {
+            let out = pixels::PngRows::new(w, h)
+            out.add(rgba, h)
+            told(Some(out.end()))
+          }
+          None => told(None)
+        }
+      })
+      None => told(None)
+    }
+  }, scale=ws_share_scale)
+}
+
+///|
+/// The stage with the picture of `share` opened, 复制图片 and 下载图片 under it.
+fn ws_share_open(share : WsShare) -> Unit {
+  let copying = signals::signal(false)
+  let copied = signals::signal(false)
+  let keeping = signals::signal(false)
+  let failed = fn() { sfbase::toast_later(sf::t("web-main.recap.saveFailed")) }
+  let copy = fn() {
+    if copying.untracked() || keeping.untracked() {
+      return
+    }
+    copying.set(true)
+    // (begun within the press: a browser refuses a picture put on the clipboard later than that)
+    let paste = ui::clipboard_begin_image_then(fn(ok) {
+      copying.set(false)
+      copied.set(ok)
+      if !ok {
+        failed()
+      }
+    })
+    ws_share_png(share, "snowball/copy", fn(png) { paste.finish(png.unwrap_or("".to_bytes())) })
+  }
+  let keep = fn() {
+    if copying.untracked() || keeping.untracked() {
+      return
+    }
+    keeping.set(true)
+    ws_share_png(share, "snowball/keep", fn(png) {
+      keeping.set(false)
+      match png {
+        Some(bytes) => sfbase::keep_bytes_now("snowball-" + share.size.to_string() + ".png", "image/png", bytes)
+        None => failed()
+      }
+    })
+  }
+  sf::stage_panel_nodes(sf::t("web-main.snowball.title"), fn(v, _) { ws_share_card_node(v, share, false) }, w=ws_share_w, live=fn() { (sf::t("web-main.snowball.title"), "", "") }, foot=fn(f, _) {
+    sf::button_node(f, fn() { sf::t(if copied.get() { "common.copied" } else { "desktop.contextMenu.copyImage" }) }, copy, tone=.Primary, icon="copy", on_night=true, busy=fn() { copying.get() }, disabled=fn() { copying.get() }, done=fn() { copied.get() }, loc=ws_loc)
+    |> ignore
+    sf::button_node(f, fn() { sf::t("web-main.snowball.download") }, keep, icon="download", on_night=true, busy=fn() { keeping.get() }, disabled=fn() { keeping.get() }, loc=ws_loc)
+    |> ignore
+  })
+}

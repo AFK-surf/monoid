@@ -34,6 +34,10 @@ test "hub_inbox DDL enforces full scope primary key and contains no raw tx SQL" 
     "full dedup scope primary key",
   )
   expect(
+    HUB_INBOX_DDL.contains("CREATE INDEX IF NOT EXISTS hub_inbox_receipts_seq ON hub_inbox_receipts(hub_id, station_id, workspace_id, seq)"),
+    "receipts seq covering index",
+  )
+  expect(
     HUB_INBOX_PENDING_DDL.contains("PRIMARY KEY (hub_id, station_id, workspace_id, seq)"),
     "pending scope primary key",
   )

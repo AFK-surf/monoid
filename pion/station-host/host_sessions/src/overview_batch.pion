@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_common"
 import "station_drivers"
@@ -227,11 +228,10 @@ fn batch_slack_users(db : sql_db::Db, by : String, batch : Option[OverviewBatch]
     Some(b) => match b.slack_users.get(by_key) { Some(su) => return su; None => () }
     None => ()
   }
-  match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?1) ORDER BY at", [base_codec::json_str(by)]) {
-    Ok(rows) => {
+  match readops_core::viewer_slack_users(db, by) {
+    Ok(users) => {
       let su : Array[base_codec::Json] = []
-      for r in rows {
-        let u = text_column(r, "slack_user")
+      for u in users {
         if u != "" { su.push(base_codec::json_str(u)) }
       }
       match batch { Some(b) => b.slack_users.set(by_key, su); None => () }

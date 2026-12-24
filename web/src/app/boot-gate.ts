@@ -45,6 +45,7 @@ export interface BootPorts {
   readonly beta: boolean;
   readonly webdriver: boolean;
   readonly userAgent: string;
+  readonly maxTouchPoints?: number | undefined;
   /** history.state as the page loads, and the navigation's type (`navigate`, `reload`, `back_forward`). */
   readonly historyState: unknown;
   readonly navType: string | undefined;
@@ -156,6 +157,7 @@ export function linkStep(p: BootPorts): { where: Where; routeKey: string; deskto
     initial: true,
     webdriver: p.webdriver,
     userAgent: p.userAgent,
+    maxTouchPoints: p.maxTouchPoints,
     // (chosen on this load, where it was: newer than what the tab kept, which a full storage may have kept from before)
     storedStay: p.stayed ?? read(p.session, STAY_IN_WEB_KEY),
     linkOpens: read(p.local, LINK_OPENS_KEY),
