@@ -38,6 +38,13 @@ test "the Helper's window says how macOS 27.3 adds an app, in each language" {
     }
     overrides.push(said("pane.system_and_app_protection_override"))
   }
+  // Another product's window names its own Helper, in every word of it.
+  for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
+    for p in station_ops::branded_products() {
+      let said = base_codec::json_stringify(permission_words(host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: p.product }))
+      if said.index_of("still.fail") >= 0 || said.index_of(helper_name(p.product)) < 0 { panic(lang + ": " + said) }
+    }
+  }
   // As System Settings itself says it.
   let settings = ["System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드"]
   for i in 0..<settings.length() {

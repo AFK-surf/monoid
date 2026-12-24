@@ -30,6 +30,7 @@ import { dropFolder } from "../src/drive/drive.ts";
 import { accessShown, ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import { described, letGo, screenTools } from "../src/tools/screen.ts";
 import { CLICK_MS, FLAGS, KEYCODES, MacInput } from "../src/screens/mac-input.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
 import { OPEN_TIMEOUT_MS, SIMCTL, Simulator, Simulators, bootedOf, deviceTypeName, runtimeName, screenOf } from "../src/screens/simulator.ts";
@@ -3178,6 +3179,15 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
     assert.ok(second.includes(override[at]!) && second.includes(next[at]!), second);
     assert.ok(!panel["permission_flow.picker.accessibility"]!.includes(menu[at]!));
     assert.ok(panel["permission_flow.picker.accessibility.missing"]!.includes(menu[at]!));
+  }
+});
+
+test("the helper's window names the Helper of the station's product, in every word of it", (t) => {
+  t.after(() => setStationCloud(null));
+  setStationCloud("https://app.monoid.build");
+  for (const lang of ["en", "zh", "zh-TW", "ja", "ko"] as const) {
+    const said = JSON.stringify(windowWords(lang));
+    assert.ok(said.includes("monoid Helper") && !said.includes("still.fail"), said);
   }
 });
 
