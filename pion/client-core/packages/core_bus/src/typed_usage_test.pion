@@ -84,19 +84,30 @@ test "typed usage same handles NaN safely and detects single-field changes" {
   if !typed_usage_same(base, typed_usage_from_base(tu_parse(tu_full_json()))) { panic("identical") }
   let with_nan = base_codec::json_obj([
     ("top", base_codec::Json::Num(0.0 / 0.0, "")),
+    ("costSplit", base_codec::json_obj([
+      ("api", base_codec::json_obj([("cost", base_codec::Json::Num(-0.0, "-0.0")), ("costText", base_codec::json_str("$0"))])),
+      ("subscription", base_codec::json_obj([("cost", base_codec::Json::Num(1.0 / 0.0, "inf")), ("costText", base_codec::json_str("$0"))])),
+    ])),
     ("daily", base_codec::json_arr([
       base_codec::json_obj([
         ("day", base_codec::json_str("d")),
         ("cost", base_codec::Json::Num(0.0 / 0.0, "nan")),
-        ("calls", base_codec::Json::Num(0.0 / 0.0, "")),
-        ("shares", base_codec::json_arr([base_codec::Json::Num(0.0 / 0.0, "nan")])),
+        ("calls", base_codec::Json::Num(0.0 / 0.0, "nan")),
+        ("shares", base_codec::json_arr([base_codec::Json::Num(0.0 / 0.0, "nan"), base_codec::Json::Num(-0.0, "-0.0"), base_codec::Json::Num(-1.0 / 0.0, "")])),
       ]),
     ])),
   ])
   let n1 = typed_usage_from_base(with_nan)
   let n2 = typed_usage_from_base(with_nan)
   if !typed_usage_same(n1, n2) { panic("NaN must match NaN") }
-  if n1.daily[0].calls is Some(_) { panic("NaN calls with empty repr must be None") }
+  if n1.top != 0.0 || n1.daily[0].cost != 0.0 || n1.daily[0].calls is Some(_) { panic("non-finite top/cost/calls must normalize") }
+  if n1.daily[0].shares[0] != 0.0 || n1.daily[0].shares[1] != 0.0 || 1.0 / n1.daily[0].shares[1] < 0.0 || n1.daily[0].shares[2] != 0.0 {
+    panic("non-finite and -0.0 shares must normalize to +0.0")
+  }
+  match n1.cost_split {
+    Some(cs) => if 1.0 / cs.api.cost < 0.0 || cs.subscription.cost != 0.0 { panic("costSplit -0.0/inf normalization") }
+    None => panic("missing costSplit")
+  }
   let changed_tile = typed_usage_from_base(tu_parse(tu_full_json().replace("\"$12\"", "\"$13\"")))
   let changed_wait = typed_usage_from_base(tu_parse(tu_full_json().replace("\"timeout\"", "\"500\"")))
   let changed_item = typed_usage_from_base(tu_parse(tu_full_json().replace("\"deleted\":false", "\"deleted\":true")))

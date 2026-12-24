@@ -159,7 +159,7 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `usageRecap`, `usage`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
 /// `connectCandidates` of a station (the Hub's are its models: JSON), and `wsRecords` asked for remote or station folders: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
   topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" || topic.name == "usageRecap" || topic.name == "usage" ||

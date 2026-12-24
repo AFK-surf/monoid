@@ -655,7 +655,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
       Some(cv) => cv.lists
       Option::None => [].take_imm()
     }
-  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/usage_node.pion@stillfail")
+  }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/usage_node.pion@stillfail")
   let choices_c = signals::computed(fn(_) {
     let ls = lists_c.get()
     collections::arr_filter(["people", "models", "profiles"], fn(k) {
@@ -2129,22 +2129,15 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     sfbase::shown_read(usage_shown_at)
     r
   }
-  let opt_usage_same = fn(a : Option[core_bus::TypedUsageView], b : Option[core_bus::TypedUsageView]) {
-    match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
-      (Option::None, Option::None) => true
-      _ => false
-    }
-  }
   let read = fn() {
     read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get(), all=usage_pick.all.get(), auto_to_owner=usage_pick.auto_to_owner.get()))
   }
-  let value_c = signals::computed(fn(_) { sfbase::usage_view_of(read().value) }, same=opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
+  let value_c = signals::computed(fn(_) { sfbase::usage_view_of(read().value) }, same=sfbase::opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
   let value = fn() { value_c.get() }
   // Keep the chart's unfiltered view subscribed while the selected totals and chats are read.
   let chart_ask = fn() { usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), auto_to_owner=usage_pick.auto_to_owner.get()) }
   let chart_read = fn() { read_of(chart_ask()) }
-  let chart_c = signals::computed(fn(_) { sfbase::usage_view_of(chart_read().value) }, same=opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
+  let chart_c = signals::computed(fn(_) { sfbase::usage_view_of(chart_read().value) }, same=sfbase::opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
   let chart = fn() { chart_c.get() }
   // When `only` picks a dimension other than the chart's current split (or an item rolled into 其他),
   // read the `only`-filtered period view (without `day`) so the bars and legend reflect `only`
@@ -2175,7 +2168,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       Some(fv) => Some(fv)
       Option::None => base
     }
-  }, same=opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
+  }, same=sfbase::opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
   let chart_shown = fn() { chart_shown_c.get() }
   v.owns(fn() {
     chart_shown_c.dispose()
@@ -2622,13 +2615,7 @@ fn ug_centered_words(parent : view::View, words : () -> String, style : ui::Text
 /// `said`.
 pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> settings::Here, days : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let topic = fn() { (core.topic)("usage", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace)), ("days", codec::Json::Number(days.to_double(), Option::None)), ("prices", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).get() }
-  let view_c = signals::computed(fn(_) { sfbase::usage_view_of(topic().value) }, same=fn(a, b) {
-    match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
-      (Option::None, Option::None) => true
-      _ => false
-    }
-  }, loc="src/sfpages/usage_node.pion@stillfail")
+  let view_c = signals::computed(fn(_) { sfbase::usage_view_of(topic().value) }, same=sfbase::opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
   v.owns(fn() { view_c.dispose() }) |> ignore
   let view = fn() { view_c.get() }
   let tables = fn() -> ImmArray[core_bus::TypedUsagePriceTable] {

@@ -21,6 +21,7 @@ pub struct TypedUsageWait {
 
 #derive(Eq)
 pub struct TypedUsageOnly {
+  // Emitted by present/src/usage_view.pion (omitted in shapes_gen.pion); kept for exact change suppression.
   pub list : String
   pub key : String
   pub title : String
@@ -32,6 +33,7 @@ pub struct TypedUsageTile {
   pub value : String
   pub change : Option[String]
   pub sub : Option[String]
+  // Emitted by present/src/usage_view.pion (omitted in shapes_gen.pion); kept for exact change suppression.
   pub trend : String
 }
 
@@ -205,9 +207,13 @@ pub struct TypedUsageView {
 
 fn tu_finite_num(j : Option[base_codec::Json]) -> Option[Double] {
   match bnum_of(j) {
-    Some(n) if n == n && n - n == 0.0 => Some(n)
+    Some(n) if n == n && n - n == 0.0 => Some(if n == 0.0 { 0.0 } else { n })
     _ => None
   }
+}
+
+fn tu_num(v : Option[base_codec::Json], key : String) -> Double {
+  tu_finite_num(bfield(v, key)).unwrap_or(0.0)
 }
 
 fn tu_opt_int(v : Option[base_codec::Json], key : String) -> Option[Int] {
@@ -240,7 +246,7 @@ fn tu_doubles(v : Option[base_codec::Json], key : String) -> ImmArray[Double] {
   let rows = bitems(v, key)
   let out : Array[Double] = Array::with_capacity(rows.length())
   for row in rows {
-    out.push(bnum_of(Some(row)).unwrap_or(0.0))
+    out.push(tu_finite_num(Some(row)).unwrap_or(0.0))
   }
   out.take_imm()
 }
@@ -369,7 +375,7 @@ fn tu_summary_of(v : Option[base_codec::Json]) -> Option[TypedUsageSummary] {
 
 fn tu_bucket_of(v : Option[base_codec::Json]) -> TypedUsageCostBucket {
   TypedUsageCostBucket::{
-    cost: bnumber(v, "cost"),
+    cost: tu_num(v, "cost"),
     cost_text: btext(v, "costText"),
     calls: tu_opt_int64(v, "calls"),
   }
@@ -454,9 +460,9 @@ pub fn typed_usage_from_base(j : base_codec::Json) -> TypedUsageView {
     daily.push(TypedUsageDay::{
       day: btext(dv, "day"),
       label: btext(dv, "label"),
-      cost: bnumber(dv, "cost"),
+      cost: tu_num(dv, "cost"),
       cost_text: btext(dv, "costText"),
-      calls: bnum_of(bfield(dv, "calls")),
+      calls: tu_finite_num(bfield(dv, "calls")),
       calls_text: bopt_text(dv, "callsText"),
       name: btext(dv, "name"),
       tick: btext(dv, "tick"),
@@ -486,7 +492,7 @@ pub fn typed_usage_from_base(j : base_codec::Json) -> TypedUsageView {
         title: btext(iv, "title"),
         sub: bopt_text(iv, "sub"),
         cost_text: btext(iv, "costText"),
-        share: bnumber(iv, "share"),
+        share: tu_num(iv, "share"),
         share_text: btext(iv, "shareText"),
         tokens_text: btext(iv, "tokensText"),
         chat,
@@ -519,7 +525,7 @@ pub fn typed_usage_from_base(j : base_codec::Json) -> TypedUsageView {
     series: series.take_imm(),
     daily: daily.take_imm(),
     many: bflag(s, "many"),
-    top: bnumber(s, "top"),
+    top: tu_num(s, "top"),
     lists: lists.take_imm(),
     notes: tu_strings(s, "notes"),
     basis: btext(s, "basis"),

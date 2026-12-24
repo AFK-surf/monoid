@@ -1,5 +1,7 @@
+import "base_codec"
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -1405,5 +1407,39 @@ test "usage: costSplit pills, profiles billing tags, and top-bar Export CSV butt
         None => panic("missing button " + lbl + " at w=" + win_w.to_string())
       }
     }
+  }
+}
+
+///|
+test "usage: real TypedView::Usage path renders stripped scalar head via chats_typed_lookup" {
+  let full_json = "{\"split\":\"models\",\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"7 days\",\"many\":false,\"top\":100,\"basis\":\"List price\",\"tiles\":[{\"label\":\"费用\",\"value\":\"$99\",\"sub\":\"API\",\"trend\":\"up\"}],\"series\":[{\"key\":\"opus\",\"name\":\"Opus Typed\",\"costText\":\"$99\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":99,\"costText\":\"$99\",\"calls\":12,\"callsText\":\"12 次调用\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[1.0],\"partsText\":[\"$99\"]}],\"lists\":[{\"key\":\"models\",\"title\":\"按模型\",\"items\":[{\"key\":\"opus\",\"title\":\"Opus Typed\",\"costText\":\"$99\",\"share\":1.0,\"shareText\":\"100%\",\"tokensText\":\"99 万\",\"deleted\":false}],\"parts\":[{\"key\":\"opus\"}]}]}"
+  let base_v = match base_codec::json_parse(full_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad typed usage fixture")
+  }
+  let snap = core_bus::typed_usage_from_base(base_v)
+  let head = match codec::parse_json("{\"split\":\"models\",\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"7 days\",\"many\":false,\"top\":100,\"basis\":\"List price\"}") {
+    Ok(v) => v
+    Err(_) => panic("bad head json")
+  }
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Usage(snap)) } else { Option::None }
+  }
+  let t = setting_tester(.Usage, 1280.0, platform=0, h=1600.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "usage" {
+        sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    } }
+  })
+  t.draw()
+  let saw_tile = t.find("$99") is Some(_)
+  let saw_model = t.find("Opus Typed") is Some(_)
+  sfbase::chats_typed_lookup.v = was
+  if !saw_tile || !saw_model {
+    panic("usage page must render typed tiles/lists from stripped scalar head; drawn=" + t.drawn_text())
   }
 }

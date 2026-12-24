@@ -4,8 +4,23 @@ import "settings"
 
 pub fn usage_typed_of(v : codec::Json) -> Option[core_bus::TypedUsageView] {
   match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::Usage(snap)) => Some(snap)
-    _ => Option::None
+    Some(core_bus::TypedView::Usage(snap)) => return Some(snap)
+    _ => ()
+  }
+  let mut i = last_said.v.length() - 1
+  while i >= 0 {
+    let l = last_said.v[i]
+    if physical_equal(l.value, v) && l.typed is Some(core_bus::TypedView::Usage(snap)) { return Some(snap) }
+    i -= 1
+  }
+  Option::None
+}
+
+pub fn opt_usage_same(a : Option[core_bus::TypedUsageView], b : Option[core_bus::TypedUsageView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
   }
 }
 
@@ -31,17 +46,13 @@ fn ut_opt_text(v : Option[codec::Json], key : String) -> Option[String] {
 
 fn ut_finite_num(j : Option[codec::Json]) -> Option[Double] {
   match j {
-    Some(codec::Json::Number(d, repr)) => {
-      if repr is Option::None && (d != d || d - d != 0.0) {
-        Option::None
-      } else if d == d && d - d == 0.0 {
-        Some(if d == 0.0 { 0.0 } else { d })
-      } else {
-        Option::None
-      }
-    }
+    Some(codec::Json::Number(d, _)) if d == d && d - d == 0.0 => Some(if d == 0.0 { 0.0 } else { d })
     _ => Option::None
   }
+}
+
+fn ut_num(v : Option[codec::Json], key : String) -> Double {
+  ut_finite_num(settings::field(v, key)).unwrap_or(0.0)
 }
 
 fn ut_opt_int(v : Option[codec::Json], key : String) -> Option[Int] {
@@ -62,10 +73,7 @@ fn ut_doubles(v : Option[codec::Json], key : String) -> ImmArray[Double] {
   let rows = settings::items(v, key)
   let out : Array[Double] = Array::with_capacity(rows.length())
   for row in rows {
-    match row {
-      codec::Json::Number(n, _) => out.push(n)
-      _ => out.push(0.0)
-    }
+    out.push(ut_finite_num(Some(row)).unwrap_or(0.0))
   }
   out.take_imm()
 }
@@ -198,7 +206,7 @@ fn ut_summary_of(v : Option[codec::Json]) -> Option[core_bus::TypedUsageSummary]
 
 fn ut_bucket_of(v : Option[codec::Json]) -> core_bus::TypedUsageCostBucket {
   core_bus::TypedUsageCostBucket::{
-    cost: settings::number(v, "cost"),
+    cost: ut_num(v, "cost"),
     cost_text: settings::text(v, "costText"),
     calls: ut_opt_int64(v, "calls"),
   }
@@ -283,9 +291,9 @@ pub fn usage_view_from_json(v : codec::Json) -> core_bus::TypedUsageView {
     daily.push(core_bus::TypedUsageDay::{
       day: settings::text(dv, "day"),
       label: settings::text(dv, "label"),
-      cost: settings::number(dv, "cost"),
+      cost: ut_num(dv, "cost"),
       cost_text: settings::text(dv, "costText"),
-      calls: opt_number(dv, "calls"),
+      calls: ut_finite_num(settings::field(dv, "calls")),
       calls_text: ut_opt_text(dv, "callsText"),
       name: settings::text(dv, "name"),
       tick: settings::text(dv, "tick"),
@@ -315,7 +323,7 @@ pub fn usage_view_from_json(v : codec::Json) -> core_bus::TypedUsageView {
         title: settings::text(iv, "title"),
         sub: ut_opt_text(iv, "sub"),
         cost_text: settings::text(iv, "costText"),
-        share: settings::number(iv, "share"),
+        share: ut_num(iv, "share"),
         share_text: settings::text(iv, "shareText"),
         tokens_text: settings::text(iv, "tokensText"),
         chat,
@@ -348,7 +356,7 @@ pub fn usage_view_from_json(v : codec::Json) -> core_bus::TypedUsageView {
     series: series.take_imm(),
     daily: daily.take_imm(),
     many: settings::flag(s, "many"),
-    top: settings::number(s, "top"),
+    top: ut_num(s, "top"),
     lists: lists.take_imm(),
     notes: settings::strings(s, "notes").take_imm(),
     basis: settings::text(s, "basis"),
