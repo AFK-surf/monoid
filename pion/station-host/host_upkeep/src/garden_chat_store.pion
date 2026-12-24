@@ -44,6 +44,9 @@ pub struct GcThreadCursorRow {
   pub pending_state : String
   pub retries : Int
   pub next_retry_at : Int64
+  // Entries and letters up to these have had their files sent to the Garden chat; 0 whenever the cursor takes up a chat.
+  pub file_entry_n : Int64
+  pub file_letter_n : Int64
 }
 
 pub struct GcStationCaps {
@@ -115,6 +118,8 @@ pub fn gc_empty_cursor_row(target_key : String, thread_id : Int64, address : Str
     pending_state: "",
     retries: 0,
     next_retry_at: 0L,
+    file_entry_n: 0L,
+    file_letter_n: 0L,
   }
 }
 
@@ -168,9 +173,17 @@ pub fn gc_open_sync_db(data : String, stop_ptr : Option[Ptr]) -> Result[sql_db::
       "pending_state TEXT NOT NULL DEFAULT '', " +
       "retries INTEGER NOT NULL DEFAULT 0, " +
       "next_retry_at INTEGER NOT NULL DEFAULT 0, " +
+      "file_entry_n INTEGER NOT NULL DEFAULT 0, " +
+      "file_letter_n INTEGER NOT NULL DEFAULT 0, " +
       "PRIMARY KEY (target_key, thread_id)" +
       ")",
     )?
+    // (columns a table made before them lacks)
+    for column in ["file_entry_n", "file_letter_n"] {
+      if t.first("SELECT 1 FROM pragma_table_info('thread_cursors') WHERE name = ?1", [base_codec::json_str(column)])?.is_none() {
+        t.exec("ALTER TABLE thread_cursors ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0")?
+      }
+    }
     t.exec(
       "CREATE INDEX IF NOT EXISTS thread_cursors_retry ON thread_cursors(target_key, next_retry_at) WHERE next_retry_at > 0",
     )?
@@ -407,8 +420,25 @@ pub fn gc_load_cursor(
       pending_state: gc_map_str(r, "pending_state"),
       retries: gc_map_i64(r, "retries").to_int(),
       next_retry_at: gc_map_i64(r, "next_retry_at"),
+      file_entry_n: gc_map_i64(r, "file_entry_n"),
+      file_letter_n: gc_map_i64(r, "file_letter_n"),
     })
     Ok(None) => Ok(gc_empty_cursor_row(target_key, thread_id, fallback_address))
+    Err(e) => Err(e.message)
+  }
+}
+
+/// `stream`'s (`entries` or `letters`) rows after `after_n` up to `to_n`: each one's place and the files it says.
+pub fn gc_query_file_rows(station_db : sql_db::Db, stream : String, thread_id : Int64, after_n : Int64, to_n : Int64, limit : Int) -> Result[Array[(Int64, String)], String] {
+  match station_db.all(
+    "SELECT n, attachments FROM " + stream + " WHERE thread = ?1 AND n > ?2 AND n <= ?3 ORDER BY n ASC LIMIT " + limit.to_string(),
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(after_n), sql_db::int64_to_json(to_n)],
+  ) {
+    Ok(rows) => {
+      let out : Array[(Int64, String)] = []
+      for r in rows { out.push((gc_map_i64(r, "n"), gc_map_str(r, "attachments"))) }
+      Ok(out)
+    }
     Err(e) => Err(e.message)
   }
 }
@@ -418,15 +448,16 @@ pub fn gc_save_cursor(db : sql_db::Db, row : GcThreadCursorRow) -> Result[Unit, 
     "INSERT INTO thread_cursors(" +
     "target_key, thread_id, address, garden_chat_id, visibility, " +
     "entry_n, letter_n, turn_at, turn_seq, turn_hist_ceiling, turn_hist_at, turn_hist_id, meta_hash, links_hash, meta_seq, " +
-    "pending_key, pending_payload, pending_state, retries, next_retry_at" +
-    ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) " +
+    "pending_key, pending_payload, pending_state, retries, next_retry_at, file_entry_n, file_letter_n" +
+    ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) " +
     "ON CONFLICT(target_key, thread_id) DO UPDATE SET " +
     "address=excluded.address, garden_chat_id=excluded.garden_chat_id, visibility=excluded.visibility, " +
     "entry_n=excluded.entry_n, letter_n=excluded.letter_n, turn_at=excluded.turn_at, turn_seq=excluded.turn_seq, " +
     "turn_hist_ceiling=excluded.turn_hist_ceiling, turn_hist_at=excluded.turn_hist_at, turn_hist_id=excluded.turn_hist_id, " +
     "meta_hash=excluded.meta_hash, links_hash=excluded.links_hash, meta_seq=excluded.meta_seq, " +
     "pending_key=excluded.pending_key, pending_payload=excluded.pending_payload, pending_state=excluded.pending_state, " +
-    "retries=excluded.retries, next_retry_at=excluded.next_retry_at",
+    "retries=excluded.retries, next_retry_at=excluded.next_retry_at, " +
+    "file_entry_n=excluded.file_entry_n, file_letter_n=excluded.file_letter_n",
     [
       base_codec::json_str(row.target_key),
       sql_db::int64_to_json(row.thread_id),
@@ -448,6 +479,8 @@ pub fn gc_save_cursor(db : sql_db::Db, row : GcThreadCursorRow) -> Result[Unit, 
       base_codec::json_str(row.pending_state),
       sql_db::int64_to_json(row.retries.to_int64()),
       sql_db::int64_to_json(row.next_retry_at),
+      sql_db::int64_to_json(row.file_entry_n),
+      sql_db::int64_to_json(row.file_letter_n),
     ],
   ) {
     Ok(_) => Ok(())

@@ -526,3 +526,39 @@ test "d240 head_race: primary failing then race_first_k exiting Interrupted sett
     hd_close(net, ctrl)
   }
 }
+
+test "d240 requests: one never answered is given up at JSON_IDLE_MS, every stream it was asked on reset" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  // (a write with no key of its own is asked on one way alone, as ever)
+  let asked : Array[(String, Array[(String, String)], Int)] = [("GET", [], 2), ("PUT", [("stillfail-reads", "1")], 2), ("PUT", [], 1)]
+  for x in asked {
+    let (net, ctrl, m, link) = hd_fixture([a, b])
+    m.note_speed(LF_B, a, 1048576, 500)
+    m.note_speed(LF_B, b, 1048576, 800)
+    let before = link.streams
+    let out : Array[effect::Exit[HttpReply]] = []
+    let tr = ctrl.transport()
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      tr.request_within_k(x.0, "/inbox-state", x.1, "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    net.settle(ms=JSON_IDLE_MS - 100)
+    let asks = hd_asked(net, "/admin/api/inbox-state")
+    hd_must(asks.length() == x.2 && out.length() == 0, x.0 + ": asked on " + asks.length().to_string() + " ways, waited for")
+    net.settle(ms=200)
+    hd_must(out.length() == 1, x.0 + ": given up")
+    match out[0] {
+      effect::Exit::Failed(e) => hd_must(effect_error_text(e).contains(IDLE_TIMEOUT), x.0 + ": " + effect_error_text(e))
+      _ => panic("d240 hedge: given up at its deadline")
+    }
+    for r in asks { hd_must(net.ended.contains(r.sid), x.0 + ": no stream of it left open") }
+    hd_must(link.streams == before, x.0 + ": none counted on the link")
+    net.answer(asks[0], 200, "{}")
+    net.settle()
+    hd_must(out.length() == 1 && hd_asked(net, "/admin/api/inbox-state").length() == x.2, x.0 + ": the late answer dropped, nothing asked again")
+    hd_close(net, ctrl)
+  }
+}

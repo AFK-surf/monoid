@@ -12,6 +12,8 @@ struct SteerQueue {
   numbered : Bool
   codex : Bool
   mut seq : Int
+  // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
+  mut said : Bool
   mut read : Int
   mut declared_read : Int
   echoes : Map[Int, Bool]
@@ -24,7 +26,7 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", seq: 0, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [] }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [] }
 }
 
 fn Running::refresh_unread(self : Running) -> Unit {

@@ -130,7 +130,7 @@ test "nudge_undeclared clears premature all_done when unposted ordinary text rac
   note_live_said(owner, "s1", live_text_delta("s1", "txt-race", "完整进度：4/62 已验收。"))
   // Match actor_handle_ended_with: owner.active.remove(key) runs BEFORE handle_undeclared_end -> nudge_undeclared.
   let _ = owner.active.remove("s1")
-  // With maxNudges=0 (via config.json), nudge_undeclared clears declared and forwards fallback_reply once.
+  // With maxNudges=0 (via config.json), nudge_undeclared clears declared and says so in the chat with those words.
   debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"maxNudges\":0}".to_bytes()), "write config")
   let engine = r2_test_engine(dir, owner.events)
   scope(w, fn(s : Scope) {
@@ -139,8 +139,8 @@ test "nudge_undeclared clears premature all_done when unposted ordinary text rac
   })
   let t_row = match db.first("SELECT declared FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
   debug_assert(text_column(t_row, "declared") == "", "premature all_done cleared: " + text_column(t_row, "declared"))
-  let e_row = match db.first("SELECT text FROM entries WHERE thread=10 AND author_kind='agent' ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("missing fallback reply") }
-  debug_assert(text_column(e_row, "text").contains("完整进度：4/62 已验收。"), "fallback posted unposted text: " + text_column(e_row, "text"))
+  let e_row = match db.first("SELECT text FROM entries WHERE thread=10 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("nothing said") }
+  debug_assert(text_column(e_row, "text").contains("> 完整进度：4/62 已验收。"), "the station quotes unposted text: " + text_column(e_row, "text"))
 
   run.input.release(w)
   engine.close()

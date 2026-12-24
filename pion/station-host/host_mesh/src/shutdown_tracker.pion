@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 
 // The threads a scope joins as the station stops, named while they run, so a stop that hangs says who it waits for.
@@ -36,7 +37,9 @@ pub fn ShutdownTracker::new(prefix~ : String = "owner", always~ : String = "") -
   ShutdownTracker::{ prefix, always, running: Mutex::new(Map::new()), shutdown_us: Mutex::new(0L) }
 }
 
+// Called on the thread `name` is for: the system names it so too, for a stack or `/proc` to say whose it is.
 pub fn ShutdownTracker::enter(self : ShutdownTracker, name : String) -> Unit {
+  host_runtime::name_thread(name)
   self.running.with_lock(fn(running) { count_in(running, name) })
 }
 
