@@ -369,6 +369,11 @@ test "poster: one no maker can make is told apart from one cut off, stopped or l
     Ok("")
   })
   if !(session_poster_known(unkept, film, data + "/thumbs") is Err(_)) { panic("made but not kept, told as none") }
+  // A movie that is a JPEG by its bytes: what a maker read is not what it made.
+  let photo = data + "/b.mp4"
+  if station_sys::clone_file(jpg, photo, true).is_err() { panic("a photo's movie") }
+  let nothing = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] { if args[0] == "qlmanage" { Ok("") } else { Err("ENOENT: " + args[0]) } })
+  if !(session_poster_known(nothing, photo, data + "/thumbs") is Ok(None)) { panic("what was read is taken as made") }
   let stopped = video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 255") })
   host_runtime::cancel(stopped.stop)
   if !(session_poster_known(stopped, film, data + "/thumbs") is Err(_)) { panic("stopped, told as none") }

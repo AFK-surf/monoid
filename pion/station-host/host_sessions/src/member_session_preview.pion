@@ -630,8 +630,9 @@ fn session_poster_known(work : PosterWork, video : String, thumbs_dir : String) 
     let r = (work.run)(args,ms)
     tried[0] = true
     match r {
-      // (what each writes is its last argument: a whole JPEG there and no poster after is one that could not be kept)
-      Ok(_) => if poster_ready(args[args.length() - 1]) { unknown[0] = true }
+      // (sips and ffmpeg name what they write last, qlmanage the movie: a whole JPEG written and no poster after is one
+      // that could not be kept)
+      Ok(_) => { let out = args[args.length() - 1]; if out != video && poster_ready(out) { unknown[0] = true } }
       // (`run_output`'s words: one that exited by itself, one not installed)
       Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
     }
