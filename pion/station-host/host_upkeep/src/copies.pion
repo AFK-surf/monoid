@@ -1035,8 +1035,10 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
 }
 
 // The station's `backup` settings (backup-config.ts), read again as the copies are worked out and at each pass.
-// The backup's config read anew (copies.ts `configChanged`): every handover's backoff starts over.
+// The backup's config read anew (copies.ts `configChanged`): every handover's backoff starts over. A person's change is
+// no burst of the store's: the pass that levels its targets comes after GATHER_MS, whatever wait a large head left.
 fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
+  self.last_pass_at = -1L
   self.hand_backoff.clear()
   self.hand_backoff_sets.clear()
   for key in self.keeping.keys() { self.keeping[key].known = None }
