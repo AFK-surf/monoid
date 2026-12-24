@@ -1,0 +1,127 @@
+import "base_codec"
+
+fn tu_full_json() -> String {
+  "{\"split\":\"models\",\"only\":{\"list\":\"models\",\"key\":\"opus\",\"title\":\"Opus\"},\"wait\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"ws/a\",\"text\":\"down\",\"message\":\"timeout\"}],\"empty\":false},\"empty\":false,\"tiles\":[{\"label\":\"Cost\",\"value\":\"$12\",\"change\":\"+5%\",\"sub\":\"API\",\"trend\":\"up\"}],\"versus\":\"vs 7d\",\"period\":\"Last 7 days\",\"series\":[{\"key\":\"opus\",\"name\":\"Opus\",\"costText\":\"$10\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":10.5,\"costText\":\"$10.50\",\"calls\":42,\"callsText\":\"42 calls\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[0.8,0.2],\"partsText\":[\"$8\",\"$2\"]}],\"many\":false,\"top\":20,\"lists\":[{\"key\":\"chats\",\"title\":\"Chats\",\"items\":[{\"key\":\"c1\",\"title\":\"Chat 1\",\"sub\":\"Ana\",\"costText\":\"$10\",\"share\":0.5,\"shareText\":\"50%\",\"tokensText\":\"1K\",\"chat\":{\"station\":\"ws/a\",\"session\":\"s1\"},\"topModel\":\"Opus\",\"billing\":\"api\",\"deleted\":false}],\"total\":12,\"parts\":[{\"key\":\"c1\"}]}],\"notes\":[\"Note 1\"],\"basis\":\"List price\",\"prices\":[{\"station\":\"a\",\"note\":\"USD\",\"rows\":[{\"model\":\"Opus\",\"rates\":[{\"label\":\"In\",\"value\":\"$5\"}]}]}],\"summary\":{\"title\":\"Year\",\"figures\":[{\"label\":\"Total\",\"value\":\"10M\"}],\"activity\":{\"title\":\"Act\",\"sub\":\"12m\",\"views\":[\"Day\",\"Week\"],\"weekdays\":[\"S\",\"M\"],\"months\":[{\"week\":0,\"label\":\"Jan\"}],\"cells\":[0,1,2],\"weekly\":[1],\"cumulative\":[1],\"tips\":[\"t\"],\"weekTips\":[\"wt\"],\"runningTips\":[\"rt\"],\"less\":\"Less\",\"more\":\"More\",\"captions\":[\"c0\",\"c1\"]},\"stations\":{\"title\":\"St\",\"items\":[{\"name\":\"a\",\"value\":\"10M\"}]},\"places\":{\"title\":\"Pl\",\"items\":[{\"name\":\"Web\",\"value\":\"2\"}]},\"asOf\":\"12/24\",\"partial\":\"Incomplete\"},\"detailsPreparing\":false,\"historyReading\":true,\"partial\":true,\"hasAutoOwner\":true,\"costSplit\":{\"api\":{\"cost\":8,\"costText\":\"$8\",\"calls\":30},\"subscription\":{\"cost\":2.5,\"costText\":\"$2.50\",\"calls\":12},\"other\":{\"cost\":0,\"costText\":\"$0\",\"calls\":0}},\"days\":7}"
+}
+
+fn tu_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad usage test json")
+  }
+}
+
+test "typed usage parses full schema and strips heavy keys from head" {
+  let v = typed_usage_from_base(tu_parse(tu_full_json()))
+  if v.split != "models" || v.empty || v.versus != "vs 7d" || v.period != "Last 7 days" || v.many || v.top != 20.0 || v.basis != "List price" {
+    panic("scalar fields")
+  }
+  if !v.history_reading || !v.partial || !v.has_auto_owner || v.details_preparing {
+    panic("bool flags")
+  }
+  match v.only {
+    Some(o) => if o.list != "models" || o.key != "opus" || o.title != "Opus" { panic("only") }
+    None => panic("missing only")
+  }
+  match v.wait {
+    Some(w) => if w.reading || w.empty || w.failing.length() != 1 || w.failing[0].station != "ws/a" || w.failing[0].text != "down" || w.failing[0].message != Some("timeout") { panic("wait") }
+    None => panic("missing wait")
+  }
+  if v.tiles.length() != 1 || v.tiles[0].change != Some("+5%") || v.tiles[0].trend != "up" { panic("tiles") }
+  if v.series.length() != 1 || v.series[0].cost_text != Some("$10") { panic("series") }
+  if v.daily.length() != 1 || v.daily[0].calls != Some(42.0) || v.daily[0].shares.length() != 2 || v.daily[0].parts_text[1] != "$2" { panic("daily") }
+  if v.lists.length() != 1 || v.lists[0].total != Some(12) || v.lists[0].parts[0].key != "c1" { panic("lists") }
+  let it = v.lists[0].items[0]
+  if it.key != "c1" || it.billing != Some("api") || it.top_model != Some("Opus") || it.deleted { panic("item") }
+  match it.chat {
+    Some(c) => if c.station != "ws/a" || c.session != Some("s1") { panic("chat") }
+    None => panic("missing chat")
+  }
+  match v.prices {
+    Some(ps) => if ps.length() != 1 || ps[0].rows[0].rates[0].value != "$5" { panic("prices") }
+    None => panic("missing prices")
+  }
+  match v.summary {
+    Some(sm) => {
+      if sm.title != "Year" || sm.as_of != "12/24" || sm.partial != Some("Incomplete") { panic("summary") }
+      match sm.activity {
+        Some(a) => if a.months[0].label != "Jan" || a.cells[2] != 2 || a.captions[1] != "c1" { panic("activity") }
+        None => panic("missing activity")
+      }
+      if sm.stations is None || sm.places is None { panic("stations/places") }
+    }
+    None => panic("missing summary")
+  }
+  match v.cost_split {
+    Some(cs) => {
+      if cs.api.calls != Some(30L) || cs.subscription.cost != 2.5 || cs.other is None { panic("costSplit") }
+    }
+    None => panic("missing costSplit")
+  }
+  let head_want = from_base(tu_parse("{\"split\":\"models\",\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"Last 7 days\",\"many\":false,\"top\":20,\"basis\":\"List price\",\"detailsPreparing\":false,\"historyReading\":true,\"partial\":true,\"hasAutoOwner\":true,\"days\":7}"))
+  if !bus_json_equal(v.head, head_want) {
+    panic("head not stripped cleanly")
+  }
+}
+
+test "typed usage handles empty defaults, prices-only view, and null vs empty arrays" {
+  let empty = typed_usage_from_base(tu_parse("{}"))
+  if empty.split != "" || empty.only is Some(_) || empty.wait is Some(_) || empty.prices is Some(_) || empty.summary is Some(_) || empty.cost_split is Some(_) {
+    panic("empty defaults")
+  }
+  let prices_only = typed_usage_from_base(tu_parse("{\"wait\":{\"reading\":true,\"failing\":[],\"empty\":true},\"prices\":[]}"))
+  if !bus_json_equal(prices_only.head, from_base(tu_parse("{}"))) {
+    panic("prices-only head must be empty obj")
+  }
+  if typed_usage_same(empty, prices_only) { panic("empty vs prices-only") }
+  let null_prices = typed_usage_from_base(tu_parse("{\"prices\":null}"))
+  let arr_prices = typed_usage_from_base(tu_parse("{\"prices\":[]}"))
+  if typed_usage_same(null_prices, arr_prices) { panic("prices null vs [] must differ") }
+}
+
+test "typed usage same handles NaN safely and detects single-field changes" {
+  let base = typed_usage_from_base(tu_parse(tu_full_json()))
+  if !typed_usage_same(base, typed_usage_from_base(tu_parse(tu_full_json()))) { panic("identical") }
+  let with_nan = base_codec::json_obj([
+    ("top", base_codec::Json::Num(0.0 / 0.0, "")),
+    ("costSplit", base_codec::json_obj([
+      ("api", base_codec::json_obj([("cost", base_codec::Json::Num(-0.0, "-0.0")), ("costText", base_codec::json_str("$0"))])),
+      ("subscription", base_codec::json_obj([("cost", base_codec::Json::Num(1.0 / 0.0, "inf")), ("costText", base_codec::json_str("$0"))])),
+    ])),
+    ("daily", base_codec::json_arr([
+      base_codec::json_obj([
+        ("day", base_codec::json_str("d")),
+        ("cost", base_codec::Json::Num(0.0 / 0.0, "nan")),
+        ("calls", base_codec::Json::Num(0.0 / 0.0, "nan")),
+        ("shares", base_codec::json_arr([base_codec::Json::Num(0.0 / 0.0, "nan"), base_codec::Json::Num(-0.0, "-0.0"), base_codec::Json::Num(-1.0 / 0.0, "")])),
+      ]),
+    ])),
+  ])
+  let n1 = typed_usage_from_base(with_nan)
+  let n2 = typed_usage_from_base(with_nan)
+  if !typed_usage_same(n1, n2) { panic("NaN must match NaN") }
+  if n1.top != 0.0 || n1.daily[0].cost != 0.0 || n1.daily[0].calls is Some(_) { panic("non-finite top/cost/calls must normalize") }
+  if n1.daily[0].shares[0] != 0.0 || n1.daily[0].shares[1] != 0.0 || 1.0 / n1.daily[0].shares[1] < 0.0 || n1.daily[0].shares[2] != 0.0 {
+    panic("non-finite and -0.0 shares must normalize to +0.0")
+  }
+  match n1.cost_split {
+    Some(cs) => if 1.0 / cs.api.cost < 0.0 || cs.subscription.cost != 0.0 { panic("costSplit -0.0/inf normalization") }
+    None => panic("missing costSplit")
+  }
+  let changed_tile = typed_usage_from_base(tu_parse(tu_full_json().replace("\"$12\"", "\"$13\"")))
+  let changed_wait = typed_usage_from_base(tu_parse(tu_full_json().replace("\"timeout\"", "\"500\"")))
+  let changed_item = typed_usage_from_base(tu_parse(tu_full_json().replace("\"deleted\":false", "\"deleted\":true")))
+  let changed_price = typed_usage_from_base(tu_parse(tu_full_json().replace("\"$5\"", "\"$6\"")))
+  let changed_summary = typed_usage_from_base(tu_parse(tu_full_json().replace("\"Incomplete\"", "\"Complete\"")))
+  let changed_split = typed_usage_from_base(tu_parse(tu_full_json().replace("\"calls\":30", "\"calls\":31")))
+  let changed_head = typed_usage_from_base(tu_parse(tu_full_json().replace("\"days\":7", "\"days\":30")))
+  let changed_note = typed_usage_from_base(tu_parse(tu_full_json().replace("\"Note 1\"", "\"Note 2\"")))
+  if typed_usage_same(base, changed_tile) || typed_usage_same(base, changed_wait) ||
+  typed_usage_same(base, changed_item) || typed_usage_same(base, changed_price) ||
+  typed_usage_same(base, changed_summary) || typed_usage_same(base, changed_split) ||
+  typed_usage_same(base, changed_head) || typed_usage_same(base, changed_note) {
+    panic("single-field mutation must break equality")
+  }
+  if !typed_view_same(TypedView::Usage(base), TypedView::Usage(base)) { panic("typed_view_same self") }
+  if typed_view_same(TypedView::Usage(base), TypedView::UsageRecap(typed_usage_recap_from_base(tu_parse("{}")))) { panic("across kinds") }
+}

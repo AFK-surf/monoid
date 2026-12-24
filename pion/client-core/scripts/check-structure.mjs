@@ -364,7 +364,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "settings", "shareIn", "slackApp", "slackTokens", "station", "stationDiag", "stationNet",
   "stationPart", "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
   "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
-  "usage", "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
+  "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
