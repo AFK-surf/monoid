@@ -1315,6 +1315,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/ci-time.ts",
     "scripts/crash-symbols.ts",
     "scripts/deployed-marker.py",
+    "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
     "scripts/pion-station-uncalled.allow",
