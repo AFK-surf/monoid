@@ -37,12 +37,19 @@ enum RecapRoute {
   Readback
 }
 
+///| Whether any backend draws the recap on the UI's device. Off while a new 3D pipeline is compiled on the render
+///| thread: every scene is read back.
+let recap_direct : Bool = false
+
 ///| `Record` on the backends whose 3D passes the UI's device runs. A recorded generation that fails says `Failed`: it
 ///| never turns to reading back, which would hide it.
 ///|
 ///| `Readback`, `RecapWorkerEv::Pixels` and the choice itself go once every arm below that reads back has what it waits
 ///| for.
-fn recap_route(backend : String, platform : Int) -> RecapRoute {
+fn recap_route(backend : String, platform : Int, direct~ : Bool = recap_direct) -> RecapRoute {
+  if !direct {
+    return .Readback
+  }
   match backend {
     "metal" | "d3d11" | "webgl2" => .Record(backend)
     "gles3" =>
@@ -59,8 +66,8 @@ fn recap_route(backend : String, platform : Int) -> RecapRoute {
 }
 
 ///| The way a scene started now takes and the UI's 3D backend, as the recap's metric says them.
-fn recap_via(backend : String, platform : Int) -> String {
-  match recap_route(backend, platform) {
+fn recap_via(backend : String, platform : Int, direct~ : Bool = recap_direct) -> String {
+  match recap_route(backend, platform, direct~) {
     Record(name) => "direct:" + name
     Readback => "readback:" + (if backend == "" { "none" } else { backend })
   }
@@ -70,14 +77,15 @@ let recap_worker_ctx_slot : Mutex[Option[ui::WorkerCtx[RecapWorkerCmd, RecapWork
 
 ///| What answers `RecapWorkerCmd`s, on whichever thread it is made and only there: the scene is never sent across.
 struct RecapSceneWorker {
+  direct : Bool
   mut scene : Option[RecapScene]
   mut scene_gen : Int
   mut unavailable_gen : Int
   mut size : SizeTaken
 }
 
-fn RecapSceneWorker::new() -> RecapSceneWorker {
-  RecapSceneWorker::{ scene: None, scene_gen: 0, unavailable_gen: 0, size: SizeTaken::new() }
+fn RecapSceneWorker::new(direct~ : Bool = recap_direct) -> RecapSceneWorker {
+  RecapSceneWorker::{ direct, scene: None, scene_gen: 0, unavailable_gen: 0, size: SizeTaken::new() }
 }
 
 ///| Lets go of the scene. (A recorded one's last commands go nowhere: who runs a generation's commands lets go of all it
@@ -97,7 +105,7 @@ fn RecapSceneWorker::handle(self : RecapSceneWorker, cmd : RecapWorkerCmd, emit 
     .Start(gen, dark, backend, platform) => {
       self.drop_scene()
       self.unavailable_gen = 0
-      match recap_route(backend, platform) {
+      match recap_route(backend, platform, direct=self.direct) {
         Record(name) =>
         match RecapScene::record(RecapRecorder::new(name), 16, 16, dark~) {
           Ok(s) => {
@@ -189,14 +197,17 @@ fn recap_draw_frame(s : RecapScene, t : Double, options : RecapDrawOptions) -> R
 
 ///| Background worker loop: owns `RecapScene` exclusively on this thread and never sends it across threads.
 pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
-  let w = RecapSceneWorker::new()
+  RecapSceneWorker::new().run(ctx)
+}
+
+fn RecapSceneWorker::run(w : RecapSceneWorker, ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
   ctx.run_loop(fn(cmd, emit) { w.handle(cmd, emit) })
   w.drop_scene()
 }
 
 ///| The same worker on the caller's thread: a command is answered as it is sent.
-fn recap_inline_worker() -> ui::Worker[RecapWorkerCmd, RecapWorkerEv] {
-  let w = RecapSceneWorker::new()
+fn recap_inline_worker(direct~ : Bool = recap_direct) -> ui::Worker[RecapWorkerCmd, RecapWorkerEv] {
+  let w = RecapSceneWorker::new(direct~)
   ui::Worker::inline(fn(cmd, emit) { w.handle(cmd, emit) })
 }
 
@@ -245,6 +256,8 @@ fn AsyncRecapState::new(
   worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]],
   inline~ : Bool = false,
   turn_bytes~ : Int = recap_turn_bytes,
+  turn_ms~ : Double = recap_turn_ms,
+  clock~ : () -> Double = ui::work_clock_now,
   last_error~ : () -> RecapGpuError = recap_gpu_error,
   pipeline_state~ : (ui::Gpu3dPipeline) -> RecapPipelineState = recap_pipeline_state,
 ) -> AsyncRecapState {
@@ -257,7 +270,7 @@ fn AsyncRecapState::new(
     gen: 0,
     dark: false,
     surface: 0,
-    replay: RecapReplay::new(last_error~, pipeline_state~),
+    replay: RecapReplay::new(last_error~, pipeline_state~, clock~, turn_ms~),
     in_flight: false,
     ready_frame: None,
     unavailable: false,
@@ -539,7 +552,19 @@ pub fn recap_threep_async_player(spawn_worker : () -> Bool) -> sfnoel::Recap3dPl
 ///| asks for it. `whole_frames`: also where it uploads much (a film's frames, none of which may wait); else such a frame
 ///| takes the turns it needs, as on the native hosts.
 pub fn recap_threep_inline_player(whole_frames~ : Bool = false) -> sfnoel::Recap3dPlayer {
-  let worker = recap_inline_worker()
-  let state = AsyncRecapState::new(Some(worker), inline=true, turn_bytes=if whole_frames { 2147483647 } else { recap_turn_bytes })
+  recap_inline_player(whole_frames)
+}
+
+fn recap_inline_player(
+  whole_frames : Bool,
+  direct~ : Bool = recap_direct,
+  clock~ : () -> Double = ui::work_clock_now,
+) -> sfnoel::Recap3dPlayer {
+  let worker = recap_inline_worker(direct~)
+  let state = if whole_frames {
+    AsyncRecapState::new(Some(worker), inline=true, turn_bytes=2147483647, turn_ms=1.0e300, clock~)
+  } else {
+    AsyncRecapState::new(Some(worker), inline=true, clock~)
+  }
   recap_player_of_state(state, fn() { worker })
 }

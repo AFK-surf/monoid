@@ -631,21 +631,21 @@ fn recap_frame0() -> sfnoel::Recap3dFrame {
   }
 }
 
-test "a generation is recorded only for the backends that run it" {
+test "once turned on, a generation is recorded only for the backends that run it" {
   for b in [("metal", 0), ("metal", 1), ("d3d11", 3), ("webgl2", 4)] {
-    recap_check(recap_route(b.0, b.1) is Record(_), b.0 + " is recorded")
+    recap_check(recap_route(b.0, b.1, direct=true) is Record(_), b.0 + " is recorded")
   }
   for b in [("", 0), ("Metal", 0), ("webgpu", 4)] {
-    recap_check(recap_route(b.0, b.1) is Readback, "'" + b.0 + "' is read back")
+    recap_check(recap_route(b.0, b.1, direct=true) is Readback, "'" + b.0 + "' is read back")
   }
 }
 
 test "GLES 3 on Android is read back" {
-  recap_check(recap_route("gles3", 2) is Readback, "read back")
+  recap_check(recap_route("gles3", 2, direct=true) is Readback, "read back")
 }
 
 test "GLES 3 on Linux is read back" {
-  recap_check(recap_route("gles3", 5) is Readback, "read back")
+  recap_check(recap_route("gles3", 5, direct=true) is Readback, "read back")
 }
 
 ///| What the worker answers a generation of `backend` with, and the last picture read back.
@@ -656,7 +656,7 @@ fn worker_said(backend : String, platform : Int) -> (String, Option[Bytes]) {
   send(.Render(1, 64, 40, 1.0, 30.0, recap_frame0()))
   send(.Render(1, 64, 40, 2.0, 30.1, recap_frame0()))
   worker.close()
-  recap_worker_run(ctx)
+  RecapSceneWorker::new(direct=true).run(ctx)
   let mut said = ""
   let mut last : Option[Bytes] = None
   for pair in worker.take_events() {
@@ -708,7 +708,7 @@ test "the worker records each generation from nothing, and never reads one back"
   send(.Start(2, true, "metal", 0))
   send(.Render(2, 64, 40, 1.0, 30.0, recap_frame0()))
   worker.close()
-  recap_worker_run(ctx)
+  RecapSceneWorker::new(direct=true).run(ctx)
   let first = RecapLedger::new()
   let second = RecapLedger::new()
   let mut said = ""
