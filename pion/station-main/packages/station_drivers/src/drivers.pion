@@ -1213,6 +1213,45 @@ fn is_anthropic_model(model : String) -> Bool {
   station_common::str_contains(m, ".claude-")
 }
 
+/// The number written in `raw` from `at` on and where it ends (`at` itself: none is there).
+fn number_at(raw : Bytes, at : Int) -> (Int, Int) {
+  let mut end = at
+  let mut n = 0
+  while end < raw.length() && station_common::is_ascii_digit(raw[end].to_int() & 0xFF) {
+    n = n * 10 + (raw[end].to_int() & 0xFF) - 0x30
+    end += 1
+  }
+  (n, end)
+}
+
+/// Whether a model is a Claude one that thinks adaptively (4.6 and every one since): Anthropic's protocol then takes its
+/// effort in `output_config.effort`, and 4.7 on refuse `thinking.type: "enabled"` with HTTP 400 (1:1 with
+/// `station/src/agents/profiles.ts` `thinksAdaptively`).
+fn thinks_adaptively(model : String) -> Bool {
+  let named = station_common::ascii_lower(model).split("claude-")
+  if named.length() < 2 {
+    return false
+  }
+  let raw = named[1].to_bytes()
+  let mut at = 0
+  while at < raw.length() && (raw[at].to_int() & 0xFF) >= 0x61 && (raw[at].to_int() & 0xFF) <= 0x7A {
+    at += 1
+  }
+  if at == 0 || at >= raw.length() || (raw[at].to_int() & 0xFF) != 0x2D {
+    return false
+  }
+  let (major, major_end) = number_at(raw, at + 1)
+  if major_end == at + 1 || major != 4 {
+    return major > 4
+  }
+  if major_end >= raw.length() || ((raw[major_end].to_int() & 0xFF) != 0x2D && (raw[major_end].to_int() & 0xFF) != 0x2E) {
+    return false
+  }
+  // (more digits than two are a date: `claude-opus-4-20250514`)
+  let (minor, minor_end) = number_at(raw, major_end + 1)
+  minor_end - major_end <= 3 && minor >= 6
+}
+
 pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   // (Pi has no text-only run: its own shell and file tools would be there: runtime.ts `textOnly`)
   if opts.text_only {
@@ -1339,7 +1378,11 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         None => ()
       }
       let compat_entries : Array[(String, base_codec::Json)] = []
-      if route.api != "anthropic-messages" && !is_openai_own(route.base_url) {
+      if route.api == "anthropic-messages" {
+        if thinks_adaptively(m) {
+          compat_entries.push(("forceAdaptiveThinking", base_codec::json_bool(true)))
+        }
+      } else if !is_openai_own(route.base_url) {
         compat_entries.push(("supportsDeveloperRole", base_codec::json_bool(false)))
         compat_entries.push(("supportsStore", base_codec::json_bool(false)))
       }
@@ -1617,7 +1660,11 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         }
         prov.push(("headers", base_codec::json_obj(hdrs)))
       }
-      if api != "anthropic-messages" && !is_openai_own(base_url) {
+      if api == "anthropic-messages" {
+        if thinks_adaptively(m) {
+          prov.push(("compat", base_codec::json_obj([("forceAdaptiveThinking", base_codec::json_bool(true))])))
+        }
+      } else if !is_openai_own(base_url) {
         prov.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))])))
       }
       match reasoning {
