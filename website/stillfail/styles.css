@@ -432,6 +432,45 @@ button { font: inherit; color: inherit; }
 }
 .button[data-kind="secondary"][data-size="large"] { padding: 0 22px; }
 
+/* ---- The question before going on (main.js ask) ---- */
+
+.ask {
+  width: min(440px, calc(100vw - 32px));
+  padding: 36px 28px 28px;
+  border: 1px solid var(--rail-strong);
+  border-radius: 20px;
+  background: var(--surface-2);
+  color: var(--fg);
+  box-shadow: var(--menu-shadow);
+  text-align: center;
+  outline: none;
+}
+.ask[open] { animation: fadeUp 0.24s var(--ease-out); }
+.ask::backdrop { background: rgba(9, 9, 11, 0.56); }
+.ask h2 { margin: 0; font-size: 22px; line-height: 1.35; font-weight: 600; letter-spacing: -0.02em; }
+.ask p { margin: 10px 0 0; color: var(--muted); }
+.ask p > span { display: inline-block; }
+.ask-ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 26px; }
+.ask-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  transition: color 0.16s, background 0.16s;
+}
+.ask-close:hover { color: var(--fg); background: var(--hover); }
+@media screen and (max-width: 480px) { .ask-ways > .button { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .ask[open] { animation: none; } }
+
 .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
 
 .roll {
