@@ -149,6 +149,9 @@ const SAID = [
   ["pion/station-host/host_sessions/src/switch_station.pion", read("pion/station-host/host_sessions/src/switch_station.pion"), [
     'parse_peer_change(prop(body, "settings"))',
   ]],
+  ["pion/station-host/host_sessions/src/member_suggest.pion", read("pion/station-host/host_sessions/src/member_suggest.pion"), [
+    'if ask.method != "POST" || parts.length() != 4 || parts[1] != "threads" || parts[3] != "suggest" { return Ok(None) }',
+  ]],
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],
@@ -1156,6 +1159,8 @@ class Loopback {
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
+    // what may be said next (pion/station-host member_suggest.pion)
+    if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -1713,6 +1718,8 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     const compact = await core.call(11, "copies.compact", { station: STATION_ID });
     assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
+    const next = await core.call(12, "chat.suggest", { station: STATION_ID, thread: 1 });
+    assert.deepEqual(next.ok, { items: ["Go ahead"] }, JSON.stringify(next));
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
