@@ -872,7 +872,7 @@ pub fn open_mode(mode : String) -> Unit {
       // (its preset names a model Maple does not run: the stations offered; on Maple, said so)
       "newchat-preset-model-station" => sfpages::new_chat_ask("station")
       "newchat-borrow-model" => sfpages::new_chat_ask("model")
-      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-model-acp" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" | "newchat-providers-model-full" | "newchat-providers-model-full-long" | "newchat-providers-model-full-plain" =>
+      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-model-acp" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-crowded-runtimes-model" | "newchat-crowded-runtimes-model-many" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" | "newchat-providers-model-full" | "newchat-providers-model-full-long" | "newchat-providers-model-full-plain" =>
       sfpages::new_chat_ask("model")
       _ => ()
     }

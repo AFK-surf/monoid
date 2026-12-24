@@ -540,7 +540,8 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     })))
   }
   if item.may_move {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item) }, fn() { open_chat_move(src, item, from=share_from()) })))
+    let full = signals::signal(false)
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item, full) }, fn() { open_chat_move(src, item, from=share_from()) })))
   }
   if item.deletable && !src.read_only && item.station != "" && item.session != "" {
     rule_after(items)

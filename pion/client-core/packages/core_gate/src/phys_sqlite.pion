@@ -1,57 +1,67 @@
 // File-backed SQLite shell for `core_gate perf`'s physical write-amplification gate (`perf_phys.pion`).
-// Uses pure-Pion `sqlite` with WAL/cache_size PRAGMAs matching `pion/client-core/packages/sql_native/src/sql_native.pion`
-// to measure real physical I/O via `Db::io_stats` (`wal_frames_written`, `read_ops`, `read_bytes`),
-// `Db::set_commit_hook` (`commits`), and `Db::cache_misses` (`cache_misses`).
+// Uses `native/sql_phys_meter.c` (real `libsqlite3` with WAL/cache_size PRAGMAs matching `pion/client-core/packages/sql_native/src/sql_native.pion`)
+// to read exact `SQLITE_DBSTATUS_CACHE_WRITE` (`dirty_pages`), `sqlite3_commit_hook` (`commits`) and what the main
+// database file is asked to read (`read_ops`, `read_bytes`: its own VFS, overflow pages read past the cache counted too).
 
 import "base_codec"
 import "effect"
-import "gate_session"
 import "shell"
-import "sqlite"
+import "sqlite_ffi"
+
+extern "C" fn phys_sql_open(path : Ptr) -> Ptr
+extern "C" fn phys_sql_close(handle : Ptr) -> Unit
+extern "C" fn phys_sql_meter_reset(handle : Ptr) -> Unit
+extern "C" fn phys_sql_dirty_pages(handle : Ptr) -> Int64
+extern "C" fn phys_sql_cache_misses(handle : Ptr) -> Int64
+extern "C" fn phys_sql_checkpoint_truncate(handle : Ptr) -> Int
+extern "C" fn phys_sql_read_ops(handle : Ptr) -> Int64
+extern "C" fn phys_sql_read_bytes(handle : Ptr) -> Int64
+extern "C" fn phys_sql_commits(handle : Ptr) -> Int64
+extern "C" fn phys_sql_exec(handle : Ptr, sql : Ptr) -> Int
+extern "C" fn phys_sql_changes(handle : Ptr) -> Int
+extern "C" fn phys_sql_autocommit(handle : Ptr) -> Int
+extern "C" fn phys_sql_errmsg(handle : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn phys_sql_prepare(handle : Ptr, sql : Ptr, sql_len : Int, out_rc : Ptr) -> Ptr
+extern "C" fn phys_sql_finalize(stmt : Ptr) -> Int
+extern "C" fn phys_sql_reset(stmt : Ptr) -> Int
+extern "C" fn phys_sql_clear_bindings(stmt : Ptr) -> Int
+extern "C" fn phys_sql_step(stmt : Ptr) -> Int
+extern "C" fn phys_sql_bind_null(stmt : Ptr, idx : Int) -> Int
+extern "C" fn phys_sql_bind_int64(stmt : Ptr, idx : Int, v : Int64) -> Int
+extern "C" fn phys_sql_bind_double(stmt : Ptr, idx : Int, v : Double) -> Int
+extern "C" fn phys_sql_bind_text(stmt : Ptr, idx : Int, data : Ptr, len : Int) -> Int
+extern "C" fn phys_sql_bind_blob(stmt : Ptr, idx : Int, data : Ptr, len : Int) -> Int
+extern "C" fn phys_sql_column_count(stmt : Ptr) -> Int
+extern "C" fn phys_sql_column_type(stmt : Ptr, idx : Int) -> Int
+extern "C" fn phys_sql_column_int64(stmt : Ptr, idx : Int) -> Int64
+extern "C" fn phys_sql_column_double(stmt : Ptr, idx : Int) -> Double
+extern "C" fn phys_sql_column_text(stmt : Ptr, idx : Int, out_len : Ptr) -> Ptr
+extern "C" fn phys_sql_column_blob(stmt : Ptr, idx : Int, out_len : Ptr) -> Ptr
+extern "C" fn phys_sql_free(ptr : Ptr) -> Unit
 
 struct PhysSql {
-  db : sqlite::Db
-  stmts : Map[String, sqlite::Stmt]
-  commit_box : Array[Int64]
+  handle : Ptr
+  stmts : Map[String, Ptr]
+  len_buf : Ptr
   mut closed : Bool
 }
 
-fn phys_excl_uri(path : String) -> String {
-  let sb = StringBuilder::new()
-  sb.write_string(if path.starts_with("/") { "file://" } else { "file:" })
-  let bytes = path.to_bytes()
-  for i in 0..<bytes.length() {
-    let b = bytes[i]
-    let c = b.to_int()
-    if c == 37 { sb.write_string("%25") } else if c == 63 { sb.write_string("%3F") } else if c == 35 { sb.write_string("%23") } else { sb.write_byte(b) }
-  }
-  sb.write_string("?vfs=unix-excl")
-  sb.to_string()
-}
-
 fn PhysSql::open(path : String) -> Result[PhysSql, String] {
-  let uri = phys_excl_uri(path)
-  let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE | sqlite::OPEN_URI
-  let db = match sqlite::Db::open_with_flags(gate_session::gate_sql_world(), uri, flags, busy_timeout_ms=5000) {
-    Ok(d) => d
-    Err(e) => return Err("phys_sql_open failed: " + path + ": " + e.message)
+  let h = phys_sql_open(path.as_cstr())
+  let _ = path.length()
+  if ptr_is_null(h) {
+    return Err("phys_sql_open failed: " + path)
   }
-  let _ = db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;")
-  let _ = db.cache_misses(reset=true)
-  let _ = db.io_stats(reset=true)
-  let commit_box : Array[Int64] = [0L]
-  db.set_commit_hook(Some(fn() -> Bool {
-    commit_box[0] = commit_box[0] + 1L
-    false
-  }))
-  Ok(PhysSql::{ db, stmts: Map::new(), commit_box, closed: false })
+  let len_buf = ptr_alloc(8.to_int64())
+  ptr_write_i64(len_buf, 0.to_int64(), 0.to_int64())
+  Ok(PhysSql::{ handle: h, stmts: Map::new(), len_buf, closed: false })
 }
 
 fn PhysSql::clear_stmts(self : PhysSql) -> Unit {
   for k in self.stmts.keys() {
     match self.stmts.get(k) {
       Some(st) => {
-        let _ = st.finalize()
+        let _ = phys_sql_finalize(st)
       }
       None => ()
     }
@@ -65,55 +75,63 @@ fn PhysSql::close(self : PhysSql) -> Unit {
   }
   self.closed = true
   self.clear_stmts()
-  self.db.set_commit_hook(None)
-  let _ = self.db.close()
+  phys_sql_free(self.len_buf)
+  phys_sql_close(self.handle)
 }
 
 fn PhysSql::reset_meter(self : PhysSql) -> Unit {
-  let _ = self.db.cache_misses(reset=true)
-  let _ = self.db.io_stats(reset=true)
-  self.commit_box[0] = 0L
+  phys_sql_meter_reset(self.handle)
 }
 
 fn PhysSql::dirty_pages(self : PhysSql) -> Int64 {
-  self.db.io_stats().wal_frames_written
+  phys_sql_dirty_pages(self.handle)
 }
 
 fn PhysSql::cache_misses(self : PhysSql) -> Int64 {
-  self.db.cache_misses()
+  phys_sql_cache_misses(self.handle)
 }
 
-/// Every page the WAL holds put in the database file and the WAL emptied (`CKPT_TRUNCATE`), or why not.
+/// Every page the WAL holds put in the database file and the WAL emptied (`SQLITE_CHECKPOINT_TRUNCATE`), or why not.
 fn PhysSql::checkpoint_truncate(self : PhysSql) -> Result[Unit, String] {
-  match self.db.wal_checkpoint(sqlite::CKPT_TRUNCATE) {
-    Ok(r) => if r.busy != 0 || r.log != r.checkpointed {
-      Err("wal_checkpoint(TRUNCATE) left frames in the WAL")
-    } else {
-      Ok(())
-    }
-    Err(e) => Err("wal_checkpoint(TRUNCATE): " + e.message)
-  }
+  let rc = phys_sql_checkpoint_truncate(self.handle)
+  if rc == 0 { Ok(()) } else if rc == 1 { Err("wal_checkpoint(TRUNCATE) left frames in the WAL") } else { Err("wal_checkpoint(TRUNCATE): " + self.errmsg()) }
 }
 
-/// Real physical file reads since `reset_meter`.
+/// What the main database file was asked to read since `reset_meter` (`xRead` calls of `phys_meter_vfs`, overflow
+/// pages SQLite reads past its cache among them), -1 where unmeasured.
 fn PhysSql::read_ops(self : PhysSql) -> Int64 {
-  self.db.io_stats().read_ops
+  phys_sql_read_ops(self.handle)
 }
 
-/// Real physical bytes read since `reset_meter`.
+/// The bytes of `read_ops`' reads, -1 where unmeasured.
 fn PhysSql::read_bytes(self : PhysSql) -> Int64 {
-  self.db.io_stats().read_bytes
+  phys_sql_read_bytes(self.handle)
 }
 
 fn PhysSql::commits(self : PhysSql) -> Int64 {
-  self.commit_box[0]
+  phys_sql_commits(self.handle)
 }
 
-fn PhysSql::prepare_cached(self : PhysSql, sql : String) -> Result[sqlite::Stmt, String] {
+fn PhysSql::errmsg(self : PhysSql) -> String {
+  ptr_write_i64(self.len_buf, 0.to_int64(), 0.to_int64())
+  let p = phys_sql_errmsg(self.handle, self.len_buf)
+  let n = ptr_read_i64(self.len_buf, 0.to_int64())
+  if ptr_is_null(p) || n <= 0L {
+    if !ptr_is_null(p) {
+      phys_sql_free(p)
+    }
+    return ""
+  }
+  let bs = bytes_from_ptr(p, n.to_int())
+  phys_sql_free(p)
+  bs.to_string()
+}
+
+fn PhysSql::prepare_cached(self : PhysSql, sql : String) -> Result[Ptr, String] {
   match self.stmts.get(sql) {
     Some(st) => {
-      let _ = st.reset()
-      let _ = st.clear_bindings()
+      let _ = phys_sql_reset(st)
+      let _ = phys_sql_clear_bindings(st)
       return Ok(st)
     }
     None => ()
@@ -121,25 +139,36 @@ fn PhysSql::prepare_cached(self : PhysSql, sql : String) -> Result[sqlite::Stmt,
   if self.stmts.length() >= 256 {
     self.clear_stmts()
   }
-  match self.db.prepare(sql) {
-    Ok(st) => {
-      self.stmts.set(sql, st)
-      Ok(st)
+  let bs = sql.to_bytes()
+  ptr_write_i64(self.len_buf, 0.to_int64(), 0.to_int64())
+  let st = phys_sql_prepare(self.handle, bytes_data_ptr(bs), bs.length(), self.len_buf)
+  let _ = bs.length()
+  let rc = ptr_read_i64(self.len_buf, 0.to_int64()).to_int()
+  if ptr_is_null(st) || rc != sqlite_ffi::SQLITE_OK {
+    if !ptr_is_null(st) {
+      let _ = phys_sql_finalize(st)
     }
-    Err(e) => Err(e.message)
+    return Err(self.errmsg())
   }
+  self.stmts.set(sql, st)
+  Ok(st)
 }
 
-fn phys_bind_param(st : sqlite::Stmt, i : Int, p : base_codec::Json) -> Result[Unit, sqlite::SqliteError] {
+fn phys_bind_param(st : Ptr, i : Int, p : base_codec::Json) -> Int {
   match p {
-    base_codec::Json::Null => st.bind_null(i)
-    base_codec::Json::Bool(b) => st.bind_int64(i, if b { 1L } else { 0L })
+    base_codec::Json::Null => phys_sql_bind_null(st, i)
+    base_codec::Json::Bool(b) => phys_sql_bind_int64(st, i, if b { 1L } else { 0L })
     base_codec::Json::Num(n, repr) =>
     match base_codec::parse_int64_str(repr) {
-      Some(iv) => st.bind_int64(i, iv)
-      None => st.bind_double(i, n)
+      Some(iv) => phys_sql_bind_int64(st, i, iv)
+      None => phys_sql_bind_double(st, i, n)
     }
-    base_codec::Json::Str(s) => st.bind_text(i, s)
+    base_codec::Json::Str(s) => {
+      let bs = s.to_bytes()
+      let rc = phys_sql_bind_text(st, i, bytes_data_ptr(bs), bs.length())
+      let _ = bs.length()
+      rc
+    }
     base_codec::Json::Arr(xs) => {
       let bs = Bytes::new(xs.length())
       for k in 0..<xs.length() {
@@ -148,93 +177,110 @@ fn phys_bind_param(st : sqlite::Stmt, i : Int, p : base_codec::Json) -> Result[U
           _ => bs[k] = 0.to_byte()
         }
       }
-      st.bind_blob(i, bs)
+      let rc = phys_sql_bind_blob(st, i, bytes_data_ptr(bs), bs.length())
+      let _ = bs.length()
+      rc
     }
-    base_codec::Json::Obj(_) => st.bind_text(i, base_codec::json_stringify(p))
+    base_codec::Json::Obj(_) => {
+      let s = base_codec::json_stringify(p)
+      let bs = s.to_bytes()
+      let rc = phys_sql_bind_text(st, i, bytes_data_ptr(bs), bs.length())
+      let _ = bs.length()
+      rc
+    }
   }
 }
 
 fn PhysSql::run_sql(self : PhysSql, sql : String, params : Array[base_codec::Json]) -> Result[Int, String] {
-  let st = self.prepare_cached(sql)?
+  let st = match self.prepare_cached(sql) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   for i in 0..<params.length() {
-    match phys_bind_param(st, i + 1, params[i]) {
-      Ok(_) => ()
-      Err(e) => {
-        let _ = st.reset()
-        let _ = st.clear_bindings()
-        return Err(e.message)
-      }
+    let rc = phys_bind_param(st, i + 1, params[i])
+    if rc != sqlite_ffi::SQLITE_OK {
+      let _ = phys_sql_reset(st)
+      let _ = phys_sql_clear_bindings(st)
+      return Err(self.errmsg())
     }
   }
-  let mut err : Option[String] = None
-  while true {
-    match st.step() {
-      Ok(sqlite::StepResult::Row) => ()
-      Ok(sqlite::StepResult::Done) => break
-      Err(e) => {
-        err = Some(e.message)
-        break
-      }
-    }
+  let mut rc = phys_sql_step(st)
+  while rc == sqlite_ffi::SQLITE_ROW {
+    rc = phys_sql_step(st)
   }
-  let _ = st.reset()
-  let _ = st.clear_bindings()
-  match err {
-    Some(msg) => Err(msg)
-    None => Ok(self.db.changes().unwrap_or(0L).to_int())
+  let _ = phys_sql_reset(st)
+  let _ = phys_sql_clear_bindings(st)
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err(self.errmsg())
   }
+  Ok(phys_sql_changes(self.handle))
 }
 
 fn PhysSql::all_sql(self : PhysSql, sql : String, params : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
-  let st = self.prepare_cached(sql)?
+  let st = match self.prepare_cached(sql) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   for i in 0..<params.length() {
-    match phys_bind_param(st, i + 1, params[i]) {
-      Ok(_) => ()
-      Err(e) => {
-        let _ = st.reset()
-        let _ = st.clear_bindings()
-        return Err(e.message)
-      }
+    let rc = phys_bind_param(st, i + 1, params[i])
+    if rc != sqlite_ffi::SQLITE_OK {
+      let _ = phys_sql_reset(st)
+      let _ = phys_sql_clear_bindings(st)
+      return Err(self.errmsg())
     }
   }
+  let cols = phys_sql_column_count(st)
   let rows : Array[base_codec::Json] = []
-  let mut err : Option[String] = None
-  while true {
-    match st.step() {
-      Ok(sqlite::StepResult::Row) => {
-        let cols = st.column_count().unwrap_or(0)
-        let row : Array[base_codec::Json] = []
-        for c in 0..<cols {
-          match st.column_type(c) {
-            Ok(sqlite::ColumnType::Integer) => row.push(base_codec::json_int64(st.column_int64(c).unwrap_or(0L)))
-            Ok(sqlite::ColumnType::Float) => row.push(base_codec::json_num(st.column_double(c).unwrap_or(0.0)))
-            Ok(sqlite::ColumnType::Text) => row.push(base_codec::json_str(st.column_text(c).unwrap_or("")))
-            Ok(sqlite::ColumnType::Blob) => {
-              let bs = st.column_blob(c).unwrap_or(Bytes::new(0))
-              let arr : Array[base_codec::Json] = []
-              for k in 0..<bs.length() {
-                arr.push(base_codec::json_int(bs[k].to_int()))
-              }
-              row.push(base_codec::json_arr(arr))
-            }
-            _ => row.push(base_codec::json_null())
-          }
+  let mut rc = phys_sql_step(st)
+  while rc == sqlite_ffi::SQLITE_ROW {
+    let row : Array[base_codec::Json] = []
+    for c in 0..<cols {
+      let t = phys_sql_column_type(st, c)
+      if t == sqlite_ffi::COL_INTEGER {
+        row.push(base_codec::json_int64(phys_sql_column_int64(st, c)))
+      } else if t == sqlite_ffi::COL_FLOAT {
+        row.push(base_codec::json_num(phys_sql_column_double(st, c)))
+      } else if t == sqlite_ffi::COL_TEXT {
+        ptr_write_i64(self.len_buf, 0.to_int64(), 0.to_int64())
+        let p = phys_sql_column_text(st, c, self.len_buf)
+        let n = ptr_read_i64(self.len_buf, 0.to_int64()).to_int()
+        let s = if ptr_is_null(p) || n <= 0 {
+          if !ptr_is_null(p) { phys_sql_free(p) }
+          ""
+        } else {
+          let bs = bytes_from_ptr(p, n)
+          phys_sql_free(p)
+          bs.to_string()
         }
-        rows.push(base_codec::json_arr(row))
-      }
-      Ok(sqlite::StepResult::Done) => break
-      Err(e) => {
-        err = Some(e.message)
-        break
+        row.push(base_codec::json_str(s))
+      } else if t == sqlite_ffi::COL_BLOB {
+        ptr_write_i64(self.len_buf, 0.to_int64(), 0.to_int64())
+        let p = phys_sql_column_blob(st, c, self.len_buf)
+        let n = ptr_read_i64(self.len_buf, 0.to_int64()).to_int()
+        let arr : Array[base_codec::Json] = []
+        if !ptr_is_null(p) && n > 0 {
+          let bs = bytes_from_ptr(p, n)
+          phys_sql_free(p)
+          for k in 0..<bs.length() {
+            arr.push(base_codec::json_int(bs[k].to_int()))
+          }
+        } else if !ptr_is_null(p) {
+          phys_sql_free(p)
+        }
+        row.push(base_codec::json_arr(arr))
+      } else {
+        row.push(base_codec::json_null())
       }
     }
+    rows.push(base_codec::json_arr(row))
+    rc = phys_sql_step(st)
   }
-  let _ = st.reset()
-  let _ = st.clear_bindings()
-  match err {
-    Some(msg) => Err(msg)
-    None => Ok(rows)
+  let _ = phys_sql_reset(st)
+  let _ = phys_sql_clear_bindings(st)
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err(self.errmsg())
   }
+  Ok(rows)
 }
 
 fn PhysSql::answer(self : PhysSql, op : String, args : base_codec::Json) -> shell::AskResult {
@@ -248,23 +294,24 @@ fn PhysSql::answer(self : PhysSql, op : String, args : base_codec::Json) -> shel
     return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.inTransaction" {
-    return shell::AskResult::Ok(base_codec::json_bool(!self.db.autocommit().unwrap_or(true)))
+    return shell::AskResult::Ok(base_codec::json_bool(phys_sql_autocommit(self.handle) == 0))
   }
   if op == "sql.begin" {
-    if !self.db.autocommit().unwrap_or(true) {
+    if phys_sql_autocommit(self.handle) == 0 {
       return shell::AskResult::Err(shell::ShellError::{ message: "refused: in_transaction" })
     }
-    return match self.db.exec("BEGIN IMMEDIATE") {
-      Ok(_) => shell::AskResult::Ok(base_codec::json_null())
-      Err(e) => shell::AskResult::Err(shell::ShellError::{ message: e.message })
+    let rc = phys_sql_exec(self.handle, "BEGIN IMMEDIATE".as_cstr())
+    if rc != sqlite_ffi::SQLITE_OK {
+      return shell::AskResult::Err(shell::ShellError::{ message: self.errmsg() })
     }
+    return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.end" {
-    if !self.db.autocommit().unwrap_or(true) {
+    if phys_sql_autocommit(self.handle) == 0 {
       let q = if j_b(args, "commit") { "COMMIT" } else { "ROLLBACK" }
-      match self.db.exec(q) {
-        Ok(_) => ()
-        Err(e) => return shell::AskResult::Err(shell::ShellError::{ message: e.message })
+      let rc = phys_sql_exec(self.handle, q.as_cstr())
+      if rc != sqlite_ffi::SQLITE_OK {
+        return shell::AskResult::Err(shell::ShellError::{ message: self.errmsg() })
       }
     }
     return shell::AskResult::Ok(base_codec::json_null())
@@ -286,10 +333,12 @@ fn PhysSql::answer(self : PhysSql, op : String, args : base_codec::Json) -> shel
   let sql = j_s(args, "sql")
   if op == "sql.exec" {
     self.clear_stmts()
-    return match self.db.exec(sql) {
-      Ok(_) => shell::AskResult::Ok(base_codec::json_null())
-      Err(e) => shell::AskResult::Err(shell::ShellError::{ message: e.message })
+    let rc = phys_sql_exec(self.handle, sql.as_cstr())
+    let _ = sql.length()
+    if rc != sqlite_ffi::SQLITE_OK {
+      return shell::AskResult::Err(shell::ShellError::{ message: self.errmsg() })
     }
+    return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.run" {
     return match self.run_sql(sql, get_arr(args, "params")) {

@@ -740,7 +740,7 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
     "hidden" => "eye-off"
     "archive" => "archive"
     "files" => "folder"
-    "remote" => "monitor"
+    "remote" => "laptop"
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
@@ -758,7 +758,7 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
 /// look alone, so still.fail's keys draw nothing again as the page changes.
 fn rail_glyph(src : sfbase::Source, place : String, on : () -> Bool) -> String {
   let name = rail_icon(src, place)
-  if sf::comma_look() && on() && sf::icon_numbers(name + "-fill") is Some(_) { name + "-fill" } else { name }
+  if sf::comma_look() && on() && sf::icon_known(name + "-fill") { name + "-fill" } else { name }
 }
 
 ///|

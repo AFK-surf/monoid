@@ -96,7 +96,7 @@ test "station_link_previews_prune file database ABBA for steady eviction and bac
       let start = sh.ran.length()
       let params = prune_params(30)
       let misses = file.cache_misses()
-      let writes = file.total_changes().unwrap_or(0L)
+      let writes = file.cache_writes()
       let t = store::md_now_us()
       if arm.starts_with("A") { let _ = ur_changes(db, prune_original(), params) } else {
         ur_ok(store::prune_station_memory_kind(db, "a", "linkPreview", 30))
@@ -109,7 +109,7 @@ test "station_link_previews_prune file database ABBA for steady eviction and bac
         must(sh.ran.length() - start == (if n == 30 { 1 } else { 2 }), "only delete when over the limit")
       }
       let reads = file.cache_misses() - misses
-      let written = file.total_changes().unwrap_or(0L) - writes
+      let written = file.cache_writes() - writes
       let deleted = n + 4 - ur_count(db, "SELECT count(*) FROM station")
       let rows = prune_rows(db)
       if n == 30 && arm.starts_with("B") { must(written == 0L, "early return writes no pages") }

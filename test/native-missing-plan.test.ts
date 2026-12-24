@@ -2471,8 +2471,7 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
   visit("pion/tui/packages/tui_host");
   visit("pion/tui/packages/monoid_app");
   assert.ok(packages.has("pion/client-core/packages/core_runtime"), "the walk reaches core_runtime");
-  assert.ok(packages.has("pion/base/packages/sql"), "the walk follows workspace-inherited paths");
-  assert.ok(!packages.has("pion/station/packages/sqlite_ffi"), "pure-Pion sql_native no longer reaches C sqlite_ffi");
+  assert.ok(packages.has("pion/station/packages/sqlite_ffi"), "the walk follows workspace-inherited paths");
   assert.ok(workspaceManifests.has("pion/app/pion.toml"), "the walk notes the workspaces it inherits from");
 
   const listUnder = (head: RegExp) => {

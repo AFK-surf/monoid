@@ -82,14 +82,15 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
 /// A tick row's mark in `parent` where the row itself takes the press (choice_row_node's `lead`): its side and corner
 /// the theme's rows' (`check`, `check_corner`), standing `row_corner` in from a rounded row's edge (as
 /// check_row_box's `pl=room(row_corner)`), filled in the primary ink with its tick (drawn by its stroke as it is ticked) when `on` (or quiet on
-/// `neutral_bg` in `muted` when `dimmed`, as the last ticked row that cannot be unticked).
+/// `neutral_bg` in `muted` when `dimmed`, as the last ticked row that cannot be unticked). `small`: that
+/// wide in a column of a row's own (a menu's), standing in from nothing.
 
-pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool, dimmed? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool, dimmed? : () -> Bool, small? : Double, loc~ : String = "") -> Unit {
   let mixed = match mixed { Some(v) => v, None => fn() { false } }
   let dimmed = match dimmed { Some(v) => v, None => fn() { false } }
 
-  let side = fn() { theme().rows.check }
-  let corner = fn() { theme().rows.check_corner }
+  let side = fn() { small.unwrap_or(theme().rows.check) }
+  let corner = fn() { if small is Some(w) { w * 0.25 } else { theme().rows.check_corner } }
   let narrow = look_node(parent) is .Narrow
   let at = panel_in_of(parent)
   let card = on_card_node(parent)
@@ -101,7 +102,7 @@ pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool
   })
   // (a row of a pane's list on a card reaching out to its edge is round all the same, row_corner, corner_inset in from
   // the card's corner: its mark stands out of both as anywhere else)
-  let inset = if narrow && !card && !at.small && !panel_round {
+  let inset = if small is Some(_) || narrow && !card && !at.small && !panel_round {
     0.0
   } else {
     let pad = match panel_row_at(at, own=if narrow { card_pad_now() - corner_inset } else { desk_list_out }, card=card) {

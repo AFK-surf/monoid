@@ -48,5 +48,5 @@ fn full_layers_node(root : view::View, src : sfbase::Source) -> Unit {
   }, sides=fn() { sides_room() })
   sfnoel::noel_overlay_node(root, sides=fn() { sides_room() })
   sfnoel::recap_overlay_node(root, src, sides=fn() { sides_room() })
-  sfnoel::winter_snow_overlay_node(root, sides=fn() { sides_room() })
+  sfnoel::winter_snow_overlay_node(root, sides=fn() { sides_room() }, src=src)
 }

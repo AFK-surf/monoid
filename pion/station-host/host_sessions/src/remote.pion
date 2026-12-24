@@ -965,7 +965,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
       p.child.close()
       let code = match self.jobs.read_exit_file(p.id) { Some(c) => Some(c); None => Some(status.code) }
       match self.hosts {
-        Some(h) => { let _ = h.jobs.exited(p.id,Some(p.pgid),code,remote_now()-p.ran_at,fn(_ : Result[base_codec::Json,String]) -> Unit { () }) }
+        Some(h) => { let _ = h.jobs.exited(p.id,Some(p.pgid),code,remote_now()-p.ran_at,fn(_ : Result[base_codec::Json,String]) -> Unit { settle_ended_group(self.left_behind,p.pgid,fn(g : Int) -> Bool { alive(g,true) }) }) }
         None => ()
       }
     }

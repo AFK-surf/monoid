@@ -52,6 +52,8 @@ pub struct NewFix {
   pub cloned : Array[codec::Json]
   pub liked : Array[String]
   pub mut providers : Bool
+  // (newchat-crowded-runtimes: the workspace runs several runtimes, so the core says each model's (`showRuntime`))
+  pub mut runtimes_shown : Bool
   pub mut borrow : Bool
   pub mut station_models : Bool
   pub mut other_stations : Bool
@@ -552,6 +554,8 @@ pub fn fix_model(model : String) -> codec::Json {
     "gpt-6-astra" => fix_crowded_model(model, "GPT-6 Astra", "Astra", "openai", ["codex"], short_name="Astra")
     "deepseek-v4-1-flash" => fix_crowded_model(model, "DeepSeek V4.1 Flash", "DeepSeek", "deepseek", ["claude", "codex", "dsh"], short_name="V4.1 Flash")
     "grok-4-7-build-fast" => fix_crowded_model(model, "Grok 4.7 Build Fast", "Grok", "xai", ["grok"])
+    // (newchat-crowded-runtimes' alone: elsewhere a preset's model the station does not list)
+    "gemini-4-neon" if new_fix.runtimes_shown => fix_crowded_model(model, "Gemini 4 Neon", "Gemini", "gemini", ["agy"], short_name="Neon")
     "kimi-for-coding" => fix_crowded_model(model, "Kimi For Coding", "Kimi", "kimi", ["claude"], short_name="Kimi")
     "swe-2" => fix_crowded_model(model, "SWE-2", "SWE", "devin", ["devin"])
     "gpt-6-1-sol" => fix_crowded_model(model, "GPT-6.1 Sol", "Sol", "openai", ["codex"], short_name="Sol")
@@ -598,6 +602,8 @@ fn fix_shown_models() -> Array[codec::Json] {
     collections::arr_concat(collections::arr_map(fix_crowded_models, fix_model), collections::arr_map(fix_tall_models, fix_model))
   } else if n.providers {
     collections::arr_concat(collections::arr_map(fix_crowded_models, fix_model), collections::arr_map(fix_providers, fn(p) { fix_model(p.0) }))
+  } else if n.runtimes_shown {
+    collections::arr_concat(collections::arr_map(fix_crowded_models, fix_model), [fix_model("gemini-4-neon")])
   } else if n.crowded {
     collections::arr_map(fix_crowded_models, fix_model)
   } else {
@@ -683,7 +689,7 @@ fn fix_combos(pins? : Bool) -> codec::Json {
     let (model, runtime, effort, context) = c
     let o = Some(fix_model(model))
     let parts = []
-    if settings::items(o, "runtimes").length() > 1 {
+    if settings::items(o, "runtimes").length() > 1 || n.runtimes_shown {
       parts.push(fix_runtime_short(runtime))
     }
     parts.push(effort_word(effort))
@@ -828,6 +834,9 @@ pub fn fix_pick() -> codec::Json {
     o.set("runtimes", codec::Json::Array([codec::Json::String("claude"), codec::Json::String("opencode")]))
     o.set("fastAvailable", codec::Json::True)
   }
+  if n.runtimes_shown && result is codec::Json::Object(o) {
+    o.set("showRuntime", codec::Json::True)
+  }
   if n.station_models && result is codec::Json::Object(o) {
     o.set("otherStations", (if n.other_stations { codec::Json::True } else { codec::Json::False }))
   }
@@ -917,7 +926,7 @@ fn fix_pick_options(all : Array[codec::Json]) -> codec::Json {
             let astra_run = n.providers && model == "gpt-6-astra"
             m.set("usual", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String(runtime)), ("effort", if effort == "" { codec::Json::Null } else { codec::Json::String(effort) }), ("fast", codec::Json::Null), ("speed", if astra_run { codec::Json::String("ultrafast") } else { codec::Json::Null }), ("context", if astra_run { codec::Json::Number(1100000.0, Option::None) } else { codec::Json::Null })])))
             let parts = []
-            if many || astra_run {
+            if many || astra_run || n.runtimes_shown {
               parts.push(fix_runtime_short(runtime))
             }
             if effort_word(effort) != "" {

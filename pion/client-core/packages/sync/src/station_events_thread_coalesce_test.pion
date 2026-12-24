@@ -5,9 +5,9 @@ import "sql"
 import "store"
 import "wire"
 
-fn burst_fixture(world : World) -> (ClientCore, WciShell) {
+fn burst_fixture() -> (ClientCore, WciShell) {
   let rt = effect::Runtime::new()
-  let sh = wci_shell(world, rt)
+  let sh = wci_shell(rt)
   let core = wci_core(rt, sh)
   core.set_viewer("lin@example.com", sub="u-alice", role="owner")
   let ev = core.events
@@ -40,9 +40,9 @@ fn burst_apply(core : ClientCore, events : Array[wire::Event]) -> Int {
   }
 }
 
-fn burst_compare(world : World, events : Array[wire::Event], last : Int, letters : Int, attachment : Bool = false) -> Unit {
-  let (a, sa) = burst_fixture(world)
-  let (b, sb) = burst_fixture(world)
+fn burst_compare(events : Array[wire::Event], last : Int, letters : Int, attachment : Bool = false) -> Unit {
+  let (a, sa) = burst_fixture()
+  let (b, sb) = burst_fixture()
   a.events.woke.told_head = Some("af.1")
   b.events.woke.told_head = Some("af.1")
   let mut count = 0
@@ -71,21 +71,21 @@ fn burst_compare(world : World, events : Array[wire::Event], last : Int, letters
   sb.dispose()
 }
 
-test "adjacent events on disk keep the thread summary and both logs" (world : World) {
+test "adjacent events on disk keep the thread summary and both logs" {
   let letters : Array[wire::Event] = []
   for n in 11..<33 { letters.push(burst_event("{\"n\":" + n.to_string() + "}", letters=true)) }
-  burst_compare(world, letters, 10, 32)
+  burst_compare(letters, 10, 32)
   let events : Array[wire::Event] = []
   for n in 7..<19 { events.push(burst_event(burst_message(n, "changed"))) }
-  burst_compare(world, events, 18, 10)
-  burst_compare(world, [burst_event(burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
-  burst_compare(world, [burst_event(burst_message(11, "a")), wire::Event::{ name: "read", id: None, data: "{\"thread\":7,\"n\":11}" }, burst_event(burst_message(12, "b"))], 12, 10)
-  burst_compare(world, [burst_event(burst_message(11, "a")), burst_event("{\"kind\":\"delete\",\"n\":12,\"target\":11}")], 11, 10)
+  burst_compare(events, 18, 10)
+  burst_compare([burst_event(burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
+  burst_compare([burst_event(burst_message(11, "a")), wire::Event::{ name: "read", id: None, data: "{\"thread\":7,\"n\":11}" }, burst_event(burst_message(12, "b"))], 12, 10)
+  burst_compare([burst_event(burst_message(11, "a")), burst_event("{\"kind\":\"delete\",\"n\":12,\"target\":11}")], 11, 10)
 }
 
-test "adjacent events on disk defer only the cursor on a replay and compare a single replacement once" (world : World) {
+test "adjacent events on disk defer only the cursor on a replay and compare a single replacement once" {
   for cursor in [false, true] {
-    let (core, sh) = burst_fixture(world)
+    let (core, sh) = burst_fixture()
     let events : Array[wire::Event] = []
     for n in [9, 10] {
       events.push(burst_event(burst_message(n, "old"), id=if cursor { Some("af." + n.to_string()) } else { None }))
@@ -100,7 +100,7 @@ test "adjacent events on disk defer only the cursor on a replay and compare a si
     ch_must(core.db.has_soon_open() == cursor && core.events.heard_pending_commit == cursor, "only a deferred cursor")
     if cursor { ch_must(store::heard_read(core.db, OPS_WS, core.events.heard_address()) == Some("af.10"), "latest cursor") }
     else { ch_must(!sh.ran.contains("BEGIN IMMEDIATE"), "no transaction") }
-    burst_compare(world, events, 10, 10, attachment=true)
+    burst_compare(events, 10, 10, attachment=true)
     let _ = core.db.flush_soon()
     sh.ran.clear()
     let revision = burst_event(burst_message(9, "updated"))
@@ -120,7 +120,7 @@ test "adjacent events on disk defer only the cursor on a replay and compare a si
   }
 }
 
-test "adjacent events validate every letter and notice a revision of a new number" (world : World) {
+test "adjacent events validate every letter and notice a revision of a new number" {
   let item = fn(rows : String) -> (String, base_codec::Json, Bool) {
     ("letters", dk_parse(burst_event(rows, letters=true).data), false)
   }
@@ -134,7 +134,7 @@ test "adjacent events validate every letter and notice a revision of a new numbe
   ch_must(coalesce_memory_letters([a, ("letters", j_set_field(b.1, "id", base_codec::json_int(8)), false)]).length() == 2, "other thread")
   let joined = coalesce_memory_letters([a, b, ("letters", a.1, true)])
   ch_must(joined.length() == 1 && joined[0].2, "revision and last replay flag")
-  let (core, sh) = burst_fixture(world)
+  let (core, sh) = burst_fixture()
   let cut = core.events.revisions.cut
   let _ = burst_apply(core, [burst_event("{\"n\":11}", letters=true), burst_event("{\"n\":11,\"text\":\"later\"}", letters=true)])
   ch_must(core.events.revisions.since(7, cut), "revision of new number")
@@ -164,14 +164,14 @@ test "adjacent events respect replay, send tracing, order and unsafe entries" {
   }
 }
 
-test "adjacent events on disk preserve holes, invalid rows, replay boundaries and revisions" (world : World) {
+test "adjacent events on disk preserve holes, invalid rows, replay boundaries and revisions" {
   let a = burst_event("{\"n\":11}", letters=true)
   let b = burst_event("{\"n\":12}", letters=true)
-  burst_compare(world, [b, a], 10, 11)
+  burst_compare([b, a], 10, 11)
   for invalid in ["null", "{}", "{\"n\":-1}", "{\"n\":11.5}", "{\"n\":13}"] {
-    burst_compare(world, [a, burst_event(invalid, letters=true)], 10, 11)
+    burst_compare([a, burst_event(invalid, letters=true)], 10, 11)
   }
-  burst_compare(world, [a, burst_event("{\"n\":11,\"text\":\"later\"}", letters=true)], 10, 11)
-  burst_compare(world, [burst_event(burst_message(11, "a"), id=Some("af.1")), burst_event(burst_message(12, "b"), id=Some("af.2"))], 12, 10)
-  burst_compare(world, [burst_event(burst_message(8, "old") + "," + burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
+  burst_compare([a, burst_event("{\"n\":11,\"text\":\"later\"}", letters=true)], 10, 11)
+  burst_compare([burst_event(burst_message(11, "a"), id=Some("af.1")), burst_event(burst_message(12, "b"), id=Some("af.2"))], 12, 10)
+  burst_compare([burst_event(burst_message(8, "old") + "," + burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
 }

@@ -12,7 +12,7 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
-import "sqlite"
+import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 import "views"
@@ -591,22 +591,24 @@ test "w198 call_chat_older end-to-end parity with cap_chat_window, raw_has_shown
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Minimal streaming `sqlite`-backed `sql::SqlDriver` for real native 4 KiB WAL disk benchmarks (S2/S3).
+// Minimal streaming `sqlite_ffi`-backed `sql::SqlDriver` for real native 4 KiB WAL disk benchmarks (S2/S3).
 
 struct W198Idle {
   sql : String
-  stmt : sqlite::Stmt
+  stmt : sqlite_ffi::Stmt
+  print : sqlite_ffi::Print
 }
 
 struct W198Drv {
-  db : sqlite::Db
+  db : sqlite_ffi::Db
   idle : Array[W198Idle]
+  col_len : Ptr
   mut calls : Int64
   mut vm_steps : Int64
-  mut active_stmt : Array[sqlite::Stmt]
+  mut active_stmt : Array[sqlite_ffi::Stmt]
 }
 
-fn w198_drv_bind(st : sqlite::Stmt, i : Int, p : sql::SqlParam) -> Result[Unit, sqlite::SqliteError] {
+fn w198_drv_bind(st : sqlite_ffi::Stmt, i : Int, p : sql::SqlParam) -> Int {
   match p {
     sql::SqlParam::Null => st.bind_null(i)
     sql::SqlParam::Int(n) => st.bind_int64(i, n.to_int64())
@@ -617,58 +619,48 @@ fn w198_drv_bind(st : sqlite::Stmt, i : Int, p : sql::SqlParam) -> Result[Unit, 
   }
 }
 
-fn w198_drv_take(d : W198Drv, q : String) -> Result[sqlite::Stmt, shell::ShellError] {
+fn w198_drv_take(d : W198Drv, q : String) -> Result[(sqlite_ffi::Stmt, sqlite_ffi::Print), shell::ShellError] {
   let mut i = d.idle.length()
   while i > 0 {
     i -= 1
     if d.idle[i].sql == q {
       let w = d.idle.remove(i)
-      return Ok(w.stmt)
+      return Ok((w.stmt, w.print))
     }
   }
   match d.db.prepare(q) {
-    Ok(st) => Ok(st)
+    Ok(st) => Ok((st, sqlite_ffi::print_of(q)))
     Err(e) => Err(shell::ShellError::{ message: e.message })
   }
 }
 
-fn w198_drv_keep(d : W198Drv, q : String, st : sqlite::Stmt) -> Unit {
-  if st.reset() is Ok(_) && st.clear_bindings() is Ok(_) {
+fn w198_drv_keep(d : W198Drv, q : String, st : sqlite_ffi::Stmt, print : sqlite_ffi::Print) -> Unit {
+  if st.reset() == sqlite_ffi::SQLITE_OK && st.clear_bindings() == sqlite_ffi::SQLITE_OK {
     if d.idle.length() >= 96 {
       let _ = d.idle.remove(0).stmt.finalize()
     }
-    d.idle.push(W198Idle::{ sql: q, stmt: st })
+    d.idle.push(W198Idle::{ sql: q, stmt: st, print })
   } else {
     let _ = st.finalize()
   }
 }
 
-fn w198_col_kind(st : sqlite::Stmt, i : Int) -> Int {
-  match st.column_type(i) {
-    Ok(sqlite::ColumnType::Integer) => sqlite::COL_INTEGER
-    Ok(sqlite::ColumnType::Float) => sqlite::COL_FLOAT
-    Ok(sqlite::ColumnType::Text) => sqlite::COL_TEXT
-    Ok(sqlite::ColumnType::Blob) => sqlite::COL_BLOB
-    _ => sqlite::COL_NULL
-  }
-}
-
-fn w198_drv_col_json(st : sqlite::Stmt, i : Int) -> base_codec::Json {
-  let t = w198_col_kind(st, i)
-  if t == sqlite::COL_INTEGER {
-    base_codec::json_int64(st.column_int64(i).unwrap_or(0L))
-  } else if t == sqlite::COL_FLOAT {
-    base_codec::json_num(st.column_double(i).unwrap_or(0.0))
-  } else if t == sqlite::COL_TEXT {
-    base_codec::json_str(st.column_text(i).unwrap_or(""))
+fn w198_drv_col_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
+  let t = st.column_type(i)
+  if t == sqlite_ffi::COL_INTEGER {
+    base_codec::json_int64(st.column_int64(i))
+  } else if t == sqlite_ffi::COL_FLOAT {
+    base_codec::json_num(st.column_double(i))
+  } else if t == sqlite_ffi::COL_TEXT {
+    base_codec::json_str(st.column_text_with(i, col_len))
   } else {
     base_codec::json_null()
   }
 }
 
-fn w198_drv_new(world : World, path : String) -> W198Drv {
-  let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE
-  let db = match sqlite::Db::open_with_flags(world, path, flags, busy_timeout_ms=0) {
+fn w198_drv_new(path : String) -> W198Drv {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
     Ok(d) => d
     Err(e) => panic("open wal db: " + e.message)
   }
@@ -676,22 +668,23 @@ fn w198_drv_new(world : World, path : String) -> W198Drv {
     Ok(_) => ()
     Err(e) => panic("pragma: " + e.message)
   }
-  W198Drv::{ db, idle: [], calls: 0L, vm_steps: 0L, active_stmt: [] }
+  W198Drv::{ db, idle: [], col_len: sqlite_ffi::alloc_len_buf(), calls: 0L, vm_steps: 0L, active_stmt: [] }
 }
 
 fn w198_drv_close(d : W198Drv) -> Unit {
   for w in d.idle { let _ = w.stmt.finalize() }
   d.idle.clear()
   let _ = d.db.close()
+  sqlite_ffi::free_ptr(d.col_len)
 }
 
 fn w198_drv_install(d : W198Drv) -> Unit {
   let cols = sql::SqlCols::{
-    count: fn(_h : Int64) -> Int { d.active_stmt[0].column_count().unwrap_or(0) },
-    kind: fn(_h : Int64, i : Int) -> Int { w198_col_kind(d.active_stmt[0], i) },
-    int64: fn(_h : Int64, i : Int) -> Int64 { d.active_stmt[0].column_int64(i).unwrap_or(0L) },
-    double: fn(_h : Int64, i : Int) -> Double { d.active_stmt[0].column_double(i).unwrap_or(0.0) },
-    text: fn(_h : Int64, i : Int) -> String { d.active_stmt[0].column_text(i).unwrap_or("") },
+    count: fn(_h : Int64) -> Int { d.active_stmt[0].column_count() },
+    kind: fn(_h : Int64, i : Int) -> Int { d.active_stmt[0].column_type(i) },
+    int64: fn(_h : Int64, i : Int) -> Int64 { d.active_stmt[0].column_int64(i) },
+    double: fn(_h : Int64, i : Int) -> Double { d.active_stmt[0].column_double(i) },
+    text: fn(_h : Int64, i : Int) -> String { d.active_stmt[0].column_text_with(i, d.col_len) },
   }
   let drv = sql::SqlDriver::{
     open: fn(_dir : String, _name : String) -> Result[Int, shell::ShellError] { Ok(1) },
@@ -704,86 +697,91 @@ fn w198_drv_install(d : W198Drv) -> Unit {
     },
     run: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] {
       d.calls += 1L
-      let st = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let t0 = clock_monotonic_us()
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let entry = d.db.meter_entry(pr)
       for i in 0..<ps.length() {
-        if w198_drv_bind(st, i + 1, ps[i]) is Err(e) { let _ = st.finalize(); return Err(shell::ShellError::{ message: e.message }) }
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
       }
-      let _ = st.vm_steps(reset=true)
-      let res = st.step()
-      d.vm_steps += st.vm_steps(reset=false)
-      let ch = d.db.changes().unwrap_or(0L).to_int()
-      match res {
-        Ok(sqlite::StepResult::Done) => {
-          w198_drv_keep(d, q, st)
-          Ok(ch)
-        }
-        Ok(sqlite::StepResult::Row) => {
-          let _ = st.finalize()
-          Err(shell::ShellError::{ message: "unexpected row" })
-        }
-        Err(e) => {
-          let _ = st.finalize()
-          Err(shell::ShellError::{ message: e.message })
-        }
+      let rc = st.step()
+      let now = clock_monotonic_us()
+      d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+      let ch = d.db.changes()
+      if rc == sqlite_ffi::SQLITE_DONE {
+        w198_drv_keep(d, q, st, pr)
+        Ok(ch)
+      } else {
+        let msg = d.db.errmsg()
+        let _ = st.finalize()
+        Err(shell::ShellError::{ message: msg })
       }
     },
     all: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] {
       d.calls += 1L
-      let st = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let t0 = clock_monotonic_us()
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let entry = d.db.meter_entry(pr)
       for i in 0..<ps.length() {
-        if w198_drv_bind(st, i + 1, ps[i]) is Err(e) { let _ = st.finalize(); return Err(shell::ShellError::{ message: e.message }) }
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
       }
-      let _ = st.vm_steps(reset=true)
-      let n = st.column_count().unwrap_or(0)
+      let n = st.column_count()
       let out : Array[Array[base_codec::Json]] = []
       while true {
-        match st.step() {
-          Ok(sqlite::StepResult::Row) => {
-            let row : Array[base_codec::Json] = []
-            for i in 0..<n { row.push(w198_drv_col_json(st, i)) }
-            out.push(row)
-          }
-          Ok(sqlite::StepResult::Done) => break
-          Err(e) => {
-            d.vm_steps += st.vm_steps(reset=false)
-            let _ = st.finalize()
-            return Err(shell::ShellError::{ message: e.message })
-          }
+        let rc = st.step()
+        if rc == sqlite_ffi::SQLITE_ROW {
+          let row : Array[base_codec::Json] = []
+          for i in 0..<n { row.push(w198_drv_col_json(st, i, d.col_len)) }
+          out.push(row)
+        } else if rc == sqlite_ffi::SQLITE_DONE {
+          break
+        } else {
+          let msg = d.db.errmsg()
+          let now = clock_monotonic_us()
+          d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+          let _ = st.finalize()
+          return Err(shell::ShellError::{ message: msg })
         }
       }
-      d.vm_steps += st.vm_steps(reset=false)
-      w198_drv_keep(d, q, st)
+      let now = clock_monotonic_us()
+      d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+      w198_drv_keep(d, q, st, pr)
       Ok(out)
     },
     query_each: fn(_id : Int, q : String, ps : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool) -> Result[Unit, shell::ShellError] {
       d.calls += 1L
-      let st = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let t0 = clock_monotonic_us()
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let entry = d.db.meter_entry(pr)
       for i in 0..<ps.length() {
-        if w198_drv_bind(st, i + 1, ps[i]) is Err(e) { let _ = st.finalize(); return Err(shell::ShellError::{ message: e.message }) }
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
       }
-      let _ = st.vm_steps(reset=true)
       d.active_stmt = [st]
-      let row = sql::SqlRow::standing(1L, cols)
+      let row = sql::SqlRow::standing(st.handle, cols)
       while true {
-        match st.step() {
-          Ok(sqlite::StepResult::Row) => {
-            if !on_row(row) { break }
-          }
-          Ok(sqlite::StepResult::Done) => break
-          Err(e) => {
-            d.active_stmt = []
-            d.vm_steps += st.vm_steps(reset=false)
-            let _ = st.finalize()
-            return Err(shell::ShellError::{ message: e.message })
-          }
+        let rc = st.step()
+        if rc == sqlite_ffi::SQLITE_ROW {
+          if !on_row(row) { break }
+        } else if rc == sqlite_ffi::SQLITE_DONE {
+          break
+        } else {
+          let msg = d.db.errmsg()
+          d.active_stmt = []
+          let now = clock_monotonic_us()
+          d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+          let _ = st.finalize()
+          return Err(shell::ShellError::{ message: msg })
         }
       }
       d.active_stmt = []
-      d.vm_steps += st.vm_steps(reset=false)
-      w198_drv_keep(d, q, st)
+      let now = clock_monotonic_us()
+      d.vm_steps += st.meter_note(d.db, entry, now - t0, now, false)
+      w198_drv_keep(d, q, st, pr)
       Ok(())
     },
-    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(!d.db.autocommit().unwrap_or(true)) },
+    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(!d.db.autocommit()) },
     begin: fn(_id : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] { Err(shell::ShellError::{ message: "unsupported" }) },
     end: fn(_id : Int, _c : Bool) -> Result[base_codec::Json, shell::ShellError] { Err(shell::ShellError::{ message: "unsupported" }) },
     meter: fn(_take : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
@@ -799,12 +797,12 @@ fn w198_file_bytes(path : String) -> Int64 {
   psd_bytes(path)
 }
 
-fn w198_bench_s1(world : World, arm : String) -> Unit {
+fn w198_bench_s1(arm : String) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = w198_tmpdir() + "/w198-s1-" + arm + "-" + w198_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(world, path)
-  sh.keep_wal_file("w198s1", path, world=Some(world))
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w198s1", path)
   let db = w198_ok(store::open_account_db(sh.sh, "w198s1"), "open").db
   let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
   w198_ok(db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"), "pragma")
@@ -865,11 +863,11 @@ fn w198_bench_s1(world : World, arm : String) -> Unit {
   w198_cleanup_db(path)
 }
 
-fn w198_bench_older_scene(world : World, arm : String, scene : String, gap_at : Option[Int]) -> Unit {
+fn w198_bench_older_scene(arm : String, scene : String, gap_at : Option[Int]) -> Unit {
   let rt = effect::Runtime::new()
   let path = w198_tmpdir() + "/w198-" + scene + "-" + arm + "-" + w198_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(world, path)
-  let drv = w198_drv_new(world, path)
+  sqlite_shell::seed_empty_account_file(path)
+  let drv = w198_drv_new(path)
   w198_drv_install(drv)
   let sh = shell::Shell::with_hooks(
     rt,
@@ -944,12 +942,12 @@ fn w198_bench_older_scene(world : World, arm : String, scene : String, gap_at : 
   w198_cleanup_db(path)
 }
 
-test "w198 dual-binary AB/BA release benchmark (W198_BENCH_BIN)" (world : World) {
+test "w198 dual-binary AB/BA release benchmark (W198_BENCH_BIN)" {
   let arm = match w198_env_str("W198_BENCH_BIN") {
     Some(a) => a
     None => return
   }
-  w198_bench_s1(world, arm)
-  w198_bench_older_scene(world, arm, "S2_chat_older_dense", None)
-  w198_bench_older_scene(world, arm, "S3_chat_older_gap", Some(185))
+  w198_bench_s1(arm)
+  w198_bench_older_scene(arm, "S2_chat_older_dense", None)
+  w198_bench_older_scene(arm, "S3_chat_older_gap", Some(185))
 }

@@ -873,6 +873,41 @@ test "wide, all models: the open panel makes room for a model and how it runs on
 }
 
 ///|
+test "wide, several runtimes: the model picked that runs on one still says its runtime after its name, said once" {
+  let rect_s = fn(r : (Double, Double, Double, Double)) { repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)]) }
+  let opt_s = fn(r : Option[(Double, Double, Double, Double)]) { match r { Some(v) => repr_some(rect_s(v)); None => "None" } }
+  for scale in [1.0, 1.3] {
+    // (Gemini 4 Neon runs on AGY alone: no runtime chip at the foot, so its row says it, whole, on its name's line,
+    // and not how hard it thinks, which the right column says)
+    let t = model_pop("newchat-crowded-runtimes-model", font_scale=scale)
+    let panel = t.get(view::Role::Dialog).rect
+    let row = t.get(.Button, label="Gemini 4 Neon").rect
+    let name = sfapptest::words_whole(t, "Gemini 4 Neon", row)
+    let runtime = sfapptest::words_whole(t, "AGY", row)
+    if !(name is Some(n) && runtime is Some(r) && r.0 >= n.0 + n.2 && r.0 + r.2 <= row.0 + row.2 && (n.1 + n.3 - r.1 - r.3).abs() < 4.0) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: AGY after the picked name on its line: \{rect_s(row)} \{opt_s(name)} \{opt_s(runtime)}") }
+    if !(row.0 + row.2 <= panel.0 + panel.2) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: picked row past the panel: \{rect_s(row)} \{rect_s(panel)}") }
+    for said in ["High", "AGY · High"] {
+      if !(sfapptest::words_whole(t, said, row) is None) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: \{said} said in the picked row") }
+    }
+    if !(t.query(.Button, label=sf::t("web-main.model.runtime") + " Antigravity CLI") is None) { panic("assertion failed: a runtime chip at the foot of a model on one runtime") }
+    let faults = t.audit()
+    if !(faults == []) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: audit \{faults.length()} faults") }
+  }
+  // (DeepSeek V4.1 Flash runs on three: the foot's chip says which, the row does not say it again)
+  let t = model_pop("newchat-crowded-runtimes-model-many")
+  // (DSH said alone nowhere in the panel: the frequent configurations say it with how hard they think, `DSH · High`)
+  let panel = t.get(view::Role::Dialog).rect
+  if !(collections::arr_iter(t.text_runs()).all(fn(r) { !(r.text == "DSH" && r.top >= panel.1 && r.bottom <= panel.1 + panel.3) })) { panic("assertion failed: the picked row says the runtime the foot's chip says") }
+  if !(t.query(.Button, label="DeepSeek Harness") is Some(_)) { panic("assertion failed: no runtime chip at the foot of a model on three runtimes") }
+  if !(t.audit() == []) { panic("assertion failed: audit faults on a model of three runtimes") }
+  // (one runtime in the workspace: none said after the picked model's name)
+  let t = model_pop("newchat-model")
+  let row = t.get(.Button, label="Opus 5.5").rect
+  if !(collections::arr_iter(t.text_runs()).all(fn(r) { !(r.text == "CC" && r.top >= row.1 && r.bottom <= row.1 + row.3 + 0.5 && r.x0 >= row.0 && r.x1 <= row.0 + row.2 + 0.5) })) { panic("assertion failed: a runtime said where the workspace runs one") }
+  if !(t.audit() == []) { panic("assertion failed: audit faults where the workspace runs one runtime") }
+}
+
+///|
 test "wide, many models and Codex's efforts and speeds: the models, how hard it thinks and how fast in the right column, the runtime at the foot" {
   let t = model_pop("newchat-tall-model")
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect

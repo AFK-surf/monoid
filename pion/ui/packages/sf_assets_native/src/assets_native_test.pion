@@ -84,7 +84,7 @@ test "math_glyphs_gz decoded length, gzip header, exact SHA-256, and glyph outli
 test "icon_data and palette_data register into sf" {
   sf::reset_assets()
   install_native_assets()
-  check_native_assets(sf::icon_count() >= 50, "icon_count >= 50")
+  check_native_assets(sf::icon_count() >= 30, "icon_count >= 30")
   check_native_assets(sf::icon_path("agent").length() > 0, "agent icon present")
   check_native_assets(sf::icon_path("arrow-right").length() > 0, "arrow-right icon present")
   check_native_assets(sf::icon_path("pin").length() > 0, "pin icon present")

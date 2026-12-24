@@ -1,7 +1,7 @@
 import "store"
 
-test "cold jobs reads skip the overflow pages of each snapshot" (w : World) {
-  let r = rig(w)
+test "cold jobs reads skip the overflow pages of each snapshot" {
+  let r = rig()
   let db = sn_open(r)
   let _ = ok(db.run("INSERT INTO session(station,key,listed,summary) VALUES ('s','a',1,'{}'),('s','b',1,'{}')"))
   let _ = ok(db.run("INSERT INTO session_detail(station,key,detail) SELECT station,key,json_object('pad',hex(zeroblob(65536))) FROM session"))

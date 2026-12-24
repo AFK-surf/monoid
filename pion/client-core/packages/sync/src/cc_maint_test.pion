@@ -1010,9 +1010,9 @@ test "chat.find quiet window starts again after each request" {
   s.dispose()
 }
 
-fn mt_trim_file(world : World, rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
+fn mt_trim_file(rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
   let path = wci_tmpdir() + "/trim-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  s.keep_wal_file(MT_ACCT, path, world=Some(world))
+  s.keep_wal_file(MT_ACCT, path)
   let core = if find { mt_find_core(rt, s, rollup=true) } else { mt_core(rt, s) }
   let db = core.db
   mt_exec(db, "PRAGMA auto_vacuum=INCREMENTAL")
@@ -1043,10 +1043,10 @@ fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String,
   }
 }
 
-test "room.trim yields to rollup and chat.find until exactly thirty quiet seconds" (world : World) {
+test "room.trim yields to rollup and chat.find until exactly thirty quiet seconds" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let (core, path) = mt_trim_file(world, rt, s, 16, find=true)
+  let (core, path) = mt_trim_file(rt, s, 16, find=true)
   let start = s.ran.length()
   let now = rt.now()
   let q = Some(maint_quiet_of(now, false, false))
@@ -1064,11 +1064,11 @@ test "room.trim yields to rollup and chat.find until exactly thirty quiet second
   mt_trim_done(core, s, path, start, 1)
 }
 
-test "room.trim runs immediately while hidden or without foreground tracking" (world : World) {
+test "room.trim runs immediately while hidden or without foreground tracking" {
   for hidden in [true, false] {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
-    let (core, path) = mt_trim_file(world, rt, s, 16)
+    let (core, path) = mt_trim_file(rt, s, 16)
     let start = s.ran.length()
     let q = if hidden { Some(maint_quiet_of(rt.now(), true, false)) } else { None }
     let _ = core.maint_turn(rt.now(), q, false)
@@ -1076,10 +1076,10 @@ test "room.trim runs immediately while hidden or without foreground tracking" (w
   }
 }
 
-test "room.trim waits again after foreground activity between steps" (world : World) {
+test "room.trim waits again after foreground activity between steps" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let (core, path) = mt_trim_file(world, rt, s, 320)
+  let (core, path) = mt_trim_file(rt, s, 320)
   let start = s.ran.length()
   let before = store::freelist_pages(core.db)
   mt_must(before > 256L, "more than one step")

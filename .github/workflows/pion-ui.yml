@@ -772,7 +772,7 @@ jobs:
 
   pion-ui-check:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_check == 'true' || needs.plan.outputs.ui_smoke == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
     env:
@@ -937,7 +937,6 @@ jobs:
       # overlap pin, toolchain/git/CAS restores, and linux-linker.
       - name: Start early static gates and script tests in background
         id: start-early
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         env:
           PY_JAVA: ${{ needs.plan.outputs.py_java }}
           PY_PLAN: ${{ needs.plan.outputs.py_plan }}
@@ -1345,7 +1344,6 @@ jobs:
       # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
         id: git-prune
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PION_SHA: ${{ steps.pin.outputs.pion_sha }}
@@ -1888,116 +1886,6 @@ jobs:
               fi
             done
           fi
-
-      # (sfapp's smoke + craftsmanship suites link and run directly in one invocation without a save/reuse-testbin
-      # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
-      # during sfapp's link phase without starving sfapp's critical path)
-      - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_smoke == 'true'
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          PION_SHA: ${{ steps.pin.outputs.pion_sha }}
-          USE_SEED: ${{ steps.pin.outputs.use_seed }}
-          TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          [ -f "$RUNNER_TEMP/pion-ui-cas-start" ] || : > "$RUNNER_TEMP/pion-ui-cas-start"
-          if [ -z "${PIONC:-}" ] || [ ! -x "${PIONC:-}" ]; then
-            if [ -n "${PION_TOKEN:-}" ]; then
-              auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-              git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-            fi
-            PREFIX="$HOME/.cache/pion-ui-toolchain/$PION_SHA"
-            if [ "$TC_CACHE_HIT" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
-              PION_SRC="$RUNNER_TEMP/pion-src"
-              mkdir -p "$PION_SRC"
-              git -C "$PION_SRC" init -q
-              git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-              git -C "$PION_SRC" fetch --depth 1 origin "$PION_SHA"
-              git -C "$PION_SRC" checkout -q FETCH_HEAD
-              SEED_FLAG=""
-              if [ "$USE_SEED" = "true" ]; then
-                SEED_FLAG="--use-seed"
-              fi
-              sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
-              rm -rf "$PION_SRC"
-            fi
-            export PATH="$PREFIX/bin:$PATH"
-            export PIONC="$PREFIX/bin/pionc"
-            echo "$PREFIX/bin" >> "$GITHUB_PATH"
-            echo "PIONC=$PIONC" >> "$GITHUB_ENV"
-          fi
-          unset PION_TOKEN
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
-          T0="$(date +%s)"
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
-            echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
-          ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
-          PID_STILLFAIL=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
-              --shard 1/1 \
-              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
-              --chunk-size 16 --jobs 1
-            echo "sfstorybook: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfstorybook.txt"
-          ) > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
-          PID_SFSTORYBOOK=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
-              --shard 1/1 \
-              --weights-file pion/app/scripts/sfapp-smoke-weights.json \
-              --include-name-substr "picture coming pill" \
-              --include-name-substr "settings-home" \
-              --include-name-substr "video's still over its picture" \
-              --include-name-substr "video's ‹ and ›" \
-              --include-name-substr "video stays modal" \
-              --include-name-substr "every key pressed is one shape at rest, lit and held" \
-              --include-file-substr notice_jump_wbtest \
-              --include-file notice_beside_test.pion \
-              --include-file notice_claim_test.pion \
-              --include-file notice_window_test.pion \
-              --include-file window_chat_wbtest_test.pion \
-              --include-file-substr menu_node_wbtest \
-              --include-file-substr daily_paths \
-              --include-file-substr home_wbtest \
-              --include-file-substr chat_bar_node_wbtest \
-              --include-file-substr panel_live \
-              --include-file-substr image_corners_chat \
-              --include-file-substr preview_close_corners \
-              --include-file newchat_send_wbtest_test.pion \
-              --include-file new_chat_first_view_wbtest_test.pion \
-              --include-file agent_work_wbtest_test.pion \
-              --include-file viz_wbtest_test.pion \
-              --include-file style_ref_wbtest_test.pion \
-              --include-file reader_layout_wbtest_test.pion \
-              --include-file place_top_wbtest_test.pion \
-              --include-file files_shelf_idle_wbtest_test.pion \
-              --chunk-size 16 --jobs 4
-            echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
-          ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
-          PID_SFAPP=$!
-          RC_STILLFAIL=0; RC_SFSTORYBOOK=0; RC_SFAPP=0
-          wait "$PID_STILLFAIL" || RC_STILLFAIL=$?
-          wait "$PID_SFSTORYBOOK" || RC_SFSTORYBOOK=$?
-          wait "$PID_SFAPP" || RC_SFAPP=$?
-          T1="$(date +%s)"
-          echo "Phase stillfail | sfstorybook | sfapp ui-craft (1/1): $((T1 - T0))s"
-          echo "Lanes: $(cat "$RUNNER_TEMP/time_stillfail.txt" "$RUNNER_TEMP/time_sfstorybook.txt" "$RUNNER_TEMP/time_sfapp_smoke.txt" 2>/dev/null | paste -sd ', ' -)"
-          for f in stillfail.log sfstorybook.log sfapp_smoke.log; do
-            echo "== $f"
-            cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
-          done
-          test "$RC_STILLFAIL" -eq 0
-          test "$RC_SFSTORYBOOK" -eq 0
-          test "$RC_SFAPP" -eq 0
 
       - name: Save pinned Pion toolchain (main / workflow_dispatch)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.toolchain-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.toolchain_ready == 'true'
@@ -3220,6 +3108,584 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-pages-test took ${ELAPSED}s (> 60s budget)"
           fi
 
+  pion-app-sfapp-smoke:
+    needs: [plan]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_smoke == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-sfapp-smoke-checkout |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
+            /.github/actions/linux-linker/**
+            !/pion/app/e2e/**
+            !/pion/**/*_test.pion
+            /pion/app/packages/stillfail/**/*_test.pion
+            /pion/app/packages/sfstorybook/**/*_test.pion
+            /pion/app/packages/sfapp/**/*_test.pion
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git .git-pack-seed
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-sfapp-smoke-checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests \
+            --keep-tests pion/app/packages/stillfail/ \
+            --keep-tests pion/app/packages/sfstorybook/ \
+            --keep-tests pion/app/packages/sfapp/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+
+      - uses: ./.github/actions/linux-linker
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v8-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          restore-keys: |
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
+
+      # (sfapp's smoke + craftsmanship suites link and run directly in one invocation without a save/reuse-testbin
+      # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
+      # during sfapp's link phase without starving sfapp's critical path)
+      - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
+        run: |
+          set -euo pipefail
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          T0="$(date +%s)"
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
+            echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
+          ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
+          PID_STILLFAIL=$!
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
+              --shard 1/1 \
+              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
+              --chunk-size 16 --jobs 1
+            echo "sfstorybook: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfstorybook.txt"
+          ) > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
+          PID_SFSTORYBOOK=$!
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+              --shard 1/1 \
+              --weights-file pion/app/scripts/sfapp-smoke-weights.json \
+              --include-name-substr "picture coming pill" \
+              --include-name-substr "settings-home" \
+              --include-name-substr "video's still over its picture" \
+              --include-name-substr "video's ‹ and ›" \
+              --include-name-substr "video stays modal" \
+              --include-name-substr "every key pressed is one shape at rest, lit and held" \
+              --include-file-substr notice_jump_wbtest \
+              --include-file notice_beside_test.pion \
+              --include-file notice_claim_test.pion \
+              --include-file notice_window_test.pion \
+              --include-file window_chat_wbtest_test.pion \
+              --include-file-substr menu_node_wbtest \
+              --include-file-substr daily_paths \
+              --include-file-substr home_wbtest \
+              --include-file-substr chat_bar_node_wbtest \
+              --include-file-substr panel_live \
+              --include-file-substr image_corners_chat \
+              --include-file-substr preview_close_corners \
+              --include-file newchat_send_wbtest_test.pion \
+              --include-file new_chat_first_view_wbtest_test.pion \
+              --include-file agent_work_wbtest_test.pion \
+              --include-file viz_wbtest_test.pion \
+              --include-file style_ref_wbtest_test.pion \
+              --include-file reader_layout_wbtest_test.pion \
+              --include-file place_top_wbtest_test.pion \
+              --include-file files_shelf_idle_wbtest_test.pion \
+              --chunk-size 16 --jobs 4
+            echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
+          ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
+          PID_SFAPP=$!
+          RC_STILLFAIL=0; RC_SFSTORYBOOK=0; RC_SFAPP=0
+          wait "$PID_STILLFAIL" || RC_STILLFAIL=$?
+          wait "$PID_SFSTORYBOOK" || RC_SFSTORYBOOK=$?
+          wait "$PID_SFAPP" || RC_SFAPP=$?
+          T1="$(date +%s)"
+          echo "Phase stillfail | sfstorybook | sfapp ui-craft (1/1): $((T1 - T0))s"
+          echo "Lanes: $(cat "$RUNNER_TEMP/time_stillfail.txt" "$RUNNER_TEMP/time_sfstorybook.txt" "$RUNNER_TEMP/time_sfapp_smoke.txt" 2>/dev/null | paste -sd ', ' -)"
+          for f in stillfail.log sfstorybook.log sfapp_smoke.log; do
+            echo "== $f"
+            cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
+          done
+          test "$RC_STILLFAIL" -eq 0
+          test "$RC_SFSTORYBOOK" -eq 0
+          test "$RC_SFAPP" -eq 0
+
+      - name: Check sfapp cache save budget (main / workflow_dispatch)
+        id: save-budget
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 15 ]; then
+            # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
+            # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
+            rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+              --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save sfapp CAS (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-sfapp-smoke took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  # `pion/rules` and `pion/sched` (amd64, and arm64 under qemu-user) on a runner of their own, gated by `rules_sched`
+  # (with legacy fallback to `client_core_test` when an unrebased PR runs an older planner that omits `rules_sched`).
+  pion-rules-sched:
+    needs: [plan]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.rules_sched == 'true' || (needs.plan.outputs.rules_sched == '' && needs.plan.outputs.client_core_test == 'true')))) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - uses: actions/checkout@v7
+        with: &pion-ui-pion-rules-sched-checkout
+          # The scheduler tests load both SDK examples' manifests alongside their Wasm fixtures.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/app/scripts/check-toolchain.sh
+            /pion/app/scripts/ci_build_pion_toolchain.sh
+            /pion/base/**
+            /pion/rules/**
+            /pion/sched/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/plugin_sdk/examples/sched_vn_affinity/**
+            /pion/plugin_sdk/examples/sched_model_router/**
+            /scripts/pion-fetch-retry.sh
+            /scripts/*
+            !/scripts/*/*
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /pion/app/pion.toml
+            /pion/app/pion.lock
+            /pion/app/TOOLCHAIN
+            /pion/app/TOOLCHAIN_SEED
+            /pion/app/variants.json
+            /.github/*
+            !/.github/*/*
+            /.github/actions/linux-linker/**
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with: *pion-ui-pion-rules-sched-checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+
+      - uses: ./.github/actions/linux-linker
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v8-${{ hashFiles('pion/rules/**/pion.lock', 'pion/sched/**/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v8-
+
+      # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
+      # pion-updater.yml and the station's workflows restore, else the pinned download)
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Restore Zig arm64 sysroot cache
+        id: zig-sysroot-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/zig
+          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
+          restore-keys: |
+            pion-station-zig-sysroot-v1-linux-arm64-0.16.0
+
+      - name: Restore qemu-aarch64-static cache
+        id: qemu-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-qemu-aarch64
+          key: pion-qemu-aarch64-v1-ubuntu-24.04
+
+      - name: Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)
+        id: rules-sched
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/rules >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/sched >/dev/null
+          # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
+          # `set -e` off and go on past a failure)
+          (
+            set -euo pipefail
+            "$PIONC" fmt --check pion/rules
+            # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
+            # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
+            "$PIONC" test --release pion/rules
+            # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
+            # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
+            # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
+            python3 - <<'PY'
+          import pathlib, sys
+          # A small lexer: comments, `#|` raw lines and string text may name it, a longer identifier may end in it, and code
+          # inside a string's `\{...}` interpolation is code again.
+          def calls(src):
+              hits, i, n, stack = [], 0, len(src), [["code", 0]]
+              while i < n:
+                  top = stack[-1]
+                  if top[0] == "str":
+                      if src.startswith("\\{", i):
+                          stack.append(["code", 0]); i += 2
+                      elif src[i] == "\\":
+                          i += 2
+                      else:
+                          if src[i] == '"':
+                              stack.pop()
+                          i += 1
+                      continue
+                  if src.startswith("//", i) or src.startswith("#|", i):
+                      j = src.find("\n", i); i = n if j < 0 else j; continue
+                  if src.startswith("/*", i):
+                      j = src.find("*/", i + 2); i = n if j < 0 else j + 2; continue
+                  c = src[i]
+                  if c == '"':
+                      stack.append(["str", 0])
+                  elif c == "{":
+                      top[1] += 1
+                  elif c == "}" and top[1] == 0 and len(stack) > 1:
+                      stack.pop()
+                  elif c == "}":
+                      top[1] -= 1
+                  elif src.startswith("debug_assert", i) and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
+                      k = i + len("debug_assert")
+                      while k < n and src[k] in " \t\n":
+                          k += 1
+                      if k < n and src[k] == "(":
+                          hits.append(src.count("\n", 0, i) + 1)
+                  i += 1
+              return hits
+          found = [f"{p}:{line}" for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
+                   for line in calls(p.read_text(encoding="utf-8"))]
+          if found:
+              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(found))
+          PY
+            "$PIONC" fmt --check pion/sched
+            "$PIONC" check --json pion/sched
+            "$PIONC" test --release pion/sched
+            "$PIONC" build --release -p sched_cli -o "$RUNNER_TEMP/stillfail-sched" pion/sched
+            "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
+              --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
+              --check pion/sched/packages/sched_core/projection_vectors_test.pion
+            # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
+            # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
+            python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
+            # (`replay` as its own process, held to `decide` of each record of logs made from the vectors)
+            python3 pion/sched/packages/sched_cli/replay_cli_test.py "$RUNNER_TEMP/stillfail-sched"
+            python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
+          ) > "$RUNNER_TEMP/rules.log" 2>&1 &
+          PID_RULES=$!
+          # (the scheduler on arm64: the CLI cross-built with zig, both vector files run under qemu-user, and its
+          # plugin-conformance emit compared with amd64's below, byte for byte)
+          (
+            set -euo pipefail
+            zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
+            if [ ! -x "$zdir/zig" ]; then
+              mkdir -p "$RUNNER_TEMP/zig"
+              curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/zig/zig.tar.xz" \
+                https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig/zig.tar.xz" | sha256sum -c --quiet
+              tar -xf "$RUNNER_TEMP/zig/zig.tar.xz" -C "$RUNNER_TEMP/zig"
+              zdir="$RUNNER_TEMP/zig/zig-x86_64-linux-0.16.0"
+            fi
+            qemu_cached="$HOME/.cache/pion-qemu-aarch64/qemu-aarch64-static"
+            if [ -x "$qemu_cached" ] && "$qemu_cached" --version >/dev/null 2>&1; then
+              qemu_bin="$qemu_cached"
+            else
+              sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
+                || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
+              qemu_bin="$(command -v qemu-aarch64-static)"
+              mkdir -p "$HOME/.cache/pion-qemu-aarch64"
+              cp -f "$qemu_bin" "$qemu_cached"
+              chmod +x "$qemu_cached"
+            fi
+            ZIG="$zdir/zig" QEMU="$qemu_bin" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
+          ) > "$RUNNER_TEMP/arm64.log" 2>&1 &
+          PID_ARM64=$!
+          RC_RULES=0
+          wait "$PID_RULES" || RC_RULES=$?
+          T1="$(date +%s)"
+          RC_ARM64=0
+          wait "$PID_ARM64" || RC_ARM64=$?
+          T2="$(date +%s)"
+          if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
+            cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl" "$RUNNER_TEMP/sched-arm64/arm64.jsonl" >> "$RUNNER_TEMP/arm64.log" 2>&1 || RC_ARM64=$?
+            echo "plugin-conformance on amd64 and arm64: $(sha256sum < "$RUNNER_TEMP/sched-arm64/amd64.jsonl" | cut -d' ' -f1) / $(sha256sum < "$RUNNER_TEMP/sched-arm64/arm64.jsonl" | cut -d' ' -f1)" >> "$RUNNER_TEMP/arm64.log"
+          fi
+          echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
+          echo "::group::pion/sched on arm64 (zig cross-build, qemu-user, the same plugin decisions as amd64)"; cat "$RUNNER_TEMP/arm64.log"; echo "::endgroup::"
+          echo "Phase pion/rules + pion/sched: $((T1 - T0))s, arm64 tail: $((T2 - T1))s"
+          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
+          [ "$RC_ARM64" -eq 0 ] || echo "::error::pion/sched on arm64 failed or decided differently from amd64 ($RC_ARM64)"
+          # (the zig and qemu caches saved after it only with 15 s of the job's own left for them)
+          if [ $(( JOB_END - $(date +%s) )) -ge 15 ]; then echo "save_ok=true" >> "$GITHUB_OUTPUT"; fi
+          [ "$RC_RULES" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]
+
+      - name: Save Zig arm64 sysroot cache (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/zig
+          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
+
+      - name: Save qemu-aarch64-static cache (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-qemu-aarch64
+          key: pion-qemu-aarch64-v1-ubuntu-24.04
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-rules-sched took ${ELAPSED}s (> 60s budget)"
+          fi
+
   pion-app-ui-motion:
     needs: [plan, pion-ui-cold-cas]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
@@ -4006,6 +4472,267 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-realsize took ${ELAPSED}s (> 60s budget)"
           fi
 
+  pion-app-fullstack:
+    needs: [plan]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.fullstack == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-fullstack-checkout |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /pion/fullstack/**
+            /pion/station/packages/**
+            /pion/station-main/packages/station_store/**
+            /pion/station-main/packages/station_ops/**
+            /pion/station-main/packages/station_common/**
+            /pion/station-main/packages/station_sys/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /pion/station-main/pion.toml
+            /pion/station-main/pion.lock
+            /.github/*
+            !/.github/*/*
+            /.github/actions/linux-linker/**
+            /.github/actions/ensure-sqlite-dev/**
+            !/pion/app/e2e/**
+            !/pion/**/*_test.pion
+            /pion/fullstack/packages/sffullstack/**/*_test.pion
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git .git-pack-seed
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-fullstack-checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/fullstack/packages/sffullstack/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/station/packages HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/fullstack \
+            HEAD:pion/station-main/packages/station_store HEAD:pion/station-main/packages/station_ops \
+            HEAD:pion/station-main/packages/station_common HEAD:pion/station-main/packages/station_sys)" || exit 1
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+
+      - uses: ./.github/actions/linux-linker
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        id: git-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-fullstack-v1-${{ hashFiles('pion/fullstack/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-fullstack-v1-
+            pion-ui-git-v8-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          restore-keys: |
+            pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-
+            pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
+
+      - uses: ./.github/actions/ensure-sqlite-dev
+
+      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
+      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; a job of its own, as
+      # it and sfapp_realsize built cold one after the other passed the 3m cap)
+      - name: Run sffullstack (the whole stack's journeys)
+        run: |
+          set -euo pipefail
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/fullstack >/dev/null
+          T0="$(date +%s)"
+          # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
+            --shard 1/1 --chunk-size 1 --jobs 4
+          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
+
+      - name: Check fullstack git cache prune (main / workflow_dispatch)
+        id: git-prune
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true'
+        run: |
+          rem=$(( ${JOB_END:-0} - $(date +%s) ))
+          echo "Remaining budget before git cache prune/save: ${rem}s"
+          if [ "$rem" -lt 25 ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/fullstack/pion.lock > "$RUNNER_TEMP/git_prune.log" 2>&1; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/git_prune.log" 2>/dev/null || true
+            echo "::warning title=pion-ui-git-fullstack cache prune failed::skipping pion-ui-git-fullstack-v1 cache save (see prune_pion_git_cache.py output)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save fullstack git checkouts (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-fullstack-v1-${{ hashFiles('pion/fullstack/pion.lock') }}
+
+      - name: Check CAS save budget
+        id: save-budget
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rem=$(( ${JOB_END:-0} - $(date +%s) ))
+          echo "Remaining budget before CAS save: ${rem}s"
+          if [ "$rem" -ge 25 ]; then
+            # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
+            # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
+            rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+              --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save fullstack CAS (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-fullstack took ${ELAPSED}s (> 60s budget)"
+          fi
+
   pion-app-replay-flows:
     needs: [plan, pion-ui-cold-cas]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
@@ -4250,7 +4977,7 @@ jobs:
 
   pion-app-host-build:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.host == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -4287,16 +5014,11 @@ jobs:
             /pion/app/**
             /pion/client-core/**
             !/pion/client-core/test/**
-            /pion/station/packages/**
+            /pion/station/packages/sqlite_ffi/**
             /pion/plugin_registry/packages/plugin_registry/**
             /pion/plugin_sdk/packages/plugin_proto/**
             /pion/base/**
             /pion/rules/**
-            /pion/fullstack/**
-            /pion/station-main/packages/station_store/**
-            /pion/station-main/packages/station_ops/**
-            /pion/station-main/packages/station_common/**
-            /pion/station-main/packages/station_sys/**
             /scripts/**
             /pion/station/pion.toml
             /pion/station/pion.lock
@@ -4305,17 +5027,13 @@ jobs:
             /pion/plugin_registry/pion.lock
             /pion/plugin_sdk/pion.toml
             /pion/plugin_sdk/pion.lock
-            /pion/station-main/pion.toml
-            /pion/station-main/pion.lock
             /.github/*
             !/.github/*/*
             /.github/actions/linux-linker/**
             /.github/actions/apt/**
             /.github/actions/node/**
-            /.github/actions/ensure-sqlite-dev/**
             !/pion/app/e2e/**
             !/pion/**/*_test.pion
-            /pion/fullstack/packages/sffullstack/**/*_test.pion
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
@@ -4340,7 +5058,6 @@ jobs:
       # Share preview.yml's warm app-linux-x64 .deb cache and unpack in the background on exact
       # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
       - name: Install Linux host headers (GTK4/libsoup/epoxy)
-        if: needs.plan.result != 'success' || needs.plan.outputs.host == 'true'
         uses: ./.github/actions/apt
         with:
           name: app-linux-x64
@@ -4359,11 +5076,6 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Compute host-build CAS source hash
-        id: src-hash
-        if: needs.plan.result != 'success' || needs.plan.outputs.host == 'true'
-        run: |
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
           src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
             --keep-app-target-tests \
@@ -4395,7 +5107,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.src-hash.outputs.src_hash }}
+          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
@@ -4409,7 +5121,7 @@ jobs:
 
       - name: Restore Android Java apk.lock deps cache
         id: android-java-cache
-        if: needs.plan.result != 'success' || (needs.plan.outputs.host == 'true' && needs.plan.outputs.py_java != 'false')
+        if: needs.plan.result != 'success' || needs.plan.outputs.py_java != 'false'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/stillfail-android-java-gate
@@ -4420,14 +5132,14 @@ jobs:
       - uses: ./.github/actions/linux-linker
 
       # (Node at .node-version for android-pion.sh; when py_java is false, PID_GVT resolves Node >= 24 directly from the tool cache or PATH)
-      - name: Set up Node for host build
-        if: needs.plan.result != 'success' || (needs.plan.outputs.host == 'true' && needs.plan.outputs.py_java != 'false')
+      - if: needs.plan.result != 'success' || needs.plan.outputs.py_java != 'false'
         uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
-      - name: Configure pinned Pion toolchain
+      - name: Configure toolchain & start Android arm64 gate
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PY_JAVA: ${{ needs.plan.outputs.py_java }}
         run: |
           set -euo pipefail
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -4454,16 +5166,6 @@ jobs:
             rm -rf "$PION_SRC"
             echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
-          echo "$PREFIX/bin" >> "$GITHUB_PATH"
-          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
-          "$PREFIX/bin/pionc" --version
-
-      - name: Start Android arm64 gate
-        if: needs.plan.result != 'success' || needs.plan.outputs.host == 'true'
-        env:
-          PY_JAVA: ${{ needs.plan.outputs.py_java }}
-        run: |
-          set -euo pipefail
           # The two independent Android gates run in parallel in the background beside the apt install and Linux builds:
           # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
           # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
@@ -4471,12 +5173,12 @@ jobs:
           # Check out pion.lock's git dependencies before launching either gate so neither writes
           # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"
-          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc" pion/app >/dev/null
           nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android-native.log" 2>&1
             rc=$?
             echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-native.log"
             echo "$rc" > "$2/android-native.rc"' \
-            android-native-gate "$PIONC" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
+            android-native-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
           if [ "${PY_JAVA:-true}" = "false" ]; then
             echo "Phase Android Java compile gate: skipped (unchanged inputs)" > "$RUNNER_TEMP/android-java.log"
             echo 0 > "$RUNNER_TEMP/android-java.rc"
@@ -4485,12 +5187,14 @@ jobs:
               rc=$?
               echo "Phase Android Java compile gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-java.log"
               echo "$rc" > "$2/android-java.rc"' \
-              android-java-gate "$PIONC" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
+              android-java-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
           fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+          "$PREFIX/bin/pionc" --version
 
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
         id: build
-        if: needs.plan.result != 'success' || needs.plan.outputs.host == 'true'
         run: |
           set -euo pipefail
           echo "Phase build-step start: +$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))s"
@@ -4748,24 +5452,6 @@ jobs:
           retention-days: 1
           compression-level: 1
 
-      - name: Ensure SQLite dev headers for fullstack
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-        uses: ./.github/actions/ensure-sqlite-dev
-
-      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
-      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each)
-      - name: Run sffullstack (the whole stack's journeys)
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-        run: |
-          set -euo pipefail
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          bash scripts/pion-fetch-retry.sh "$PIONC" pion/fullstack >/dev/null
-          T0="$(date +%s)"
-          # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
-            --shard 1/1 --chunk-size 1 --jobs 4
-          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
-
       - name: Check host-build cache save budget (main / workflow_dispatch / schedule)
         id: save-budget
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
@@ -4800,16 +5486,16 @@ jobs:
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch / schedule)
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.src-hash.outputs.src_hash != '' && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.cas_ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.cas_ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.src-hash.outputs.src_hash }}
+          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Save Android Java apk.lock deps cache (main / workflow_dispatch / schedule)
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.android-java-cache.outcome == 'success' && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -5493,6 +6179,7 @@ jobs:
         env:
           INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-host-windows-arm64-paths |
             /.github/
+            /.node-version
             /pion/ui/
             /pion/app/
             /pion/client-core/
@@ -5689,6 +6376,8 @@ jobs:
 
       - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link, and run the x64 native C tests
         id: build
+        env:
+          WIN_GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -5740,12 +6429,91 @@ jobs:
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
             clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
-            # sql_native pure-Pion WAL thread stub compiles cleanly on Windows MSVC-ABI clang
-            clang -O2 -Wall -Wextra -Werror \
-              -c pion/client-core/packages/sql_native/native/sql_native_wal_thread.c -o "$RUNNER_TEMP/sql_native_wal_thread.obj"
+            # sql_native WAL worker compiles cleanly on Windows MSVC-ABI clang with win_pthread.h
+            clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
+              -c pion/client-core/packages/sql_native/native/sql_native_wal_worker.c -o "$RUNNER_TEMP/sql_native_wal_worker.obj"
             # sql_native_os.c on Windows (INVAR_WINDOW wait, mkdir_p, unlink, and real child-process exclusive -lock)
             clang -O2 -Wall -Wextra -Werror pion/client-core/packages/sql_native/native/sql_native_os_test.c -o "$RUNNER_TEMP/sql_native_os_test.exe"
             "$RUNNER_TEMP/sql_native_os_test.exe"
+            # sql_native WAL worker thread lifecycle and URI-flag state machine on real Windows threads (win_pthread.h)
+            clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
+              pion/client-core/packages/sql_native/native/sql_native_wal_worker_win_test.c -o "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
+            "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
+            # sql_native WAL worker against the real bundled Windows stillfail_shell.dll (SQLite 3.51.3+)
+            T_REAL="$(date +%s)"
+            # Resolve Node >= 24 off the critical path (only scripts/native.ts uses it in this job).
+            # Prefer preinstalled $RUNNER_TOOL_CACHE/node/24.* (highest patch), then PATH node >= 24.
+            NODE_BIN=""
+            NODE_VER=""
+            NODE_PROBE_LOG=""
+            check_node_ge24() {
+              cand="$1"
+              [ -x "$cand" ] || return 1
+              nv="$("$cand" -e 'console.log(process.versions.node)' 2>/dev/null | tr -d '\r')" || {
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} probe-failed:$cand"
+                return 1
+              }
+              major="${nv%%.*}"
+              case "$major" in
+                ''|*[!0-9]*) NODE_PROBE_LOG="${NODE_PROBE_LOG} bad-ver:$cand($nv)"; return 1 ;;
+              esac
+              if [ "$major" -lt 24 ]; then
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} too-old:$cand($nv)"
+                return 1
+              fi
+              NODE_BIN="$cand"
+              NODE_VER="$nv"
+              return 0
+            }
+            NODE_ARCH="x64"
+            case "${RUNNER_ARCH:-X64}" in
+              ARM64|arm64) NODE_ARCH="arm64" ;;
+            esac
+            if [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
+              if command -v cygpath >/dev/null 2>&1; then
+                tc_node="$(cygpath -u "$RUNNER_TOOL_CACHE")/node"
+              else
+                tc_node="$RUNNER_TOOL_CACHE/node"
+              fi
+              if [ -d "$tc_node" ]; then
+                while IFS= read -r dir; do
+                  [ -n "$dir" ] || continue
+                  if check_node_ge24 "$dir/$NODE_ARCH/node.exe"; then
+                    break
+                  fi
+                done < <(find "$tc_node" -maxdepth 1 -mindepth 1 -type d -name '24.*' 2>/dev/null \
+                  | awk '{ n = split($0, p, "/"); m = split(p[n], vp, "."); if (m == 3 && vp[1] == "24" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf "%06d %06d %06d\t%s\n", vp[1], vp[2], vp[3], $0 }' \
+                  | LC_ALL=C sort -r | cut -f2- || true)
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              path_node="$(command -v node 2>/dev/null || true)"
+              if [ -n "$path_node" ]; then
+                check_node_ge24 "$path_node" || true
+              else
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} path-node:missing"
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              echo "::error::No Node >= 24 found in RUNNER_TOOL_CACHE/node/24.*/$NODE_ARCH or PATH (checked:${NODE_PROBE_LOG:- none})"
+              exit 1
+            fi
+            echo "sql_native real SQLite using Node v$NODE_VER ($NODE_BIN)"
+            SHELL_WIN_RAW="$(GH_TOKEN="${WIN_GH_TOKEN:-}" "$NODE_BIN" scripts/native.ts path shell win32-x64 | tr -d '\r')"
+            SHELL_DIR="$(cygpath -u "$SHELL_WIN_RAW")"
+            test -f "$SHELL_DIR/stillfail_shell.dll" && test -f "$SHELL_DIR/stillfail_shell.dll.lib"
+            W_REAL="$RUNNER_TEMP/sqn_win_real"
+            mkdir -p "$W_REAL"
+            cp "$SHELL_DIR/stillfail_shell.dll" "$W_REAL/"
+            clang -O2 -DSTQ_USE_SF_SQLITE3 -c pion/station/packages/sqlite_ffi/native/station_sqlite.c -o "$W_REAL/station_sqlite.obj"
+            clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
+              pion/client-core/packages/sql_native/native/sql_native_wal_worker_win_real_test.c \
+              pion/client-core/packages/sql_native/native/sql_native_os.c \
+              "$W_REAL/station_sqlite.obj" \
+              "$(cygpath -m "$SHELL_DIR/stillfail_shell.dll.lib")" \
+              -o "$W_REAL/sql_native_wal_worker_win_real_test.exe"
+            (cd "$W_REAL" && ./sql_native_wal_worker_win_real_test.exe)
+            echo "sql_native real Windows SQLite test: $(( $(date +%s) - T_REAL ))s"
           ) > "$RUNNER_TEMP/win_native_tests_3.log" 2>&1 &
           PID_NATIVE_3=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64
@@ -5903,13 +6671,9 @@ jobs:
   # `pion/rules` and `pion/sched` (amd64 and arm64) are tested in pion-rules-sched, which this group turns on too.
   pion-client-core-test:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.client_core_test == 'true' || needs.plan.outputs.rules_sched == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
     env:
       PION_CACHE_MAX_MB: "1024"
       PION_CAS_TRACE: "1"
@@ -5951,10 +6715,7 @@ jobs:
             /pion/plugin_registry/packages/plugin_registry/**
             /pion/base/**
             /pion/rules/**
-            /pion/sched/**
             /pion/plugin_sdk/packages/plugin_proto/**
-            /pion/plugin_sdk/examples/sched_vn_affinity/**
-            /pion/plugin_sdk/examples/sched_model_router/**
             /pion/app/packages/core/pion.toml
             /pion/app/packages/core/src/**/*.pion
             !/pion/app/packages/core/src/**/*_test.pion
@@ -6034,9 +6795,7 @@ jobs:
       # start them right after node so they overlap toolchain, linker and cache restores (~7.9s).
       - name: Start structure gate, generators' checks and secure natives in background
         id: start-native
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
         run: |
-          [ "${{ matrix.shard }}" = "1/4" ] || exit 0
           set -euo pipefail
           rm -f "$RUNNER_TEMP/native-bg.pid" "$RUNNER_TEMP/native-bg.status" "$RUNNER_TEMP/native-bg.status.tmp" \
             "$RUNNER_TEMP/native.log" "$RUNNER_TEMP/lane-native.times" "$RUNNER_TEMP/lanes.txt" "$RUNNER_TEMP/bg-logs-printed"
@@ -6101,11 +6860,6 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Compute client-core CAS source hash
-        id: src-hash
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        run: |
           src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
             --keep-tests pion/client-core/ \
             HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
@@ -6155,9 +6909,7 @@ jobs:
       # the remaining cache restores (~4.9s for a ~1.0s check).
       - name: Start client-core format check in background
         id: start-fmt
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
         run: |
-          [ "${{ matrix.shard }}" = "1/4" ] || exit 0
           set -euo pipefail
           rm -f "$RUNNER_TEMP/fmt-bg.pid" "$RUNNER_TEMP/fmt-bg.status" "$RUNNER_TEMP/fmt-bg.status.tmp" \
             "$RUNNER_TEMP/fmt.log" "$RUNNER_TEMP/lane-fmt.times"
@@ -6205,18 +6957,14 @@ jobs:
         id: cas-key
         run: |
           set -euo pipefail
-          inputs="${{ steps.src-hash.outputs.src_hash }}"
+          inputs="${{ steps.pin.outputs.src_hash }}"
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
           echo "key=pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-$(printf '%s\n%s\n' "$pionc_sha" "$inputs" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
           # Decoupled from source `inputs` so PR / merge_group runs can restore the latest main reach snapshot for the
           # same `(pion_sha, pionc_sha)` pair; `cache_prune.pion` collapses the trailing `<pionc_sha>-<run_id>-<attempt>` suffix.
-          # Shard 3/4 runs `core_runtime` + the remaining 15 packages in one `pionc test` invocation and owns the reach snapshot;
-          # shards 1/4, 2/4, and 4/4 run `ci_run_sharded_tests.py` and do not read or write reach snapshots.
-          if [ "${{ matrix.shard }}" = "3/4" ]; then
-            echo "reach_prefix=pion-ui-reach-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-$pionc_sha" >> "$GITHUB_OUTPUT"
-          fi
+          echo "reach_prefix=pion-ui-reach-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-$pionc_sha" >> "$GITHUB_OUTPUT"
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -6231,7 +6979,7 @@ jobs:
 
       - name: Restore client-core reach snapshot (PR / merge_group / main push)
         id: reach-cache
-        if: matrix.shard == '3/4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-reach/client-core-linux-x64
@@ -6278,9 +7026,6 @@ jobs:
 
       - name: Check and test pion/client-core
         id: test
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        env:
-          CORE_TEST_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
@@ -6418,41 +7163,21 @@ jobs:
               rm -f "$reach_out"
               test_args+=(--write-reach "$reach_out")
             fi
-            # (balanced 4-shard split under the 3-minute budget, 100% union:
-            #  shard 1/4 = sync (1/3, chunk 8, weighted) + bg fmt/native + save-budget/git-budget;
-            #  shard 2/4 = sync (2/3, chunk 8, weighted);
-            #  shard 3/4 = core_runtime + remaining 15 pkgs in one parallel `pionc test` call (owns reach.json) + sqlite_shell (1/1, chunk 4, weighted) + conditional rules-sched;
-            #  shard 4/4 = sync (3/3, chunk 8, weighted).)
-            sync_weights="$GITHUB_WORKSPACE/pion/app/scripts/client-core-sync-weights.json"
-            sqlite_shell_weights="$GITHUB_WORKSPACE/pion/app/scripts/client-core-sqlite-shell-weights.json"
+            # (every CPU: pionc builds and runs the packages' tests one at a time unless told; a cold CAS on 4 CPUs of a busy
+            # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
-            export GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608
-            if [ "${CORE_TEST_SHARD:-1/4}" = "1/4" ]; then
-              time python3 "$GITHUB_WORKSPACE/pion/app/scripts/ci_run_sharded_tests.py" \
-                "$test_root/pion/client-core/packages/sync" --shard 1/3 --chunk-size 8 --weights-file "$sync_weights" --jobs "$(nproc)"
-            elif [ "${CORE_TEST_SHARD:-1/4}" = "2/4" ]; then
-              time python3 "$GITHUB_WORKSPACE/pion/app/scripts/ci_run_sharded_tests.py" \
-                "$test_root/pion/client-core/packages/sync" --shard 2/3 --chunk-size 8 --weights-file "$sync_weights" --jobs "$(nproc)"
-            elif [ "${CORE_TEST_SHARD:-1/4}" = "3/4" ]; then
-              time "$PIONC" test "${test_args[@]}" --exclude sync --exclude sqlite_shell pion/client-core
-              time python3 "$GITHUB_WORKSPACE/pion/app/scripts/ci_run_sharded_tests.py" \
-                "$test_root/pion/client-core/packages/sqlite_shell" --shard 1/1 --chunk-size 4 --weights-file "$sqlite_shell_weights" --jobs "$(nproc)"
-            else
-              time python3 "$GITHUB_WORKSPACE/pion/app/scripts/ci_run_sharded_tests.py" \
-                "$test_root/pion/client-core/packages/sync" --shard 3/3 --chunk-size 8 --weights-file "$sync_weights" --jobs "$(nproc)"
-            fi
+            time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+              "$PIONC" test "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
           wait "$PID_CORE" || RC=$?
           T1="$(date +%s)"
           RC_FMT=0
+          wait_bg fmt-bg "pion/client-core fmt check" || RC_FMT=$?
           RC_NATIVE=0
-          if [ "${CORE_TEST_SHARD:-1/4}" = "1/4" ]; then
-            wait_bg fmt-bg "pion/client-core fmt check" || RC_FMT=$?
-            wait_bg native-bg "structure gate, generators' checks and secure natives" || RC_NATIVE=$?
-          fi
+          wait_bg native-bg "structure gate, generators' checks and secure natives" || RC_NATIVE=$?
           [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T2="$(date +%s)"
           : > "$RUNNER_TEMP/bg-logs-printed"
@@ -6484,185 +7209,9 @@ jobs:
             fi
           fi
 
-      # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
-      # pion-updater.yml and the station's workflows restore, else the pinned download)
-      - name: Restore shared Zig 0.16.0 toolchain
-        if: matrix.shard == '3/4'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.tool_cache }}/zig-0.16.0
-          key: zig-linux-x64-0.16.0-zb-0.24.1
-
-      - name: Restore Zig arm64 sysroot cache
-        id: zig-sysroot-cache
-        if: matrix.shard == '3/4'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/zig
-          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
-          restore-keys: |
-            pion-station-zig-sysroot-v1-linux-arm64-0.16.0
-
-      - name: Restore qemu-aarch64-static cache
-        id: qemu-cache
-        if: matrix.shard == '3/4'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-qemu-aarch64
-          key: pion-qemu-aarch64-v1-ubuntu-24.04
-
-      - name: Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)
-        id: rules-sched
-        if: needs.plan.result != 'success' || needs.plan.outputs.rules_sched == 'true'
-        run: |
-          set -euo pipefail
-          [ "${{ matrix.shard }}" = "3/4" ] || exit 0
-          T0="$(date +%s)"
-          bash scripts/pion-fetch-retry.sh "$PIONC" pion/rules >/dev/null
-          bash scripts/pion-fetch-retry.sh "$PIONC" pion/sched >/dev/null
-          # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
-          # `set -e` off and go on past a failure)
-          (
-            set -euo pipefail
-            "$PIONC" fmt --check pion/rules
-            # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
-            # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
-            "$PIONC" test --release pion/rules
-            # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
-            # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
-            # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
-            python3 - <<'PY'
-          import pathlib, sys
-          # A small lexer: comments, `#|` raw lines and string text may name it, a longer identifier may end in it, and code
-          # inside a string's `\{...}` interpolation is code again.
-          def calls(src):
-              hits, i, n, stack = [], 0, len(src), [["code", 0]]
-              while i < n:
-                  top = stack[-1]
-                  if top[0] == "str":
-                      if src.startswith("\\{", i):
-                          stack.append(["code", 0]); i += 2
-                      elif src[i] == "\\":
-                          i += 2
-                      else:
-                          if src[i] == '"':
-                              stack.pop()
-                          i += 1
-                      continue
-                  if src.startswith("//", i) or src.startswith("#|", i):
-                      j = src.find("\n", i); i = n if j < 0 else j; continue
-                  if src.startswith("/*", i):
-                      j = src.find("*/", i + 2); i = n if j < 0 else j + 2; continue
-                  c = src[i]
-                  if c == '"':
-                      stack.append(["str", 0])
-                  elif c == "{":
-                      top[1] += 1
-                  elif c == "}" and top[1] == 0 and len(stack) > 1:
-                      stack.pop()
-                  elif c == "}":
-                      top[1] -= 1
-                  elif src.startswith("debug_assert", i) and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
-                      k = i + len("debug_assert")
-                      while k < n and src[k] in " \t\n":
-                          k += 1
-                      if k < n and src[k] == "(":
-                          hits.append(src.count("\n", 0, i) + 1)
-                  i += 1
-              return hits
-          found = [f"{p}:{line}" for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
-                   for line in calls(p.read_text(encoding="utf-8"))]
-          if found:
-              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(found))
-          PY
-            "$PIONC" fmt --check pion/sched
-            "$PIONC" check --json pion/sched
-            "$PIONC" test --release pion/sched
-            "$PIONC" build --release -p sched_cli -o "$RUNNER_TEMP/stillfail-sched" pion/sched
-            "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
-            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
-              --check pion/sched/packages/sched_core/conformance_vectors_test.pion
-            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
-            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
-              --check pion/sched/packages/sched_core/projection_vectors_test.pion
-            # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
-            # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
-            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
-            python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
-            # (`replay` as its own process, held to `decide` of each record of logs made from the vectors)
-            python3 pion/sched/packages/sched_cli/replay_cli_test.py "$RUNNER_TEMP/stillfail-sched"
-            python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
-          ) > "$RUNNER_TEMP/rules.log" 2>&1 &
-          PID_RULES=$!
-          # (the scheduler on arm64: the CLI cross-built with zig, both vector files run under qemu-user, and its
-          # plugin-conformance emit compared with amd64's below, byte for byte)
-          (
-            set -euo pipefail
-            zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
-            if [ ! -x "$zdir/zig" ]; then
-              mkdir -p "$RUNNER_TEMP/zig"
-              curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/zig/zig.tar.xz" \
-                https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig/zig.tar.xz" | sha256sum -c --quiet
-              tar -xf "$RUNNER_TEMP/zig/zig.tar.xz" -C "$RUNNER_TEMP/zig"
-              zdir="$RUNNER_TEMP/zig/zig-x86_64-linux-0.16.0"
-            fi
-            qemu_cached="$HOME/.cache/pion-qemu-aarch64/qemu-aarch64-static"
-            if [ -x "$qemu_cached" ] && "$qemu_cached" --version >/dev/null 2>&1; then
-              qemu_bin="$qemu_cached"
-            else
-              sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
-                || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
-              qemu_bin="$(command -v qemu-aarch64-static)"
-              mkdir -p "$HOME/.cache/pion-qemu-aarch64"
-              cp -f "$qemu_bin" "$qemu_cached"
-              chmod +x "$qemu_cached"
-            fi
-            ZIG="$zdir/zig" QEMU="$qemu_bin" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
-          ) > "$RUNNER_TEMP/arm64.log" 2>&1 &
-          PID_ARM64=$!
-          RC_RULES=0
-          wait "$PID_RULES" || RC_RULES=$?
-          T1="$(date +%s)"
-          RC_ARM64=0
-          wait "$PID_ARM64" || RC_ARM64=$?
-          T2="$(date +%s)"
-          if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
-            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
-            cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl" "$RUNNER_TEMP/sched-arm64/arm64.jsonl" >> "$RUNNER_TEMP/arm64.log" 2>&1 || RC_ARM64=$?
-            echo "plugin-conformance on amd64 and arm64: $(sha256sum < "$RUNNER_TEMP/sched-arm64/amd64.jsonl" | cut -d' ' -f1) / $(sha256sum < "$RUNNER_TEMP/sched-arm64/arm64.jsonl" | cut -d' ' -f1)" >> "$RUNNER_TEMP/arm64.log"
-          fi
-          echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
-          echo "::group::pion/sched on arm64 (zig cross-build, qemu-user, the same plugin decisions as amd64)"; cat "$RUNNER_TEMP/arm64.log"; echo "::endgroup::"
-          echo "Phase pion/rules + pion/sched: $((T1 - T0))s, arm64 tail: $((T2 - T1))s"
-          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
-          [ "$RC_ARM64" -eq 0 ] || echo "::error::pion/sched on arm64 failed or decided differently from amd64 ($RC_ARM64)"
-          # (the zig and qemu caches saved after it only with 15 s of the job's own left for them)
-          if [ $(( JOB_END - $(date +%s) )) -ge 15 ]; then echo "save_ok=true" >> "$GITHUB_OUTPUT"; fi
-          [ "$RC_RULES" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]
-
-      - name: Save Zig arm64 sysroot cache (main / workflow_dispatch)
-        if: matrix.shard == '3/4' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/zig
-          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
-
-      - name: Save qemu-aarch64-static cache (main / workflow_dispatch)
-        if: matrix.shard == '3/4' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-qemu-aarch64
-          key: pion-qemu-aarch64-v1-ubuntu-24.04
-
-
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: always() && !cancelled() && matrix.shard == '1/4' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ "${{ steps.test.outcome }}" != success ] && { [ ! -f "$RUNNER_TEMP/cas-test-start" ] || [ -z "$(find ~/.cache/pion/cas -type f -newer "$RUNNER_TEMP/cas-test-start" -print -quit 2>/dev/null)" ]; }; then
             echo "Skipping CAS save (the failed run wrote no new CAS entries)"
@@ -6677,12 +7226,13 @@ jobs:
             # adopting finished unindexed objects; never ~/.cache/pion/git (--git-dir names no directory). A full run that
             # passed keeps only the rows it used, so older commits' objects stop piling up; an incremental main push,
             # failed or cut run keeps older rows too (bounded by --max-mb), which later runs still need. Fails closed: no unpacked save.
-            # Shard 1/4 only executes `sync 1/3` while all 4 shards share one CAS key, so do NOT pass
-            # `--used-since "$JOB_START_EPOCH"` (which would evict `core_runtime` and the other 15 packages' objects);
-            # rely on `--max-mb "$PION_CACHE_MAX_MB"` to bound total CAS size.
+            used_since=()
+            if [ "${{ steps.test.outcome }}" = success ] && [ ! -f "$RUNNER_TEMP/cas-affected-used" ]; then
+              used_since=(--used-since "$JOB_START_EPOCH")
+            fi
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-            if ! "$PIONC" cache pack-ci --drop-ssa --max-mb "$PION_CACHE_MAX_MB" \
+            if ! "$PIONC" cache pack-ci --drop-ssa "${used_since[@]}" --max-mb "$PION_CACHE_MAX_MB" \
               --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
               echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
               echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -6715,7 +7265,7 @@ jobs:
 
       - name: Check client-core reach save budget (main / workflow_dispatch / schedule)
         id: reach-budget
-        if: always() && !cancelled() && matrix.shard == '3/4' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success'
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 4 ]; then
@@ -6745,7 +7295,7 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Save client-core reach cache (main / workflow_dispatch / schedule)
-        if: always() && !cancelled() && matrix.shard == '3/4' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.reach-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.reach-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -6756,7 +7306,7 @@ jobs:
       # Remove bare mirrors and stale dependencies before we save the Git cache.
       - name: Check client-core git checkouts save budget (main / workflow_dispatch)
         id: git-budget
-        if: matrix.shard == '1/4' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true'
         run: |
           skip() {
             echo "$1"
@@ -6962,6 +7512,116 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
+      # sql_native's WAL worker (ASan/UBSan) has zero dependency on pionc, ~/.cache/pion/*, or PION_TOKEN.
+      # Start it right after checkout so its shell download + C compile/run (~18s) overlap pin, toolchain/git/CAS
+      # restores, linux-linker, and actions/node (and warm the shell cache ahead of live-contract).
+      # If no preinstalled Node >= 24 is present yet, mark status=deferred so the main step runs it after actions/node.
+      - name: Start WAL worker (ASan/UBSan) in background
+        id: start-wal
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/wal-bg.pid" "$RUNNER_TEMP/wal-bg.status" "$RUNNER_TEMP/wal-bg.status.tmp" \
+            "$RUNNER_TEMP/wal-shell.ready" "$RUNNER_TEMP/wal.log"
+          nohup setsid env -u RUNNER_TRACKING_ID -u GITHUB_ENV -u GITHUB_OUTPUT -u GH_TOKEN -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rtmp="$1"
+            repo="$2"
+            j0="$3"
+            W=""
+            PID_CHILD=""
+            finish() {
+              local frc="$1" ecode="${2:-$1}"
+              : > "$rtmp/wal-shell.ready" 2>/dev/null || true
+              if [ -n "$W" ]; then rm -rf "$W" 2>/dev/null || true; fi
+              printf "%s\n" "$frc" > "$rtmp/wal-bg.status.tmp"
+              mv "$rtmp/wal-bg.status.tmp" "$rtmp/wal-bg.status"
+              exit "$ecode"
+            }
+            on_term() {
+              trap "" TERM
+              local wal_pgid
+              wal_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d "[:space:]" || true)"
+              if [ "$$" -gt 1 ] && [ "$wal_pgid" = "$$" ]; then
+                kill -TERM -- "-$$" 2>/dev/null || true
+              elif [ -n "$PID_CHILD" ] && [ "$PID_CHILD" -gt 1 ]; then
+                kill -TERM "$PID_CHILD" 2>/dev/null || true
+              fi
+              if [ -n "$PID_CHILD" ] && [ "$PID_CHILD" -gt 1 ]; then
+                for _ in 1 2 3 4 5 6 7 8 9 10; do
+                  kill -0 "$PID_CHILD" 2>/dev/null || break
+                  sleep 0.2
+                done
+                if kill -0 "$PID_CHILD" 2>/dev/null; then
+                  kill -KILL "$PID_CHILD" 2>/dev/null || true
+                fi
+                wait "$PID_CHILD" 2>/dev/null || true
+              fi
+              finish 143
+            }
+            trap on_term TERM
+            exec > "$rtmp/wal.log" 2>&1
+            cd "$repo" || finish 1
+            TWAL="$(date +%s)"
+            echo "WAL worker start: +$(( TWAL - j0 ))s"
+            NODE_ARCH="$(uname -m | sed "s/x86_64/x64/; s/aarch64/arm64/")"
+            NODE_BIN=""
+            NODE_VER=""
+            probe_node() {
+              local cand="$1" ver major
+              [ -x "$cand" ] || return 1
+              ver="$("$cand" -e "console.log(process.versions.node)" 2>/dev/null || true)"
+              ver="${ver%$'\''\r'\''}"
+              [ -n "$ver" ] || return 1
+              major="${ver%%.*}"
+              case "$major" in ""|*[!0-9]*) return 1 ;; esac
+              [ "$major" -ge 24 ] || return 1
+              NODE_BIN="$cand"
+              NODE_VER="$ver"
+              return 0
+            }
+            if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE/node" ]; then
+              while IFS= read -r dir; do
+                [ -n "$dir" ] || continue
+                if probe_node "$dir/$NODE_ARCH/bin/node"; then break; fi
+              done < <(find "$RUNNER_TOOL_CACHE/node" -maxdepth 1 -mindepth 1 -type d -name "24.*" 2>/dev/null \
+                | awk "{ n = split(\$0, p, \"/\"); m = split(p[n], vp, \".\"); if (m == 3 && vp[1] == \"24\" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf \"%06d %06d %06d\t%s\n\", vp[1], vp[2], vp[3], \$0 }" \
+                | LC_ALL=C sort -r | cut -f2-)
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              if path_node="$(command -v node 2>/dev/null)"; then
+                probe_node "$path_node" || true
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              echo "WAL worker deferred: no preinstalled Node >= 24 found before actions/node"
+              finish deferred 0
+            fi
+            echo "WAL worker using Node v$NODE_VER ($NODE_BIN) at +$(( $(date +%s) - j0 ))s"
+            SHELL_DIR="$("$NODE_BIN" scripts/native.ts path shell linux-x64 | tr -d "\r")" || finish 1
+            : > "$rtmp/wal-shell.ready"
+            TSH="$(date +%s)"
+            echo "WAL shell ready: $(( TSH - TWAL ))s (+$(( TSH - j0 ))s)"
+            N=pion/client-core/packages/sql_native/native
+            W="$(mktemp -d)" || finish 1
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+              -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test" &
+            PID_CHILD=$!
+            wait "$PID_CHILD" || { rc=$?; PID_CHILD=""; finish "$rc"; }
+            PID_CHILD=""
+            TC="$(date +%s)"
+            echo "WAL compile done: $(( TC - TSH ))s (+$(( TC - j0 ))s)"
+            (cd "$W" && TMPDIR="$W" exec ./sql_native_wal_worker_test) &
+            PID_CHILD=$!
+            wait "$PID_CHILD" || { rc=$?; PID_CHILD=""; finish "$rc"; }
+            PID_CHILD=""
+            TEND="$(date +%s)"
+            echo "WAL worker test: $(( TEND - TWAL ))s (+$(( TWAL - j0 ))s..+$(( TEND - j0 ))s)"
+            finish 0
+          ' _ "$RUNNER_TEMP" "$PWD" "${JOB_START_EPOCH:-$(date +%s)}" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/wal-bg.pid"
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -7067,16 +7727,44 @@ jobs:
             trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
           fi
           export NODE_COMPILE_CACHE="${contract_tmp:-$RUNNER_TEMP}/node-compile-cache"
-          # (pure-Pion sql_native + WAL worker concurrency suite: zero C SQLite, covers all 12 ported WAL worker tests)
-          (
-            set -euo pipefail
-            TWAL="$(date +%s)"
-            echo "WAL worker (sql_native) start: +$(( TWAL - J0 ))s"
-            "$PIONC" test --release --jobs 2 pion/client-core/packages/sql_native
-            TEND="$(date +%s)"
-            echo "WAL worker (sql_native) test: $(( TEND - TWAL ))s (+$(( TWAL - J0 ))s..+$(( TEND - J0 ))s)"
-          ) > "$RUNNER_TEMP/wal.log" 2>&1 &
-          PID_WAL=$!
+          # Wait briefly for early WAL worker's `scripts/native.ts path shell linux-x64` to finish (usually already
+          # ready during cache restores) so live-contract never races native.ts's rmSync+renameSync install.
+          WAL_PID=""
+          if [ -s "$RUNNER_TEMP/wal-bg.pid" ]; then
+            WAL_PID="$(cat "$RUNNER_TEMP/wal-bg.pid" 2>/dev/null || true)"
+          fi
+          if [ -n "$WAL_PID" ] && [ ! -f "$RUNNER_TEMP/wal-shell.ready" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; then
+            while [ ! -f "$RUNNER_TEMP/wal-shell.ready" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; do
+              if ! kill -0 "$WAL_PID" 2>/dev/null; then break; fi
+              if [ "$(date +%s)" -ge $(( J0 + 170 )) ]; then break; fi
+              sleep 0.2
+            done
+          fi
+          PID_WAL=""
+          WAL_MODE="early"
+          if [ -f "$RUNNER_TEMP/wal-bg.status" ] && [ "$(cat "$RUNNER_TEMP/wal-bg.status" 2>/dev/null || true)" = "deferred" ]; then
+            WAL_MODE="fallback"
+          elif [ -z "$WAL_PID" ]; then
+            WAL_MODE="fallback"
+          fi
+          if [ "$WAL_MODE" = "fallback" ]; then
+            (
+              set -euo pipefail
+              TWAL="$(date +%s)"
+              echo "WAL worker (fallback) start: +$(( TWAL - J0 ))s"
+              SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
+              N=pion/client-core/packages/sql_native/native
+              W="$(mktemp -d)"
+              trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+              cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+                -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+                -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
+              (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
+              TEND="$(date +%s)"
+              echo "WAL worker test: $(( TEND - TWAL ))s (+$(( TWAL - J0 ))s..+$(( TEND - J0 ))s)"
+            ) > "$RUNNER_TEMP/wal.log" 2>&1 &
+            PID_WAL=$!
+          fi
           # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
           # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at nice -n 2
           # so core_gate and live-contract keep priority without starving warm wasm32 links past the tail.
@@ -7261,9 +7949,26 @@ jobs:
           fi
           TL_END="$(date +%s)"
           echo "Live contract: $(( TL_END - T0 ))s (+$(( T0 - J0 ))s..+$(( TL_END - J0 ))s)"
-          wait "$PID_WAL" || rc=1
+          if [ "$WAL_MODE" = "fallback" ]; then
+            wait "$PID_WAL" || rc=1
+          else
+            while [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; do
+              if ! kill -0 "$WAL_PID" 2>/dev/null; then break; fi
+              if [ "$(date +%s)" -ge $(( J0 + 170 )) ]; then
+                echo "::error::early WAL worker timed out before writing status"
+                rc=1
+                break
+              fi
+              sleep 0.2
+            done
+            WAL_RC="$(cat "$RUNNER_TEMP/wal-bg.status" 2>/dev/null || echo missing)"
+            if [ "$WAL_RC" != "0" ]; then
+              echo "::error::early WAL worker failed (status=$WAL_RC)"
+              rc=1
+            fi
+          fi
           TWAL_END="$(date +%s)"
-          echo "WAL worker ended: $(( TWAL_END - T0 ))s (+$(( TWAL_END - J0 ))s)"
+          echo "WAL worker ended: $(( TWAL_END - T0 ))s (+$(( TWAL_END - J0 ))s, mode=$WAL_MODE)"
           wait "$PID_BESIDE" || rc=1
           TBES_END="$(date +%s)"
           echo "Beside the contract: $(( TBES_END - T0 ))s (+$(( TBES_END - J0 ))s)"
@@ -7273,6 +7978,33 @@ jobs:
           cat "$RUNNER_TEMP/wal.log" "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/alloc.log" "$RUNNER_TEMP/parity.log" \
             "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
+
+      - name: Stop early WAL worker
+        if: always() && steps.start-wal.outcome == 'success'
+        env:
+          CONTRACT_OUTCOME: ${{ steps.contract.outcome }}
+        run: |
+          if [ -s "$RUNNER_TEMP/wal-bg.pid" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; then
+            wal_pid="$(cat "$RUNNER_TEMP/wal-bg.pid" 2>/dev/null || true)"
+            case "$wal_pid" in ''|*[!0-9]*) wal_pid="" ;; esac
+            if [ -n "$wal_pid" ] && [ "$wal_pid" -gt 1 ]; then
+              pgid="$(ps -o pgid= -p "$wal_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+              if [ "$pgid" = "$wal_pid" ]; then
+                kill -TERM -- "-$wal_pid" 2>/dev/null || true
+                for _ in 1 2 3 4 5 6 7 8 9 10; do
+                  kill -0 -- "-$wal_pid" 2>/dev/null || break
+                  sleep 0.2
+                done
+                if kill -0 -- "-$wal_pid" 2>/dev/null; then
+                  kill -KILL -- "-$wal_pid" 2>/dev/null || true
+                  sleep 0.1
+                fi
+              fi
+            fi
+          fi
+          if [ "${CONTRACT_OUTCOME:-}" != "success" ] && [ "${CONTRACT_OUTCOME:-}" != "failure" ]; then
+            cat "$RUNNER_TEMP/wal.log" 2>/dev/null || true
+          fi
 
       - name: Pack the contract CAS on main
         id: pack
@@ -7324,14 +8056,17 @@ jobs:
       - pion-app-sfpages
       - pion-app-web-build
       - pion-app-pages-test
+      - pion-app-sfapp-smoke
       - pion-app-ui-motion
       - pion-app-pages-motion
       - pion-app-realsize
+      - pion-app-fullstack
       - pion-app-replay-flows
       - pion-app-host-build
       - pion-app-host-windows
       - pion-app-host-windows-arm64
       - pion-client-core-test
+      - pion-rules-sched
       - pion-client-core-contract
     if: ${{ always() && github.workflow == 'pion-ui' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
     runs-on: ubuntu-24.04
@@ -7348,14 +8083,17 @@ jobs:
           RES_SFPAGES: ${{ needs.pion-app-sfpages.result }}
           RES_WEB_BUILD: ${{ needs.pion-app-web-build.result }}
           RES_PAGES_TEST: ${{ needs.pion-app-pages-test.result }}
+          RES_SFAPP_SMOKE: ${{ needs.pion-app-sfapp-smoke.result }}
           RES_UI_MOTION: ${{ needs.pion-app-ui-motion.result }}
           RES_PAGES_MOTION: ${{ needs.pion-app-pages-motion.result }}
           RES_REALSIZE: ${{ needs.pion-app-realsize.result }}
+          RES_FULLSTACK: ${{ needs.pion-app-fullstack.result }}
           RES_REPLAY_FLOWS: ${{ needs.pion-app-replay-flows.result }}
           RES_HOST_BUILD: ${{ needs.pion-app-host-build.result }}
           RES_HOST_WIN: ${{ needs.pion-app-host-windows.result }}
           RES_HOST_WIN_ARM64: ${{ needs.pion-app-host-windows-arm64.result }}
           RES_CORE_TEST: ${{ needs.pion-client-core-test.result }}
+          RES_RULES_SCHED: ${{ needs.pion-rules-sched.result }}
           RES_CORE_CONTRACT: ${{ needs.pion-client-core-contract.result }}
         run: |
           set -euo pipefail
@@ -7367,14 +8105,17 @@ jobs:
             "pion-app-sfpages:$RES_SFPAGES" \
             "pion-app-web-build:$RES_WEB_BUILD" \
             "pion-app-pages-test:$RES_PAGES_TEST" \
+            "pion-app-sfapp-smoke:$RES_SFAPP_SMOKE" \
             "pion-app-ui-motion:$RES_UI_MOTION" \
             "pion-app-pages-motion:$RES_PAGES_MOTION" \
             "pion-app-realsize:$RES_REALSIZE" \
+            "pion-app-fullstack:$RES_FULLSTACK" \
             "pion-app-replay-flows:$RES_REPLAY_FLOWS" \
             "pion-app-host-build:$RES_HOST_BUILD" \
             "pion-app-host-windows:$RES_HOST_WIN" \
             "pion-app-host-windows-arm64:$RES_HOST_WIN_ARM64" \
             "pion-client-core-test:$RES_CORE_TEST" \
+            "pion-rules-sched:$RES_RULES_SCHED" \
             "pion-client-core-contract:$RES_CORE_CONTRACT"; do
             job="${pair%%:*}"
             res="${pair#*:}"

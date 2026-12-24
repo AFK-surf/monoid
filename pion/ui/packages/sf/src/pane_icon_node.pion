@@ -1,0 +1,62 @@
+import "desktop_tokens"
+import "desktop_ui"
+import "signals"
+import "ui"
+import "view"
+
+// The icon of what opens and closes a pane at the right: Invar's window with a bar at its right, the bar growing to a
+// pane as the pane opens and thin again as it closes. It moves because the pane does, never under a pointer.
+
+///|
+/// How open the pane is that a pane's icon draws.
+pub enum PaneOpen {
+  /// As far as the pane itself has come, 0 closed to 1 open: the icon goes with it, whichever switch is there then.
+  Far(() -> Double)
+  /// Open or not: the icon goes there in its own time as it changes.
+  Now(() -> Bool)
+}
+
+///|
+/// The icon of a switch of the pane `open` tells of, as icon_node draws one, while `name` is "panel-open" or
+/// "panel-close"; any other name's own drawing. Where motion is reduced, the one it is now, there at once. The node.
+pub fn pane_icon_node(parent : view::View, name : () -> String, size : Double, tint : () -> Int64, open : PaneOpen, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(i) {
+    desktop_tokens::provide_icon_motion(i)
+    let far = match open {
+      PaneOpen::Far(far) => far
+      PaneOpen::Now(now) => {
+        let way = desktop_tokens::icon_state_on(i, now, "panel-right", reach=size)
+        fn() { if ui::reduced_motion() { if now() { 1.0 } else { 0.0 } } else { way.shown(i) } }
+      }
+    }
+    let of_pane = fn() { name() == "panel-open" || name() == "panel-close" }
+    let between = fn() {
+      let k = if of_pane() { far() } else { 0.0 }
+      k > 0.0 && k < 1.0
+    }
+    i
+    .width(.Is(Some(size)), loc="src/controls/pane_icon_node.pion@ui")
+    .height(.Is(Some(size)), loc="src/controls/pane_icon_node.pion@ui")
+    .shapes(.By(fn() {
+      if between() {
+        []
+      } else {
+        // (as far as the pane has come, not as its name has it: that turns as it is pressed, before the pane sets out)
+        icon_drawn(if !of_pane() { name() } else if far() > 0.0 { "panel-close" } else { "panel-open" }, size, 0x000000FFL, weighed=true)
+      }
+    }), loc="src/controls/pane_icon_node.pion@ui")
+    .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/pane_icon_node.pion@ui")
+    .tint(.By(tint), loc="src/controls/pane_icon_node.pion@ui")
+    |> ignore
+    // (what draws it on its way is made as it first sets out, as moving_icon_node's)
+    let made = signals::ref_new(false)
+    i.reacts(between, fn(on) {
+      guard on && !made.v else { return }
+      made.v = true
+      desktop_ui::AnimatedGlyph(i, name="panel-right", size~, ink_by=tint, progress=far, style=desktop_tokens::IconStyle::Invar)
+      .over(.Is(true), loc="src/controls/pane_icon_node.pion@ui")
+      .alpha(.By(fn() { if between() { 1.0 } else { 0.0 } }), loc="src/controls/pane_icon_node.pion@ui")
+      |> ignore
+    })
+  }, loc="src/controls/pane_icon_node.pion@ui")
+}

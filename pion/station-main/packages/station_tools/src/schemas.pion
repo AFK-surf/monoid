@@ -958,7 +958,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_move",
-      "Move chats, accounts, jobs, and connects between stations in this workspace, one item or all, and back. Read skill stillfail-move first. plan {to}: summary; module (after, limit) pages, item one. move {to, module, item}: one item (chat: session key); withNeeds: dependencies first; all: everything (app card confirmation); history: with/without execution history (ask if >1 GB); files: with/without (without = zero-file handoff). back {module, item, to}: return. status, pause/resume, stop.",
+      "Move chats, accounts, jobs, and connects between stations in this workspace, one item or all, and back. Read skill stillfail-move first. plan {to}: summary; module (after, limit) pages, item one. move {to, module, item}: one item (chat: session key); withNeeds: dependencies first; all: everything (app card confirmation); history: with/without execution history (ask if >1 GB); files: one chat goes light by default (without: files, jobs stay here); with moves them too, only if asked. back {module, item, to}: return. status, pause/resume, stop.",
       s_obj(
         [
           ("action", s_str_enum(["plan", "move", "back", "status", "pause", "resume", "stop"], "")),

@@ -758,7 +758,7 @@ pub let move_shown_most : Int = 200
 let move_chosen : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 // origin: move_fixture.mbt:28:1:29:29
-let fx_move : MoveFixture = MoveFixture::{ offered: false, stage: "", targets: true, off: false, refused: Option::None, stopping: false }
+let fx_move : MoveFixture = MoveFixture::{ offered: false, stage: "", targets: true, off: false, refused: Option::None, stopping: false, size: "" }
 
 // origin: fixture_profile_move.pion
 let fx_pm : ProfileMoveFixture = ProfileMoveFixture::{ held: false, staged: false, old: false, collide: false, fails: false, id: "", source: "", target: false, answer: Option::None }
@@ -801,7 +801,7 @@ let root_top : signals::Ref[Double] = signals::ref_new(0.0)
 
 // origin: password_ask_node.mbt:16:1:34:34
 fn pw_receipt_row() -> ui::Style {
-  css_kept("row w=Full justify=JBetween align=ACenter gap=S12")
+  css_kept("row w=Full justify=JBetween align=AStart gap=S3")
 }
 
 // origin: password_ask_node.mbt:20:1:38:38

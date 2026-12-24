@@ -107,6 +107,7 @@ fn som_reopen(s : SqliteShell, db : sql::Sql, name : String, asked : SomAsked) -
 let SOM_MATCHED : Array[String] = [
   "chat_opened_delta", "chat_drop_opened_delta", "chat_opened_delta_del", "chat_opened_delta_ins", "chat_opened_delta_upd",
   "session_job", "session_job_jid", "session_job_drop", "session_job_legacy_upd", "session_job_legacy_ins",
+  "session_job_meta", "session_job_meta_current", "session_job_meta_ins", "session_job_meta_upd", "session_job_meta_del",
   "session_detail_meta", "session_detail_meta_sess_ins", "session_detail_meta_sess_upd", "session_detail_meta_sess_del",
   "session_detail_meta_det_ins", "session_detail_meta_det_upd", "session_detail_meta_det_del",
   "entry_thing", "entry_thing_put", "entry_thing_set", "entry_thing_drop", "entry_span", "entry_span_was",

@@ -1,0 +1,147 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+
+fn lm_args(more : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let xs : Array[(String, base_codec::Json)] = [
+    ("action", base_codec::json_str("move")), ("to", base_codec::json_str("st-b")), ("item", base_codec::json_str("s-1")),
+  ]
+  for x in more { xs.push(x) }
+  base_codec::json_obj(xs)
+}
+
+test "station_move moves one chat light unless its files are asked for" (_w : World) {
+  let t = base_codec::json_bool(true)
+  let s = base_codec::json_str
+  debug_assert(tool_moves_light(lm_args([])) == Ok(true), "one chat is light")
+  debug_assert(tool_moves_light(lm_args([("module", s("chats"))])) == Ok(true), "module said, light still")
+  debug_assert(tool_moves_light(lm_args([("files", s("without"))])) == Ok(true), "light said")
+  for full in [("files", s("with")), ("history", s("with")), ("history", s("without")), ("withNeeds", t), ("arriveStopped", t), ("all", t), ("module", s("accounts"))] {
+    debug_assert(tool_moves_light(lm_args([full])) == Ok(false), "full by " + full.0)
+  }
+  for bad in [("history", s("without")), ("withNeeds", t), ("arriveStopped", t), ("all", t), ("module", s("jobs"))] {
+    debug_assert(tool_moves_light(lm_args([("files", s("without")), bad])).is_err(), "light with " + bad.0 + " is refused")
+  }
+  debug_assert(tool_moves_light(lm_args([("files", s("fast"))])).is_err(), "an unknown files is refused")
+  for action in ["back", "plan", "status", "stop"] {
+    debug_assert(tool_moves_light(base_codec::json_obj([("action", s(action))])) == Ok(false), action + " is no light move")
+    debug_assert(tool_moves_light(base_codec::json_obj([("action", s(action)), ("files", s("without"))])).is_err(), action + " takes no files: without")
+  }
+}
+
+test "a light move given on to another station says so, and one from before is not asked" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-remote")
+  let lang = host_upkeep::config_lang(w, dir)
+  debug_assert(field(with_files_said(lm_args([]), true), "files") == "without", "the default is said to the other station")
+  debug_assert(field(with_files_said(lm_args([]), false), "files") == "", "a full one goes as it came")
+  let open = fn(on : Bool, light : Bool) -> Result[base_codec::Json, String] {
+    let xs = [("on", base_codec::json_bool(on))]
+    if light { xs.push(("moveFilesWithout", base_codec::json_bool(true))) }
+    Ok(base_codec::json_obj(xs))
+  }
+  match check_remote_zero_file_open_cap(lang, "Station R", open(true, false)) {
+    Err(e) => debug_assert(e.contains("Update station Station R") && e.contains("files: \"with\""), "both ways on are named: " + e)
+    Ok(_) => panic("a station from before must not be asked")
+  }
+  debug_assert(check_remote_zero_file_open_cap(lang, "Station R", open(false, true)).is_err(), "moving off there")
+  debug_assert(check_remote_zero_file_open_cap(lang, "Station R", Err("unreachable")).is_err(), "unreachable")
+  debug_assert(check_remote_zero_file_open_cap(lang, "Station R", open(true, true)).is_ok(), "one that can is asked")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a light move is refused for jobs running, linked chats and an archived one, with the full move named" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-refused")
+  let lang = host_upkeep::config_lang(w, dir)
+  let db = fb198_seed_move_db(dir)
+  debug_assert(
+    fb198_seed(db,
+      "ALTER TABLE sessions ADD COLUMN title TEXT; " +
+      "INSERT INTO sessions (key,ws,archived_at,title) VALUES ('s-1','ws-1',NULL,'Demo'),('s-old','ws-1',5,'Old'),('s-a','ws-1',NULL,'A'),('s-b','ws-1',NULL,'B'); " +
+      "ALTER TABLE threads ADD COLUMN home TEXT; INSERT INTO threads VALUES (1,'chat','CHAT','1','s-a'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-a','web',NULL),(1,'s-b','web',NULL);",
+    ).is_ok(),
+    "seed",
+  )
+  let none = fn() -> Result[Int, String] { Ok(0) }
+  debug_assert(light_move_refusal(db, lang, "s-1", none) == Ok(()), "an idle chat goes")
+  debug_assert(light_move_refusal(db, lang, "s-1", fn() -> Result[Int, String] { Ok(2) }) == Err(move_words(lang, "station.move.why.lightJobs", [("chat", "Demo"), ("n", "2")])), "jobs")
+  debug_assert(light_move_refusal(db, lang, "s-1", fn() -> Result[Int, String] { Err("busy") }) == Err("busy"), "jobs not read are never none")
+  debug_assert(light_move_refusal(db, lang, "s-a", none) == Err(move_words(lang, "station.move.why.lightLinked", [("chat", "A")])), "linked")
+  debug_assert(light_move_refusal(db, lang, "s-old", none).is_err(), "archived")
+  debug_assert(light_move_refusal(db, lang, "s-none", none).is_err(), "no such chat")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a light move holds, sends and lets go in order, and an answer lost is settled by where the chat is" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-order")
+  let lang = host_upkeep::config_lang(w, dir)
+  let did : Array[String] = []
+  let run = fn(checked : Result[Unit, String], held : Result[Unit, String], sent : Result[host_http::Reply, String], left : Bool) -> Result[Unit, String] {
+    did.clear()
+    run_light_move_with(
+      lang,
+      fn() -> Result[Unit, String] { did.push("check"); checked },
+      fn() -> Result[Unit, String] { did.push("hold"); held },
+      fn() -> Unit { did.push("held") },
+      fn() -> Result[host_http::Reply, String] { did.push("send"); sent },
+      fn() -> Bool { left },
+      fn() -> Unit { did.push("release") },
+    )
+  }
+  let ok = host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
+  let no = host_http::Reply::{ status: 409, body: "{\"error\":\"no account there\"}" }
+  let failed = fn(why : String) -> Result[Unit, String] { Err(move_words(lang, "station.move.why.lightFailed", [("why", why)])) }
+  debug_assert(run(Ok(()), Ok(()), Ok(ok), false) == Ok(()) && did.join(",") == "check,hold,held,send,release", "gone: " + did.join(","))
+  debug_assert(run(Err("jobs"), Ok(()), Ok(ok), false) == Err("jobs") && did.join(",") == "check", "refused before it is held")
+  debug_assert(run(Ok(()), Err("in a turn"), Ok(ok), false) == Err("in a turn") && did.join(",") == "check,hold", "not held, not sent")
+  debug_assert(run(Ok(()), Ok(()), Ok(no), false) == failed("no account there") && did.join(",") == "check,hold,held,send,release", "refused there, let go here")
+  debug_assert(run(Ok(()), Ok(()), Err("timed out"), true) == Ok(()), "no answer, and it went")
+  debug_assert(run(Ok(()), Ok(()), Err("timed out"), false) == failed("timed out"), "no answer, and it stayed")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "the hand-over a light move asks is told it is its own turn's" (w : World) {
+  station_sys::set_world(w)
+  scope(w, fn(s : Scope) -> Unit {
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+    let box = match made { Ok(b) => b; Err(e) => panic(e) }
+    spawn(s, fn() -> Unit {
+      match box.recv_timeout(5000L) {
+        Ok(Some(Request::Http(Command::SessionHandoff(key, body), done))) => {
+          let j = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
+          debug_assert(key == "s-1" && field(j, "to") == "st-b" && prop(j, "moveTurn") is Bool(true), "the ask: " + body)
+          let _ = done.send(host_http::Reply::{ status: 200, body: "{\"ok\":true}" })
+        }
+        _ => panic("unexpected request")
+      }
+    })
+    match send_zero_file_handoff_to_actor(box, "s-1", "st-b") {
+      Ok(rep) => debug_assert(light_move_error(rep) is None, "taken")
+      Err(e) => panic(e)
+    }
+  })
+}
+
+test "POST /move goes light only where files says so, and refuses what a light move cannot do" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-post")
+  let lang = host_upkeep::config_lang(w, dir)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let ask = fn(back : Bool, more : String) -> host_http::Reply {
+    h.begin(w, dir, lang, plane, "ws-1", back, "{\"to\":\"st-b\",\"from\":\"st-b\",\"module\":\"chats\",\"item\":\"s-1\"," + more + "}", "u-1")
+  }
+  for bad in ["\"files\":\"fast\"", "\"files\":\"without\",\"withNeeds\":true", "\"files\":\"without\",\"all\":true", "\"files\":\"without\",\"history\":\"with\""] {
+    let r = ask(false, bad)
+    debug_assert(r.status == 400 && r.body.contains("files"), bad + ": " + r.body)
+  }
+  debug_assert(ask(true, "\"files\":\"without\"").status == 400, "a move back is never light")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

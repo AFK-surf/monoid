@@ -567,7 +567,7 @@ pub fn folder_actions_node(parent : view::View, src : sfbase::Source, f : Folder
     }))
     let preview = row.box(fn(p) {
       p.drops(.Is(folder_drop_preview), loc="src/sfpages/folder_node.pion@stillfail").laid_nowhere(.By(fn() { !pane_fits(room()) }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
-      sf::icon_button_node(p, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { set_preview_shown(src, "page", !signals::untracked(previewing)) }, tips?=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, shortcut="files.preview", ink=fn() { lit(previewing()) }, on=previewing, loc="src/sfpages/folder_node.pion@stillfail")
+      sf::icon_button_node(p, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { set_preview_shown(src, "page", !signals::untracked(previewing)) }, tips?=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, shortcut="files.preview", ink=fn() { lit(previewing()) }, on=previewing, pane=.Now(previewing), loc="src/sfpages/folder_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/folder_node.pion@stillfail")
     parts.push((preview, fn() {
