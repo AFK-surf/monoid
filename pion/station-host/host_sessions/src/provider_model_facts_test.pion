@@ -3,14 +3,15 @@ import "station_sys"
 
 test "provider /v1/models metadata populates capacity, vision, and pricing with cloud catalog precedence" (w : World) {
   let dir = scratch("provider-model-facts")
-  let body = "{\"data\":[" +
-    "{\"id\":\"meta-models/Muse-Glimmer-1.5-30B\",\"context_length\":131072,\"max_completion_tokens\":32768,\"features\":{\"image_input\":true},\"pricing\":{\"prompt\":\"0.0000003\",\"completion\":\"0.0000011\",\"input\":0.3,\"output\":1.1}}," +
-    "{\"id\":\"vendor/or-model\",\"context_length\":200000,\"top_provider\":{\"max_completion_tokens\":16384},\"architecture\":{\"input_modalities\":[\"text\",\"image\"]},\"pricing\":{\"prompt\":\"0.000002\",\"completion\":\"0.000008\",\"input_cache_read\":\"0.0000002\"}}," +
-    "{\"id\":\"openrouter/auto\",\"context_length\":200000,\"pricing\":{\"prompt\":\"-1\",\"completion\":\"-1\"}}," +
-    "{\"id\":\"vendor/or-model:batch\",\"context_length\":999999}," +
-    "{\"id\":\"big-pickle\",\"limit\":{\"context\":262144,\"output\":65536},\"modalities\":{\"input\":[\"text\"]},\"cost\":{\"input\":0.5,\"output\":2.0,\"cache_read\":0.05,\"cache_write\":0.625}}," +
-    "{\"id\":\"groq-fast-70b\",\"context_window\":131072,\"max_completion_tokens\":8192}" +
-    "]}"
+  let entries = [
+    "{\"id\":\"meta-models/Muse-Glimmer-1.5-30B\",\"context_length\":131072,\"max_completion_tokens\":32768,\"features\":{\"image_input\":true},\"pricing\":{\"prompt\":\"0.0000003\",\"completion\":\"0.0000011\",\"input\":0.3,\"output\":1.1}}",
+    "{\"id\":\"vendor/or-model\",\"context_length\":200000,\"top_provider\":{\"max_completion_tokens\":16384},\"architecture\":{\"input_modalities\":[\"text\",\"image\"]},\"pricing\":{\"prompt\":\"0.000002\",\"completion\":\"0.000008\",\"input_cache_read\":\"0.0000002\"}}",
+    "{\"id\":\"openrouter/auto\",\"context_length\":200000,\"pricing\":{\"prompt\":\"-1\",\"completion\":\"-1\"}}",
+    "{\"id\":\"vendor/or-model:batch\",\"context_length\":999999}",
+    "{\"id\":\"big-pickle\",\"limit\":{\"context\":262144,\"output\":65536},\"modalities\":{\"input\":[\"text\"]},\"cost\":{\"input\":0.5,\"output\":2.0,\"cache_read\":0.05,\"cache_write\":0.625}}",
+    "{\"id\":\"groq-fast-70b\",\"context_window\":131072,\"max_completion_tokens\":8192}",
+  ]
+  let body = "{\"data\":[" + entries.join(",") + "]}"
 
   learn_provider_model_facts(dir, body, true)
 
