@@ -222,11 +222,14 @@ test("a person's paste goes to the tab as typed, and what they copy there reache
 
 test("the browser tool gives Farview to the chats it is for and Chrome to the others, its tabs opened, listed and closed", async () => {
   const chromeStopped: string[] = [];
+  const proxies = new Map<string, string>();
   const chrome: ToolBrowsers = {
     endpoint: async () => ({ running: true, http: "http://127.0.0.1:9222", ws: "ws://127.0.0.1:9222/devtools/browser/x" }),
     tabs: () => [],
     status: () => ({ running: false }),
     stop: async (s: string) => void chromeStopped.push(s),
+    proxy: (s: string) => proxies.get(s) ?? "",
+    setProxy: async (s: string, proxy: string) => void proxies.set(s, proxy),
   };
   const config = { dir: "/opt/fv", host: "/opt/fv/bin/host.exe", agent: "/opt/fv/bin/agent.exe", engine: "chrome" as const, sessions: ["chat:c-1"] };
   const chosen = new Map<string, string>();
@@ -274,6 +277,12 @@ test("the browser tool gives Farview to the chats it is for and Chrome to the ot
   // (its Chrome closed as it chose Farview, as choosing Chrome ends its Farview)
   assert.deepEqual(chromeStopped, ["chat:c-2"]);
   assert.match(String(await tool!.run("chat:c-2", { engine: "chrome" })), /DevTools for this chat/);
+  // a proxy is Chrome's: never a Farview whose pages would go direct
+  await assert.rejects(tool!.run("chat:c-1", { proxy: "http://127.0.0.1:1" }), /Chrome's only/);
+  assert.match(String(await tool!.run("chat:c-2", { proxy: "http://127.0.0.1:1" })), /through the proxy http:\/\/127\.0\.0\.1:1 /);
+  await assert.rejects(tool!.run("chat:c-2", { engine: "farview" }), /Chrome's only/);
+  assert.equal(chosen.get("chat:c-2"), "chrome");
+  assert.match(String(await tool!.run("chat:c-2", { engine: "farview", proxy: "" })), /Farview/);
 });
 
 /// A made-up Farview host: listens on 127.0.0.1 (its client, agent and frame ports), writes host.json and what it was

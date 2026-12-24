@@ -110,6 +110,7 @@ fn sweep_browser_archives(w : World, browser : BrowserManager, archives : Mutex[
 fn BrowserManager::archive_session(self : BrowserManager, w : World, session : String) -> Result[Unit,String] {
   self.stop_session(session)?
   self.chrome.drop_site_context(w,session)
+  self.chrome.set_proxy(w,session,"")?
   for key in self.sign_ins.keys() { if key.starts_with(session+"\n") { self.sign_ins.remove(key) } }
   let dir = browser_chat_dir_path(self.data_dir,session)
   if !fs_exists(w,dir) { return Ok(()) }

@@ -512,7 +512,7 @@ fn test_w12d_farview_reconcile_and_video_view_e2e(w : World, base : String) -> R
       action: "open",
       tab: None,
       url: Some("https://example.org/app"),
-      engine: Some(browser_proto::BrowserEngine::Farview),
+      engine: Some(browser_proto::BrowserEngine::Farview), proxy: None,
     }) {
       Ok(opened) => {
         if !opened.ok || opened.tabs.length() < 2 {
@@ -522,7 +522,7 @@ fn test_w12d_farview_reconcile_and_video_view_e2e(w : World, base : String) -> R
       Err(e) => { err_msg = Some("Farview open failed: " + e) }
     }
     let _ = mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-      session: chat_hash, action: "stop", tab: None, url: None, engine: None,
+      session: chat_hash, action: "stop", tab: None, url: None, engine: None, proxy: None,
     })
   })
   if let Some(e) = err_msg {
@@ -612,7 +612,7 @@ fn test_w12d_farview_reconcile_and_video_view_e2e(w : World, base : String) -> R
   let mut stream_err : Option[String] = None
   let wc = host_connects::with_connects(w, data, fake_fv, fn(h : host_connects::ConnectsHandle) -> Unit {
     match h.handle_browser(browser_proto::BrowserToolRequest::{
-      session: chat_hash, action: "open", tab: None, url: Some("https://example.org/view"), engine: Some(browser_proto::BrowserEngine::Farview),
+      session: chat_hash, action: "open", tab: None, url: Some("https://example.org/view"), engine: Some(browser_proto::BrowserEngine::Farview), proxy: None,
     }) {
       Ok(opened) if opened.tabs.length() > 0 => {
         let screen_id = "browser:" + opened.tabs[0].id
@@ -662,7 +662,7 @@ fn test_w12d_farview_reconcile_and_video_view_e2e(w : World, base : String) -> R
           if stream_err.is_some() { return }
         }
         let _ = h.handle_browser(browser_proto::BrowserToolRequest::{
-          session: chat_hash, action: "stop", tab: None, url: None, engine: None,
+          session: chat_hash, action: "stop", tab: None, url: None, engine: None, proxy: None,
         })
       }
       Ok(_) => { stream_err = Some("Farview returned 0 tabs") }

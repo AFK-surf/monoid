@@ -27,7 +27,7 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
       action: "open",
       tab: None,
       url: Some("https://example.org/login"),
-      engine: Some(browser_proto::BrowserEngine::Farview),
+      engine: Some(browser_proto::BrowserEngine::Farview), proxy: None,
     }) {
       Ok(opened) => {
         if !opened.ok || !opened.running || opened.tabs.length() != 2 || opened.tabs[1].agent_port != 24567 {
@@ -35,7 +35,7 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
         } else {
           // Verify endpoint how-to carries file upload & downloads instructions.
           match mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-            session: "chat:c-alpha", action: "endpoint", tab: None, url: None, engine: None,
+            session: "chat:c-alpha", action: "endpoint", tab: None, url: None, engine: None, proxy: None,
           }) {
             Ok(ep) => {
               if !ep.message.contains("`upload:<selector>=<file>[,<file>...]`") || !ep.message.contains("`downloads/`") {
@@ -46,12 +46,12 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
           }
           // Closing tab 0 must be refused; closing tab 1 succeeds.
           if mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-            session: "chat:c-alpha", action: "close", tab: Some(opened.tabs[0].id), url: None, engine: None,
+            session: "chat:c-alpha", action: "close", tab: Some(opened.tabs[0].id), url: None, engine: None, proxy: None,
           }).is_ok() {
             err_msg = Some("closing first tab must be refused")
           }
           if mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-            session: "chat:c-alpha", action: "close", tab: Some(opened.tabs[1].id), url: None, engine: None,
+            session: "chat:c-alpha", action: "close", tab: Some(opened.tabs[1].id), url: None, engine: None, proxy: None,
           }).is_err() {
             err_msg = Some("closing second tab must succeed")
           }
@@ -60,7 +60,7 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
       Err(e) => { err_msg = Some("farview start failed: " + e) }
     }
     let _ = mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-      session: "chat:c-alpha", action: "stop", tab: None, url: None, engine: None,
+      session: "chat:c-alpha", action: "stop", tab: None, url: None, engine: None, proxy: None,
     })
   })
   match err_msg { Some(e) => return Err(e); None => () }

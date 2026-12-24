@@ -13,6 +13,7 @@ pub struct BrowserToolRequest {
   pub tab : Option[String]
   pub url : Option[String]
   pub engine : Option[BrowserEngine]
+  pub proxy : Option[String]
 }
 
 // @json(rename_all = "camelCase")

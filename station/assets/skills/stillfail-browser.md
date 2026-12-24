@@ -37,6 +37,14 @@ A station gives Chrome unless its config says Farview; `browser {engine: "farvie
 switches this chat's browser from then on (the other's tabs end; each keeps its own sign-ins).
 People see this chat's tabs in their app either way, and may close or drive them there.
 
+`browser {proxy: "socks5://127.0.0.1:1080"}` sends this chat's Chrome through a proxy (what `--proxy-server` does for a
+whole Chrome; http, https, socks4 or socks5) from then on, other chats' as they were; `proxy: ""` goes without again. A
+change closes this chat's tabs and drops sign-ins made by hand: set it first, then connect again to the same address.
+The machine's own addresses (`localhost`, `127.0.0.1`) go direct. Chrome takes no password in it: run a local forwarder
+that adds one. Where the address a site sees matters, look at it (an IP echo page) before you sign in: if Chrome's
+network process crashed, its open environments go direct until `browser {action: "stop"}` and a new start. Farview has
+no proxy.
+
 Rules:
 
 - The vault's sign-ins go only into this browser.

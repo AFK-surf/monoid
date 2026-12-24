@@ -317,7 +317,7 @@ fn test_computer_browser_parity_e2e(w : World, base : String) -> Result[Unit, St
   let mut ran = false
   let wc = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     ran = true
-    let ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:s1", action: "endpoint", tab: None, url: None, engine: None }) {
+    let ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:s1", action: "endpoint", tab: None, url: None, engine: None, proxy: None }) {
       Ok(r) => r
       Err(e) => { err_msg = Some("endpoint failed: " + e); return }
     }
@@ -503,7 +503,7 @@ fn test_computer_browser_parity_e2e(w : World, base : String) -> Result[Unit, St
       _ => { err_msg = Some("computer E2E worker did not report completion") }
     }
     s_box.stop(); admin_box.stop(); events_box.stop()
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:s1", action: "stop", tab: None, url: None, engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:s1", action: "stop", tab: None, url: None, engine: None, proxy: None })
   })
   if let Err(e) = wc { return Err("with_connects failed: " + e) }
   if !ran { return Err("with_connects callback did not run") }
@@ -547,7 +547,7 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
   // popup ids.json, new-host passkeys + old-host + broken-probe fail-closed, and handover.
   let wc1 = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     ran1 = true
-    let ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "endpoint", tab: None, url: None, engine: None }) {
+    let ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "endpoint", tab: None, url: None, engine: None, proxy: None }) {
       Ok(r) => r
       Err(e) => { handover.store(0); err_msg = Some("endpoint: " + e); return }
     }
@@ -634,46 +634,46 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
     }
 
     // Open b.test (tab 1), opener.test (tab 2 -> auto-opens opened.test tab 3).
-    let t1 = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://b.test/"), engine: None }) {
+    let t1 = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://b.test/"), engine: None, proxy: None }) {
       Ok(r) => r; Err(e) => { handover.store(0); err_msg = Some("open b.test: " + e); return }
     }
     if t1.tabs.length() != 2 || t1.tabs[1].agent_port == tab0_agent { handover.store(0); err_msg = Some("tab 1 bad"); return }
     let tab1_id = t1.tabs[1].id
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://opener.test/"), engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://opener.test/"), engine: None, proxy: None })
     let stop_w = host_runtime::CancelToken::new()
     if !bf_wait_until(w, stop_w, 4000, fn() -> Bool {
-      match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None }) {
+      match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None, proxy: None }) {
         Ok(r) => r.tabs.length() >= 4
         Err(_) => false
       }
     }) { handover.store(0); err_msg = Some("opener.test did not auto-open opened.test"); return }
 
     // Close tab 1 succeeds and deletes tabs/1; closing tab 0 refused.
-    if connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "close", tab: Some(tab1_id), url: None, engine: None }).is_err() || fs_exists(w, chat + "/tabs/1") {
+    if connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "close", tab: Some(tab1_id), url: None, engine: None, proxy: None }).is_err() || fs_exists(w, chat + "/tabs/1") {
       handover.store(0); err_msg = Some("close tab 1 failed or dir remained"); return
     }
-    if connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "close", tab: Some(tab0_id), url: None, engine: None }).is_ok() {
+    if connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "close", tab: Some(tab0_id), url: None, engine: None, proxy: None }).is_ok() {
       handover.store(0); err_msg = Some("closing tab 0 must be refused"); return
     }
 
     // Popup (popup.test -> oauth.test with w_popup -> writes popup_seen.txt -> closeTab:true auto-closes).
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://popup.test/"), engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://popup.test/"), engine: None, proxy: None })
     if !bf_wait_until(w, stop_w, 4000, fn() -> Bool {
-      fs_exists(w, chat + "/profile/popup_seen.txt") && match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None }) {
+      fs_exists(w, chat + "/profile/popup_seen.txt") && match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None, proxy: None }) {
         Ok(r) => r.tabs.length() == 4 && !fs_exists(w, chat + "/tabs/5")
         Err(_) => false
       }
     }) { handover.store(0); err_msg = Some("popup oauth.test was not observed created and auto-closed"); return }
 
     // Persistent popup (keeppop-opener.test -> keeppop.test with window w_keep) verifies ids.json & survives handover!
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://keeppop-opener.test/"), engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "open", tab: None, url: Some("https://keeppop-opener.test/"), engine: None, proxy: None })
     if !bf_wait_until(w, stop_w, 4000, fn() -> Bool {
-      match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None }) {
+      match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None, proxy: None }) {
         Ok(r) => r.tabs.length() >= 6
         Err(_) => false
       }
     }) { handover.store(0); err_msg = Some("keeppop-opener.test did not open persistent popup"); return }
-    match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None }) {
+    match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None, proxy: None }) {
       Ok(r) => {
         let last = r.tabs[r.tabs.length() - 1]
         keeppop_id = last.id
@@ -696,7 +696,7 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
     let _ = station_sys::mkdir_p(old_chat + "/profile")
     let _ = fs_write(w, old_chat + "/tabs/0/url", "https://old.test/")
     let _ = fs_write(w, old_chat + "/profile/cookies.txt", "old.test\n")
-    let old_ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:old", action: "endpoint", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview) }) {
+    let old_ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:old", action: "endpoint", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview), proxy: None }) {
       Ok(r) => r
       Err(e) => { handover.store(0); err_msg = Some("old.test endpoint failed: " + e); return }
     }
@@ -710,11 +710,11 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
     if !old_asked.contains("eval") || old_asked.contains("passkeys") {
       handover.store(0); err_msg = Some("old.test must probe eval and never send passkeys, got: " + old_asked); return
     }
-    match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:old", action: "status", tab: None, url: None, engine: None }) {
+    match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:old", action: "status", tab: None, url: None, engine: None, proxy: None }) {
       Ok(st) if st.running => ()
       _ => { handover.store(0); err_msg = Some("old.test host crashed after capture"); return }
     }
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:old", action: "stop", tab: None, url: None, engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:old", action: "stop", tab: None, url: None, engine: None, proxy: None })
 
     // Broken-probe host: BOTH BrowserVault::capture AND capture_signin_state MUST fail closed on probe I/O error!
     let brk_chat = host_connects::browser_chat_dir_path(data, "chat:broken")
@@ -722,7 +722,7 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
     let _ = station_sys::mkdir_p(brk_chat + "/profile")
     let _ = fs_write(w, brk_chat + "/tabs/0/url", "https://broken-probe.test/")
     let _ = fs_write(w, brk_chat + "/profile/cookies.txt", "broken-probe.test\n")
-    let brk_ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken", action: "endpoint", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview) }) {
+    let brk_ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken", action: "endpoint", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview), proxy: None }) {
       Ok(r) => r
       Err(e) => { handover.store(0); err_msg = Some("broken-probe endpoint failed: " + e); return }
     }
@@ -732,19 +732,19 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
     if connects.capture_signin_state(w, "chat:broken", brk_ep.tabs[0].id, "broken-probe.test").is_ok() {
       handover.store(0); err_msg = Some("broken-probe capture_signin_state must fail closed"); return
     }
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken", action: "stop", tab: None, url: None, engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken", action: "stop", tab: None, url: None, engine: None, proxy: None })
     let bpk_chat = host_connects::browser_chat_dir_path(data, "chat:broken_pk")
     let _ = station_sys::mkdir_p(bpk_chat + "/tabs/0"); let _ = station_sys::mkdir_p(bpk_chat + "/profile")
     let _ = fs_write(w, bpk_chat + "/tabs/0/url", "https://broken-pk-get.test/")
     let _ = fs_write(w, bpk_chat + "/profile/cookies.txt", "broken-pk-get.test\n")
-    let bpk_ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken_pk", action: "endpoint", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview) }) {
+    let bpk_ep = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken_pk", action: "endpoint", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview), proxy: None }) {
       Ok(r) => r
       Err(e) => { handover.store(0); err_msg = Some("broken-pk-get endpoint failed: " + e); return }
     }
     if connects.browser_vault().capture("chat:broken_pk", ["broken-pk-get.test"], false).is_ok() || connects.capture_signin_state(w, "chat:broken_pk", bpk_ep.tabs[0].id, "broken-pk-get.test").is_ok() {
       handover.store(0); err_msg = Some("broken-pk-get capture must fail closed"); return
     }
-    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken_pk", action: "stop", tab: None, url: None, engine: None })
+    let _ = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:broken_pk", action: "stop", tab: None, url: None, engine: None, proxy: None })
   }, handover=handover)
   if let Err(e) = wc1 { return Err("phase1 with_connects failed: " + e) }
   if !ran1 { return Err("phase1 with_connects did not run") }
@@ -768,7 +768,7 @@ fn test_farview_screen_bridge_and_lifecycle_e2e(w : World, base : String) -> Res
   let mut ran2 = false
   let wc2 = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     ran2 = true
-    let tabs = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None }) {
+    let tabs = match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:listed", action: "tabs", tab: None, url: None, engine: None, proxy: None }) {
       Ok(r) => r.tabs
       Err(e) => { err_msg = Some("post-handover tabs: " + e); return }
     }

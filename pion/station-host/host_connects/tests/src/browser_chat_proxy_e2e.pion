@@ -1,0 +1,49 @@
+import "base_codec"
+import "browser_proto"
+import "host_connects"
+import "station_sys"
+
+fn set_chat_proxy(connects : host_connects::ConnectsHandle, engine : Option[browser_proto::BrowserEngine], proxy : String) -> Result[String, String] {
+  let said = connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:c1", action: "status", tab: None, url: None, engine, proxy: Some(proxy) })?
+  Ok(said.message)
+}
+
+/// The proxies the contexts made since `log_path` was last removed were given ("-" for none), and how many went.
+fn context_proxies(log_path : String) -> (String, Int) {
+  let made : Array[String] = []
+  let mut gone = 0
+  for row in bf_read_heard(log_path) {
+    let method = bf_str(row, "method")
+    if method == "Target.disposeBrowserContext" { gone += 1 }
+    if method == "Target.createBrowserContext" {
+      made.push(match base_codec::json_get(row, "params") {
+        Some(params) if bf_str(params, "proxyServer") != "" => bf_str(params, "proxyServer")
+        _ => "-"
+      })
+    }
+  }
+  (made.join(","), gone)
+}
+
+/// A chat with a context: a proxy given takes that context away, and the next is made with it; the same again changes
+/// nothing; none again makes one without. A proxy Chrome could not read, or one for Farview, changes nothing.
+fn check_chat_proxy(connects : host_connects::ConnectsHandle, data : String, log_path : String) -> Result[Unit, String] {
+  // `status` says the chat's address on the agents' door.
+  let door = data + "/run/mcp.json"
+  if !station_sys::mkdir_p(data + "/run") || !station_sys::write_file_atomic(door, "{\"port\":1}".to_bytes()) { return Err("write mcp.json failed") }
+  let _ = station_sys::unlink(log_path)
+  if set_chat_proxy(connects, None, "wat://x:1").is_ok() { return Err("an unknown scheme was taken") }
+  if set_chat_proxy(connects, Some(browser_proto::BrowserEngine::Farview), "http://127.0.0.1:1").is_ok() { return Err("Farview took a proxy") }
+  if context_proxies(log_path) != ("", 0) { return Err("a refused proxy changed the chat's context") }
+  let _ = set_chat_proxy(connects, None, "socks5://127.0.0.1:1080")?
+  let _ = connects.chrome_open("chat:c1")?
+  let said = set_chat_proxy(connects, None, "socks5://127.0.0.1:1080")?
+  if !said.contains("proxy socks5://127.0.0.1:1080") { return Err("status does not say the proxy: " + said) }
+  if context_proxies(log_path) != ("socks5://127.0.0.1:1080", 1) { return Err("expected one context made with the proxy, one gone") }
+  let _ = set_chat_proxy(connects, None, "")?
+  let _ = connects.chrome_open("chat:c1")?
+  if context_proxies(log_path) != ("socks5://127.0.0.1:1080,-", 2) { return Err("expected the next context made without a proxy") }
+  let _ = station_sys::unlink(log_path)
+  let _ = station_sys::unlink(door)
+  Ok(())
+}

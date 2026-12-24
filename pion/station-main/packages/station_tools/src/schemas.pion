@@ -737,6 +737,7 @@ fn append_ui_and_net_tools(out : Array[ToolDecl]) -> Unit {
           ("tab", s_str("Farview tab id (default: first).")),
           ("url", s_str("")),
           ("engine", s_str_enum(["chrome", "farview"], "This chat's browser from now on.")),
+          ("proxy", s_str("Chrome's proxy for this chat from now on (scheme://host:port, no password), \"\" for none. A change closes its tabs.")),
         ],
         [],
       ),
