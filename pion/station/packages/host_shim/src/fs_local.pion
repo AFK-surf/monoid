@@ -276,11 +276,11 @@ fn codec(epoch : Epoch) -> station_fs_ops::Codec {
 }
 
 /// (error, json) of an op taken already, as a shell's completion carries them.
-fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes]) -> (String, String) {
+fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> (String, String) {
   let r = match world() {
     Some(w) =>
     match station_fs_ops::parse_args(json) {
-      Ok(a) => station_fs_ops::run(w, codec(epoch), op, a, bytes)
+      Ok(a) => station_fs_ops::run(w, codec(epoch), op, a, bytes, stopped=stopped)
       Err(e) => Err(e)
     }
     None => Err(op + " needs host_shim::set_world")
@@ -291,19 +291,19 @@ fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes]) -
   }
 }
 
-fn run_local(op : String, json : String, bytes : Option[Bytes]) -> (String, String) {
+fn run_local(op : String, json : String, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> (String, String) {
   match take_local() {
     None => (station_fs_ops::STOPPED, "")
     Some(epoch) => {
-      let out = answer_of(epoch, op, json, bytes)
+      let out = answer_of(epoch, op, json, bytes, stopped)
       settle_local(epoch)
       out
     }
   }
 }
 
-fn sync_local(op : String, json : String) -> String {
-  let (error, answer) = run_local(op, json, None)
+fn sync_local(op : String, json : String, stopped : () -> Bool) -> String {
+  let (error, answer) = run_local(op, json, None, stopped=stopped)
   if error.length() > 0 {
     return station_fs_ops::envelope(Err(error))
   }
