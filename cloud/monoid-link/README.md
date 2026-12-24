@@ -9,7 +9,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
    - `deploy` runs inside `environment: production` with `concurrency: monoid-link-production`, installs the pinned `wrangler` from `cloud/`, downloads the artifact, and runs `cloud/monoid-link/deploy.py`. It never executes any script from `monoid-link`.
 2. **Repository-owned config + strict allowlist (`deploy.py`)**:
    - Validates `manifest.json`, rejects symlinks/path traversal/extra files (including `wrangler.*` and `package.json`), verifies SHA-256 and byte counts, and stages verified files into a fresh temporary directory.
-   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 5 DO bindings, `monoid-link-v1` SQLite migration, `CLI_ASSETS` binding, and 8 `vars` (no `build` key).
+   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 5 DO bindings, `monoid-link-v1` SQLite migration, `CLI_ASSETS` binding, 2 `ratelimits` bindings, and 8 `vars` (no `build` key).
 3. **Dynamic collision scan**:
    - Scans `cloud/wrangler*.jsonc` and `cloud/deploy.py` (plus a static floor) and rejects any overlap with existing Monoid Cloud Worker names or hostnames.
 4. **Pre/post checks**:
