@@ -1448,7 +1448,7 @@ pub fn StationEvents::set_event_stream(
   self : StationEvents,
   stream : Option[StationEventStream],
   mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
-  mesh_lock_wait_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_lock_wait_k : Option[((effect::EffectError, Option[Int]) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
 ) -> Unit {
   self.event_stream = stream
   self.woke.mesh_lock_retry_at = mesh_lock_retry_at
