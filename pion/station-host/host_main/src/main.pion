@@ -218,9 +218,10 @@ fn run_main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
-      // Two glibc arenas; mmap and trim thresholds at 128 KiB, glibc's own default, kept: never raised to a freed
-      // block's size, so an arena's freed pages can go back to the kernel.
-      let _ = os::tune_c_allocator(w, arena_max=2, mmap_threshold=131072, trim_threshold=131072)
+      // Four glibc arenas: with two, the threads that start together wait for each other's lock; eight peak up to
+      // 96 MB higher under load. mmap and trim thresholds at 128 KiB, glibc's own default, kept: never raised to a
+      // freed block's size, so an arena's freed pages can go back to the kernel.
+      let _ = os::tune_c_allocator(w, arena_max=4, mmap_threshold=131072, trim_threshold=131072)
       // Configure SQLite before it initializes and before the host starts threads.
       // If SQLite has already initialized, keep its settings and continue.
       let _ = sqlite_ffi::disable_memstatus()
@@ -940,10 +941,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           }, threads=Some(host_mesh::owner_threads()))
         }) })
       }
-      match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {
-        Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
-        Ok(_) => ()
-      }
+      upkeep.start_patrol(w, owners, data, patrol, stop=Some(token))
       let health_monitor = HealthMonitor::new()
       spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor)); tracker.leave("memory_governor") })
       scope(w, fn(s : Scope) -> Unit {
