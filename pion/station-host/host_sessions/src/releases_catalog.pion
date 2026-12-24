@@ -420,13 +420,14 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   if data == "" {
     return None
   }
-  match station_sys::read_file_strict(data + "/model-catalog.json") {
+  let cloud = match station_sys::read_file_strict(data + "/model-catalog.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
       Ok(doc) => base_codec::json_get(doc, "models")
       Err(_) => None
     }
     Err(_) => None
   }
+  merge_catalog_with_provider_models(cloud, provider_models_in(data))
 }
 
 // The catalog watcher replaces the file atomically. Reuse what was read (its models as JSON text, so no `Json` is kept

@@ -1,0 +1,56 @@
+import "base_codec"
+import "station_sys"
+
+test "provider /v1/models metadata populates capacity, vision, and pricing with cloud catalog precedence" (w : World) {
+  let dir = scratch("provider-model-facts")
+  let body = "{\"data\":[" +
+    "{\"id\":\"meta-models/Muse-Glimmer-1.5-30B\",\"context_length\":131072,\"max_completion_tokens\":32768,\"features\":{\"image_input\":true},\"pricing\":{\"prompt\":\"0.0000003\",\"completion\":\"0.0000011\",\"input\":0.3,\"output\":1.1}}," +
+    "{\"id\":\"vendor/or-model\",\"context_length\":200000,\"top_provider\":{\"max_completion_tokens\":16384},\"architecture\":{\"input_modalities\":[\"text\",\"image\"]},\"pricing\":{\"prompt\":\"0.000002\",\"completion\":\"0.000008\",\"input_cache_read\":\"0.0000002\"}}," +
+    "{\"id\":\"openrouter/auto\",\"context_length\":200000,\"pricing\":{\"prompt\":\"-1\",\"completion\":\"-1\"}}," +
+    "{\"id\":\"vendor/or-model:batch\",\"context_length\":999999}," +
+    "{\"id\":\"big-pickle\",\"limit\":{\"context\":262144,\"output\":65536},\"modalities\":{\"input\":[\"text\"]},\"cost\":{\"input\":0.5,\"output\":2.0,\"cache_read\":0.05,\"cache_write\":0.625}}," +
+    "{\"id\":\"groq-fast-70b\",\"context_window\":131072,\"max_completion_tokens\":8192}" +
+    "]}"
+
+  learn_provider_model_facts(dir, body, true)
+
+  // 1. Capacity, vision, and pricing resolved directly from provider-models.json when cloud catalog is absent.
+  let (g_ctx, g_out) = catalog_capacity_for(dir, "meta-models/Muse-Glimmer-1.5-30B")
+  debug_assert(g_ctx == Some(131072) && g_out == Some(32768), "featherless capacity")
+  debug_assert(catalog_sees_images_for(dir, "meta-models/Muse-Glimmer-1.5-30B") == Some(true), "featherless vision")
+  match catalog_price4_for(w, dir, "meta-models/Muse-Glimmer-1.5-30B") {
+    Some((i, o, _, _)) => debug_assert(i == 0.3 && o == 1.1, "featherless pricing")
+    None => panic("missing featherless pricing")
+  }
+
+  let (or_ctx, or_out) = catalog_capacity_for(dir, "vendor/or-model")
+  debug_assert(or_ctx == Some(200000) && or_out == Some(16384), "openrouter capacity")
+  debug_assert(catalog_sees_images_for(dir, "vendor/or-model") == Some(true), "openrouter vision")
+  match catalog_price4_for(w, dir, "vendor/or-model") {
+    Some((i, o, cr, _)) => debug_assert(i == 2.0 && o == 8.0 && cr == 0.2, "openrouter per-token pricing")
+    None => panic("missing openrouter pricing")
+  }
+
+  // Negative sentinel pricing is ignored; capacity still learned.
+  let (auto_ctx, _) = catalog_capacity_for(dir, "openrouter/auto")
+  debug_assert(auto_ctx == Some(200000), "openrouter/auto context")
+  debug_assert(catalog_price4_for(w, dir, "openrouter/auto").is_none(), "negative sentinel pricing ignored")
+
+  // OpenCode Zen schema + Groq schema.
+  let (bp_ctx, bp_out) = catalog_capacity_for(dir, "big-pickle")
+  debug_assert(bp_ctx == Some(262144) && bp_out == Some(65536), "opencode capacity")
+  debug_assert(catalog_sees_images_for(dir, "big-pickle") == Some(false), "opencode text-only")
+  let (gq_ctx, gq_out) = catalog_capacity_for(dir, "groq-fast-70b")
+  debug_assert(gq_ctx == Some(131072) && gq_out == Some(8192), "groq capacity")
+
+  // 2. Cloud model-catalog.json always overrides provider facts per-field while preserving missing fields.
+  let cloud = "{\"etag\":\"e1\",\"models\":{\"muse-glimmer-1.5-30b\":{\"context\":262144,\"cost\":{\"input\":0.5,\"output\":1.5}}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cloud.to_bytes()), "write cloud catalog")
+  let (c_ctx, c_out) = catalog_capacity_for(dir, "meta-models/Muse-Glimmer-1.5-30B")
+  debug_assert(c_ctx == Some(262144) && c_out == Some(32768), "cloud context wins, provider output preserved")
+  debug_assert(catalog_sees_images_for(dir, "meta-models/Muse-Glimmer-1.5-30B") == Some(true), "provider vision preserved")
+  match catalog_price4_for(w, dir, "meta-models/Muse-Glimmer-1.5-30B") {
+    Some((i, o, _, _)) => debug_assert(i == 0.5 && o == 1.5, "cloud pricing wins")
+    None => panic("missing cloud pricing")
+  }
+}
