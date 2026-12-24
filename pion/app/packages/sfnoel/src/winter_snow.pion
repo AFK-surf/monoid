@@ -2185,39 +2185,39 @@ fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
     }
     match raw {
       Some(((lx, ly, lw, lh), (sx0, sy0, sw0, sh0))) => {
-          let g = signals::untracked(s.ground)
-          let bx = lx + g.dx
-          let by = ly + g.dy
-          let bw = lw + g.dw
-          let bh = lh + g.dh
-          let full_w = (sw0 - lw).abs() < 1.0
-          let top_seen = sy0 <= ly + 0.5 && sw0 > 4.0
-          let (sx, sy, sw, sh) = if g.reshaped() && top_seen && full_w {
-            (bx, by, bw, bh)
-          } else if g.reshaped() {
-            (sx0 + g.dx, sy0 + g.dy, (sw0 + g.dw).max(0.0), (sh0 + g.dh).max(0.0))
-          } else {
-            (sx0, sy0, sw0, sh0)
-          }
-          if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
-            out.push(WsPlace::{
-              view: s.view,
-              bx: bx - ox,
-              by: by - oy,
-              bw,
-              bh,
-              sx: sx - ox,
-              sy: sy - oy,
-              sw,
-              sh,
-              radius: signals::untracked(s.radius_by).min(bh * 0.5).min(bw * 0.5),
-              snow_from: bx - ox + (if signals::untracked(s.hat) { ws_hat_covers } else { 0.0 }),
-              top_seen,
-              crest: s.crest,
-              frost: s.frost,
-            })
-          }
+        let g = signals::untracked(s.ground)
+        let bx = lx + g.dx
+        let by = ly + g.dy
+        let bw = lw + g.dw
+        let bh = lh + g.dh
+        let full_w = (sw0 - lw).abs() < 1.0
+        let top_seen = sy0 <= ly + 0.5 && sw0 > 4.0
+        let (sx, sy, sw, sh) = if g.reshaped() && top_seen && full_w {
+          (bx, by, bw, bh)
+        } else if g.reshaped() {
+          (sx0 + g.dx, sy0 + g.dy, (sw0 + g.dw).max(0.0), (sh0 + g.dh).max(0.0))
+        } else {
+          (sx0, sy0, sw0, sh0)
         }
+        if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
+          out.push(WsPlace::{
+            view: s.view,
+            bx: bx - ox,
+            by: by - oy,
+            bw,
+            bh,
+            sx: sx - ox,
+            sy: sy - oy,
+            sw,
+            sh,
+            radius: signals::untracked(s.radius_by).min(bh * 0.5).min(bw * 0.5),
+            snow_from: bx - ox + (if signals::untracked(s.hat) { ws_hat_covers } else { 0.0 }),
+            top_seen,
+            crest: s.crest,
+            frost: s.frost,
+          })
+        }
+      }
       None => ()
     }
   }
