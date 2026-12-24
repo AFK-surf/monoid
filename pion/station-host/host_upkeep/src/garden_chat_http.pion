@@ -75,7 +75,7 @@ fn garden_http_do(
   token : String,
   content_type : String,
   idem_key : String,
-  body : String,
+  payload : Bytes,
   stop : host_runtime::CancelToken,
   timeout_ms : Int = GARDEN_DEFAULT_HTTP_TIMEOUT_MS,
   most : Int = GARDEN_RAW_MAX_RESPONSE_BYTES,
@@ -99,7 +99,6 @@ fn garden_http_do(
   let out = ptr_alloc(12L)
   let err_cap = 256
   let err_buf = ptr_alloc(err_cap.to_int64())
-  let payload = body.to_bytes()
   let (mode, proxy) = egress_now(AGENT_EGRESS, url)
   let raw = hn_http_full_via_err(
     method.as_cstr(),
@@ -173,7 +172,7 @@ pub fn garden_create_chat(
     ("source", base_codec::json_str("monoid")),
     ("external_chat_id", base_codec::json_str(address)),
   ]))
-  let resp = garden_http_do(w, origin + "/api/v1/chats", "POST", token, "application/json", "", req_body, stop)?
+  let resp = garden_http_do(w, origin + "/api/v1/chats", "POST", token, "application/json", "", req_body.to_bytes(), stop)?
   if resp.status != 200 && resp.status != 201 {
     return Err(garden_classify_err(resp))
   }
@@ -202,7 +201,7 @@ pub fn garden_set_visibility(
   stop : host_runtime::CancelToken,
 ) -> Result[String, GardenApiErr] {
   let url = origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/visibility"
-  let resp = garden_http_do(w, url, "POST", token, "application/json", "", "{\"visibility\":\"tenant\"}", stop)?
+  let resp = garden_http_do(w, url, "POST", token, "application/json", "", "{\"visibility\":\"tenant\"}".to_bytes(), stop)?
   if resp.status != 200 && resp.status != 201 && resp.status != 204 {
     return Err(garden_classify_err(resp))
   }
@@ -228,7 +227,7 @@ pub fn garden_fetch_raw_page(
     _ => return Err(GardenApiErr::Deterministic4xx(0, "invalid /raw pagination cursor"))
   }
   let url = origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/raw?" + qs
-  let resp = garden_http_do(w, url, "GET", token, "", "", "", stop, most=GARDEN_RAW_MAX_RESPONSE_BYTES)?
+  let resp = garden_http_do(w, url, "GET", token, "", "", Bytes::new(0), stop, most=GARDEN_RAW_MAX_RESPONSE_BYTES)?
   if resp.status != 200 {
     return Err(garden_classify_err(resp))
   }
@@ -265,8 +264,27 @@ pub fn garden_post_segments(
   stop : host_runtime::CancelToken,
 ) -> Result[Unit, GardenApiErr] {
   let url = origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/segments"
-  let resp = garden_http_do(w, url, "POST", token, "application/x-ndjson", idem_key, payload, stop)?
+  let resp = garden_http_do(w, url, "POST", token, "application/x-ndjson", idem_key, payload.to_bytes(), stop)?
   if resp.status != 200 && resp.status != 201 {
+    return Err(garden_classify_err(resp))
+  }
+  Ok(())
+}
+
+/// `PUT <origin>/api/v1/buckets/<id>/objects?key=<key>` with the file's bytes; a slow line has a second for every 16 KB.
+pub fn garden_put_object(
+  w : World,
+  origin : String,
+  token : String,
+  object : GardenFileObject,
+  bytes : Bytes,
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, GardenApiErr] {
+  let url = origin + "/api/v1/buckets/" + station_common::encode_uri_component(object.bucket_id) +
+  "/objects?key=" + station_common::encode_uri_component(object.key)
+  let timeout_ms = GARDEN_DEFAULT_HTTP_TIMEOUT_MS + (bytes.length() + 15) / 16
+  let resp = garden_http_do(w, url, "PUT", token, "application/octet-stream", "", bytes, stop, timeout_ms=timeout_ms)?
+  if resp.status < 200 || resp.status >= 300 {
     return Err(garden_classify_err(resp))
   }
   Ok(())

@@ -1,0 +1,157 @@
+// Chats' files in Monoid Garden: which Drive object holds an attachment, the bytes this station still has of it, and
+// what each thread's next segment already knows of its files.
+// 1:1 parity with `station/src/garden/chat-files.ts` and `chat-sync.ts` `#uploadFile`: both engines name one file's
+// object alike, so a chat handed from one to the other goes on with the same objects.
+
+import "base_codec"
+import "nodepath"
+import "station_cloud"
+import "station_ops"
+import "station_sys"
+
+// Where a chat's files go in a bucket granted whole: the one directory whose readers are chosen by the bucket's roles.
+let GARDEN_CHAT_FILES_PREFIX : String = "chats/"
+
+// An S3 key holds at most 1024 bytes; a file's name keeps its end, which has its extension.
+let GARDEN_FILE_NAME_BYTES : Int = 200
+
+// A file is sent from memory: the most one read here takes.
+let GARDEN_FILE_MAX_BYTES : Int64 = 1073741824L
+
+pub struct GardenFileObject {
+  pub bucket_id : String
+  pub key : String
+}
+
+/// An attachment a segment names whose bytes go to Drive before the segment does.
+pub struct GardenWantedFile {
+  pub path : String
+  pub object : GardenFileObject
+}
+
+fn garden_object_name(name : String) -> String {
+  let raw = name.to_bytes()
+  let mut from = if raw.length() > GARDEN_FILE_NAME_BYTES { raw.length() - GARDEN_FILE_NAME_BYTES } else { 0 }
+  while from < raw.length() && (raw[from].to_int() & 0xC0) == 0x80 { from = from + 1 }
+  let flat = raw.slice(from, raw.length())
+  for i in 0..<flat.length() {
+    let c = flat[i].to_int() & 0xFF
+    if c < 32 || c == 127 || c == 47 || c == 92 { flat[i] = b'_' }
+  }
+  if flat.length() == 0 { "file" } else { flat.to_string() }
+}
+
+/// Told apart in its chat by its path alone, so an edit that says a file again names the same object.
+pub fn garden_file_object(bucket : station_cloud::GardenBucket, address : String, path : String, name : String) -> GardenFileObject {
+  let dir = bucket.prefix.unwrap_or(GARDEN_CHAT_FILES_PREFIX) + gc_sha256_str(address).slice(0, 32)
+  GardenFileObject::{ bucket_id: bucket.id, key: dir + "/" + gc_sha256_str(path).slice(0, 12) + "-" + garden_object_name(name) }
+}
+
+pub fn garden_file_object_json(o : GardenFileObject) -> base_codec::Json {
+  base_codec::json_obj([("bucket_id", base_codec::json_str(o.bucket_id)), ("key", base_codec::json_str(o.key))])
+}
+
+/// A row's attachments as its record says them, each with the object `place` gives its path and name.
+fn gc_attachments(v : base_codec::Json, place : Option[(String, String) -> Option[GardenFileObject]]) -> Option[base_codec::Json] {
+  let items = match gc_parse_json(gc_str(v, "attachments")) {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for item in items {
+    let name = gc_str(item, "name")
+    let path = gc_str(item, "path")
+    let fields = [
+      ("name", base_codec::json_str(name)),
+      ("size", base_codec::json_int64(gc_i64(item, "size"))),
+      ("uri", base_codec::json_str("file://" + path)),
+    ]
+    match place {
+      Some(object_of) => match object_of(path, name) { Some(o) => fields.push(("object", garden_file_object_json(o))); None => () }
+      None => ()
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  Some(base_codec::json_arr(out))
+}
+
+/// Only what the station itself put among a session's uploads is a chat's file: a path a record names elsewhere is never read.
+fn gc_is_chat_upload(data : String, path : String) -> Bool {
+  let win = station_sys::os_name() == "win32"
+  let at = station_ops::platform_path_clean(win, path)
+  if !station_ops::platform_path_within(win, at, station_ops::platform_path_clean(win, data)) { return false }
+  let sep = if win { "\\" } else { "/" }
+  let parent = nodepath::dirname(sep, at)
+  nodepath::basename(sep, parent) == "uploads" || nodepath::basename(sep, nodepath::dirname(sep, parent)) == "session-uploads"
+}
+
+/// An attachment's bytes, or `None` where this station has none of it (cleaned up, packed away with its workspace, a link).
+fn gc_read_chat_file(data : String, path : String) -> Option[Bytes] {
+  if !gc_is_chat_upload(data, path) { return None }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  match station_sys::read_file_under_nofollow_capped(nodepath::dirname(sep, path), nodepath::basename(sep, path), GARDEN_FILE_MAX_BYTES) {
+    Ok(b) => Some(b)
+    Err(_) => None
+  }
+}
+
+/// By target and thread, the objects its next segment names: `true` in Drive, `false` not to be had (the record says the
+/// file without one).
+struct GcFileOutcomes {
+  by_target : Map[String, Map[Int64, Map[String, Bool]]]
+}
+
+fn GcFileOutcomes::new() -> GcFileOutcomes { GcFileOutcomes::{ by_target: Map::new() } }
+
+// The bucket is in the name: what another one took or refused says nothing of this one.
+fn gc_outcome_name(o : GardenFileObject) -> String { o.bucket_id + "\n" + o.key }
+
+fn GcFileOutcomes::get(self : GcFileOutcomes, target_key : String, thread_id : Int64, o : GardenFileObject) -> Option[Bool] {
+  match self.by_target.get(target_key) {
+    Some(threads) => match threads.get(thread_id) { Some(m) => m.get(gc_outcome_name(o)); None => None }
+    None => None
+  }
+}
+
+fn GcFileOutcomes::set(self : GcFileOutcomes, target_key : String, thread_id : Int64, o : GardenFileObject, kept : Bool) -> Unit {
+  let threads = match self.by_target.get(target_key) { Some(m) => m; None => Map::new() }
+  let files = match threads.get(thread_id) { Some(m) => m; None => Map::new() }
+  files.set(gc_outcome_name(o), kept)
+  threads.set(thread_id, files)
+  self.by_target.set(target_key, threads)
+}
+
+fn GcFileOutcomes::drop_thread(self : GcFileOutcomes, target_key : String, thread_id : Int64) -> Unit {
+  match self.by_target.get(target_key) { Some(m) => { let _ = m.remove(thread_id) }; None => () }
+}
+
+fn GcFileOutcomes::drop_target(self : GcFileOutcomes, target_key : String) -> Unit {
+  let _ = self.by_target.remove(target_key)
+}
+
+/// Puts one file of the thread's next segment into Drive. A file this station no longer has, or one Garden refuses for
+/// good, is passed over: its record says it as before, and the chat goes on. `Err` is what the whole target waits on.
+fn gc_upload_chat_file(
+  self : GardenChatSync,
+  w : World,
+  outcomes : GcFileOutcomes,
+  b : GcBinding,
+  thread_id : Int64,
+  file : GardenWantedFile,
+) -> Result[Unit, GardenApiErr] {
+  let kept = match gc_read_chat_file(self.data, file.path) {
+    Some(bytes) => match garden_put_object(w, b.garden.origin, b.garden.token, file.object, bytes, b.cancel) {
+      Ok(_) => true
+      Err(e) => match e {
+        GardenApiErr::Auth(401, _) | GardenApiErr::RateLimited(_) | GardenApiErr::Timeout(_) | GardenApiErr::Retryable(_, _, _) | GardenApiErr::Cancelled => return Err(e)
+        _ => {
+          io_eprintln(w, "WARN: garden chat sync file refused, the chat goes on without it thread=" + thread_id.to_string())
+          false
+        }
+      }
+    }
+    None => false
+  }
+  outcomes.set(b.target_key, thread_id, file.object, kept)
+  Ok(())
+}
