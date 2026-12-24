@@ -1629,3 +1629,53 @@ test "skydive offers another workspace's accounts, never as offline, where the d
   }
   settings::reset()
 }
+
+test "skydive capsule says why a press was refused, that it connects, and never that it listens then" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let said = fn(phase : String, title : String, raw : String) -> String {
+    cua_pill_words(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(), capsule_open: true, phase: phase, title: title, last_error: raw,
+    })
+  }
+  let away = "Studio-Mac is offline"
+  for c in [
+    ("idle", "", "", "capsule.listening"),
+    ("connecting", "", "", "capsule.connecting"),
+    ("listening", "", "webrtc_disconnected", "capsule.listening"),
+    ("error", "", "", "capsule.failed"),
+    ("idle", "", "Waiting for workspace Codex subscription authorization", "error.waiting"),
+    ("error", "Old task", "SkydiveHost exited unexpectedly", "error.stopped"),
+    ("error", "", "SkydiveHost not found", "error.missing"),
+    ("error", "", "webrtc_connect_timeout ice=failed", "error.network"),
+    ("error", "", "Enable Screen Recording in System Settings > Privacy & Security, then retry.", "error.screen"),
+    ("error", "", "Enable Accessibility in System Settings > Privacy & Security, then retry.", "error.accessibility"),
+    ("error", "", "Missing access token from station", "error.token"),
+  ] {
+    let want = sf::t("web-pages.skydive." + c.3)
+    if want.contains("web-pages") || said(c.0, c.1, c.2) != want {
+      panic(c.0 + " with \"" + c.2 + "\" must say " + want + ", got " + said(c.0, c.1, c.2))
+    }
+  }
+  // (a station's own words are the person's already)
+  if said("error", "", away) != away {
+    panic("a station's words must be kept, got " + said("error", "", away))
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(), supported: true, available: true, capsule_open: true, phase: "error", last_error: "Failed to send command to SkydiveHost",
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.error.stopped")) is None {
+    panic("the capsule must show why it stopped")
+  }
+  settings::reset()
+}

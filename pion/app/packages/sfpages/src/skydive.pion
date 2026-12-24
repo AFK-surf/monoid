@@ -414,9 +414,9 @@ fn sd_control_section(parent : view::View) -> Unit {
       error_by=fn() {
         let s = settings::skydive_state()
         if s.last_error != "" {
-          s.last_error
+          settings::skydive_error_words(s.last_error)
         } else if s.auth_source == "profile" && s.auth_status == "error" && s.auth_error != "" {
-          s.auth_error
+          settings::skydive_error_words(s.auth_error)
         } else {
           ""
         }
