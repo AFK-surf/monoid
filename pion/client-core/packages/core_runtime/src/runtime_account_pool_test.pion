@@ -1080,7 +1080,7 @@ test "account rebuild leaves original DB untouched if persisting rescued snapsho
   let h = Harness::new(hold_damage=true)
   h.sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op == "storage.set" && base_codec::json_get(args, "key") is Some(base_codec::Json::Str("db-damaged/account-u-a")) {
-      h.sh.fail(id, "disk full")
+      h.sh.settle(id, 2, "disk full", Bytes::new(0))
     }
     None
   })

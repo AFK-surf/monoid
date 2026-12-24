@@ -679,7 +679,7 @@ fn Harness::new(
           } else if op == "storage.delete" {
             match fail_damage_delete {
               Some(flag) if flag.length() > 0 && flag[0] => {
-                holder[0].sh.fail(id, "storage delete failed")
+                holder[0].sh.settle(id, 2, "storage delete failed", Bytes::new(0))
                 return
               }
               _ => ()
