@@ -392,15 +392,17 @@ export class Accounts {
     this.ensureSpentLoaded();
     const mapKey = scope === "" ? account : `${account}\0${scope}`;
     const prev = map.get(mapKey);
-    // (any other limit until such a mark's strikes decay leaves it one: tried again, it may be refused in other words)
-    const admin = isAdminLimitMessage(message) || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
+    // (any other limit until such a mark's strikes decay leaves it one: tried again, it may be refused in other words;
+    // that one, maybe a short rate limit, waits the first cooldown and counts no strike)
+    const saidAdmin = isAdminLimitMessage(message);
+    const admin = saidAdmin || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
     const hasOkQuota = quotaRead && !admin;
     let strikes = 1;
     if (!hasOkQuota && prev !== undefined) {
       if (now <= prev.untilAt) strikes = prev.strikes;
-      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = prev.strikes + 1;
+      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = admin && !saidAdmin ? prev.strikes : prev.strikes + 1;
     }
-    const duration = spentCooldownMs(hasOkQuota, message, strikes);
+    const duration = spentCooldownMs(hasOkQuota, message, admin && !saidAdmin ? 1 : strikes);
     const untilAt = prev !== undefined && now <= prev.untilAt ? Math.max(prev.untilAt, now + duration) : now + duration;
     const entry: SpentEntry = { at: now, untilAt, strikes, admin };
     map.set(mapKey, entry);

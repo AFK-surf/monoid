@@ -718,7 +718,8 @@ pub fn notice_failure(said : String) -> Option[String] {
   if lower.starts_with("⚠ individual quota reached") || lower.starts_with("⚠ third-party quota reached") {
     return Some(classify("agy", last))
   }
-  if lower.starts_with("⚠") && lower.contains("administrator to enable overages") {
+  if lower.starts_with("⚠ your usage limit has been reached. contact your administrator to enable overages.") ||
+  lower.starts_with("⚠ quota pool exhausted. contact your administrator to enable overages.") {
     return Some("rate_limit")
   }
   if lower.starts_with("⚠") && lower.contains("user location is not supported") {

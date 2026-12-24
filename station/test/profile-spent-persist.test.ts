@@ -351,8 +351,9 @@ test("an administrator-managed plan's limit outlasts quota reads with room, back
       const pool = poolOf(store2);
       await time.adjust(60_000);
       assert.equal(can(pool, "team"), false, "still passed over after a restart");
-      // (tried again once its cooldown is over, it may be refused in other words: still a Team plan's)
-      for (const [strikes, hours, words] of [[2, 2, TEAM], [3, 4, "Resource has been exhausted (e.g. check quota)."], [4, 8, TEAM]] as const) {
+      // (tried again once its cooldown is over, another limit's words keep it a Team plan's, but wait one hour and count no
+      // strike: they may be a short rate limit's)
+      for (const [strikes, hours, words] of [[2, 2, TEAM], [2, 1, "Resource has been exhausted (e.g. check quota)."], [3, 4, TEAM]] as const) {
         await time.adjust(rowOf(store2).untilAt - now() + 1_000);
         assert.equal(can(pool, "team"), true, "tried once its cooldown is over");
         pool.markExternalSpent("team", "gemini-4-hydrogen", words);

@@ -1126,6 +1126,7 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
     assert.equal(noticeFailure(`Checked the build log.\n⚠ ${said} Contact your administrator to enable overages. Resets in 168h0m0s.`), "rate_limit");
   }
   assert.equal(noticeFailure("It said: Contact your administrator to enable overages."), null);
+  assert.equal(noticeFailure("Its warning, for the docs:\n⚠ Example: Contact your administrator to enable overages."), null);
   // FB-91: third-party model quota reached (single line or after partial output).
   const closed = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n";
   assert.equal(noticeFailure(closed), "auth");
