@@ -15,6 +15,7 @@
 #    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
 #    - 4h: Crash mid-`RollingBack` after rollback swap -> `recover` does NOT double-swap BAD back
 #    - 4i: `commit-health` rejects invalid/self PID and missing nonce during watched trial
+#    - 4i': (macOS) a nonce-less `commit-health` adopts the trial only for the trial's process inside the target bundle
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
 set -euo pipefail
@@ -98,8 +99,10 @@ chmod +x "$T1/fake-launch-ok.sh"
 [ "$(cat "$T1/target/version.txt")" = "NEW-101" ]
 grep -q '"phase":"committed"' "$T1/state/state.json"
 grep -q '"build":101' "$T1/state/lkg.json"
-[ ! -d "$T1/state/backup/100/backup.app" ]
-echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned"
+[ ! -d "$T1/state/backup/100/prev.bundle" ]
+# No copy of the app other than the target is left as a `*.app` (LaunchServices would list it as a second app).
+[ -z "$(find "$T1" -name '*.app' 2>/dev/null)" ]
+echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned, no *.app left"
 
 # Order a trial's quit before its watcher's next look, whatever the scheduler does: the trial stops its watcher
 # (`$PPID`) before it writes its receipt, and this resumes the watcher only once the trial has exited (a zombie the
@@ -480,6 +483,53 @@ fi
 STILLFAIL_UPDATER_NONCE="secret-nonce" "$BIN" commit-health --state-dir "$T9/state" --build 801
 grep -q '"phase":"committed"' "$T9/state/state.json"
 echo "E2E 4i PASS: commit-health enforces nonce during watched trial and accepts env nonce + ppid"
+
+# 4i'. (macOS) commit-health without a nonce adopts the trial only for a process of the new build inside the target
+# bundle (one LaunchServices answered the helper's launch with): never one outside it, as a process of the replaced
+# build is once the swap moved its files to the backup; never another PID than the trial's.
+if [ "$(uname -s)" = Darwin ]; then
+  T9A="$work/e2e-commit-adopt"
+  mkdir -p "$T9A/state" "$T9A/Apps/App.app/Contents/MacOS" "$T9A/backup/prev.bundle/Contents/MacOS"
+  printf '<plist/>\n' > "$T9A/Apps/App.app/Contents/Info.plist"
+  printf '<plist/>\n' > "$T9A/backup/prev.bundle/Contents/Info.plist"
+  cp /bin/sleep "$T9A/Apps/App.app/Contents/MacOS/App"
+  cp /bin/sleep "$T9A/backup/prev.bundle/Contents/MacOS/App"
+  # A copy of a system binary inside a bundle keeps Apple's signature and is killed at exec: sign the copies ad hoc.
+  codesign -f -s - "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/backup/prev.bundle/Contents/MacOS/App" 2>/dev/null
+  "$T9A/Apps/App.app/Contents/MacOS/App" 30 &
+  IN_PID=$!
+  "$T9A/backup/prev.bundle/Contents/MacOS/App" 30 &
+  OUT_PID=$!
+  adopt_state() {
+    printf '{"schemaVersion":1,"phase":"trial","currentBuild":900,"previousBuild":900,"pendingBuild":0,"trialBuild":901,"trialNonce":"adopt-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+      "$1" "$T9A/backup/prev.bundle" "$T9A/Apps/App.app" > "$T9A/state/state.json"
+    rm -f "$T9A/state/health.json"
+  }
+  adopt() { STILLFAIL_UPDATER_NONCE="" "$BIN" commit-health --state-dir "$T9A/state" --build "$1" --pid "$2" --bundle-path "$3" 2>/dev/null; }
+  sleep 0.2
+  adopt_state "$OUT_PID"
+  if adopt 901 "$OUT_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a process outside the target (the replaced build's)" >&2; exit 1; fi
+  adopt_state 0
+  if adopt 901 "$OUT_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a process outside the target with no trial pid" >&2; exit 1; fi
+  adopt_state 999999
+  if adopt 901 "$IN_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted another pid than the trial's" >&2; exit 1; fi
+  adopt_state "$IN_PID"
+  if adopt 901 "$IN_PID" "$T9A/backup/prev.bundle"; then echo "FAIL: adopted with a bundle path other than the target" >&2; exit 1; fi
+  # Another build than the trial's is no trial receipt at all: commit-health records it as a steady one (exit 0, as
+  # before), never with the trial's nonce, and the trial stays open.
+  adopt 902 "$IN_PID" "$T9A/Apps/App.app" || true
+  if grep -q 'adopt-nonce' "$T9A/state/health.json" 2>/dev/null; then echo "FAIL: adopted another build than the trial's" >&2; exit 1; fi
+  grep -q '"phase":"trial"' "$T9A/state/state.json"
+  adopt 901 "$IN_PID" "$T9A/Apps/App.app"
+  grep -q '"phase":"committed"' "$T9A/state/state.json"
+  grep -q 'adopt-nonce' "$T9A/state/health.json"
+  adopt_state 0
+  adopt 901 "$IN_PID" "$T9A/Apps/App.app"
+  grep -q '"phase":"committed"' "$T9A/state/state.json"
+  kill "$IN_PID" "$OUT_PID" 2>/dev/null || true
+  wait "$IN_PID" "$OUT_PID" 2>/dev/null || true
+  echo "E2E 4i' PASS: commit-health adopts the trial only for the trial's process inside the target bundle"
+fi
 
 # 4j. (R5) Concurrent double launch-slot during active Trial MUST NOT clobber nonce or quarantine healthy build!
 T10="$work/e2e-concurrent-slot"

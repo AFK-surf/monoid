@@ -301,6 +301,46 @@ fn ensure_test_build_marker(path : String, build : Int64) -> Unit {
   }
 }
 
+/// The name of the build a macOS swap replaced, in `<state>/backup/<build>/`: never `*.app` (see `cmd_apply_mac`).
+let BACKUP_BUNDLE_NAME : String = "prev.bundle"
+
+let LSREGISTER : String = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
+
+/// A bundle (or a directory holding one) the updater lets go: LaunchServices' records of any app in it dropped first
+/// (`lsregister -u`: the build a swap replaced was the app LaunchServices knew at the target, and an older helper kept
+/// it as `backup.app`, an app of its own to LaunchServices), then removed. Only on a Mac (where `lsregister` is).
+fn forget_bundle(path : String) -> Unit {
+  if path.length() == 0 || !updater_sys::exists(path) {
+    return
+  }
+  if updater_sys::exists(LSREGISTER) {
+    for b in bundles_in(path, 3) {
+      let _ = updater_sys::spawn_wait(LSREGISTER, [LSREGISTER, "-u", b], timeout_ms=5000L)
+    }
+  }
+  let _ = updater_sys::rm_rf(path)
+}
+
+/// `path` itself if it is a bundle (`Contents/Info.plist`), else the bundles in it down to `depth` levels.
+fn bundles_in(path : String, depth : Int) -> Array[String] {
+  if updater_sys::exists(join_path(path, "Contents/Info.plist")) {
+    return [path]
+  }
+  let out : Array[String] = []
+  if depth <= 0 || !updater_sys::is_dir(path) {
+    return out
+  }
+  for name in updater_sys::list_dir(path) {
+    let child = join_path(path, name)
+    if updater_sys::is_dir(child) {
+      for b in bundles_in(child, depth - 1) {
+        out.push(b)
+      }
+    }
+  }
+  out
+}
+
 /// Idempotent, build-identity-verified bundle restoration for `apply-mac` rollback and `recover`.
 /// Never double-swaps an already-restored target, handles crashes between `RENAME_SWAP(target, staged)`
 /// and `rename(staged, backup)`, and NEVER deletes backup or returns `Ok` when swap/rename fails.
@@ -331,7 +371,7 @@ fn restore_bundle_idempotent(
         if backup_exists {
           match backup_id {
             Some(bid) => if bid != want_good_build {
-              let _ = updater_sys::rm_rf(backup)
+              forget_bundle(backup)
             }
             None => ()
           }
@@ -352,7 +392,7 @@ fn restore_bundle_idempotent(
     if target_exists {
       match updater_sys::atomic_swap(target, backup) {
         Ok(_) => {
-          let _ = updater_sys::rm_rf(backup)
+          forget_bundle(backup)
           log_msg(state_dir, "restore: swapped good build back from backup")
           return Ok(())
         }
@@ -378,7 +418,7 @@ fn restore_bundle_idempotent(
     if target_exists {
       match updater_sys::atomic_swap(target, staged) {
         Ok(_) => {
-          let _ = updater_sys::rm_rf(staged)
+          forget_bundle(staged)
           log_msg(state_dir, "restore: swapped good build back from post-swap staged path")
           return Ok(())
         }
@@ -1564,7 +1604,10 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
   let backup_root = join_path(state_dir, "backup")
   let backup_dir = join_path(backup_root, prev_build.to_string())
-  let backup_app = join_path(backup_dir, "backup.app")
+  // Never a `*.app`: the build the swap replaces waits here until the new one is healthy, and LaunchServices and
+  // Spotlight would take a directory named so for a second copy of the app (Launchpad, the apps Spotlight finds, Open
+  // With). The host stages under the same name (`next.bundle`); the swap renames entries, so the target keeps its own.
+  let backup_app = join_path(backup_dir, BACKUP_BUNDLE_NAME)
 
   let staged_st = match mark_staged(initial_st, build, staged, now0, allow_downgrade=allow_downgrade) {
     Ok(s) => s
@@ -1637,7 +1680,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
 
   // 7. Safe now to prepare backup directory under state_dir (Application Support, NEVER /Applications)
-  let _ = updater_sys::rm_rf(backup_dir)
+  forget_bundle(backup_dir)
   if !updater_sys::mkdir_p(backup_dir) {
     log_msg(state_dir, "apply-mac: cannot create backup dir " + backup_dir)
     let _ = updater_sys::lock_release(lock_handle)
@@ -1848,7 +1891,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
                 if save_state(state_dir, done_st) {
                   st = done_st
                   let _ = save_lkg(state_dir, build)
-                  let _ = updater_sys::rm_rf(active_backup)
+                  forget_bundle(active_backup)
                   log_msg(state_dir, "apply-mac: health confirmed for build=" + build.to_string() + " pid=" + receipt.pid.to_string() + "; committed and cleaned backup")
                   committed = true
                   break
@@ -2958,6 +3001,35 @@ fn watch_slot_trial(
 
 // ---- Command: commit-health ----
 
+/// Whether a process without the trial's nonce is the trial's: an instance of the new build the helper did not start,
+/// opened by the person between the swap and the helper's launch, which LaunchServices' one run of the bundle then
+/// answered for that launch (activated, its PID returned, no second instance started). It is only where all of these
+/// hold, so a process of the build replaced is never taken for the new one's health:
+/// - the trial is a macOS bundle's, and the caller says it runs from the trial's target (`--bundle-path`);
+/// - its executable lies inside the target now (`mac_pid_in_bundle`, never skipped here): the kernel's path of a
+///   process's executable follows the file, and the swap moved the replaced build's files to the backup, so a process
+///   of that build reports the backup, never the target (and the helper swaps only once none runs from the target);
+/// - it is the trial's process (`trial_pid`, the PID the launch answered) or none is known yet (`trial_pid <= 0`);
+/// - the receipt it writes still names the trial's build, which `confirm_health` checks against `trial_build`.
+fn adopts_trial(st : UpdaterState, pid : Int64, bundle_path_opt : Option[String]) -> Bool {
+  if st.trial_nonce.length() == 0 || st.target_path.length() == 0 {
+    return false
+  }
+  match bundle_path_opt {
+    Some(raw_bp) => if updater_sys::resolve_translocated(raw_bp) != updater_sys::resolve_translocated(st.target_path) {
+      return false
+    }
+    None => return false
+  }
+  if !updater_sys::exists(join_path(st.target_path, "Contents/Info.plist")) {
+    return false
+  }
+  if !updater_sys::mac_pid_in_bundle(pid, st.target_path) {
+    return false
+  }
+  st.trial_pid <= 0L || st.trial_pid == pid
+}
+
 fn cmd_commit_health(args : Array[String]) -> Int {
   let state_dir = match parse_flag(args, "--state-dir") {
     Some(p) => p
@@ -3033,6 +3105,9 @@ fn cmd_commit_health(args : Array[String]) -> Int {
           // AND no watched trial process was ever started (`trial_pid == 0L`, quit-time `--reopen 0`).
           if allow_cold_commit && st.trial_pid == 0L {
             st.trial_nonce
+          } else if adopts_trial(st, pid, bundle_path_opt) {
+            log_msg(state_dir, "commit-health: adopted trial for pid=" + pid.to_string() + " running in the target bundle")
+            st.trial_nonce
           } else {
             updater_sys::write_stderr("commit-health: missing --nonce (or STILLFAIL_UPDATER_NONCE) during active trial\n")
             return 2
@@ -3091,7 +3166,7 @@ fn cmd_commit_health(args : Array[String]) -> Int {
                   if save_state(state_dir, done_st) {
                     let _ = save_lkg(state_dir, build)
                     if old_backup.length() > 0 && updater_sys::exists(old_backup) {
-                      let _ = updater_sys::rm_rf(old_backup)
+                      forget_bundle(old_backup)
                     }
                     log_msg(state_dir, "commit-health: self-committed trial build=" + build.to_string())
                   } else {
