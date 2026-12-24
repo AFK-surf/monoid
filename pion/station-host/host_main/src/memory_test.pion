@@ -428,6 +428,76 @@ test "sqlite_memory_now reads SQLite's own allocator and handle tables" {
   debug_assert(zero.used == 0L && zero.conns == 0L, "none sampled: zeros")
 }
 
+test "Db::rest lets go of an idle connection's schema and keeps it as it was set" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/db-rest-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let path = dir + "/s.db"
+  let ok = fn(r : Result[Unit, sql_db::SqlError], at : String) -> Unit { match r { Ok(_) => (); Err(e) => panic(at + ": " + e.message) } }
+  let count = fn(d : sql_db::Db, sql : String) -> Int {
+    match d.first(sql, []) { Ok(Some(r)) => sql_db::row_int(r, "n"); Ok(None) => panic("no row: " + sql); Err(e) => panic(sql + ": " + e.message) }
+  }
+  let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  ok(writer.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(x INTEGER); CREATE TABLE u(x INTEGER)"), "tables")
+  for i in 0..<400 {
+    ok(writer.exec("CREATE TRIGGER g" + i.to_string() + " AFTER INSERT ON t WHEN NEW.x = " + (i + 1000).to_string() + " BEGIN INSERT INTO u SELECT NEW.x + count(*) FROM u WHERE x > NEW.x AND x < " + i.to_string() + "; END"), "trigger")
+  }
+  ok(writer.exec("INSERT INTO t VALUES (1), (2)"), "rows")
+  let stop = sql_db::stop_word()
+  let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  ok(r.set_read_pragmas(query_only=true), "read pragmas")
+  debug_assert(r.stop_on(stop), "stop word")
+  ok(r.exec("PRAGMA query_only = OFF; CREATE TEMP TABLE mine(x); INSERT INTO mine VALUES (5); PRAGMA query_only = ON"), "temp table")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 2, "read")
+  let token = r.conn_token()
+  let settings = fn() -> (Int, Int, Int) {
+    (count(r, "SELECT query_only AS n FROM pragma_query_only"), count(r, "SELECT timeout AS n FROM pragma_busy_timeout"), count(r, "SELECT cache_size AS n FROM pragma_cache_size"))
+  }
+  let set = settings()
+  debug_assert(set.0 == 1 && set.2 == -16384, "read pragmas: " + set.0.to_string() + ", " + set.2.to_string())
+  let rested = fn(at : String, held : Bool) -> Int64 {
+    let before = sqlite_ffi::db_memory_used()
+    r.rest()
+    let gone = before - sqlite_ffi::db_memory_used()
+    debug_assert(if held { gone < 200000L } else { gone > 400000L }, at + ": let go of " + gone.to_string())
+    gone
+  }
+  // In a transaction its pages alone go, and it reads on as it stood.
+  ok(r.exec("BEGIN"), "begin")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 2, "in it")
+  let _ = rested("in a transaction", true)
+  ok(writer.exec("INSERT INTO t VALUES (3)"), "written beside it")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 2, "its snapshot")
+  ok(r.exec("COMMIT"), "commit")
+  debug_assert(count(r, "SELECT count(*) AS n FROM t") == 3, "after it")
+  let gone = rested("idle", false)
+  // Resting again finds nothing; the first statement reads the schema again, counted at once.
+  let low = sqlite_ffi::db_memory_used()
+  r.rest()
+  debug_assert(sqlite_ffi::db_memory_used() <= low, "twice")
+  ok(writer.exec("ALTER TABLE t ADD COLUMN y INTEGER DEFAULT 4; INSERT INTO t(x) VALUES (4)"), "schema changed meanwhile")
+  debug_assert(count(r, "SELECT sum(y) AS n FROM t") == 16, "reads the schema as it is now")
+  debug_assert(sqlite_ffi::db_memory_used() - low > gone / 2L, "back in the count")
+  debug_assert(count(r, "SELECT x AS n FROM mine") == 5, "its temporary table")
+  debug_assert(r.conn_token() == token && !r.is_closed(), "the same connection")
+  debug_assert(settings() == set, "its settings")
+  r.rest()
+  debug_assert(r.exec("INSERT INTO t(x) VALUES (9)") is Err(_), "still writes nothing")
+  r.rest()
+  sql_db::stop_word_say(stop)
+  debug_assert(r.first("SELECT count(*) AS n FROM t", []) is Err(_), "still stopped by its word")
+  r.rest()
+  r.close()
+  r.rest()
+  // The writer rests too, its triggers standing.
+  writer.rest()
+  ok(writer.exec("INSERT INTO t(x) VALUES (1000)"), "written after a rest")
+  debug_assert(count(writer, "SELECT count(*) AS n FROM u") == 1, "its trigger ran")
+  writer.close()
+  for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + end) }
+  let _ = station_sys::rmdir(dir)
+}
+
 test "self-memory action: a sample that did something has one line, one that did nothing none" {
   let none = host_upkeep::SelfMemVerdict::{ trimmed: None, evicted_warm: None, handover: None, front: None }
   let line = fn(verdict : host_upkeep::SelfMemVerdict, failed : Bool, known_total : Int64) -> String {
