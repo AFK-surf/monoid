@@ -35,11 +35,13 @@ for lang in en zh zh-TW ja ko; do
 done
 # (the share extension's words: its own, in every language, the app's name put in as it runs)
 if plutil -extract InvarShareTaken raw -o - "$T/MBUI.app/PlugIns/Share.appex/Info.plist" >/dev/null 2>&1; then exit 1; fi
+[ -n "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$T/MBUI.app/Info.plist")" ]
+[ "$(plutil -extract NSBonjourServices.0 raw -o - "$T/MBUI.app/Info.plist")" = _stillfail._udp ]
 for lang in en zh-Hans zh-Hant ja ko; do
   strings="$T/MBUI.app/$lang.lproj/InfoPlist.strings"
   [ -f "$strings" ]
   plutil -lint -s "$strings"
-  for key in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription NSCameraUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
+  for key in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSFaceIDUsageDescription NSLocalNetworkUsageDescription; do
     [ -n "$(plutil -extract "$key" raw -o - "$strings")" ]
   done
   share="$T/MBUI.app/PlugIns/Share.appex/$lang.lproj/Share.strings"

@@ -24,6 +24,14 @@
 #include "speech_calls_utf8.h"
 #include "speech_pcm.h"
 
+#if TARGET_OS_IPHONE
+#if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0
+#define SF_AUDIO_ALLOW_BLUETOOTH AVAudioSessionCategoryOptionAllowBluetoothHFP
+#else
+#define SF_AUDIO_ALLOW_BLUETOOTH AVAudioSessionCategoryOptionAllowBluetooth
+#endif
+#endif
+
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
 
 static dispatch_queue_t sf_speech_q(void) {
@@ -40,6 +48,8 @@ static dispatch_queue_t sf_speech_q(void) {
 static atomic_uint_fast64_t g_speech_gen;
 static sf_speech_gate g_gate;
 static AVAudioEngine *g_engine;
+static id g_config_obs;
+static AVAudioFormat *g_req_fmt;
 static SFSpeechRecognizer *g_recognizer;
 static SFSpeechAudioBufferRecognitionRequest *g_request;
 static SFSpeechRecognitionTask *g_task;
@@ -74,18 +84,28 @@ static void sf_speech_post_words(const char *event, NSString *text) {
   free(buf);
 }
 
-// (on sf_speech_q) the engine and the recognizer let go of, nothing said
-static void sf_speech_teardown(void) {
+// (on sf_speech_q) stop the audio engine and its configuration observer
+static void sf_speech_stop_engine(void) {
+  if (g_config_obs) {
+    [[NSNotificationCenter defaultCenter] removeObserver:g_config_obs];
+    g_config_obs = nil;
+  }
   if (g_engine) {
     [g_engine.inputNode removeTapOnBus:0];
     [g_engine stop];
     g_engine = nil;
   }
+}
+
+// (on sf_speech_q) the engine and the recognizer let go of, nothing said
+static void sf_speech_teardown(void) {
+  sf_speech_stop_engine();
   if (g_task) {
     [g_task cancel];
     g_task = nil;
   }
   g_request = nil;
+  g_req_fmt = nil;
   g_recognizer = nil;
 #if TARGET_OS_IPHONE
   [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
@@ -123,22 +143,19 @@ static void sf_speech_piece(void *ctx, const int16_t *s16, int n, double level) 
   }
 }
 
-// (on sf_speech_q) the microphone opened and tapped, its pieces framed; for `native`, each buffer also handed to the
-// recognizer as it came
-static int sf_speech_open_mic(uint64_t gen, int native) {
-#if TARGET_OS_IPHONE
-  AVAudioSession *session = [AVAudioSession sharedInstance];
-  NSError *err = nil;
-  if (![session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeMeasurement options:AVAudioSessionCategoryOptionDuckOthers | AVAudioSessionCategoryOptionDefaultToSpeaker error:&err] ||
-      ![session setActive:YES withOptions:0 error:&err]) {
-    sf_speech_fail(gen, "unavailable", err.localizedDescription);
-    return 0;
-  }
-#endif
+static BOOL sf_speech_format_valid(AVAudioFormat *fmt) {
+  return fmt != nil && fmt.sampleRate > 0.0 && fmt.channelCount > 0;
+}
+
+// (on sf_speech_q) create a fresh audio engine, tap its input node with the current hardware format, and start it;
+// re-entered on AVAudioEngineConfigurationChangeNotification when the route switches (built-in mic <-> Bluetooth HFP)
+static int sf_speech_start_engine(uint64_t gen, int native) {
+  sf_speech_stop_engine();
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode *input = engine.inputNode;
-  AVAudioFormat *fmt = [input outputFormatForBus:0];
-  if (!fmt || fmt.sampleRate <= 0.0 || fmt.channelCount == 0) {
+  AVAudioFormat *hwFmt = [input inputFormatForBus:0];
+  AVAudioFormat *outFmt = [input outputFormatForBus:0];
+  if (!sf_speech_format_valid(hwFmt) || !sf_speech_format_valid(outFmt)) {
     sf_speech_fail(gen, "unavailable", nil);
     return 0;
   }
@@ -150,48 +167,173 @@ static int sf_speech_open_mic(uint64_t gen, int native) {
     sf_speech_fail(gen, "failed", nil);
     return 0;
   }
-  sf_speech_framer_reset(framer, fmt.sampleRate);
+  sf_speech_framer_reset(framer, outFmt.sampleRate);
   pctx->gen = gen;
   pctx->native = native;
-  const AVAudioChannelCount ch = fmt.channelCount;
   SFSpeechAudioBufferRecognitionRequest *request = g_request;
+  if (request && !g_req_fmt) g_req_fmt = outFmt;
+  AVAudioFormat *reqFmt = g_req_fmt;
   // (the tap's own: the framer and its context are its to the end, freed as the block goes)
   NSData *keep = [NSData dataWithBytesNoCopy:framer length:sizeof(sf_speech_framer) freeWhenDone:YES];
   NSData *keep_ctx = [NSData dataWithBytesNoCopy:pctx length:sizeof(sf_speech_piece_ctx) freeWhenDone:YES];
-  [input installTapOnBus:0
-              bufferSize:1024
-                  format:fmt
-                   block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-                     (void)when;
-                     (void)keep;
-                     (void)keep_ctx;
-                     if (gen != atomic_load(&g_speech_gen)) return;
-                     if (request) [request appendAudioPCMBuffer:buffer];
-                     AVAudioFrameCount frames = buffer.frameLength;
-                     float *const *f = buffer.floatChannelData;
-                     if (!f || frames == 0) return;
-                     float mono[1024];
-                     AVAudioFrameCount at = 0;
-                     while (at < frames) {
-                       AVAudioFrameCount k = frames - at > 1024 ? 1024 : frames - at;
-                       for (AVAudioFrameCount i = 0; i < k; i++) {
-                         float s = 0.0f;
-                         for (AVAudioChannelCount c = 0; c < ch; c++) s += f[c][at + i];
-                         mono[i] = s / (float)ch;
+  __block AVAudioConverter *converter = nil;
+  __block AVAudioFormat *convSrcFmt = nil;
+  @try {
+    // Pass nil format so the tap adopts the input node's native bus format across route switches
+    // (such as 48 kHz built-in mic vs 8/16/24 kHz mono Bluetooth HFP) without format-mismatch exceptions.
+    [input installTapOnBus:0
+                bufferSize:1024
+                    format:nil
+                     block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+                       (void)when;
+                       (void)keep;
+                       (void)keep_ctx;
+                       if (gen != atomic_load(&g_speech_gen)) return;
+                       AVAudioFormat *bufFmt = buffer.format;
+                       AVAudioFrameCount frames = buffer.frameLength;
+                       if (!sf_speech_format_valid(bufFmt) || frames == 0) return;
+                       if (request) {
+                         if (reqFmt && ![bufFmt isEqual:reqFmt]) {
+                           if (!converter || ![convSrcFmt isEqual:bufFmt]) {
+                             converter = [[AVAudioConverter alloc] initFromFormat:bufFmt toFormat:reqFmt];
+                             convSrcFmt = bufFmt;
+                           }
+                           if (converter) {
+                             double ratio = reqFmt.sampleRate / bufFmt.sampleRate;
+                             AVAudioFrameCount outCap = (AVAudioFrameCount)ceil((double)frames * ratio) + 16;
+                             AVAudioPCMBuffer *outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:reqFmt frameCapacity:outCap];
+                             if (outBuf) {
+                               __block BOOL fed = NO;
+                               NSError *convErr = nil;
+                               AVAudioConverterOutputStatus st =
+                                   [converter convertToBuffer:outBuf
+                                                        error:&convErr
+                                           withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount inNumberOfPackets,
+                                                                               AVAudioConverterInputStatus *outStatus) {
+                                             (void)inNumberOfPackets;
+                                             if (fed) {
+                                               *outStatus = AVAudioConverterInputStatus_NoDataNow;
+                                               return nil;
+                                             }
+                                             fed = YES;
+                                             *outStatus = AVAudioConverterInputStatus_HaveData;
+                                             return buffer;
+                                           }];
+                               if ((st == AVAudioConverterOutputStatus_HaveData ||
+                                    st == AVAudioConverterOutputStatus_InputRanDry) &&
+                                   outBuf.frameLength > 0) {
+                                 [request appendAudioPCMBuffer:outBuf];
+                               }
+                             }
+                           } else {
+                             [request appendAudioPCMBuffer:buffer];
+                           }
+                         } else {
+                           [request appendAudioPCMBuffer:buffer];
+                         }
                        }
-                       sf_speech_framer_push_f32(framer, mono, (int)k, sf_speech_piece, pctx);
-                       at += k;
-                     }
-                   }];
+                       const AVAudioChannelCount ch = bufFmt.channelCount;
+                       const BOOL interleaved = bufFmt.isInterleaved;
+                       sf_speech_framer_set_rate(framer, bufFmt.sampleRate);
+                       float *const *f = buffer.floatChannelData;
+                       int16_t *const *s16 = buffer.int16ChannelData;
+                       if (!f && !s16) return;
+                       float mono[1024];
+                       AVAudioFrameCount at = 0;
+                       while (at < frames) {
+                         AVAudioFrameCount k = frames - at > 1024 ? 1024 : frames - at;
+                         if (f) {
+                           if (interleaved) {
+                             const float *p = f[0];
+                             for (AVAudioFrameCount i = 0; i < k; i++) {
+                               float s = 0.0f;
+                               size_t base = (size_t)(at + i) * (size_t)ch;
+                               for (AVAudioChannelCount c = 0; c < ch; c++) s += p[base + c];
+                               mono[i] = s / (float)ch;
+                             }
+                           } else {
+                             for (AVAudioFrameCount i = 0; i < k; i++) {
+                               float s = 0.0f;
+                               for (AVAudioChannelCount c = 0; c < ch; c++) s += f[c][at + i];
+                               mono[i] = s / (float)ch;
+                             }
+                           }
+                         } else {
+                           if (interleaved) {
+                             const int16_t *p = s16[0];
+                             for (AVAudioFrameCount i = 0; i < k; i++) {
+                               float s = 0.0f;
+                               size_t base = (size_t)(at + i) * (size_t)ch;
+                               for (AVAudioChannelCount c = 0; c < ch; c++) s += (float)p[base + c] / 32768.0f;
+                               mono[i] = s / (float)ch;
+                             }
+                           } else {
+                             for (AVAudioFrameCount i = 0; i < k; i++) {
+                               float s = 0.0f;
+                               for (AVAudioChannelCount c = 0; c < ch; c++) s += (float)s16[c][at + i] / 32768.0f;
+                               mono[i] = s / (float)ch;
+                             }
+                           }
+                         }
+                         sf_speech_framer_push_f32(framer, mono, (int)k, sf_speech_piece, pctx);
+                         at += k;
+                       }
+                     }];
+  } @catch (NSException *ex) {
+    sf_speech_fail(gen, "unavailable", ex.reason);
+    return 0;
+  }
+  // Dispatch asynchronously to sf_speech_q so the engine is never torn down on Apple's internal notification queue.
+  __weak AVAudioEngine *weakEngine = engine;
+  g_config_obs = [[NSNotificationCenter defaultCenter]
+      addObserverForName:AVAudioEngineConfigurationChangeNotification
+                  object:engine
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                (void)note;
+                dispatch_async(sf_speech_q(), ^{
+                  AVAudioEngine *cur = weakEngine;
+                  if (!cur || gen != g_gate.gen || g_gate.ended || g_gate.committing || g_engine != cur) return;
+                  sf_speech_start_engine(gen, g_native);
+                });
+              }];
   NSError *startErr = nil;
   [engine prepare];
   if (![engine startAndReturnError:&startErr]) {
+    if (g_config_obs) {
+      [[NSNotificationCenter defaultCenter] removeObserver:g_config_obs];
+      g_config_obs = nil;
+    }
     [input removeTapOnBus:0];
     sf_speech_fail(gen, "unavailable", startErr.localizedDescription);
     return 0;
   }
   g_engine = engine;
   return 1;
+}
+
+// (on sf_speech_q) the microphone opened and tapped, its pieces framed; for `native`, each buffer also handed to the
+// recognizer as it came
+static int sf_speech_open_mic(uint64_t gen, int native) {
+#if TARGET_OS_IPHONE
+  AVAudioSession *session = [AVAudioSession sharedInstance];
+  NSError *err = nil;
+  AVAudioSessionCategoryOptions opts =
+      AVAudioSessionCategoryOptionDuckOthers |
+      AVAudioSessionCategoryOptionDefaultToSpeaker |
+      SF_AUDIO_ALLOW_BLUETOOTH;
+  // Use AVAudioSessionModeDefault with AllowBluetoothHFP so iOS routes to connected Bluetooth HFP
+  // headsets (such as AirPods) and keeps standard voice gain processing instead of Measurement mode.
+  if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
+                       mode:AVAudioSessionModeDefault
+                    options:opts
+                      error:&err] ||
+      ![session setActive:YES withOptions:0 error:&err]) {
+    sf_speech_fail(gen, "unavailable", err.localizedDescription);
+    return 0;
+  }
+#endif
+  return sf_speech_start_engine(gen, native);
 }
 
 // (on sf_speech_q) the recognizer begun over what the microphone hears, its guesses and last words said
@@ -242,7 +384,7 @@ static void sf_speech_start(int native, NSString *locale) {
   uint64_t gen = atomic_fetch_add(&g_speech_gen, 1) + 1;
   void (^mic)(void) = ^{
 #if TARGET_OS_IPHONE
-    [[AVAudioSession sharedInstance] requestRecordPermission:^(BOOL granted) {
+    [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
       if (granted) sf_speech_begin(gen, native, locale);
       else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "denied", nil); });
     }];
@@ -279,9 +421,7 @@ static void sf_speech_stop(int commit) {
     switch (sf_speech_gate_stop(&g_gate, commit, g_native && g_task != nil)) {
       case SF_SPEECH_STOP_AWAIT:
         // (its last words come as the recognizer finishes what it was handed: `final`, then `ended`)
-        [g_engine.inputNode removeTapOnBus:0];
-        [g_engine stop];
-        g_engine = nil;
+        sf_speech_stop_engine();
         [g_request endAudio];
         return;
       case SF_SPEECH_STOP_END:
