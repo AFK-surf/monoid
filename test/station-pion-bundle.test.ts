@@ -435,18 +435,22 @@ test("files returns file's exact paths in order, or no paths on failure", async 
   };
   const run = (...args: string[]) => spawnSync(process.execPath, ["scripts/native.ts", ...args], options);
   const listed = tree(repoRoot);
+  const expectedPaths: string[] = [];
   for (const part of parts) {
     const dir = join(cache, part, target + "-" + key(part, target, (paths) => inputsIn(listed, paths)!));
-    for (const name of ["manifest.json", ...filesOf(part, target)]) {
+    const files = filesOf(part, target);
+    expectedPaths.push(join(dir, files[0]!) + "\n");
+    for (const name of ["manifest.json", ...files]) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
       writeFileSync(join(dir, name), "{}");
     }
   }
-  const singles = await Promise.all(parts.map((part) => exec(process.execPath, ["scripts/native.ts", "file", part, target], options)));
-  const expected = singles.map(({ stdout }) => stdout).join("");
+  const single = run("file", parts[0]!, target);
+  assert.equal(single.status, 0, single.stderr);
+  assert.equal(single.stdout, expectedPaths[0]);
   const batch = run("files", target, ...parts);
   assert.equal(batch.status, 0, batch.stderr);
-  assert.equal(batch.stdout, expected);
+  assert.equal(batch.stdout, expectedPaths.join(""));
   const bad = run("files", target, "launcher", "helper");
   assert.equal(bad.status, 1);
   assert.equal(bad.stdout, "");

@@ -763,13 +763,13 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     rmSync(rootPkgHome, { recursive: true, force: true });
   }
 
-  // A revision list past what two pipe buffers hold (6000 x 41 B = 246 KB > 2 x 64 KiB): a `printf | grep -q`
+  // A revision list past what two pipe buffers hold (4096 x 41 B = 167.9 KB > 2 x 64 KiB): a `printf | grep -q`
   // lookup under pipefail fails with SIGPIPE (141) whenever grep matches early and exits, so a live entry named
   // near the top was deleted. Every named entry must stay, wherever it sorts; near-misses must still go.
   const manyRepo = mkdtempSync(join(tmpdir(), "pion-cas-many-repo-"));
   const manyHome = mkdtempSync(join(tmpdir(), "pion-cas-many-home-"));
   try {
-    const manyRevs = Array.from({ length: 6000 }, (_, i) => (i + 1).toString(16).padStart(40, "0"));
+    const manyRevs = Array.from({ length: 4096 }, (_, i) => (i + 1).toString(16).padStart(40, "0"));
     mkdirSync(join(manyRepo, "pion/station-host"), { recursive: true });
     writeFileSync(
       join(manyRepo, "pion/station-host/pion.lock"),
@@ -786,7 +786,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       mkdirSync(join(checkouts, rev), { recursive: true });
       writeFileSync(join(checkouts, rev, "pion.toml"), 'name = "pkg"\n');
     }
-    const [first, middle, last] = [manyRevs[0]!, manyRevs[3000]!, manyRevs[5999]!];
+    const [first, middle, last] = [manyRevs[0]!, manyRevs[2048]!, manyRevs[4095]!];
     const kept: string[] = [];
     for (const rev of [first, middle, last]) {
       writeFileSync(join(checkouts, `${rev}.ro`), "1\n");
@@ -808,7 +808,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     }
     const hit = runGitBudget(manyHome, "host", manyRepo);
     assert.equal(hit.out, "ok=true");
-    assert.match(hit.stdout, /\(6000 revs\)/);
+    assert.match(hit.stdout, /\(4096 revs\)/);
     const lost = manyRevs.filter((rev) => !existsSync(join(checkouts, rev, "pion.toml")));
     assert.deepEqual(lost, [], "every named checkout kept");
     for (const p of kept) assert.ok(existsSync(p), `kept ${p}`);
@@ -1467,10 +1467,25 @@ echo ${shellKey}
       "host_vault",
     ],
   );
+  const srcDirs = [...new Set(filters.map(([, pkg]) => join(root, "pion/station-host", pkg!, "src")))];
+  const scan = spawnSync("grep", ["-rHE", "--include=*.pion", '^test "', ...srcDirs], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.ok(scan.status === 0 || scan.status === 1, scan.stderr);
+  const srcSet = new Set(srcDirs);
+  const testsBySrc = new Map<string, string[]>();
+  for (const line of scan.stdout.split("\n")) {
+    const m = /^(.+?):test "([^"]+)"/.exec(line);
+    if (!m) continue;
+    const dir = dirname(m[1]!);
+    if (!srcSet.has(dir)) continue;
+    let names = testsBySrc.get(dir);
+    if (!names) testsBySrc.set(dir, names = []);
+    names.push(m[2]!);
+  }
   for (const [, pkg, filter] of filters) {
-    const src = join(root, "pion/station-host", pkg!, "src");
-    const names = readdirSync(src).filter((file) => file.endsWith(".pion")).flatMap((file) =>
-      [...readFileSync(join(src, file), "utf8").matchAll(/^test "([^"]+)"/gm)].map((m) => m[1]!));
+    const names = testsBySrc.get(join(root, "pion/station-host", pkg!, "src")) ?? [];
     assert.equal(names.filter((name) => name.includes(filter!)).length, 1, pkg);
   }
 
@@ -1539,66 +1554,64 @@ echo ${shellKey}
   try {
     const extNow = "c".repeat(64);
     const validEfp = "d".repeat(64);
-    const probe = (name: string, reachBody: string | null, extBody: string | null, prevKey = "snap-1") => {
-      const dir = join(selTmp, name);
+    const validSnap = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ package: "host_main", env_fp: validEfp }] });
+    const cases: { name: string; reachBody: string | null; extBody: string | null; prevKey?: string; check: (out: string, rp: string) => void }[] = [
+      { name: "missing-reach", reachBody: null, extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=missing_prev_reach/); assert.match(out, /^ARGS=$/m); } },
+      { name: "missing-ext", reachBody: validSnap, extBody: null, check: (out) => { assert.match(out, /reason=missing_prev_ext/); assert.match(out, /^ARGS=$/m); } },
+      { name: "ext-mismatch", reachBody: validSnap, extBody: `${"e".repeat(64)}\n`, check: (out) => { assert.match(out, /reason=ext_mismatch/); assert.match(out, /^ARGS=$/m); } },
+      { name: "ext-extra-nl", reachBody: validSnap, extBody: `${extNow}\n\n`, check: (out) => { assert.match(out, /reason=ext_mismatch/); assert.match(out, /^ARGS=$/m); } },
+      { name: "ext-cr", reachBody: validSnap, extBody: `${extNow}\r\n`, check: (out) => { assert.match(out, /reason=ext_mismatch/); assert.match(out, /^ARGS=$/m); } },
+      { name: "bad-json", reachBody: "{not-json", extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:invalid_json:/); assert.match(out, /^ARGS=$/m); } },
+      { name: "bad-format", reachBody: JSON.stringify({ format: "other", verified: true, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_format:/); assert.match(out, /^ARGS=$/m); } },
+      { name: "unverified", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:unverified:False/); assert.match(out, /^ARGS=$/m); } },
+      { name: "empty-packages", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:empty_packages/); assert.match(out, /^ARGS=$/m); } },
+      { name: "upper-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_env_fp/); assert.match(out, /^ARGS=$/m); } },
+      { name: "short-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_env_fp/); assert.match(out, /^ARGS=$/m); } },
+      {
+        name: "valid",
+        reachBody: validSnap,
+        extBody: `${extNow}\n`,
+        prevKey: "pion-station-reach-station-host-macos-darwin-arm64-v2-prev-1-1",
+        check: (out, rp) => {
+          assert.match(out, /reach mode: incremental \(station-host-macos, prev=pion-station-reach-station-host-macos-darwin-arm64-v2-prev-1-1\)/);
+          assert.ok(out.includes(`ARGS=--affected-from ${rp}`), out);
+        },
+      },
+    ];
+    const argv: string[] = [];
+    const rps = new Map<string, string>();
+    for (const c of cases) {
+      const dir = join(selTmp, c.name);
       mkdirSync(dir, { recursive: true });
       const rp = join(dir, "reach.json");
       const ep = join(dir, "ext.sha256");
-      if (reachBody !== null) writeFileSync(rp, reachBody);
-      if (extBody !== null) writeFileSync(ep, extBody);
-      const res = spawnSync(
-        "bash",
-        [
-          "-c",
-          `set -euo pipefail\n${helperMatch[1]}\nreach_args=()\nselect_reach_args "station-host-macos" "$1" "$2" "$3" "$4"\nprintf 'ARGS=%s\\n' "\${reach_args[*]-}"`,
-          "--",
-          rp,
-          ep,
-          extNow,
-          prevKey,
-        ],
-        { encoding: "utf8" },
-      );
-      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
-      return { out: res.stdout, rp };
-    };
-    const validSnap = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ package: "host_main", env_fp: validEfp }] });
-    let r = probe("missing-reach", null, `${extNow}\n`);
-    assert.match(r.out, /reason=missing_prev_reach/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("missing-ext", validSnap, null);
-    assert.match(r.out, /reason=missing_prev_ext/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("ext-mismatch", validSnap, `${"e".repeat(64)}\n`);
-    assert.match(r.out, /reason=ext_mismatch/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("ext-extra-nl", validSnap, `${extNow}\n\n`);
-    assert.match(r.out, /reason=ext_mismatch/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("ext-cr", validSnap, `${extNow}\r\n`);
-    assert.match(r.out, /reason=ext_mismatch/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("bad-json", "{not-json", `${extNow}\n`);
-    assert.match(r.out, /reason=invalid_prev_reach:invalid_json:/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("bad-format", JSON.stringify({ format: "other", verified: true, packages: [{ env_fp: validEfp }] }), `${extNow}\n`);
-    assert.match(r.out, /reason=invalid_prev_reach:bad_format:/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("unverified", JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), `${extNow}\n`);
-    assert.match(r.out, /reason=invalid_prev_reach:unverified:False/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("empty-packages", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), `${extNow}\n`);
-    assert.match(r.out, /reason=invalid_prev_reach:empty_packages/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("upper-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), `${extNow}\n`);
-    assert.match(r.out, /reason=invalid_prev_reach:bad_env_fp/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("short-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), `${extNow}\n`);
-    assert.match(r.out, /reason=invalid_prev_reach:bad_env_fp/);
-    assert.match(r.out, /^ARGS=$/m);
-    r = probe("valid", validSnap, `${extNow}\n`, "pion-station-reach-station-host-macos-darwin-arm64-v2-prev-1-1");
-    assert.match(r.out, /reach mode: incremental \(station-host-macos, prev=pion-station-reach-station-host-macos-darwin-arm64-v2-prev-1-1\)/);
-    assert.ok(r.out.includes(`ARGS=--affected-from ${r.rp}`), r.out);
+      if (c.reachBody !== null) writeFileSync(rp, c.reachBody);
+      if (c.extBody !== null) writeFileSync(ep, c.extBody);
+      rps.set(c.name, rp);
+      argv.push(c.name, rp, ep, extNow, c.prevKey ?? "snap-1");
+    }
+    const res = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail\n${helperMatch[1]}\nwhile [ "$#" -ge 5 ]; do\n  _n=$1; _rp=$2; _ep=$3; _ext=$4; _k=$5; shift 5\n  reach_args=()\n  printf '__PROBE_START__:%s\\n' "$_n"\n  set +e\n  select_reach_args "station-host-macos" "$_rp" "$_ep" "$_ext" "$_k"\n  _rc=$?\n  set -e\n  printf 'ARGS=%s\\n' "\${reach_args[*]-}"\n  printf '__PROBE_END__:%s:%s\\n' "$_n" "$_rc"\ndone`,
+        "--",
+        ...argv,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const outputs = new Map<string, { out: string; rc: number }>();
+    for (const m of res.stdout.matchAll(/^__PROBE_START__:([^\n]+)\n([\s\S]*?)^__PROBE_END__:\1:(\d+)$/gm)) {
+      outputs.set(m[1]!, { out: m[2]!, rc: Number(m[3]!) });
+    }
+    assert.equal(outputs.size, cases.length, `expected ${cases.length} probe results, got ${outputs.size}`);
+    for (const c of cases) {
+      const got = outputs.get(c.name);
+      assert.ok(got, `${c.name}: missing probe output`);
+      assert.equal(got.rc, 0, `${c.name}: ${res.stderr}`);
+      c.check(got.out, rps.get(c.name)!);
+    }
   } finally {
     rmSync(selTmp, { recursive: true, force: true });
   }
@@ -2621,48 +2634,77 @@ test("pion-station-main Linux reach writers refresh incrementally with fail-clos
   try {
     const extNow = "c".repeat(64);
     const validEfp = "d".repeat(64);
-    const probe = (name: string, reachBody: string | null, extBody: string | null, useExt = true, prevKey = "snap-1") => {
-      const dir = join(selTmp, name);
+    const validSnap = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ package: "host_main", env_fp: validEfp }] });
+    const cases: { name: string; reachBody: string | null; extBody: string | null; useExt?: boolean; prevKey?: string; check: (out: string, rp: string) => void }[] = [
+      { name: "missing-reach", reachBody: null, extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=missing_prev_reach[\s\S]*^ARGS=$/m) },
+      { name: "missing-ext", reachBody: validSnap, extBody: null, check: (out) => assert.match(out, /reason=missing_prev_ext[\s\S]*^ARGS=$/m) },
+      { name: "ext-mismatch", reachBody: validSnap, extBody: `${"e".repeat(64)}\n`, check: (out) => assert.match(out, /reason=ext_mismatch[\s\S]*^ARGS=$/m) },
+      { name: "ext-extra-nl", reachBody: validSnap, extBody: `${extNow}\n\n`, check: (out) => assert.match(out, /reason=ext_mismatch[\s\S]*^ARGS=$/m) },
+      { name: "ext-cr", reachBody: validSnap, extBody: `${extNow}\r\n`, check: (out) => assert.match(out, /reason=ext_mismatch[\s\S]*^ARGS=$/m) },
+      { name: "bad-json", reachBody: "{bad", extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:invalid_json:[\s\S]*^ARGS=$/m) },
+      { name: "bad-format", reachBody: JSON.stringify({ format: "x", verified: true, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_format:[\s\S]*^ARGS=$/m) },
+      { name: "unverified", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m) },
+      { name: "empty-packages", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:empty_packages[\s\S]*^ARGS=$/m) },
+      { name: "upper-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m) },
+      { name: "short-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m) },
+      { name: "noext-unverified", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), extBody: null, useExt: false, check: (out) => assert.match(out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m) },
+      {
+        name: "valid-ext",
+        reachBody: validSnap,
+        extBody: `${extNow}\n`,
+        prevKey: "snap-ext-1",
+        check: (out, rp) => {
+          assert.ok(out.includes("reach mode: incremental (host_test, prev=snap-ext-1)"), out);
+          assert.ok(out.includes(`ARGS=--affected-from ${rp}`), out);
+        },
+      },
+      {
+        name: "valid-noext",
+        reachBody: validSnap,
+        extBody: null,
+        useExt: false,
+        prevKey: "snap-noext-1",
+        check: (out, rp) => {
+          assert.ok(out.includes("reach mode: incremental (host_test, prev=snap-noext-1)"), out);
+          assert.ok(out.includes(`ARGS=--affected-from ${rp}`), out);
+        },
+      },
+    ];
+    const argv: string[] = [];
+    const rps = new Map<string, string>();
+    for (const c of cases) {
+      const useExt = c.useExt ?? true;
+      const dir = join(selTmp, c.name);
       mkdirSync(dir, { recursive: true });
       const rp = join(dir, "reach.json");
       const ep = useExt ? join(dir, "ext.sha256") : "-";
-      if (reachBody !== null) writeFileSync(rp, reachBody);
-      if (useExt && extBody !== null) writeFileSync(ep, extBody);
-      const res = spawnSync(
-        "bash",
-        [
-          "-c",
-          `set -euo pipefail\n${canonicalHelper}\nselected_reach_args=(stale)\nselect_reach_args "host_test" "$1" "$2" "$3" "$4"\nprintf 'ARGS=%s\\n' "\${selected_reach_args[*]-}"`,
-          "--",
-          rp,
-          ep,
-          useExt ? extNow : "-",
-          prevKey,
-        ],
-        { encoding: "utf8" },
-      );
-      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
-      return { out: res.stdout, rp };
-    };
-    const validSnap = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ package: "host_main", env_fp: validEfp }] });
-    assert.match(probe("missing-reach", null, `${extNow}\n`).out, /reason=missing_prev_reach[\s\S]*^ARGS=$/m);
-    assert.match(probe("missing-ext", validSnap, null).out, /reason=missing_prev_ext[\s\S]*^ARGS=$/m);
-    assert.match(probe("ext-mismatch", validSnap, `${"e".repeat(64)}\n`).out, /reason=ext_mismatch[\s\S]*^ARGS=$/m);
-    assert.match(probe("ext-extra-nl", validSnap, `${extNow}\n\n`).out, /reason=ext_mismatch[\s\S]*^ARGS=$/m);
-    assert.match(probe("ext-cr", validSnap, `${extNow}\r\n`).out, /reason=ext_mismatch[\s\S]*^ARGS=$/m);
-    assert.match(probe("bad-json", "{bad", `${extNow}\n`).out, /reason=invalid_prev_reach:invalid_json:[\s\S]*^ARGS=$/m);
-    assert.match(probe("bad-format", JSON.stringify({ format: "x", verified: true, packages: [{ env_fp: validEfp }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:bad_format:[\s\S]*^ARGS=$/m);
-    assert.match(probe("unverified", JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m);
-    assert.match(probe("empty-packages", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), `${extNow}\n`).out, /reason=invalid_prev_reach:empty_packages[\s\S]*^ARGS=$/m);
-    assert.match(probe("upper-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m);
-    assert.match(probe("short-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m);
-    assert.match(probe("noext-unverified", JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), null, false).out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m);
-    const okExt = probe("valid-ext", validSnap, `${extNow}\n`, true, "snap-ext-1");
-    assert.ok(okExt.out.includes("reach mode: incremental (host_test, prev=snap-ext-1)"), okExt.out);
-    assert.ok(okExt.out.includes(`ARGS=--affected-from ${okExt.rp}`), okExt.out);
-    const okNoExt = probe("valid-noext", validSnap, null, false, "snap-noext-1");
-    assert.ok(okNoExt.out.includes("reach mode: incremental (host_test, prev=snap-noext-1)"), okNoExt.out);
-    assert.ok(okNoExt.out.includes(`ARGS=--affected-from ${okNoExt.rp}`), okNoExt.out);
+      if (c.reachBody !== null) writeFileSync(rp, c.reachBody);
+      if (useExt && c.extBody !== null) writeFileSync(ep, c.extBody);
+      rps.set(c.name, rp);
+      argv.push(c.name, rp, ep, useExt ? extNow : "-", c.prevKey ?? "snap-1");
+    }
+    const res = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail\n${canonicalHelper}\nwhile [ "$#" -ge 5 ]; do\n  _n=$1; _rp=$2; _ep=$3; _ext=$4; _k=$5; shift 5\n  selected_reach_args=(stale)\n  printf '__PROBE_START__:%s\\n' "$_n"\n  set +e\n  select_reach_args "host_test" "$_rp" "$_ep" "$_ext" "$_k"\n  _rc=$?\n  set -e\n  printf 'ARGS=%s\\n' "\${selected_reach_args[*]-}"\n  printf '__PROBE_END__:%s:%s\\n' "$_n" "$_rc"\ndone`,
+        "--",
+        ...argv,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const outputs = new Map<string, { out: string; rc: number }>();
+    for (const m of res.stdout.matchAll(/^__PROBE_START__:([^\n]+)\n([\s\S]*?)^__PROBE_END__:\1:(\d+)$/gm)) {
+      outputs.set(m[1]!, { out: m[2]!, rc: Number(m[3]!) });
+    }
+    assert.equal(outputs.size, cases.length, `expected ${cases.length} probe results, got ${outputs.size}`);
+    for (const c of cases) {
+      const got = outputs.get(c.name);
+      assert.ok(got, `${c.name}: missing probe output`);
+      assert.equal(got.rc, 0, `${c.name}: ${res.stderr}`);
+      c.check(got.out, rps.get(c.name)!);
+    }
   } finally {
     rmSync(selTmp, { recursive: true, force: true });
   }
