@@ -520,11 +520,16 @@ fn publish_overview(
         me.overviews.emails = batch.emails.current
         if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
         me.tell_overview(payload)
+        let made = me.overviews.made
+        made.begin(me.clients.length())
         me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
-          match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
+          let from = clock_monotonic_us()
+          let view = match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
             Ready(mov) => Some(base_codec::json_stringify(mov))
             NotReady | Err(_) => None
           }
+          made.view((clock_monotonic_us() - from) / 1000L)
+          view
         }, now=Some(owner.wall_ms(w)))
       }
       None => ()
