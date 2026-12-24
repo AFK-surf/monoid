@@ -273,94 +273,85 @@ fn writing_cached(src : Source, key : String) -> Writing {
       writing_cache.v[i].value
     }
     Option::None => {
-      // A cached draft outlives the view that first creates it, so its core topic wrapper,
-      // following node, and field computeds must not hang on the caller's lexical owner.
-      // `untracked` clears `active_sub` without blocking `lexical_owner_id`, whereas
-      // `Watch::read` blocks it; stopping the temporary watch immediately leaves no link.
-      let w : Writing = signals::untracked(fn() {
-        let ww = signals::watch_events(fn(_) {})
-        let made : Writing = ww.read(fn() {
-          signals::untracked(fn() {
-            let state : WritingState = WritingState::{
-              field: ui::Field::new(),
-              text: signals::signal("", same=fn(a, b) { a == b }),
-              quotes: signals::signal([], same=fn(a, b) { a == b }),
-              files: signals::signal([], same=fn(a, b) { a == b }),
-              focus: signals::signal("", same=fn(a, b) { a == b }),
-              starting: signals::signal(false),
-              error: signals::signal("", same=fn(a, b) { a == b }),
-              ready: signals::signal(false),
-              uploading: signals::signal(false),
-              pending: signals::signal(0),
-              acked: 0.0,
-              acked_draft_id: "",
-              acked_content_rev: -1.0,
-              seen_rev: -1.0,
-              adopted: -1,
-              generation: -1,
-              composing_base: Option::None,
-              moves_by_user: false,
-              seen_user_seq: collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0),
-              core_sync: .Synced,
-              pending_before_adopt: Option::None,
-              probe_in_flight: false,
-              draft_id: "",
-              content_rev: -1.0,
-              local_content_seq: 0,
-              in_flight_text: 0,
-              on_non_text_settled: Option::None,
-            }
-            let topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-            // (the draft's own reactions, held while a field of it is read, stopped as the last reader leaves: the
-            // field's words followed for what the core reads of them, and the core's composer topic adopted)
-            let following = signals::held_while_read(fn() {
-              // (what the core reads of its field's words: its marks, its `@` words, refs.mbt; its `/` skills, skills.mbt)
-              refs_follow(src, key, state.field)
-              skills_follow(key, state.field)
-              signals::effect(fn() {
-                let t = topic.get()
-                state.pending.get() |> ignore
-                let composing = state.field.composing()
-                signals::untracked(fn() {
-                  let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-                  match writing_adopt(key, state, t.value, t.version, generation, fresh, composing) {
-                    Some(flush_words) => {
-                      for cached in writing_cache.v {
-                        if physical_equal(cached.value.state, state) {
-                          writing_text(src, cached.value, flush_words)
-                          break
-                        }
-                      }
+      // (made on its own, no scope's: it outlives the view that first asks for it, so what follows for it goes with no
+      // caller; and nothing of its making is hung on what is running, whose own reads go on after it)
+      let w : Writing = signals::detached(fn() {
+        let state : WritingState = WritingState::{
+          field: ui::Field::new(),
+          text: signals::signal("", same=fn(a, b) { a == b }),
+          quotes: signals::signal([], same=fn(a, b) { a == b }),
+          files: signals::signal([], same=fn(a, b) { a == b }),
+          focus: signals::signal("", same=fn(a, b) { a == b }),
+          starting: signals::signal(false),
+          error: signals::signal("", same=fn(a, b) { a == b }),
+          ready: signals::signal(false),
+          uploading: signals::signal(false),
+          pending: signals::signal(0),
+          acked: 0.0,
+          acked_draft_id: "",
+          acked_content_rev: -1.0,
+          seen_rev: -1.0,
+          adopted: -1,
+          generation: -1,
+          composing_base: Option::None,
+          moves_by_user: false,
+          seen_user_seq: collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0),
+          core_sync: .Synced,
+          pending_before_adopt: Option::None,
+          probe_in_flight: false,
+          draft_id: "",
+          content_rev: -1.0,
+          local_content_seq: 0,
+          in_flight_text: 0,
+          on_non_text_settled: Option::None,
+        }
+        let topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
+        // (the draft's own reactions, held while a field of it is read, stopped as the last reader leaves: the
+        // field's words followed for what the core reads of them, and the core's composer topic adopted)
+        let following = signals::held_while_read(fn() {
+          // (what the core reads of its field's words: its marks, its `@` words, refs.mbt; its `/` skills, skills.mbt)
+          refs_follow(src, key, state.field)
+          skills_follow(key, state.field)
+          signals::effect(fn() {
+            let t = topic.get()
+            state.pending.get() |> ignore
+            let composing = state.field.composing()
+            signals::untracked(fn() {
+              let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
+              match writing_adopt(key, state, t.value, t.version, generation, fresh, composing) {
+                Some(flush_words) => {
+                  for cached in writing_cache.v {
+                    if physical_equal(cached.value.state, state) {
+                      writing_text(src, cached.value, flush_words)
+                      break
                     }
-                    Option::None => ()
                   }
-                  if !composing {
-                    refs_flush_deferred_sync(key)
-                  }
-                })
-              }, loc="src/sfbase/compose.pion@stillfail")
-              |> ignore
-            }, loc="src/sfbase/compose.pion@stillfail")
-            Writing::{
-              key: key,
-              field: state.field,
-              text: writing_value(state.text, following, fn(a, b) { a == b }),
-              quotes: writing_value(state.quotes, following, fn(a, b) { a == b }),
-              files: writing_value(state.files, following, fn(a, b) { a == b }),
-              focus: writing_value(state.focus, following, fn(a, b) { a == b }),
-              starting: writing_value(state.starting, following, fn(a, b) { a == b }),
-              error: writing_value(state.error, following, fn(a, b) { a == b }),
-              ready: writing_value(state.ready, following, fn(a, b) { a == b }),
-              uploading: writing_value(state.uploading, following, fn(a, b) { a == b }),
-              pending: state.pending,
-              state: state,
-              following: following,
-              taken: Option::None,
-            }
-          })
-        })
-        ww.stop()
-        made
+                }
+                Option::None => ()
+              }
+              if !composing {
+                refs_flush_deferred_sync(key)
+              }
+            })
+          }, loc="src/sfbase/compose.pion@stillfail")
+          |> ignore
+        }, loc="src/sfbase/compose.pion@stillfail")
+        Writing::{
+          key: key,
+          field: state.field,
+          text: writing_value(state.text, following, fn(a, b) { a == b }),
+          quotes: writing_value(state.quotes, following, fn(a, b) { a == b }),
+          files: writing_value(state.files, following, fn(a, b) { a == b }),
+          focus: writing_value(state.focus, following, fn(a, b) { a == b }),
+          starting: writing_value(state.starting, following, fn(a, b) { a == b }),
+          error: writing_value(state.error, following, fn(a, b) { a == b }),
+          ready: writing_value(state.ready, following, fn(a, b) { a == b }),
+          uploading: writing_value(state.uploading, following, fn(a, b) { a == b }),
+          pending: state.pending,
+          state: state,
+          following: following,
+          taken: Option::None,
+        }
       })
       writing_cache.v.push(WritingCached::{ source: src, key: key, value: w, used: writing_cache_tick.v })
       writings.set(key, w)
