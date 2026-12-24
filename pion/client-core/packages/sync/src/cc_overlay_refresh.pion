@@ -1,8 +1,10 @@
 // The target as the outbox knew it, even if its change has been rolled back by the time
 // the frame is taken. Never derive an upload's thread from "outbox" or a call's params.
+import "base_codec"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 struct OverlayTarget {
   event : CoreEvent
@@ -128,4 +130,101 @@ fn ClientCore::overlay_chat(self : ClientCore, t : ChatTally, hint : Option[Int]
   }
   t.non_row_touch = true
   t.threads.set(chat_thread_key(at, th), true)
+}
+
+fn overlay_opt_nonempty_str(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+fn LocalOutbox::verified_overlay_thread(self : LocalOutbox, ov : ChangingOverlay) -> Option[Int] {
+  if self.skip_overlay_thread_hint { return None }
+  let th = match ov.change_thread() {
+    Some(t) if t > 0 => t
+    _ => return None
+  }
+  let th_tag = "thread:" + th.to_string()
+  if ov.chat_id != "" && ov.chat_id != th_tag {
+    if ov.chat_id.starts_with("thread:") { return None }
+    if views::bound_thread_for_session(self.db, ov.station, ov.chat_id) != Some(th) { return None }
+  }
+  if ov.resolved_session is Some(sess) && sess != "" && sess != ov.chat_id {
+    if views::bound_thread_for_session(self.db, ov.station, sess) != Some(th) { return None }
+  }
+  if ov.raw_json.contains("\"id\"") || ov.raw_json.contains("\"session\"") || ov.raw_json.contains("\"chat\"") || ov.raw_json.contains("\"thread\"") {
+    let j = match base_codec::json_parse(ov.raw_json) {
+      base_codec::JsonParseResult::Ok(parsed) => parsed
+      base_codec::JsonParseResult::Err(_) => return None
+    }
+    if let Some(cid) = overlay_opt_nonempty_str(j, "id") {
+      if cid != ov.chat_id && Some(cid) != ov.resolved_session {
+        if views::bound_thread_for_session(self.db, ov.station, cid) != Some(th) { return None }
+      }
+    }
+    if let Some(rsess) = overlay_opt_nonempty_str(j, "session") {
+      if rsess != ov.chat_id && Some(rsess) != ov.resolved_session {
+        if views::bound_thread_for_session(self.db, ov.station, rsess) != Some(th) { return None }
+      }
+    }
+    if let Some(rch) = overlay_opt_nonempty_str(j, "chat") {
+      if rch.starts_with("thread:") {
+        if rch != th_tag { return None }
+      } else if rch != ov.chat_id && Some(rch) != ov.resolved_session {
+        if views::bound_thread_for_session(self.db, ov.station, rch) != Some(th) { return None }
+      }
+    }
+    if let Some(rth) = j_opt_int64(j, "thread") {
+      if rth.to_int() != th { return None }
+    }
+  }
+  Some(th)
+}
+
+fn LocalOutbox::merge_overlay_threads(self : LocalOutbox, ovs : Array[ChangingOverlay]) -> Option[Int] {
+  if self.skip_overlay_thread_hint || ovs.length() == 0 { return None }
+  let first = match self.verified_overlay_thread(ovs[0]) {
+    Some(th) if th > 0 => th
+    _ => return None
+  }
+  for i in 1..<ovs.length() {
+    match self.verified_overlay_thread(ovs[i]) {
+      Some(th) if th == first => ()
+      _ => return None
+    }
+  }
+  Some(first)
+}
+
+pub struct DeferredOverlayCapture {
+  pub targets : Array[(String, Option[Int])]
+  pub mut overflow : Bool
+}
+
+pub fn DeferredOverlayCapture::new() -> DeferredOverlayCapture {
+  DeferredOverlayCapture::{ targets: [], overflow: false }
+}
+
+pub fn ClientCore::overlay_row_matches(self : ClientCore, topic : protocol::Topic, station : String, thread : Option[Int]) -> Bool {
+  if station == "" || !station.contains("/") { return true }
+  if thread is Some(th) && th > 0 && self.can_read_station(station) {
+    self.row_may_read_thread(topic, station, th)
+  } else {
+    self.chat_topic_at(topic, station)
+  }
+}
+
+pub fn ClientCore::record_deferred_overlay(self : ClientCore, st : String, thread : Option[Int]) -> Unit {
+  match self.deferred_overlay_capture {
+    Some(cap) => {
+      if cap.overflow { return }
+      if cap.targets.length() >= 64 {
+        cap.overflow = true
+        return
+      }
+      cap.targets.push((st, thread))
+    }
+    None => ()
+  }
 }

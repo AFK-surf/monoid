@@ -133,7 +133,7 @@ fn LocalOutbox::publish_first_sends(self : LocalOutbox, first : FirstChatSends) 
 
 fn LocalOutbox::tell_first_sends(self : LocalOutbox, first : FirstChatSends) -> Unit {
   self.outbox.tell(CoreEvent::OverlayApplied(first.station, first.session, "pending_queue"))
-  (self.on_overlay_changed)(first.station)
+  self.notify_overlay_changed(first.station, None)
 }
 
 fn LocalOutbox::queue_first_send(self : LocalOutbox, rt : effect::Runtime, station : String, session : String, id : String, message : base_codec::Json, on_kept : () -> Unit) -> sql::SqlResult[Unit] {

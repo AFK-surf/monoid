@@ -519,12 +519,16 @@ fn LocalOutbox::acknowledge_rename(self : LocalOutbox, ov : ChangingOverlay) -> 
     }
   }) {
     sql::SqlResult::Ok(_) => {
+      let changed_ovs : Array[ChangingOverlay] = []
       for old in older {
-        let _ = self.remove_queued_overlay(old.station, old.op_id)
+        if let Some(old_ov) = self.remove_queued_overlay(old.station, old.op_id) {
+          changed_ovs.push(old_ov)
+        }
       }
       if !keep {
         let _ = self.remove_queued_overlay(ov.station, ov.op_id)
-        (self.on_overlay_changed)(ov.station)
+        changed_ovs.push(ov)
+        self.notify_overlay_changed(ov.station, self.merge_overlay_threads(changed_ovs))
       }
       true
     }
