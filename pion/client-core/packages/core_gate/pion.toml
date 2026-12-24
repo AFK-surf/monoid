@@ -16,19 +16,18 @@ present = { workspace = true }
 protocol = { workspace = true }
 shell = { workspace = true }
 sql = { workspace = true }
-sqlite_ffi = { workspace = true }
+sqlite = { workspace = true }
 store = { workspace = true }
 sync = { workspace = true }
 vault_core = { workspace = true }
 views = { workspace = true }
 wire = { workspace = true }
 
-# (`sql_phys_meter.c`: a real file's dirty pages and commits, `phys_sqlite.pion`; `gate_fs.c`: a private temporary
-# directory and its removal; `station_sqlite.c`: the SQLite every gate's database is, `gate_sql.pion`)
+# (`gate_fs.c`: a private temporary directory, file size, and removal; pure-Pion `sqlite` backs `gate_sql.pion` and `phys_sqlite.pion`)
 [link.linux]
-c_sources = ["native/sql_phys_meter.c", "native/gate_fs.c", "native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
-libs = ["pthread", "sqlite3"]
+c_sources = ["native/gate_fs.c", "native/prof_reset.c"]
+libs = ["pthread"]
 
 [link.macos]
-c_sources = ["native/sql_phys_meter.c", "native/gate_fs.c", "native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
-libs = ["pthread", "sqlite3"]
+c_sources = ["native/gate_fs.c", "native/prof_reset.c"]
+libs = ["pthread"]

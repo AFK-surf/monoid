@@ -61,11 +61,11 @@ fn w200_wal_cleanup(dir : String, path : String) -> Unit {
   let _ = w200_rmdir(dir.as_cstr())
 }
 
-fn w200_wal_open(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
+fn w200_wal_open(world : World, tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
   let (dir, path) = w200_tmp_dir(tag)
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(tag, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(tag, path, world=Some(world))
   let db = w200_ok(store::open_account_db(sh.sh, tag)).db
   let page = sql::col_int(w200_ok(db.all("PRAGMA page_size"))[0], 0)
   let mode = sql::col_text(w200_ok(db.all("PRAGMA journal_mode"))[0], 0)
@@ -169,8 +169,8 @@ fn w200_answer_entry(db : sql::Sql, st : String, th : Int, seq : Int) -> Unit {
   let _ = w200_ok(db.run("INSERT OR REPLACE INTO entry(station,thread,n,json) VALUES (?,?,?,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(seq)]))
 }
 
-test "w200 warm updates restore chat_marks_sum and chat_marks_row with byte and FNV-1a64 parity" {
-  let (db, sh, dir, path) = w200_wal_open("w200-warm-parity")
+test "w200 warm updates restore chat_marks_sum and chat_marks_row with byte and FNV-1a64 parity" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-warm-parity")
   w200_roster(db, 3)
   let big = w200_opened_blob(2048)
   for s in 1..<4 {
@@ -261,8 +261,8 @@ test "w200 warm updates restore chat_marks_sum and chat_marks_row with byte and 
   w200_wal_cleanup(dir, path)
 }
 
-test "w200 R16-1: MarksRowPending 10000-round overlap, cap >1024, overwrite, drop_sum and advance_over_chat_writes" {
-  let (db, sh, dir, path) = w200_wal_open("w200-r16-pending")
+test "w200 R16-1: MarksRowPending 10000-round overlap, cap >1024, overwrite, drop_sum and advance_over_chat_writes" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-r16-pending")
   let p = store::MarksRowPending::new()
   let slim = match store::chat_marks_slim_parsed("{\"id\":\"c\",\"title\":\"T\",\"opened\":[1]}") { Some(j) => j; None => panic("slim") }
   let cap = store::MARKS_ROW_PENDING_MOST
@@ -372,8 +372,8 @@ test "w200 R16-1: MarksRowPending 10000-round overlap, cap >1024, overwrite, dro
   w200_wal_cleanup(dir, path)
 }
 
-test "w200 R16-2: outer soon_tx rollback discards pending warm sums and rows" {
-  let (db, sh, dir, path) = w200_wal_open("w200-r16-rollback")
+test "w200 R16-2: outer soon_tx rollback discards pending warm sums and rows" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-r16-rollback")
   w200_roster(db, 1)
   let st = w200_st(1)
   let big = w200_opened_blob(1024)
@@ -422,8 +422,8 @@ test "w200 R16-2: outer soon_tx rollback discards pending warm sums and rows" {
   w200_wal_cleanup(dir, path)
 }
 
-test "w200 R16-2b: same MarksMemo drops revoked unsettled_base after outer soon_tx rollback while keeping sent_in" {
-  let (db, sh, dir, path) = w200_wal_open("w200-r16-same-memo-rb")
+test "w200 R16-2b: same MarksMemo drops revoked unsettled_base after outer soon_tx rollback while keeping sent_in" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-r16-same-memo-rb")
   w200_roster(db, 1)
   let st = w200_st(1)
   let big = w200_opened_blob(1024)
@@ -472,8 +472,8 @@ test "w200 R16-2b: same MarksMemo drops revoked unsettled_base after outer soon_
   w200_wal_cleanup(dir, path)
 }
 
-test "w200 R16-2c: inner savepoint rollback drops revoked unsettled_base while outer soon_tx stays open" {
-  let (db, sh, dir, path) = w200_wal_open("w200-r16-inner-sp")
+test "w200 R16-2c: inner savepoint rollback drops revoked unsettled_base while outer soon_tx stays open" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-r16-inner-sp")
   w200_roster(db, 1)
   let st = w200_st(1)
   let big = w200_opened_blob(1024)
@@ -530,8 +530,8 @@ test "w200 R16-2c: inner savepoint rollback drops revoked unsettled_base while o
 
   // Cross-DB isolation: open db2 on the same shell so db2.id != db.id; db1 inner rollback must not clear db2 memo.
   let (dir2, path2) = w200_tmp_dir("w200-r16-inner-sp-db2")
-  sqlite_shell::seed_empty_account_file(path2)
-  sh.keep_wal_file("w200-r16-inner-sp-db2", path2)
+  sqlite_shell::seed_empty_account_file(world, path2)
+  sh.keep_wal_file("w200-r16-inner-sp-db2", path2, world=Some(world))
   let db2 = w200_ok(store::open_account_db(sh.sh, "w200-r16-inner-sp-db2")).db
   w200_ok(store::ensure_chat_indexes_later(db2, fn(_ : String) -> Bool { true }))
   w200_roster(db2, 1)
@@ -566,8 +566,8 @@ test "w200 R16-2c: inner savepoint rollback drops revoked unsettled_base while o
   w200_wal_cleanup(dir, path)
 }
 
-test "w200 R16-3: sparse/invalid JSON rows and >64 waits drop_sum degradation and recovery" {
-  let (db, sh, dir, path) = w200_wal_open("w200-r16-waits")
+test "w200 R16-3: sparse/invalid JSON rows and >64 waits drop_sum degradation and recovery" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-r16-waits")
   w200_roster(db, 1)
   let st = w200_st(1)
   let big = w200_opened_blob(512)
@@ -639,8 +639,8 @@ fn w200_assert_thread_before_entry(db : sql::Sql, sql_text : String, param_json 
   w200_must(t_pos >= 0 && e_pos > t_pos, label + " expected SEARCH t before entry scan: " + plan)
 }
 
-test "w200 person_said_after_many EQP, dedup and semantics across spanned, indexed and fallback" {
-  let (db, sh, dir, path) = w200_wal_open("w200-person-eqp")
+test "w200 person_said_after_many EQP, dedup and semantics across spanned, indexed and fallback" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w200-person-eqp")
   let st_a = "ws/st:1"
   let st_b = "ws/st\u{1}2"
   // Ensure entry_span is ready on the fresh DB.

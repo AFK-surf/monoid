@@ -35,11 +35,11 @@ test "move targets read chat parts once, fall back only for missing rows and ski
   let again = sci_open(s, "move-pages")
   let overflow = 50 * (200000 / sci_count(again, "PRAGMA page_size"))
   let copy = sci_copy(s, "move-pages", "move-pages-copy")
-  let (parts, n) = sci_misses("move-pages-copy", reads[0], ["w1/", "w10"])
+  let (parts, n) = sci_misses(copy, reads[0], ["w1/", "w10"])
   // A direct overflow read of json bypasses SQLite's cache counter. Read confirmed past it
   // from the table first, as in the station index test, so the counter sees the overflow chain.
   let old = "SELECT confirmed, json FROM station INDEXED BY station_kind_address WHERE kind='overview' AND address >= ? AND address < ?"
-  let (full, m) = sci_misses("move-pages-copy", old, ["w1/", "w10"])
+  let (full, m) = sci_misses(copy, old, ["w1/", "w10"])
   ch_must(n == 50 && m == 50 && parts.to_int() * 20 < overflow && full.to_int() >= overflow, "rows " + n.to_string() + "/" + m.to_string() + " parts/full pages: " + parts.to_string() + "/" + full.to_string())
   let _ = copy.close()
   sci_run(again, "UPDATE station_part SET chat=NULL WHERE address='w1/s0'")

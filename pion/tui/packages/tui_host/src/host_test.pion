@@ -4,11 +4,11 @@ extern "C" fn test_data_dir() -> Ptr = "tui_test_data_dir"
 extern "C" fn test_remove_data_dir() -> Int64 = "tui_test_remove_data_dir"
 extern "C" fn test_wait(fd : Int64, timeout : Int64) -> Int64 = "tui_test_wait"
 
-test "real native core delivers empty accounts through poll and drain" {
+test "real native core delivers empty accounts through poll and drain" (world : World) {
   let path = test_data_dir()
   expect(!ptr_is_null(path), "make a temporary data directory")
   let dir = cstr_to_str(path)
-  expect(start(data_dir=dir, cloud="http://127.0.0.1:1") is Ok(_), "start the real native core")
+  expect(start(world, data_dir=dir, cloud="http://127.0.0.1:1") is Ok(_), "start the real native core")
   expect(data_directory() == Some(dir), "core uses the TUI data directory")
   let accounts = subscribe(Topic::Accounts)
   let deadline = core::monotonic_ms() + 5000.0

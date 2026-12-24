@@ -380,8 +380,8 @@ test "w208 R16-5: same-station row_told clears group_window and keeps clear_wind
   sh.dispose()
 }
 
-test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switch and untracked write fail closed" {
-  let (db, sh, dir, path) = w200_wal_open("w208-r16-6")
+test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switch and untracked write fail closed" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w208-r16-6")
   w208_seed(db, "w/s0", 6, project="alpha")
   let st0 = [make_station("w/s0", "s0", "Main")]
   let marks = ViewerMarks::new("lin@example.com")
