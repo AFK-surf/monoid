@@ -242,7 +242,7 @@ fn install_helper_bundle_fs(
   }
   let dest = dir + "/" + drive_base_name(app)
   if helper_bundle_matches(real_source, dest) {
-    return Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: false, had_existing: true }))
+    return Ok(HelperInstallResult::{ path: dest, replaced: false, had_existing: true })
   }
   if !station_sys::mkdir_p(dir) {
     return Err("cannot prepare the still.fail Helper directory")
@@ -267,7 +267,7 @@ fn install_helper_bundle_fs(
     return Err("cannot install still.fail Helper")
   }
   if had_dest { helper_rm_tree(old) }
-  Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest }))
+  Ok(HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest })
 }
 
 /// Copies the release's helper `.app` bundle into `dir` unless the installed copy matches all code/signature files.
@@ -289,7 +289,7 @@ fn install_helper_bundle(
   }
   let dest = dir + "/" + drive_base_name(app)
   if helper_bundle_matches(real_source, dest) {
-    return Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: false, had_existing: true }))
+    return Ok(HelperInstallResult::{ path: dest, replaced: false, had_existing: true })
   }
   if !station_sys::mkdir_p(dir) {
     return Err("cannot prepare the still.fail Helper directory")
@@ -315,7 +315,7 @@ fn install_helper_bundle(
     return Err("cannot install still.fail Helper")
   }
   if had_dest { helper_rm_tree(old) }
-  Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest }))
+  Ok(HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest })
 }
 
 fn helper_parse_reply(raw : String) -> Result[base_codec::Json, HelperRefusal] {
@@ -668,14 +668,18 @@ fn DesktopHelper::ensure_with_launcher(
   launcher : Option[(String, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   on_grace : Option[() -> Unit] = None,
 ) -> Result[Unit, String] {
-  let hello = fn() -> HelperHello { self.hello_probe(w, stop) }
   let bundle = self.bundle(w)
+  let hello = fn() -> HelperHello { self.hello_probe(w, stop, wanted=drive_base_name(bundle)) }
   let mut quitting = false
   self.ensure_with_attempt(
     force,
     fn() -> Bool { host_runtime::cancelled(stop) },
     hello,
-    fn() -> Result[HelperInstallResult, String] { install_helper_bundle(w, stop, bundle, self.data + "/helper") },
+    fn() -> Result[HelperInstallResult, String] {
+      let installed = install_helper_bundle(w, stop, bundle, self.data + "/helper")?
+      helper_drop_others(w, self.data + "/helper", installed.path)
+      Ok(installed)
+    },
     fn(_old_pid : Int64) -> Bool {
       if host_runtime::cancelled(stop) { return false }
       quitting = true
@@ -685,12 +689,7 @@ fn DesktopHelper::ensure_with_launcher(
       true
     },
     fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] {
-      let replacing = quitting || helper_other_bundles(self.data + "/helper", bundle).length() > 0
-      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=replacing)?
-      for other in helper_drop_others(self.data + "/helper", bundle) {
-        host_upkeep::station_log_warn(w, "helper", "another product's Helper not taken away", [("app", base_codec::json_str(other))])
-      }
-      Ok(())
+      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=quitting)
     },
     wanted=drive_base_name(bundle),
   )
@@ -722,6 +721,7 @@ fn DesktopHelper::launch_installed(
           HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
           HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
           HelloCancelled => return Err("station stopping")
+          HelloOther(_) => break
           HelloDown => ()
         }
         if !saw_busy && helper_lock_state(lock) is LockBusy {
@@ -735,7 +735,7 @@ fn DesktopHelper::launch_installed(
         HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
         HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
         HelloCancelled => return Err("station stopping")
-        HelloDown => ()
+        HelloOther(_) | HelloDown => ()
       }
     }
   }
@@ -753,7 +753,7 @@ fn DesktopHelper::launch_installed(
           HelloUp(_) => if !replacing { attempt[1] = -1000000000L; return Ok(()) }
           HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
           HelloCancelled => return Err("station stopping")
-          HelloDown => ()
+          HelloOther(_) | HelloDown => ()
         }
         helper_evict_orphan(w, stop, self.data)
         if host_runtime::cancelled(stop) { return Err("station stopping") }
@@ -783,7 +783,7 @@ fn DesktopHelper::launch_installed(
     match hello() {
       HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
       HelloCancelled => return Err("station stopping")
-      HelloBusy(_) | HelloDown => ()
+      HelloOther(_) | HelloBusy(_) | HelloDown => ()
     }
     sleep_ms(w, 50) // timer: wait for LaunchServices to publish the external Helper's socket.
   }

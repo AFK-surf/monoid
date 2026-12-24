@@ -369,14 +369,14 @@ test("the Helper is the station's product's: monoid's installs monoid Helper in 
   setStationCloud(null);
   const events: string[] = [];
   const servers: net.Server[] = [];
-  const answering = async (socket: string) => {
+  const answering = async (socket: string, app: string) => {
     const pid = 5000 + servers.length;
     const srv = net.createServer((s) => {
       s.on("error", () => {});
       s.on("data", (d) => {
         const op = JSON.parse(d.toString().split("\n")[0]!).op;
         if (op === "quit") events.push(`quit:${pid}`);
-        s.write(`${JSON.stringify({ ok: true, pid })}\n`);
+        s.write(`${JSON.stringify({ ok: true, pid, app })}\n`);
         if (op !== "watch") s.end();
       });
     });
@@ -392,7 +392,7 @@ test("the Helper is the station's product's: monoid's installs monoid Helper in 
     launch: async (app, env) => {
       events.push(app);
       if (fail) throw new Error("no one is signed in");
-      await answering(env.STILLFAIL_HELPER_SOCKET!);
+      await answering(env.STILLFAIL_HELPER_SOCKET!, app);
     },
   });
   const before = station();
@@ -404,9 +404,8 @@ test("the Helper is the station's product's: monoid's installs monoid Helper in 
   setStationCloud("https://app.monoid.build");
   fail = true;
   await assert.rejects(before.ensure(), /no one is signed in/);
-  assert.ok(existsSync(join(dir, HELPER_APP)));
-  await answering(join(dir, "helper.sock"));
-  // The next station still finds the other one, so what answers is not taken for its own.
+  await answering(join(dir, "helper.sock"), join(dir, HELPER_APP));
+  // The next station finds the other one still up, which says whose it is.
   fail = false;
   events.length = 0;
   const helper = station();

@@ -50,7 +50,8 @@ const QUIT_WAIT_MS = 2_000;
 
 export type LockRead = { state: "missing" } | { state: "ok"; text: string } | { state: "unsafe" };
 export type EvictResult = "clear" | "still-held";
-type HelloInfo = { status: "up"; pid: number | null } | { status: "down" } | { status: "busy"; error: string };
+/// `other`: another product's, from before the station changed cloud (it says which app it is).
+type HelloInfo = { status: "up"; pid: number | null; other: boolean } | { status: "down" } | { status: "busy"; error: string };
 
 export function parseLockPid(raw: string): number {
   const s = raw.trim();
@@ -278,7 +279,7 @@ export async function install(app: string, dir: string): Promise<{ path: string;
         }
       }));
   if (!same.includes(false)) {
-    return { path, replaced: (await otherBundles(dir, path)).length > 0, hadExisting: existing.exists };
+    return { path, replaced: false, hadExisting: existing.exists };
   }
   await mkdir(dir, { recursive: true });
   const staging = join(dir, `.staging-${randomBytes(4).toString("hex")}`);
@@ -290,16 +291,18 @@ export async function install(app: string, dir: string): Promise<{ path: string;
   await rename(path, old).catch((error) => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
   await rename(staging, path);
   await rm(old, { recursive: true, force: true });
-  return { path, replaced: true, hadExisting: existing.exists || (await otherBundles(dir, path)).length > 0 };
+  return { path, replaced: true, hadExisting: existing.exists };
 }
 
-/// The other products' Helpers in `dir`, from before the station changed cloud: one there means its process may be the
-/// one running. Each is taken away only once `path`'s is up, so a station that ends in between leaves it for the next
-/// one to see. No other name is ever looked at: what a person keeps there is theirs.
-async function otherBundles(dir: string, path: string): Promise<string[]> {
-  const names = [STILLFAIL, ...PRODUCTS.map((p) => p.product)].map((p) => `${p.name} Helper.app`);
-  const there = await Promise.all(names.map((name) => lstat(join(dir, name)).then(() => name !== basename(path), () => false)));
-  return names.filter((_, i) => there[i]).map((name) => join(dir, name));
+/// Takes the other products' Helpers out of `dir`, from before the station changed cloud, now that `path` is there. No
+/// other name is ever looked at: what a person keeps there is theirs. One still running says which it is (`HelloInfo`
+/// `other`), so nothing depends on its app being there.
+async function dropOthers(dir: string, path: string): Promise<void> {
+  for (const product of [STILLFAIL, ...PRODUCTS.map((p) => p.product)]) {
+    const other = join(dir, `${product.name} Helper.app`);
+    if (other === path) continue;
+    await rm(other, { recursive: true, force: true }).catch((error) => log.warn("helper", "another product's Helper not taken away", { app: other, error: (error as Error).message }));
+  }
 }
 
 export class HelperApp {
@@ -481,14 +484,15 @@ export class HelperApp {
     } else {
       const installed = await install(app, this.dir);
       path = installed.path;
+      await dropOthers(this.dir, path);
       this.#installed = path;
       this.#pendingRestart = installed.replaced && installed.hadExisting;
       if (this.#quitting) throw new Error("still.fail Helper is stopping");
     }
     const info = await this.#helloInfo();
     if (info.status === "busy") throw new Error(info.error);
-    // Its code changed: the one running is the old one.
-    if (info.status === "up" && this.#pendingRestart) {
+    // Its code or its product changed: the one running is the old one.
+    if (info.status === "up" && (this.#pendingRestart || info.other)) {
       if (this.#quitting) throw new Error("still.fail Helper is stopping");
       let quitSent = true;
       await this.#ask({ op: "quit" }).catch(() => {
@@ -514,9 +518,6 @@ export class HelperApp {
     await this.#launch(path, { STILLFAIL_HELPER_SOCKET: this.socket });
     await this.back();
     this.#pendingRestart = false;
-    for (const other of await otherBundles(this.dir, path)) {
-      await rm(other, { recursive: true, force: true }).catch((error) => log.warn("helper", "another product's Helper not taken away", { app: other, error: (error as Error).message }));
-    }
   }
 
   /// Until it answers again (started, or starting itself again for a grant), at most `ms`.
@@ -524,7 +525,8 @@ export class HelperApp {
     const until = this.#clock.currentTimeMillisUnsafe() + ms;
     for (;;) {
       if (this.#quitting) throw new Error("still.fail Helper is stopping");
-      if (await this.#hello()) return;
+      const info = await this.#helloInfo();
+      if (info.status === "up" && !info.other) return;
       if (this.#clock.currentTimeMillisUnsafe() > until) throw new Error("still.fail Helper did not start");
       await this.#sleep(100);
       if (this.#quitting) throw new Error("still.fail Helper is stopping");
@@ -547,7 +549,8 @@ export class HelperApp {
     try {
       const answer = await this.#askOnSocket(socket, { op: "hello" });
       if (answer?.ok !== true) return { status: "busy", error: "still.fail Helper returned an unexpected hello reply" };
-      return { status: "up", pid: typeof answer?.pid === "number" ? answer.pid : null };
+      const other = typeof answer.app === "string" && basename(answer.app) !== basename(this.#app());
+      return { status: "up", pid: typeof answer.pid === "number" ? answer.pid : null, other };
     } catch (error) {
       return { status: "busy", error: (error as Error).message || "still.fail Helper did not answer in time" };
     }

@@ -23,6 +23,8 @@ enum HelperLockState {
 
 enum HelperHello {
   HelloUp(Int64)
+  // Another product's, from before the station changed cloud: it says which app it is.
+  HelloOther(Int64)
   HelloDown
   HelloBusy(String)
   HelloCancelled
@@ -63,6 +65,7 @@ fn DesktopHelper::hello_probe(
   self : DesktopHelper,
   w : World,
   stop : host_runtime::CancelToken,
+  wanted : String = "",
 ) -> HelperHello {
   if host_runtime::cancelled(stop) { return HelloCancelled }
   let token = match helper_token(self.data) { Ok(t) => t; Err(_) => return HelloDown }
@@ -79,7 +82,9 @@ fn DesktopHelper::hello_probe(
   match answer {
     Ok(doc) => {
       if base_codec::json_get(doc, "ok") is Some(Bool(true)) {
-        HelloUp(station_common::json_int64_field(doc, "pid").unwrap_or(0L))
+        let pid = station_common::json_int64_field(doc, "pid").unwrap_or(0L)
+        let app = drive_base_name(station_common::json_str_field(doc, "app").unwrap_or(""))
+        if wanted != "" && app != "" && app != wanted { HelloOther(pid) } else { HelloUp(pid) }
       } else {
         HelloBusy("still.fail Helper returned an unexpected hello reply")
       }
@@ -128,9 +133,12 @@ fn DesktopHelper::ensure_with_attempt(
           attempt[1] = -1000000000L
           Err(msg)
         }
-        HelloUp(old_pid) => {
+        HelloUp(_) if inst[1] != "1" => {
           attempt[1] = -1000000000L
-          if inst[1] != "1" { return Ok(()) }
+          Ok(())
+        }
+        HelloUp(old_pid) | HelloOther(old_pid) => {
+          attempt[1] = -1000000000L
           if is_cancelled() { return Err("station stopping") }
           let quit_sent = quit(old_pid)
           if !quit_sent && is_cancelled() { return Err("station stopping") }

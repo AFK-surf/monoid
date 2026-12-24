@@ -492,6 +492,8 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
   let srv_stop = AtomicInt::new(0)
   let srv_done : Channel[Bool] = Channel::new(1)
   let quit_seen : Channel[Bool] = Channel::new(1)
+  // (1: what answers says it is another product's)
+  let others = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while srv_stop.load() == 0 {
@@ -504,7 +506,8 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
           tcp_close(w, cfd)
           let _ = quit_seen.try_send(true)
         } else {
-          let _ = tcp_write(w, cfd, "{\"ok\":true,\"pid\":777}\n")
+          let app = if others.load() == 1 { "/x/monoid Helper.app" } else { "/x/" + HELPER_APP }
+          let _ = tcp_write(w, cfd, "{\"ok\":true,\"pid\":777,\"app\":\"" + app + "\"}\n")
           tcp_close(w, cfd)
         }
       }
@@ -550,31 +553,48 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
     )
     debug_assert(up_res is Ok(()) && up_launches.load() == 1, "upgrade waited and launched once")
 
-    // 3) One of another product that does not quit and still answers is never taken for the new one: while it cannot be
-    // ended (no process of ours holds the lock) the start fails, and its app stays for the next station to see.
-    let other = helper_dir + "/monoid Helper.app"
-    make_named_helper(other, "code")
+    // 3) Another product's Helper that does not quit and still answers is never taken for ours: while it cannot be ended
+    // (no process of ours holds the lock) the start fails.
+    others.store(1)
     let stuck = spawn_flock_child(w, lock)
     let sw_launches = AtomicInt::new(0)
     let launcher = fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] {
       let _ = sw_launches.fetch_add(1)
       debug_assert(helper_lock_state(lock) is LockFree, "the old one gone before the new one starts")
+      others.store(0)
       Ok(())
     }
-    let helper_sw = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(3000000L))
-    let stuck_res = helper_sw.ensure_with_launcher(w, host_runtime::CancelToken::new(), launcher=Some(launcher))
-    debug_assert(stuck_res is Err(_) && sw_launches.load() == 0 && fs_exists(w, other), "the old one not taken for the new one")
+    let ensure_sw = fn(helper : DesktopHelper) -> Result[Unit, String] {
+      helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), force=true, launcher=Some(launcher))
+    }
+    let stuck_res = ensure_sw(DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(3000000L)))
+    debug_assert(stuck_res is Err(_) && sw_launches.load() == 0, "the old one not taken for the new one")
     stop_flock_child(w, stuck)
 
-    // The same, its process ours: ended, then the new one started and the other app taken away.
-    let _ = hc_path_unlink((other + HELPER_PROGRAM).as_cstr())
-    debug_assert(hc_helper_symlink(sleep_src.as_cstr(), (other + HELPER_PROGRAM).as_cstr()) == 0, "symlink the other one")
-    let deaf = spawn_orphan_helper_sleep(w, lock, other + HELPER_PROGRAM)
-    let helper_next = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(4000000L))
-    let sw_res = helper_next.ensure_with_launcher(w, host_runtime::CancelToken::new(), launcher=Some(launcher))
-    debug_assert(sw_res is Ok(()) && sw_launches.load() == 1 && !fs_exists(w, other), "ended, replaced and taken away")
+    // The same, its process ours: ended, then the new one started.
+    let deaf = spawn_orphan_helper_sleep(w, lock, fake_bin)
+    let helper_sw = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(4000000L))
+    debug_assert(ensure_sw(helper_sw) is Ok(()) && sw_launches.load() == 1, "ended and replaced")
     let _ = proc::child_wait(w, deaf)
     proc::child_close(w, deaf)
+    debug_assert(ensure_sw(helper_sw) is Ok(()) && sw_launches.load() == 1, "ours left as it is")
+
+    // 4) Another product's start cancelled on its way, whose Helper answers only as ours waits for one: not taken either.
+    let late = DesktopHelper::with_hooks(data, app, test_port=0, test_now=Some(5000000L))
+    let cut = late.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      launcher=Some(fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] { Err("cancelled") }),
+    )
+    debug_assert(cut is Err(_), "a start on its way")
+    let late_res = late.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      force=true,
+      launcher=Some(launcher),
+      on_grace=Some(fn() -> Unit { others.store(1); late.test_port.store(port) }),
+    )
+    debug_assert(late_res is Ok(()) && sw_launches.load() == 2, "started beside the late one")
 
     srv_stop.store(1)
     let wake_fd = tcp_connect(w, "127.0.0.1", port)
@@ -614,21 +634,25 @@ test "the Helper is the station's product's: monoid's installs monoid Helper in 
   }
   let mut quits = 0
   let mut launched : Array[String] = []
-  let mut up = false
+  // (the app of the Helper that is up, as it says it)
+  let mut up = ""
   let mut fail = false
   let ensure = fn(helper : DesktopHelper) -> Unit {
     let app = helper.bundle(w)
     let r = helper.ensure_with_attempt(
       true,
       fn() -> Bool { false },
-      fn() -> HelperHello { if up { HelloUp(4242L) } else { HelloDown } },
-      fn() -> Result[HelperInstallResult, String] { install_helper_bundle_fs(app, data + "/helper") },
+      fn() -> HelperHello { if up == "" { HelloDown } else if up == drive_base_name(app) { HelloUp(4242L) } else { HelloOther(4242L) } },
+      fn() -> Result[HelperInstallResult, String] {
+        let installed = install_helper_bundle_fs(app, data + "/helper")?
+        helper_drop_others(w, data + "/helper", installed.path)
+        Ok(installed)
+      },
       fn(_pid : Int64) -> Bool { quits = quits + 1; true },
       fn(path : String, _a : Array[Int64]) -> Result[Unit, String] {
         launched.push(path)
         if fail { return Err("no one is signed in") }
-        up = true
-        debug_assert(helper_drop_others(data + "/helper", path).length() == 0, "the others taken away")
+        up = drive_base_name(path)
         Ok(())
       },
       wanted=drive_base_name(app),
@@ -649,8 +673,8 @@ test "the Helper is the station's product's: monoid's installs monoid Helper in 
   cloud("https://app.monoid.build")
   fail = true
   ensure(helper)
-  debug_assert(quits == 1 && fs_exists(w, data + "/helper" + old), "the other one left to see")
-  // The next station still finds the other one, so what answers is not taken for its own.
+  debug_assert(quits == 1, "the other one asked to quit")
+  // The next station finds the other one still up, which says whose it is.
   fail = false
   let next = DesktopHelper::with_hooks(data, release + old, test_now=Some(1000000L), release=release)
   ensure(next)
