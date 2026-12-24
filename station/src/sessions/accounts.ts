@@ -392,8 +392,8 @@ export class Accounts {
     this.ensureSpentLoaded();
     const mapKey = scope === "" ? account : `${account}\0${scope}`;
     const prev = map.get(mapKey);
-    // (any other limit while such a mark stands leaves it one)
-    const admin = isAdminLimitMessage(message) || (prev?.admin === true && now <= prev.untilAt);
+    // (any other limit until such a mark's strikes decay leaves it one: tried again, it may be refused in other words)
+    const admin = isAdminLimitMessage(message) || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
     const hasOkQuota = quotaRead && !admin;
     let strikes = 1;
     if (!hasOkQuota && prev !== undefined) {

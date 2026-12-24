@@ -452,7 +452,7 @@ fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api 
 // A limit spent `account_key`, or its model group `scope` alone: an API key out of credits (`is_api`) for
 // CREDIT_COOLDOWN_MS; else for `spent_cooldown_ms`, backed off by the strikes in a row where no quota is read
 // (`accounts.ts` `recordSpentEntry` 1:1), or where it is not to be believed (`is_admin_limit_message`, and any other
-// limit while such a mark stands). Only a whole account's opens its circuit.
+// limit until such a mark's strikes decay). Only a whole account's opens its circuit.
 fn FailoverState::mark_spent_for_limit(
   self : FailoverState,
   db : sql_db::Db,
@@ -474,8 +474,8 @@ fn FailoverState::mark_spent_for_limit(
     self.persist_spent_row(key, now_ms, until_at, 1, 1L, db_opt=Some(db))
     return
   }
-  let standing = match self.spent_strikes.get(key) { Some((_, until)) => now_ms <= until; None => false }
-  let admin = station_drivers::is_admin_limit_message(message) || (standing && self.spent_admin.contains(key))
+  let kept = match self.spent_strikes.get(key) { Some((_, until)) => now_ms - until <= station_drivers::SPENT_STRIKE_DECAY_MS; None => false }
+  let admin = station_drivers::is_admin_limit_message(message) || (kept && self.spent_admin.contains(key))
   let has_ok_quota = has_ok_quota && !admin
   let mut strikes = 1
   let mut prev_active_until = 0L

@@ -29,12 +29,14 @@ test "admin limit: quota reads with room clear a personal plan's mark, never a T
   let owner2 = wt_test_owner(dir)
   owner2.failover.load_spent(db, now)
   debug_assert(spent(owner2, "lin@example.com", now + 60000L), "stands after a restart")
-  for step in [(2L, 2L), (3L, 4L)] {
+  // (tried again once its cooldown is over, it may be refused in other words: still a Team plan's)
+  for step in [(2L, 2L, team), (3L, 4L, "Resource has been exhausted (e.g. check quota)."), (4L, 8L, team)] {
     now = int_column(row(), "until_at") + 1000L
     debug_assert(!spent(owner2, "lin@example.com", now), "tried once its cooldown is over")
     debug_assert(!spent(owner2, "lin@example.com", now + 1000L), "asked again")
     now += 2000L
-    owner2.failover.mark_spent_for_limit(db, "lin@example.com", false, true, team, now, group="gemini")
+    owner2.failover.mark_spent_for_limit(db, "lin@example.com", false, true, step.2, now, group="gemini")
+    debug_assert(int_column(row(), "is_api") == SPENT_KIND_ADMIN && spent(owner2, "lin@example.com", now + 1000L), "stands whatever its words")
     debug_assert(int_column(row(), "strikes") == step.0, "strikes outlive a quota read with room")
     debug_assert(int_column(row(), "until_at") - now == step.1 * 3600000L, "cooldown doubled")
   }

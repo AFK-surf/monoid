@@ -1123,6 +1123,7 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   for (const said of ["Your usage limit has been reached.", "Quota pool exhausted."]) {
     assert.equal(noticeFailure(`⚠ ${said} Contact your administrator to enable overages.`), "rate_limit");
     assert.equal(noticeFailure(`Checked the build log.\n⚠ ${said} Contact your administrator to enable overages.\n`), "rate_limit");
+    assert.equal(noticeFailure(`Checked the build log.\n⚠ ${said} Contact your administrator to enable overages. Resets in 168h0m0s.`), "rate_limit");
   }
   assert.equal(noticeFailure("It said: Contact your administrator to enable overages."), null);
   // FB-91: third-party model quota reached (single line or after partial output).
