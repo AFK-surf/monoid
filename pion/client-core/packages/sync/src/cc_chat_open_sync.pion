@@ -218,6 +218,7 @@ pub struct ChatOpenSyncState {
   slots_by_station : Map[String, Map[String, Bool]]
   waiting_by_station : Map[String, Map[String, Bool]]
   making : Map[String, Bool]
+  ahead : Map[Int64, ChatAhead]
   mut next_slot_id : Int64
   mut next_req_gen : Int64
 }
@@ -228,6 +229,7 @@ pub fn ChatOpenSyncState::new() -> ChatOpenSyncState {
     slots_by_station: Map::new(),
     waiting_by_station: Map::new(),
     making: Map::new(),
+    ahead: Map::new(),
     next_slot_id: 1L,
     next_req_gen: 1L,
   }
@@ -351,6 +353,7 @@ pub fn ChatOpenSyncState::clear(self : ChatOpenSyncState) -> Unit {
   self.slots_by_station.clear()
   self.waiting_by_station.clear()
   self.making.clear()
+  for id in self.ahead.keys() { self.ahead.set(id, ChatAhead::{ owed: [] }) }
 }
 
 /// Drop open-chat slots ONLY for the given `stations` without disturbing other workspaces' open slots!
@@ -640,7 +643,7 @@ pub fn ClientCore::prepare_chat_open_sync(
         while idx > 0 && held_up_to_n[idx - 1] == held_up_to_n[idx] - 1 {
           idx -= 1
         }
-        self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
+        self.note_chat_entry_opened(st, th)
         let last_bound = if !online && span_max < latest {
           slot.capped_offline = true
           Some(span_max)
@@ -715,7 +718,7 @@ pub fn ClientCore::prepare_chat_open_sync(
     let first_from = if span_max > CHAT_PAGE { span_max - CHAT_PAGE + 1 } else { 1 }
     let first_held = self.entry_window_numbers(st, th, first_from, span_max, false)
     let first_n = if first_held.length() > 0 { first_held[0] } else { self.held_entry_min_n(st, th) }
-    self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
+    self.note_chat_entry_opened(st, th)
     let page = ChatPage::new(weighted)
     page.first = Some(first_n)
     page.last = Some(span_max)
@@ -829,6 +832,7 @@ fn ClientCore::chat_open_cold_stands(
 /// Cold-open fetch (`GET /threads/<th>/entries?limit=50` + optional `GET /threads/<th>`, via `POST /batch` unless
 /// `batch_refused` is active, falling back cleanly on `404 no route`, 1:1 with `chat-reconnect.test.ts` `[1]-[4]`).
 fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int, need_summary : Bool, read_parent : Option[ChatOpenReadParent]) -> Unit {
+  if self.chat_thread_ahead_owes(st, th, "cold", fn() { self.schedule_chat_open_cold(st, th, need_summary, read_parent) }) { return }
   let slot = self.chat_open_slot_for(st, th)
   if slot.cold_req != 0L || slot.retry_fiber.is_some() {
     return
@@ -1305,6 +1309,7 @@ fn ClientCore::schedule_chat_open_range(
   read_parent : Option[ChatOpenReadParent] = None,
   held : Option[ChatOpenHeld] = None,
 ) -> Unit {
+  if self.chat_thread_ahead_owes(st, th, "range", fn() { self.schedule_chat_open_range(st, th, from, to, weighted, _at, _at_offset, jump_to_latest, read_parent~) }) { return }
   let slot = self.chat_open_slot_for(st, th)
   match slot.range_in_flight {
     Some((rf, rt, _)) if rf == from && rt == to => return
@@ -1403,7 +1408,7 @@ fn ClientCore::schedule_chat_open_range(
           cur.cancel_retry()
           cur.retry_attempt = 0
           if jump_to_latest {
-            self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
+            self.note_chat_entry_opened(st, th)
             let page = ChatPage::new(weighted)
             page.first = Some(from)
             self.chat_pages.set(chat_page_key(st, th), page)

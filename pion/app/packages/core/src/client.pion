@@ -51,6 +51,8 @@ pub struct Sub {
   priv mut masked_auth_gen : Int
   priv mut masked_vault_gen : Int
   priv mut after_keep : Option[Int]
+  // (asked ahead of its page, not shown on one yet: Client::reading_ahead)
+  priv mut ahead : Bool
 }
 
 ///|
@@ -426,6 +428,7 @@ pub struct Client {
   priv mut epoch : Int
   priv retire_due : Array[(Int, Int)]
   priv mut generation : Int
+  priv mut asking_ahead : Bool
   priv mut beside : Option[Bytes]
   mut version : Int
   mut fatal : Option[String]
@@ -512,6 +515,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     epoch: 0,
     retire_due: [],
     generation: 0,
+    asking_ahead: false,
     beside: Option::None,
     version: 0,
     fatal: Option::None,
@@ -1538,6 +1542,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         masked_auth_gen: if is_masked { cur_a } else { 0 },
         masked_vault_gen: if is_masked { cur_v } else { 0 },
         after_keep: Option::None,
+        ahead: self.asking_ahead,
       }
       self.add_sub(s)
       self.by_key.set(look, s)
@@ -1737,6 +1742,27 @@ pub fn Client::sub_id(self : Client, topic : String, params? : collections::Orde
 }
 
 ///|
+/// Runs `read`: a topic first asked in it is asked ahead of its page (`ahead`), so the core leaves what a page shown
+/// does beside reading it (a chat's station read, its opening noted) till topic_shown. One asked already stays as it is.
+pub fn Client::reading_ahead(self : Client, read : () -> Unit) -> Unit {
+  let before = self.asking_ahead
+  self.asking_ahead = true
+  read()
+  self.asking_ahead = before
+}
+
+///|
+/// The topic is on a page now: one asked ahead (reading_ahead) is told to the core as shown, once.
+pub fn Client::topic_shown(self : Client, topic : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
+  guard collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) is Some(s) && s.ahead else { return }
+  s.ahead = false
+  // (one never asked yet, waiting for the one let go of before it, is asked as any page's)
+  if s.after_keep is Option::None {
+    (self.send)(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("shown", codec::Json::True)])).stringify())
+  }
+}
+
+///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
 pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
@@ -1759,6 +1785,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   perf_out("sub " + topic_name(s.topic))
   // keyed: lists the core keys (threads, chats…) change item by item rather than as whole lists (delta.mbt applies both)
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", codec::Json::True)])
+  if s.ahead { m.set("ahead", codec::Json::True) }
   match s.from {
     Some(f) => m.set("from", codec::Json::Number(f.to_double(), Option::None))
     Option::None => ()

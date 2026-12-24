@@ -106,6 +106,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let press_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   // (what a finger pressing it read ahead, let go as it is let go without opening it: a hold)
   let primed : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
+  // (when the press went down, and when it began to read its chat ahead: -1.0 not)
+  let pressed_at = signals::ref_new(-1.0)
+  let primed_at = signals::ref_new(-1.0)
   let opened = signals::ref_new(false)
   // (its chat's whole row, asked as the hand comes to it: held while the hand is on it, pointed at, its menu open, or
   // a press waits for it)
@@ -123,6 +126,14 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let i = signals::untracked(item)
     opened.v = true
     let r = row_ref(i)
+    if chat_open_timing.v is Some(_) {
+      let at = parent.cause_at()
+      let since = fn(t : Double) { if t >= 0.0 && at >= t { at - t } else { -1.0 } }
+      let ready = primed.v is Some(reader) && reader.read() is Some(st) && st.value is Some(_)
+      chat_pressed.v = Some(ChatPress::{
+        chat: r, at: at, press_ms: since(pressed_at.v), ahead_ms: if primed.v is Some(_) { since(primed_at.v) } else { -1.0 }, ahead_ready: ready,
+      })
+    }
     // A quick tap has no prefetch yet. Keep a reader from the open event until the page has its own, even if the
     // graph that first read the chat changes in a core reply before that page's first frame.
     let early = match primed.v {
@@ -841,6 +852,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       pressing.v = true
       ask_whole()
       down_at.v = Some((d.wx, d.wy))
+      pressed_at.v = row.cause_at()
       opened.v = false
       (press_due.v)()
       // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
@@ -850,7 +862,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         press_lit.set(true)
         if finger && !src.read_only {
           match primed.v { Some(reader) => { primed.v = Option::None; reader.cancel() }; Option::None => () }
-          primed.v = Some(src.lease_topic("chat", sfbase::chat_params(signals::untracked(r))))
+          primed_at.v = row.cause_at()
+          primed.v = Some(src.lease_ahead("chat", sfbase::chat_params(signals::untracked(r))))
         }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
     }, up=fn() {
@@ -863,6 +876,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         unprime(src, signals::untracked(r), reader)
       }
       primed.v = Option::None
+      pressed_at.v = -1.0
+      primed_at.v = -1.0
       pressing.v = false
       whole_idle()
     })

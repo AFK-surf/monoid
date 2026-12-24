@@ -14,7 +14,7 @@ import "view"
 fn row_client_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
   let params_for = fn(name : String, p : collections::OrderedMap[String, codec::Json]) { sfbase::core_topic_params(name, p) }
-  sfbase::Source::{ ..base, topic_key: fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }, topic_keyed: fn(_, _, _, _) { Option::None }, topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_ahead: fn(read) { client.reading_ahead(read) }, topic_shown: fn(name, params) { client.topic_shown(name, params_for(name, params)) }, topic_key: fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }, topic_keyed: fn(_, _, _, _) { Option::None }, topic_read: fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=params_for(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
@@ -23,6 +23,11 @@ fn row_client_source(client : core::Client) -> sfbase::Source {
   }, leave: fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
     if name == "chat" { client.leave_topic(name, params=params_for(name, params)) } }, release: fn(name, params) { if name == "chat" { client.release_topic(name, params=params_for(name, params)) } } }
+}
+
+///|
+fn sent_with(sent : Array[String], part : String) -> Int {
+  collections::arr_filter(sent, fn(s) { s.contains(part) }).length()
 }
 
 ///|
@@ -66,8 +71,10 @@ test "a retained chat row releases its cancelled prefetch" {
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:64: the retained row waits for its press to show") }
   t.run_for(ui::tap_indication_ms)
   if !(client.peek_topic("chat", params=params) is Some(_)) { panic("assertion failed at chat_owner_wbtest.mbt:66: the row prefetched") }
+  if !(sent_with(sent, "\"ahead\":true") == 1) { panic("the chat is asked as read ahead") }
   t.touch(3, x, y)
   t.draw()
+  if !(sent_with(sent, "\"shown\":true") == 0) { panic("a press that opens nothing shows no chat") }
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:69: cancel released") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length() == 1) { panic("assert_eq failed at chat_owner_wbtest.mbt:70") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 1) { panic("assert_eq failed at chat_owner_wbtest.mbt:71") }
@@ -91,7 +98,11 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 0) { panic("assert_eq failed at chat_owner_wbtest.mbt:89") }
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(collections::opt_unwrap(page_source.v), collections::opt_unwrap(page_entry.v), serial)
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("read ahead till its page takes it") }
   page_reads(sfbase::Page::Chat(row_ref(item)))
+  page_reads(sfbase::Page::Chat(row_ref(item)))
+  let shown = "{\"id\":" + sub.id.to_string() + ",\"shown\":true}"
+  if !(sent_with(sent, "\"shown\":true") == 1 && sent_with(sent, shown) == 1) { panic("its page showing is told once") }
   if sfbase::chat_open_is_pending(serial) { panic("assertion failed at chat_owner_wbtest.mbt:93: the page has taken over the row's prefetch") }
   if release_row {
     // An independent read by the row continues after the prefetch has moved to the page.
@@ -143,6 +154,7 @@ test "a quick tap keeps a chat read until the page takes over" {
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(collections::opt_unwrap(page_source.v), collections::opt_unwrap(page_entry.v), serial)
   page_reads(sfbase::Page::Chat(row_ref(item)))
+  if !(sent_with(sent, "\"ahead\"") == 0 && sent_with(sent, "\"shown\"") == 0) { panic("a quick tap reads nothing ahead") }
   if !(physical_equal(collections::opt_unwrap(client.peek_topic("chat", params=params)), original)) { panic("assertion failed at chat_owner_wbtest.mbt:144: expected true") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 0) { panic("assert_eq failed at chat_owner_wbtest.mbt:145") }
   page_shows.set(false)

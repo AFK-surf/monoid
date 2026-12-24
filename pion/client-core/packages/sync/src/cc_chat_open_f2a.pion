@@ -28,6 +28,7 @@ fn ClientCore::maybe_prioritize_catching_thread(
   if slot.f2a_boosted_epoch == c.epoch || c.boosted.get(th) == Some(true) {
     return
   }
+  if self.chat_thread_ahead_owes(st, th, "catching", fn() { self.maybe_prioritize_catching_thread(st, th, self.chat_open_slot_for(st, th), catch_up_entries) }) { return }
   let sy = match self.station_sync(st) {
     Some(s) => s
     None => return

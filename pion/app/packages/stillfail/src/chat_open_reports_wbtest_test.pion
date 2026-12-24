@@ -43,6 +43,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
     open_id: 0,
     mount_lag_ms: -1.0,
     recv_lag_ms: -1.0,
+    press: Option::None,
   })
   if sent.length() != 1 || !sent[0].contains("\"kind\":\"chat_open\"") || sent[0].contains("\"open_id\"") {
     let got = if sent.length() > 0 { sent[0] } else { "" }
@@ -68,6 +69,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
     open_id: got_id,
     mount_lag_ms: -1.0,
     recv_lag_ms: -1.0,
+    press: Option::None,
   })
   let metric = if sent.length() > 0 { sent[0] } else { "" }
   let want = "\"open_id\":" + got_id.to_string()
@@ -96,7 +98,7 @@ fn cor_must(ok : Bool, what : String) -> Unit {
 
 ///|
 /// The chat_open metric told of an opening of `open_id` with these lags, as sent.
-fn cor_tell(sent : Array[String], open_id : Int, mount_lag : Double, recv_lag : Double) -> String {
+fn cor_tell(sent : Array[String], open_id : Int, mount_lag : Double, recv_lag : Double, press? : sfpages::ChatPress) -> String {
   let tell = match sfpages::chat_open_timing.v {
     Some(f) => f
     Option::None => panic("reports_start did not set chat_open_timing")
@@ -112,6 +114,7 @@ fn cor_tell(sent : Array[String], open_id : Int, mount_lag : Double, recv_lag : 
     open_id: open_id,
     mount_lag_ms: mount_lag,
     recv_lag_ms: recv_lag,
+    press: press,
   })
   cor_must(sent.length() == 1 && sent[0].contains("\"kind\":\"chat_open\""), "one chat_open metric: \{sent.length()}")
   sent[0]
@@ -146,4 +149,27 @@ test "a chat open's stages are said: its lags rounded, its first value's wait an
   sfpages::reset()
   core::time_topics(Option::None)
   core::serve_end()
+}
+
+///|
+test "a chat open says how long its press was and how far ahead its chat was read, in milliseconds alone" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(s) { sent.push(s) })
+  sfpages::reset()
+  reports_start()
+  let pressed = fn(press_ms : Double, ahead_ms : Double, ready : Bool) {
+    sfpages::ChatPress::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Private title", station_name: "Willow" }, at: 0.0, press_ms: press_ms, ahead_ms: ahead_ms, ahead_ready: ready }
+  }
+  let ready = cor_tell(sent, 0, -1.0, -1.0, press=pressed(142.4, 41.6, true))
+  let partial = cor_tell(sent, 0, -1.0, -1.0, press=pressed(110.0, 9.0, false))
+  let quick = cor_tell(sent, 0, -1.0, -1.0, press=pressed(62.0, -1.0, false))
+  let none = cor_tell(sent, 0, -1.0, -1.0)
+  sfpages::reset()
+  core::time_topics(Option::None)
+  core::serve_end()
+  cor_must(ready.contains("\"press_ms\":142") && ready.contains("\"ahead_ms\":42") && ready.contains("\"ahead_state\":\"ready\""), ready)
+  cor_must(!ready.contains("Private title"), "nothing of the chat is said: " + ready)
+  cor_must(partial.contains("\"ahead_ms\":9") && partial.contains("\"ahead_state\":\"partial\""), partial)
+  cor_must(quick.contains("\"press_ms\":62") && !quick.contains("ahead_ms") && quick.contains("\"ahead_state\":\"none\""), quick)
+  cor_must(!none.contains("press_ms") && !none.contains("ahead_"), "opened by no press of a row: " + none)
 }

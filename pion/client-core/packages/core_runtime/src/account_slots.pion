@@ -83,6 +83,8 @@ struct SlotSet {
   /// (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
+  /// The `chat` subscriptions made ahead of their page (`"ahead": true`), till it shows (`CoreRequest::Shown`).
+  ahead : Map[Int64, Bool]
   waiting : Array[WaitingSub]
   waiting_calls : Array[WaitingCall]
   /// The calls let go to another slot than the primary, by id, so a `cancel` reaches it: those finished let go of
@@ -136,6 +138,7 @@ fn SlotSet::new() -> SlotSet {
     told: Map::new(),
     leaving: [],
     held: Map::new(),
+    ahead: Map::new(),
     waiting: [],
     waiting_calls: [],
     calls: Map::new(),

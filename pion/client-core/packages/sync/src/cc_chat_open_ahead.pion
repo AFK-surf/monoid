@@ -1,0 +1,107 @@
+// A `chat` read ahead of its page (`"ahead": true` on its subscription: a row pressed, its chat not opened yet): it is
+// read of what is kept as any other, but what an opening does beside that waits till its page shows
+// (`chat_ahead_shown`): the chat taken as opened (`note_chat_entry_opened`), its station read, a failed read let be
+// asked again. A press that opens nothing leaves none of it.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+/// What one chat read ahead owes, by name (the same owed again in the place of the one before), in the order first owed.
+pub struct ChatAhead {
+  owed : Array[(String, () -> Unit)]
+}
+
+/// Subscription `id` reads its chat ahead of its page: called before its first value is made. One read ahead already
+/// stays as it is.
+pub fn ClientCore::chat_ahead_began(self : ClientCore, id : Int64) -> Unit {
+  if !self.chat_open_sync.ahead.contains(id) { self.chat_open_sync.ahead.set(id, ChatAhead::{ owed: [] }) }
+}
+
+/// Subscription `id` let go of: what it owes never done.
+pub fn ClientCore::chat_ahead_dropped(self : ClientCore, id : Int64) -> Unit {
+  self.chat_open_sync.ahead.remove(id)
+}
+
+/// Subscription `id`'s page shows: what it owes done now, once.
+pub fn ClientCore::chat_ahead_shown(self : ClientCore, id : Int64) -> Unit {
+  guard self.chat_open_sync.ahead.get(id) is Some(a) else { return }
+  self.chat_open_sync.ahead.remove(id)
+  for o in a.owed { (o.1)() }
+}
+
+/// `run` owed under `name` by subscription `id` where it is read ahead (true); false: `run` is the caller's to do now.
+pub fn ClientCore::chat_ahead_owes(self : ClientCore, id : Int64, name : String, run : () -> Unit) -> Bool {
+  guard self.chat_open_sync.ahead.get(id) is Some(a) else { return false }
+  a.owe(name, run)
+  true
+}
+
+fn ChatAhead::owe(self : ChatAhead, name : String, run : () -> Unit) -> Unit {
+  for i in 0..<self.owed.length() {
+    if self.owed[i].0 == name {
+      self.owed[i] = (name, run)
+      return
+    }
+  }
+  self.owed.push((name, run))
+}
+
+/// The subscriptions reading chat `th` of `st` ahead.
+fn ClientCore::chat_ahead_ids(self : ClientCore, st : String, th : Int) -> Array[Int64] {
+  let out : Array[Int64] = []
+  if self.chat_open_sync.ahead.length() == 0 { return out }
+  for id in self.chat_open_sync.ahead.keys() {
+    if self.chat_sub_targets.get(id) == Some((st, Some(th))) { out.push(id) }
+  }
+  out
+}
+
+/// Whether chat `th` of `st` is held by nothing but reads ahead of a page.
+fn ClientCore::chat_only_ahead(self : ClientCore, st : String, th : Int) -> Bool {
+  let ids = self.chat_ahead_ids(st, th)
+  ids.length() > 0 && self.chat_sub_targets.counts.threads.get(chat_page_key(st, th)).unwrap_or(0) <= ids.length()
+}
+
+/// `run` owed under `name` where chat `th` of `st` is only read ahead (true); false: `run` is the caller's to do now.
+fn ClientCore::chat_thread_ahead_owes(self : ClientCore, st : String, th : Int, name : String, run : () -> Unit) -> Bool {
+  if !self.chat_only_ahead(st, th) { return false }
+  self.chat_ahead_owes(self.chat_ahead_ids(st, th)[0], name, run)
+}
+
+/// Chat `th` of `st` shows on a page (`client.focus`, a subscription of its own): its reads ahead are ahead no more.
+fn ClientCore::chat_thread_shown(self : ClientCore, st : String, th : Int) -> Unit {
+  for id in self.chat_ahead_ids(st, th) { self.chat_ahead_shown(id) }
+}
+
+/// Subscription `id`, not read ahead, holds its chat: whatever reads the same chat ahead owes nothing longer.
+pub fn ClientCore::chat_page_held(self : ClientCore, id : Int64) -> Unit {
+  if self.chat_open_sync.ahead.length() == 0 || self.chat_open_sync.ahead.contains(id) { return }
+  if self.chat_sub_targets.get(id) is Some((st, Some(th))) { self.chat_thread_shown(st, th) }
+}
+
+/// Chat `th` of `st` taken as opened now: what the kept entries are let go of by (`MdStore::note_opened`).
+fn ClientCore::note_chat_entry_opened(self : ClientCore, st : String, th : Int) -> Unit {
+  if self.chat_thread_ahead_owes(st, th, "opened", fn() { self.note_chat_entry_opened(st, th) }) { return }
+  self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
+}
+
+/// Chat `th` of `st`'s last entries, the chat taken as opened with them (`note_chat_entry_opened`).
+fn ClientCore::read_opened_entries(self : ClientCore, st : String, th : Int, now : Int64, rows : Int, weighted : Bool) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+  let read = store::read_chat_entries(self.md_store_for(st), th, now, rows~, weighted~, opened=false)
+  if read is sql::SqlResult::Ok(_) { self.note_chat_entry_opened(st, th) }
+  read
+}
+
+/// Whether the chats opened from this one are checked against its station now: not while it is only read ahead, when
+/// the check is owed to its page.
+fn ClientCore::chat_opened_checks(self : ClientCore, st : String, th : Option[Int], session : Option[String]) -> Bool {
+  guard th is Some(n) else { return true }
+  !self.chat_thread_ahead_owes(st, n, "opened-check", fn() {
+    if self.chat_opened_record(st, th, session) is Some(r) && r.archived == 0 {
+      self.schedule_chat_opened_check(st, parse_lineage_json(r.json))
+    }
+  })
+}

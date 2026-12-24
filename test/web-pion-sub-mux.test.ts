@@ -45,6 +45,21 @@ test("WorkerSubMux forgets a plain unsubscribe at once", () => {
   assert.deepEqual(mux.inbound(1, { id: 1, unsubscribe: true }), []);
 });
 
+test("WorkerSubMux says a subscription read ahead is shown under its own core ID, and routes nothing new", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  mux.connect(2);
+  subscribe(mux, 2, 4);
+  const core = subscribe(mux, 1, 4, { ahead: true });
+  assert.deepEqual(mux.inbound(1, { id: 4, shown: true }), [{ id: core, shown: true }]);
+  assert.equal(mux.routed, 2);
+  // Let go of, or never asked: nothing to show.
+  mux.inbound(1, { id: 4, unsubscribe: true });
+  assert.deepEqual(mux.inbound(1, { id: 4, shown: true }), []);
+  assert.deepEqual(mux.inbound(1, { id: 9, shown: true }), []);
+  assert.equal(mux.routed, 1);
+});
+
 test("WorkerSubMux keeps two tabs' keep-unsubscribes and resubscribes of one local ID apart", () => {
   const mux = new WorkerSubMux();
   mux.connect(1);

@@ -112,7 +112,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           let mut i = held.length() - 1
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
-          self.md_store_for(station).note_opened("entry", thread.to_string(), self.rt.now())
+          self.note_chat_entry_opened(station, thread)
           page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false }
         }
       }
@@ -155,7 +155,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
           p.has_gap = false
           p.at = None
           p.at_offset = None
-          store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+          self.read_opened_entries(st, th, now, rows, p.weighted)
         } else {
           p.has_gap = gap
           sql::SqlResult::Ok(raw)
@@ -164,7 +164,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     }
     None => {
       p.has_gap = false
-      store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+      self.read_opened_entries(st, th, now, rows, p.weighted)
     }
   }
   match result {

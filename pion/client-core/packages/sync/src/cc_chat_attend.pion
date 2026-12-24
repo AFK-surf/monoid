@@ -390,6 +390,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         match resolved_th {
           Some(th) => {
             self.clear_attend_failed_thread(st_c, th)
+            self.chat_thread_shown(st_c, th)
             let has_sub = self.has_open_chat_sub_for_thread(st_c, th) || self.chat_pages.get(chat_page_key(st_c, th)).is_some()
             if has_sub {
               let _ = self.chat_open_slot_for(st_c, th)

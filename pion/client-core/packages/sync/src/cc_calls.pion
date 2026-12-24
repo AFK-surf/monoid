@@ -84,6 +84,10 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       ev
     }
+    protocol::CoreRequest::Shown(id) => {
+      self.chat_ahead_shown(id)
+      None
+    }
     protocol::CoreRequest::Cancel(id, _) => {
       self.call_cancel(id)
       self.router.handle(req)

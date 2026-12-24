@@ -578,7 +578,7 @@ fn ClientCore::answer_chat_view(
       }
       // (opened chats, vault/password cards, xshare and cc; skipped for page_read)
       let opened_from = self.spent_begin()
-      let shown = if page_read { j } else { self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub, summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true))) }
+      let shown = if page_read { j } else { self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub && self.chat_opened_checks(final_st, eff_th, final_sess), summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true))) }
       self.spent_end("chat.with_opened", opened_from)
       let cards_from = self.spent_begin()
       let carded = if page_read { shown } else { self.with_password_cards(self.with_vault_cards(shown, final_st), final_st) }

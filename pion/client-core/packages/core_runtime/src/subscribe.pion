@@ -140,6 +140,7 @@ fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
     Some(sub) => sub
     None => return None
   }
+  sess.core.chat_ahead_dropped(id)
   sess.core.runtime_chat_held(id, None)
   drop_chat_stamp(sess, id)
   release_opening(removed)
@@ -154,7 +155,7 @@ fn release_opening(sub : RuntimeSub) -> Unit {
   }
 }
 
-fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Topic, began : Int64) -> Option[ChatOpeningTrace] {
+fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Topic, began : Int64, ahead : Bool) -> Option[ChatOpeningTrace] {
   if topic.name != "chat" || !sess.core.client_tracing() {
     return None
   }
@@ -176,6 +177,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
   let span = sess.core.client_start_trace("chat.open", began)
   (span.own_fn)("open_id", mesh::SpanValue::Int(id))
   (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
+  // (read ahead of its page, as its row is pressed: one no page took has no `ui.chat_open` of the same `open_id`)
+  if ahead { (span.own_fn)("ahead", mesh::SpanValue::Flag(true)) }
   // (how long it waited on the core thread before it was taken: the app asked it that much before `began`)
   let waited = mb_core_taken_wait_ms()
   (span.own_fn)("queued_ms", mesh::SpanValue::Int(waited))
@@ -261,9 +264,11 @@ fn runtime_subscribe(
   release_sub_id(sess, id)
   let began = sess.sh.rt.now()
   let mark = turn_mark(sess)
-  let opening = runtime_chat_opening(sess, id, topic, began)
+  let ahead = topic.name == "chat" && slot_dev(sess).slots.ahead.contains(id)
+  let opening = runtime_chat_opening(sess, id, topic, began, ahead)
   mark.sample_opening(opening)
-  sess.core.note_fresh_chat_subscribe(topic)
+  if ahead { sess.core.chat_ahead_began(id) }
+  if !sess.core.chat_ahead_owes(id, "attend", fn() { sess.core.note_fresh_chat_subscribe(topic) }) { sess.core.note_fresh_chat_subscribe(topic) }
   match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
@@ -310,9 +315,12 @@ fn runtime_subscribe(
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
-      sess.core.station_topic_shown(topic)
+      if !sess.core.chat_ahead_owes(id, "station", fn() { sess.core.station_topic_shown(topic) }) { sess.core.station_topic_shown(topic) }
       // (a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
-      if topic.name == "chat" { sess.core.transcript_topic_shown(topic) }
+      if topic.name == "chat" {
+        if !sess.core.chat_ahead_owes(id, "detail", fn() { sess.core.transcript_topic_shown(topic) }) { sess.core.transcript_topic_shown(topic) }
+        sess.core.chat_page_held(id)
+      }
       if err_opt.is_some() {
         sess.core.router.kept.forget(topic)
         sess.core.router.clear_active_kept_tokens(topic)
@@ -347,7 +355,7 @@ fn runtime_subscribe(
       }
       return true
     }
-    None => ()
+    None => sess.core.chat_ahead_shown(id)
   }
   false
 }

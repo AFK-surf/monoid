@@ -1,0 +1,35 @@
+import "codec"
+import "collections"
+
+fn ta_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("topic_ahead_test failed: " + why) }
+}
+
+fn ta_count(sent : Array[String], part : String) -> Int {
+  let mut n = 0
+  for s in sent { if s.contains(part) { n += 1 } }
+  n
+}
+
+///|
+test "a topic asked ahead says so, and is told shown once" {
+  let sent : Array[String] = []
+  let client = Client::new(fn(s) { sent.push(s) })
+  let one = collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String("a"))])
+  let two = collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String("b"))])
+  client.topic_shown("chat", one)
+  ta_must(sent.length() == 0, "a topic never asked is not told shown")
+  client.reading_ahead(fn() { client.subscribe("chat", params=one) |> ignore })
+  client.subscribe("chat", params=two) |> ignore
+  ta_must(sent.length() == 2 && sent[0].contains("\"ahead\":true") && !sent[1].contains("ahead"), "only what is read ahead says so")
+  // (asked afresh before its page shows, it is ahead still)
+  client.refresh_topic("chat", params=one)
+  ta_must(ta_count(sent, "\"ahead\":true") == 2, "asked again ahead")
+  client.reading_ahead(fn() { client.subscribe("chat", params=two) |> ignore })
+  client.topic_shown("chat", one)
+  client.topic_shown("chat", one)
+  client.topic_shown("chat", two)
+  ta_must(ta_count(sent, "\"shown\":true") == 1, "shown is told once, of what was ahead alone")
+  client.refresh_topic("chat", params=one)
+  ta_must(ta_count(sent, "\"ahead\":true") == 2, "shown, it is asked as any page's")
+}

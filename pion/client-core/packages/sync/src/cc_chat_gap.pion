@@ -78,6 +78,8 @@ fn ClientCore::chat_gap_mend(self : ClientCore, st : String, th : Int, page : Ch
   if slot.gap_tried == Some((from, to, latest, self.station_stream_no(st))) {
     return
   }
+  // (looked at again as its page shows: the opening's own read, sent first then, may bring it)
+  if self.chat_thread_ahead_owes(st, th, "gap", fn() { self.chat_gap_mend(st, th, page, online) }) { return }
   self.schedule_chat_open_range(st, th, from, to, page.weighted, None, None, false, held~)
 }
 
@@ -192,6 +194,10 @@ fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : C
       if s.gap_tried == Some((held_max + 1, target, target, self.station_stream_no(st))) {
         return
       }
+      if self.chat_thread_ahead_owes(st, th, "tail", fn() {
+        page.mend_seen = (0, 0, 0)
+        self.chat_tail_mend(st, th, page, known_end, online)
+      }) { return }
       self.schedule_chat_open_after(st, th, held_max, min_target=known_end)
     }
     _ => ()
@@ -203,6 +209,7 @@ fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : C
 /// `probe`: asked whatever the summary says, till the station answers (`pending_after_probe`). Both kept on the slot
 /// till had, so a read asked again after a failure asks for as much.
 fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int, after_seq : Int, min_target : Int = 0, probe : Bool = false) -> Unit {
+  if self.chat_thread_ahead_owes(st, th, "after", fn() { self.schedule_chat_open_after(st, th, after_seq, min_target~, probe~) }) { return }
   let slot = self.chat_open_slot_for(st, th)
   if min_target > slot.pending_after_target { slot.pending_after_target = min_target }
   if probe { slot.pending_after_probe = true }

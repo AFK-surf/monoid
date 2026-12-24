@@ -134,6 +134,9 @@ pub struct Source {
   pub topic_scope : Option[(TopicReadMode, () -> TopicState) -> TopicState]
   pub topic_alive : () -> Bool
   pub topic_lease_own : Option[(() -> Unit) -> () -> Unit]
+  /// Runs a read made ahead of its page (Source::lease_ahead), and says a topic is on a page (Source::lease_topic).
+  pub topic_ahead : (() -> Unit) -> Unit
+  pub topic_shown : (String, collections::OrderedMap[String, codec::Json]) -> Unit
   pub waits : (String, collections::OrderedMap[String, codec::Json]) -> Bool
   pub generation : (String, collections::OrderedMap[String, codec::Json]) -> (Int, Bool)
   pub call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit
@@ -1653,6 +1656,8 @@ pub fn made_source(topic? : (String, collections::OrderedMap[String, codec::Json
     topic_scope: Option::None,
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
+    topic_ahead: fn(read) { read() },
+    topic_shown: fn(_, _) { },
     waits: fn(_, _) { false },
     generation: fn(_, _) { (0, true) },
     call: call,
