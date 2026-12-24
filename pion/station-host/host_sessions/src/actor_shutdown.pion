@@ -3,6 +3,8 @@ import "host_passwords"
 import "host_plugins"
 import "host_connects"
 import "host_runtime"
+import "host_link"
+import "host_shim"
 import "sql_db"
 
 // Small lifecycle helpers factored out of `actor.pion` to keep the actor file within the 800-line budget.
@@ -13,6 +15,7 @@ fn release_archived_passwords(passwords : Option[host_passwords::PasswordsServic
 
 fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
+    link_left(owner,key,"archived",clock_now_ms(w))
     cancel_model_switch(owner,key)
     abandon_waiting(owner,key)
     let _ = owner.failover.overloaded_retries.remove(key)
@@ -103,6 +106,8 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
 fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
   match req {
     Release(k) => owner.rooms.end(k)
+    // (said once in the room's life: handed on with the notices, never lost to a stop)
+    LinkSaid(k, Wake(text)) => if owner.link.inside(k) { owner.notices.keep(k, text, host_shim::wall_ms()) }
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }

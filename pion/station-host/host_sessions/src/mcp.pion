@@ -456,6 +456,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             OwnIndirect::Run => own_tool = true
             OwnIndirect::NotOwn => ()
           }
+          if !own_tool && !isolated && !external && is_link_tool(target) {
+            if matches_null(base_codec::json_get(call_args, "arguments").unwrap_or(base_codec::json_null())) {
+              for d in link_tool_decls() {
+                if d.name == target { return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(base_codec::json_stringify(station_tools::declared_json(d, None)), false) }.to_json())) }
+              }
+            }
+            own_tool = true
+          }
           if own_tool {
             call_name = target
             call_args = base_codec::json_get(call_args, "arguments").unwrap_or(base_codec::json_obj([]))
@@ -490,6 +498,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
+        if !isolated && !external && is_link_tool(call_name) { return link_tool(owner, session, id, call_name, call_args, done) }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }
         // (an external user's chat posts and reads in its own threads alone: plugin_external.pion)
@@ -537,6 +546,7 @@ fn mcp_merged_decls(owner : TurnOwner, session : String, isolated : Bool, extern
   for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some(), org_control=has_org_control) {
     if !mcp_tool_hidden_for_session(isolated, d.name, external=external) { visible.push(d) }
   }
+  if !isolated && !external && owner.link.has(session) { for d in link_tool_decls() { visible.push(d) } }
   if !merged { return visible }
   for it__ in owner.cmft.tools(session) {
     let (_, _, _, decl) = it__

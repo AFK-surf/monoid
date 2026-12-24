@@ -18,6 +18,8 @@ struct HandoffParkedRun {
 /// nor kept to listed accounts, a routed connect's, or a native chat its opener left to automatic assignment or to
 /// several stations (`session_stations.pion`): one opened on one station stays there.
 fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
+  // (one in a monoid.link room would be out of it there: only its person moves it)
+  if owner.link.inside(text_column(row, "key")) { return false }
   let conn = text_column(row, "connect")
   if owner.failover.handoff_pool.is_none() || pinned || parse_session_profiles(row).length() > 0 { return false }
   let ws = {

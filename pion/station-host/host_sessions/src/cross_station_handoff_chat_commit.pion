@@ -288,6 +288,7 @@ fn handle_native_chat_handoff_prepared(
       return
     }
   }
+  link_left(owner, outcome.key, "moved", now_ms)
   if outcome.turn != "" {
     engine.app.gen().counters.now = now_ms.to_double()
     if engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }

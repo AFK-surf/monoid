@@ -368,9 +368,16 @@ fn open_local_dir(asked : base_codec::Json, ws : Option[String], words : () -> h
   }
 }
 
+/// The id of the chat `creator` opens in `ws` under their own key: the same key is the same chat.
+fn client_key_id(ws : Option[String], creator : String, client_key : String) -> String {
+  let ws_j = match ws { Some(v) if v != "" => base_codec::json_str(v); _ => base_codec::json_null() }
+  let seed = base_codec::json_stringify(base_codec::json_arr([ws_j, base_codec::json_str(creator), base_codec::json_str(client_key)]))
+  "c-" + bytes_hex_lower(crypto::sha256(seed.to_bytes())).slice(0, 32)
+}
+
 // A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
 // this station says of itself, for the workspace's policy to judge it by.
-fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None) -> host_http::Reply {
+fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None, link~ : Option[LinkOpening] = None) -> host_http::Reply {
   let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return said(400,e) }
   let mut wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
@@ -400,9 +407,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let client_key = match base_codec::json_get(asked, "clientKey") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
   let fixed_id : Option[String] = match client_key {
     Some(ck) => {
-      let ws_j = match ws { Some(v) if v != "" => base_codec::json_str(v); _ => base_codec::json_null() }
-      let seed = base_codec::json_stringify(base_codec::json_arr([ws_j, base_codec::json_str(creator), base_codec::json_str(ck)]))
-      let id = "c-" + bytes_hex_lower(crypto::sha256(seed.to_bytes())).slice(0, 32)
+      let id = client_key_id(ws, creator, ck)
       let key_chat = "chat:" + id
       let key_ember = "ember:" + id
       let existing_key = match db.first("SELECT key FROM sessions WHERE key=?1 OR key=?2 LIMIT 1", [base_codec::json_str(key_chat), base_codec::json_str(key_ember)]) {
@@ -477,6 +482,13 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let want_uf = opts.speed == "ultrafast"
   let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
     Ok(p) => p
+    // (a chat for a room is made only on an account that runs it: link_open.pion)
+    Err(_) if link is Some(opening) => match link_pick(db,owner,cfg,home_ws,ws,mode,req.model,wanted,now_ms,opening,fn() -> Result[station_drivers::Profile, String] {
+      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,uncapped=true,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true)
+    }) {
+      Ok(p) => p
+      Err(rep) => return rep
+    }
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
     Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
@@ -508,6 +520,13 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
   }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  match link {
+    Some(opening) => {
+      if !link_program_here(w, owner.data, mode, profile) { return link_refused("program", name=runtime_title_of(mode)) }
+      if !(opening.keep)() { return said(500, "the room's file could not be written") }
+    }
+    None => ()
+  }
   let pin_at = sql_db::int64_to_json(owner.wall_ms(w))
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?

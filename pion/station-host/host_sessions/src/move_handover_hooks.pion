@@ -178,6 +178,7 @@ fn handle_moved_keys(
       }
     }
     detach_warm_for_retry(owner, key)
+    link_left_if_moved(db, owner, key, owner.wall_ms(w))
     remoting.events.invalidate_session_ws(key)
     told_session(owner, key)
   }

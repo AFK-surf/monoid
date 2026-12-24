@@ -161,6 +161,8 @@ pub enum Request {
   StationNotice(String,String)
   // Tool calls that went to the background were answered (message_first.pion).
   CallsBack
+  // What the thread of a session's monoid.link room says (link_rooms.pion).
+  LinkSaid(String, host_link::RoomWord)
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed

@@ -1,0 +1,11 @@
+/// The one place where a line of the other side is made what people see of it, by link_core's own rules alone: an agent
+/// never reads what no person can. (A message's words are cleaned by link_agent, as it hands them on.)
+
+import "link_core"
+
+/// A task, a name or a title: one line, nothing hidden in it, at most 80 characters.
+pub fn clean_line(s : String) -> String { link_core::clean_join_text(s) }
+
+/// Whether a task and a name are as the room's own card and log take them; a person may have no name, "".
+pub fn task_ok(s : String) -> Bool { link_core::validate_join_text(s, "task") is Ok(_) }
+pub fn name_ok(s : String) -> Bool { link_core::validate_join_name(s, "name") is Ok(_) }
