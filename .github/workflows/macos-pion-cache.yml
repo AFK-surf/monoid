@@ -70,6 +70,9 @@ jobs:
             vendor
             client
             pion/client-core/packages/core_abi/native
+            /pion/app/scripts/ci_core_reach.py
+            /pion/app/scripts/ci_mq_artifact.py
+            /pion/app/scripts/ci_plan_pion_ui.py
             pion/station-host
             pion/station
             pion/station-main
@@ -546,7 +549,10 @@ jobs:
                 prev_reach="$HOME/.cache/pion-reach/host-sessions-darwin-arm64/reach.json"
                 prev_ext="$HOME/.cache/pion-reach/host-sessions-darwin-arm64/ext.sha256"
                 reach_args=()
-                select_reach_args "host_sessions" "$prev_reach" "$prev_ext" "$ext_now" "${PREV_REACH_KEY:-}"
+                # (a run attempted again tests everything, and saves no snapshot)
+                if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+                  select_reach_args "host_sessions" "$prev_reach" "$prev_ext" "$ext_now" "${PREV_REACH_KEY:-}"
+                fi
                 source scripts/station-host-macos-cleanup.sh
                 job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
                 test_pid=
@@ -560,7 +566,7 @@ jobs:
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
                 export TMPDIR="$job_tmp"
-                pionc test --json --timings --package host_sessions pion/station-host --jobs 8 --write-reach "$reach_out" ${reach_args[@]+"${reach_args[@]}"} & test_pid=$!
+                ( set -o pipefail; pionc test --json --timings --package host_sessions pion/station-host --jobs 8 --write-reach "$reach_out" ${reach_args[@]+"${reach_args[@]}"} | tee "$RUNNER_TEMP/station-host-sessions-said.out" ) & test_pid=$!
                 rc=0
                 wait "$test_pid" || rc=$?
                 test_pid=
@@ -670,10 +676,17 @@ jobs:
               efp = p.get("env_fp") if isinstance(p, dict) else None
               assert isinstance(efp, str) and len(efp) == 64, f"bad env_fp: {efp!r}"
           PY
+          if [ "$stem" = station-host-sessions ] && { [ "$GITHUB_RUN_ATTEMPT" != 1 ] ||
+            ! python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$RUNNER_TEMP/station-host-sessions-said.out"; }; then
+            echo "::warning title=${stem} reach snapshot not kept::the run was attempted again, or a test passed only when run again by itself"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           reach_dir="$HOME/.cache/pion-reach/${reach_slot}"
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"
           mv "$ext_out" "$reach_dir/ext.sha256"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
           echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.warm.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
       - name: Save darwin-arm64 reach cache (main)

@@ -456,6 +456,80 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(macGuardMatch[1]!, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
 });
 
+test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+  const named = (name: string) => steps.find((s) => s.name === name)!;
+  const upload = named("Keep the host_sessions reach snapshot for later runs (merge_group)");
+  const save = named("Check host_sessions reach save budget (main / workflow_dispatch)");
+  for (const [step, event] of [[upload, "merge_group"], [save, "workflow_dispatch"]] as const) {
+    const wants = String(step.if).split(" && ");
+    for (const want of [`github.event_name == '${event}'`, "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
+      "github.run_attempt == 1"]) assert.ok(wants.includes(want), `${step.name}: ${want}`);
+    assert.doesNotMatch(String(step.if), /\|\|/, step.name);
+  }
+  assert.equal(String((upload as { with?: Record<string, unknown> }).with?.name), "${{ steps.queue-reach.outputs.name }}");
+
+  const run = String(named("Run macOS host_sessions unit tests").run);
+  const chooses = /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
+  assert.ok(chooses, "the part that chooses a snapshot");
+  const keeps = /\n(said=\([\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
+  assert.ok(keeps, "the part that says whether the snapshot is kept");
+  const dir = mkdtempSync(join(tmpdir(), "mac-reach-"));
+  const bash = (script: string, env: Record<string, string>) => {
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\n${script}`], {
+      cwd: new URL("..", import.meta.url), encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, ...env },
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout;
+  };
+  try {
+    const [near, far] = ["a".repeat(40), "b".repeat(40)];
+    const main = join(dir, "main");
+    mkdirSync(main);
+    const put = (files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text); };
+    const chosen = (event: string, files: Record<string, string>, ref = "refs/heads/x") => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(main, { recursive: true });
+      put({ "queue-reach.pid": "", "queue-reach.log": "", ...files });
+      const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 ext_now=now reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
+        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_REF: ref });
+      return /^ARGS (.*)$/m.exec(said)![1]!.replaceAll(dir, "").trim();
+    };
+    const mains = { "main/reach.json": "{}", "main/ext.sha256": "now\n", "main/commit": `${near}\n` };
+    const queues = { "queue-reach.json": "{}", "queue-reach.commits": `${near}\n${far}\n` };
+    for (const event of ["pull_request", "merge_group"]) {
+      assert.equal(chosen(event, {}), "0 --write-reach /out.json");
+      assert.equal(chosen(event, mains), "1 --affected-from /main/reach.json --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, "main/commit": far, ...queues }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, ...queues }), "1 --affected-from /main/reach.json --write-reach /out.json");
+      // (what main's tests read is not what these read: its snapshot is no baseline, however near)
+      assert.equal(chosen(event, { ...mains, "main/ext.sha256": "other\n" }), "0 --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, "main/ext.sha256": "other\n", ...queues }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+      // The commits alone, or commits that say none, never stand for a snapshot.
+      assert.equal(chosen(event, { "queue-reach.commits": `${near}\n` }), "0 --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, "main/commit": "", ...queues, "queue-reach.commits": "" }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+    }
+    // Main tests everything, whatever snapshot is there.
+    assert.equal(chosen("workflow_dispatch", { ...mains, ...queues }, "refs/heads/main"), "0 --write-reach /out.json");
+    assert.equal(chosen("push", { ...mains, ...queues }, "refs/heads/main"), "0");
+
+    const line = (more: object) => `${JSON.stringify({ ok: true, total: 1, passed: 1, failed: 0, deps_skipped: 0, tests: [{ name: "a", ok: true }], ...more })}\n`;
+    const kept = (guards: number, left = 60, first = line({})) => {
+      put({ "out.json": JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{}] }), "hs.out": first,
+        "host-sessions-guards.out": line({ isolated_reruns: 1 }), output: "" });
+      bash(`reach_out=${dir}/out.json hs_out=${dir}/hs.out run_guards=${guards} JOB_END=$(( $(date +%s) + ${left} ))\n${keeps}`,
+        { GITHUB_OUTPUT: join(dir, "output") });
+      return readFileSync(join(dir, "output"), "utf8").trim();
+    };
+    assert.equal(kept(0), "keep_reach=true");
+    assert.equal(kept(0, 3), "keep_reach=false");
+    assert.equal(kept(0, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
+    assert.equal(kept(1), "keep_reach=false", "a guard that passed only by itself");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("pipeline: station-host-macos guards external fixtures and static source scanners before --affected-from", () => {
   const job = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos"]!;
   const testStep = job.steps!.find((s) => s.name === "Run macOS non-sessions host unit tests")!;

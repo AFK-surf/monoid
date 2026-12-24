@@ -2868,6 +2868,9 @@ jobs:
             pion/app/pion.toml
             pion/app/pion.lock
             pion/app/native
+            /pion/app/scripts/ci_core_reach.py
+            /pion/app/scripts/ci_mq_artifact.py
+            /pion/app/scripts/ci_plan_pion_ui.py
             pion/client-core/pion.toml
             pion/client-core/pion.lock
             pion/client-core/packages/core_abi/native
@@ -3914,6 +3917,63 @@ jobs:
           # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
           # same `(toolchain_rev, shell_key, pionc_sha)` tuple; `cache_prune.pion` collapses `<shell_key><pionc_sha>-<run_id>-<attempt>`.
           echo "prefix=pion-station-reach-host-sessions-darwin-arm64-v2-${toolchain_rev}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
+      - name: Hash what else host_sessions tests read, and start taking the merge queue's snapshot
+        id: queue-reach
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REACH_PREFIX: ${{ steps.reach-key.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          # Non-.pion fixtures, fake agents, skills, golden corpus, scale gate, and wasm/manifest inputs read by host_sessions tests.
+          ext_now=$(
+            find \
+              station/test/golden-corpus \
+              station/test/golden-corpus.test.ts \
+              station/side/pion-scale-gate.test.ts \
+              station/test/fixtures/agy-kept.json \
+              station/test/fixtures/claude-left-by-pion.json \
+              station/test/fixtures/mention-vectors.json \
+              station/test/fixtures/notice-reader-page.json \
+              station/test/fixtures/thumbs \
+              station/test/fake/generic-acp.mjs \
+              station/test/fake/fx.mjs \
+              station/assets/skills \
+              station/assets/agents/dsh-bridge.mjs \
+              pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
+              pion/sched/packages/sched_plugin/testdata \
+              pion/station-host/host_plugins/testdata \
+              pion/plugin_sdk/examples/sched_model_router/manifest.json \
+              pion/plugin_sdk/examples/sched_vn_affinity/manifest.json \
+              pion/plugin_sdk/examples/hook_audit/manifest.json \
+              pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
+              -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
+          )
+          [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
+          printf '%s\n' "$ext_now" > "$RUNNER_TEMP/host-sessions-ext-now"
+          # (the queue's Macs are hosted: no other leaves a snapshot there)
+          if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then exit 0; fi
+          # A merge queue run leaves its snapshot to the runs after it under this name. It says all that decides the
+          # tests' answers and that a snapshot does not hold: the compiler and shell (the prefix), the system, Xcode and
+          # its SDK, the prebuilt programs the tests start, and the files they read. One that cannot be read fails the
+          # step (`&&`: bash 3.2 has no errexit in a substitution), or two different Macs could share a name.
+          made_with="$(
+            printf '%s\n' "$REACH_PREFIX" "$ext_now" &&
+              uname -m &&
+              sw_vers &&
+              plutil -extract ProductBuildVersion raw "$(xcode-select -p)/../version.plist" &&
+              xcrun --sdk macosx --show-sdk-build-version &&
+              node scripts/native.ts key runner darwin-arm64 &&
+              node scripts/native.ts key cli darwin-arm64
+          )"
+          printf 'The host_sessions snapshot is of:\n%s\n' "$made_with"
+          name="host-sessions-reach-darwin-arm64-$(printf '%s' "$made_with" | shasum -a 256 | awk '{print $1}')"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          # (a run by hand, main's among them, tests everything: it takes none)
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_EVENT_NAME" != merge_group ]; then exit 0; fi
+          perl -MPOSIX -e 'setsid(); alarm 15; exec @ARGV' -- env -u GITHUB_ENV -u GITHUB_OUTPUT \
+            python3 -B pion/app/scripts/ci_core_reach.py take "$RUNNER_TEMP/queue-reach.json" "$name" \
+            < /dev/null > "$RUNNER_TEMP/queue-reach.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/queue-reach.pid"
       - name: Restore host_sessions reach snapshot (PR / merge_group)
         id: reach-cache
         if: runner.environment != 'self-hosted' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -3991,6 +4051,8 @@ jobs:
           else
             echo "cli:darwin-arm64 is not prebuilt; will ensure it in the test step after pionc setup"
           fi
+      - name: Say what this Mac is, before the tests
+        run: sh scripts/ci-mac-state.sh
       - name: Run macOS host_sessions unit tests
         id: test
         env:
@@ -4014,44 +4076,37 @@ jobs:
           ext_in="$HOME/.cache/pion-reach/host-sessions-darwin-arm64/ext.sha256"
           reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
           ext_out="$RUNNER_TEMP/station-host-sessions-ext.sha256"
-          # Non-.pion fixtures, fake agents, skills, golden corpus, scale gate, and wasm/manifest inputs read by host_sessions tests.
-          ext_now=$(
-            find \
-              station/test/golden-corpus \
-              station/test/golden-corpus.test.ts \
-              station/side/pion-scale-gate.test.ts \
-              station/test/fixtures/agy-kept.json \
-              station/test/fixtures/claude-left-by-pion.json \
-              station/test/fixtures/mention-vectors.json \
-              station/test/fixtures/notice-reader-page.json \
-              station/test/fixtures/thumbs \
-              station/test/fake/generic-acp.mjs \
-              station/test/fake/fx.mjs \
-              station/assets/skills \
-              station/assets/agents/dsh-bridge.mjs \
-              pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
-              pion/sched/packages/sched_plugin/testdata \
-              pion/station-host/host_plugins/testdata \
-              pion/plugin_sdk/examples/sched_model_router/manifest.json \
-              pion/plugin_sdk/examples/sched_vn_affinity/manifest.json \
-              pion/plugin_sdk/examples/hook_audit/manifest.json \
-              pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
-              -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
-          )
-          [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
+          ext_now="$(cat "$RUNNER_TEMP/host-sessions-ext-now")"
           reach_args=()
           use_aff=0
           if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+            # Main's cached snapshot is up to an hour behind what landed. The queue's is of the nearest commit behind this
+            # one, so only what differs from it is left to test. Taking it began long before: it is waited for 5 s at
+            # most, and main's stands in for it.
+            tick=0
+            while kill -0 "$(cat "$RUNNER_TEMP/queue-reach.pid")" 2>/dev/null && [ "$tick" -lt 25 ]; do
+              sleep 0.2
+              tick=$((tick + 1))
+            done
+            cat "$RUNNER_TEMP/queue-reach.log"
+            main_reach="$RUNNER_TEMP/no-main-reach.json"
             if [ -s "$reach_in" ] && [ -s "$ext_in" ] && [ "$(cat "$ext_in")" = "$ext_now" ]; then
+              main_reach="$reach_in"
+            elif [ -s "$reach_in" ]; then
+              echo "Main's snapshot is of other external fixtures"
+            fi
+            reach_in="$(python3 -B pion/app/scripts/ci_core_reach.py pick "$RUNNER_TEMP/queue-reach.json" "$main_reach")"
+            if [ -n "$reach_in" ]; then
               echo "Using host_sessions reach baseline: $reach_in"
               reach_args+=(--affected-from "$reach_in")
               use_aff=1
-            elif [ -s "$reach_in" ]; then
-              echo "host_sessions external fixtures missing or changed; running full suite"
             else
-              echo "No host_sessions reach baseline restored; running full suite"
+              echo "No host_sessions reach baseline; running full suite"
             fi
-          elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            # (what this run leaves to the runs after it; kept only if every test passed the first time)
+            rm -f "$reach_out"
+            reach_args+=(--write-reach "$reach_out")
+          elif [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
             rm -f "$reach_out" "$ext_out"
             printf '%s\n' "$ext_now" > "$ext_out"
             reach_args+=(--write-reach "$reach_out")
@@ -4168,6 +4223,29 @@ jobs:
           assert found, "missing JSON summary line"
           PY
           fi
+          # A snapshot holds a test that failed and passed only when run again by itself as passed: such a run leaves none.
+          said=("$hs_out")
+          [ "$run_guards" -eq 0 ] || said+=("$RUNNER_TEMP/host-sessions-guards.out")
+          keep=true
+          [ -s "$reach_out" ] || { said=(); keep=false; }
+          for out in ${said[@]+"${said[@]}"}; do
+            python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$out" || keep=false
+          done
+          [ $((JOB_END - $(date +%s))) -ge 8 ] || keep=false
+          echo "keep_reach=$keep" >> "$GITHUB_OUTPUT"
+      - name: Keep the host_sessions reach snapshot for later runs (merge_group)
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && github.run_attempt == 1
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.queue-reach.outputs.name }}
+          path: ${{ runner.temp }}/station-host-sessions-reach.json
+          retention-days: 1
+          overwrite: true
+      - name: Say what ran on this Mac, after the tests
+        if: always()
+        run: sh scripts/ci-mac-state.sh
       - name: Stop prefetched macOS host tools
         if: always() && runner.environment != 'self-hosted'
         run: |
@@ -4186,7 +4264,7 @@ jobs:
         with: { mode: save, slot: pipeline-station-host-macos-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
       - name: Check host_sessions reach save budget (main / workflow_dispatch)
         id: reach-budget
-        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && steps.test.outcome == 'success'
+        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && github.run_attempt == 1
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 4 ]; then
@@ -4217,6 +4295,7 @@ jobs:
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"
           mv "$ext_out" "$reach_dir/ext.sha256"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
           echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
       - name: Save host_sessions reach cache (main / workflow_dispatch)

@@ -23,6 +23,10 @@ BAD = (b"", b"[]", b"{}", *(json.dumps({**GOOD, **change}).encode()
                           for change in ({"format": "v0"}, {"verified": False}, {"packages": []}, {"packages": {}})))
 
 
+MAC = "host-sessions-reach-darwin-arm64-" + "1" * 64
+PIPELINE = ".github/workflows/pipeline.yml"
+
+
 def archive(*files):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
@@ -43,6 +47,7 @@ class CoreReachTest(unittest.TestCase):
         self.parents = {SHA: [OLD, SIDE], SIDE: [OLDER], OLD: [OLDER], OLDER: []}
         self.runs = {}
         self.artifacts = []
+        self.asked = []
         self.left(7, SHA)
 
     def left(self, run, sha, **change):
@@ -187,6 +192,118 @@ class CoreReachTest(unittest.TestCase):
                 self.assertEqual(ci_core_reach.main(["check", str(self.dest), str(out)]), 1, said)
         out.write_text(f"test sync::a ... ok\n{ok}\n")
         self.assertEqual(ci_core_reach.main(["check", str(self.dest), str(out)]), 0)
+
+
+    def take_mac(self, name=MAC, sha=SHA, **run):
+        """`take` with the Mac's name, over what GitHub lists under that very name."""
+        def get(api, path, token, deadline):
+            self.asked.append(path)
+            if "/actions/artifacts?name=" in path:
+                asked = path.partition("?name=")[2].partition("&")[0]
+                return {"artifacts": [{"digest": "sha256:" + hashlib.sha256(self.zip).hexdigest(), **a}
+                                      for a in self.artifacts if a["name"] == asked]}
+            if path.startswith(f"/repos/{REPO}/commits?sha={sha}&"):
+                return [{"sha": c, "parents": [{"sha": p} for p in ps]} for c, ps in self.parents.items()]
+            return {**self.runs[int(path.removeprefix(f"/repos/{REPO}/actions/runs/"))], **run}
+
+        return ci_core_reach.take(self.dest, REPO, sha, "", "token", "https://api.example.com", mac=name, get=get,
+                                  download=lambda url, token, out, deadline: out.write_bytes(self.zip))
+
+    def left_mac(self, run, sha, name=MAC, **change):
+        self.left(run, sha, **{"path": PIPELINE, **change})
+        self.artifacts[-1]["name"] = name
+
+    def test_the_mac_takes_the_nearest_commits_own(self):
+        self.left_mac(5, OLDER)
+        self.left_mac(6, OLD)
+        self.left_mac(8, SIDE)
+        self.assertEqual(self.take_mac(), (6, OLD))
+        self.assert_took(SHA, OLD)
+        self.runs[6].update(status="completed", conclusion="failure")
+        self.assertEqual(self.take_mac(), (5, OLDER))
+        self.assert_took(SHA, OLD, OLDER)
+
+    def test_the_mac_never_takes_another_platforms_or_compilers(self):
+        # The client core's (Linux) of this very commit, alone: nothing, and it is never asked for.
+        self.assertIsNone(self.take_mac())
+        self.assertFalse([path for path in self.asked if "client-core-reach-" in path])
+        # A Mac's with another compiler, SDK or files, and one a workflow other than the pipeline left.
+        self.left_mac(8, SHA, name="host-sessions-reach-darwin-arm64-" + "2" * 64)
+        self.left_mac(9, SHA, name="host-sessions-reach-linux-x64-" + "1" * 64)
+        self.left_mac(10, SHA, path=".github/workflows/pion-ui.yml")
+        self.assertIsNone(self.take_mac())
+        self.assert_kept()
+        # Nor does the client core take a Mac's.
+        self.artifacts = [a for a in self.artifacts if a["workflow_run"]["id"] == 8]
+        self.artifacts[0]["name"] = MAC
+        self.assertIsNone(self.take())
+        self.assert_kept()
+        for name in ("", "client-core-reach-" + PIN, "host-sessions-reach-linux-x64-" + "1" * 64, MAC[:-1], MAC + "1", MAC + "\n"):
+            with self.subTest(name), self.assertRaises(SystemExit):
+                ci_core_reach.main(["take", str(self.dest), name])
+
+    def test_the_mac_takes_nothing_from_another_run(self):
+        self.artifacts.clear()
+        self.left_mac(7, SHA)
+        for change in ({"event": "pull_request"}, {"event": "push"}, {"event": "workflow_dispatch"}, {"conclusion": "failure"},
+                       {"conclusion": "cancelled"}, {"conclusion": None}, {"status": "in_progress"}, {"head_sha": OLD},
+                       {"head_repository": {"full_name": "fork/app"}}, {"head_repository": None},
+                       {"run_attempt": 2}, {"run_attempt": 0}, {"run_attempt": True}, {"run_attempt": "1"}, {"run_attempt": None}):
+            with self.subTest(change):
+                self.assertIsNone(self.take_mac(**change))
+                self.assert_kept()
+        self.artifacts.clear()
+        self.left_mac(8, SIDE)
+        self.left_mac(9, "e" * 40)
+        self.assertIsNone(self.take_mac())
+        self.assert_kept()
+
+    def test_check_reads_the_json_line(self):
+        self.dest.write_text(json.dumps(GOOD))
+        out = self.dest.with_name("said")
+        good = {"ok": True, "total": 2, "passed": 2, "failed": 0, "deps_skipped": 0,
+                "tests": [{"name": "a", "ok": True}, {"name": "b", "ok": True}]}
+
+        def said(**change):
+            return json.dumps({**good, **change}, separators=(",", ":"))
+
+        def check(text):
+            out.write_text(text)
+            with contextlib.redirect_stderr(io.StringIO()):
+                return ci_core_reach.main(["check", str(self.dest), str(out)])
+
+        self.assertEqual(check(f"building\n{said()}\n"), 0)
+        self.assertEqual(check(said(total=0, passed=0, tests=[])), 0)
+        for text in (said(ok=False), said(failed=1), said(passed=1), said(deps_skipped=1), said(isolated_reruns=1),
+                     said(tests=[good["tests"][0], {"name": "b", "ok": True, "isolated_rerun": True}]),
+                     said(tests=[good["tests"][0], {"name": "b", "ok": False}]), said(tests=good["tests"][:1]),
+                     said(total=None), said(total=True, passed=True, tests=[good["tests"][0]]), said(tests=None), said()[:-1],
+                     f"{said()}\n{said()}\n", f"{said()}\ntest result: ok. 2 passed; 0 failed\n", '{"ok":true}'):
+            with self.subTest(text):
+                self.assertEqual(check(text), 1)
+
+    def test_picks_the_nearer_snapshot(self):
+        queue, main = self.dest.with_name("queue.json"), self.dest
+        commits, at = queue.with_suffix(".commits"), main.with_name("commit")
+        pick = ci_core_reach.pick
+        self.assertEqual(pick(queue, main), main)
+        # The commits come before the snapshot: without it they say nothing.
+        commits.write_text(f"{SHA}\n{OLD}\n")
+        at.write_text(f"{SHA}\n")
+        self.assertEqual(pick(queue, main), main)
+        self.assertIsNone(pick(queue, main.with_name("missing")))
+        queue.write_text("{}")
+        self.assertEqual(pick(queue, main.with_name("missing")), queue)
+        self.assertEqual(pick(queue, main), main)
+        # Main's of the same commit, one behind it, one unknown, and one that says none.
+        for text in (OLD, OLDER, SIDE, "", "\n"):
+            at.write_text(text)
+            self.assertEqual(pick(queue, main), queue, text)
+        at.unlink()
+        self.assertEqual(pick(queue, main), queue)
+        commits.write_text("")
+        at.write_text("")
+        self.assertEqual(pick(queue, main), queue)
 
 
 if __name__ == "__main__":
