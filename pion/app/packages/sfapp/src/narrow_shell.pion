@@ -295,7 +295,7 @@ fn narrow_takes_back() -> Bool {
 fn narrow_bar_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   let root = sfbase::app.nav.top()
   let waiting = narrow_gate_kind(src, w, root) != .None
-  sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && !sfpages::search_bar_away() && !waiting
+  sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && root != .Place("monoid-link") && !sfpages::search_bar_away() && !waiting
 }
 
 ///|
@@ -375,6 +375,7 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
     // (a place of the bottom bar's whose page is one of those: that page under the place's top bar, place_page's, made
     // under its own kind)
     sfbase::Page::Place("remote") => narrow_made_as(src, .Place("remote"), true)
+    sfbase::Page::Place("monoid-link") => narrow_made_as(src, page, false)
     // (待处理: the bottom bar's place at the root of the stack, else a page over another, Home's 等我处理)
     sfbase::Page::Place("attention") =>
     narrow_made_as(src, page, signals::untracked(fn() { sfbase::app.nav.is_root_place(.Place("attention")) }))
@@ -552,7 +553,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
             }
           }, loc="src/sfapp/narrow_shell.pion@stillfail")
           // Home, a place, and pushed sub-pages draw their own top bar / scroll-edge backdrop under the status bar.
-          narrow_made_top(outer, has_top=place || kind == "home" || (under is Some(_) && kind != "screen"))
+          narrow_made_top(outer, has_top=place || kind == "home" || kind == "place/monoid-link" || (under is Some(_) && kind != "screen"))
           // Home's top bar and search overlay stay mounted on `outer` across workspace switches so the workspace
           // switcher liquid-glass pill stays alive for the 610ms popover close morph and top-bar pills never remount.
           if kind == "home" {
@@ -845,6 +846,22 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .WebPage(at) =>
     made("web/" + at.url, fn(p, core, _here, frame, _stint, _acts) {
       sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top }, foot=fn() { frame().foot })
+    })
+    sfbase::Page::Place("monoid-link") =>
+    made("place/monoid-link", fn(p, _core, _here, frame, _stint, _acts) {
+      p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+      if sfbase::monoid_link_available() {
+        sf::nav_bar_node(p, fn() { sf::t("common.back") }, fn() { sf::t("web-pages.plugins.monoidLink.name") }, fn() {
+          if !sfbase::go_back() {
+            sfbase::go_place("chats", kept=true) |> ignore
+          }
+        }, top=fn() { frame().top }, loc="src/sfapp/narrow_shell.pion@stillfail")
+        p.box(fn(body) {
+          body.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+          sfbase::monoid_link_mount_node(body, src, true)
+        }, loc="src/sfapp/narrow_shell.pion@stillfail")
+        |> ignore
+      }
     })
     sfbase::Page::Place("attention") =>
     made("place/attention", fn(p, core, _here, frame, _stint, acts) {

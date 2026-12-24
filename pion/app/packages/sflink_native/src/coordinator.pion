@@ -1,0 +1,159 @@
+// Pure lifecycle & concurrency guard for the embedded `monoid.link` runtime.
+// Guarantees:
+// - Zero runtime starts while disabled (default-off zero overhead).
+// - Rapid enable -> disable -> enable -> disable toggles NEVER leave two live runtimes.
+// - Account change & system wake events forward ONLY while a runtime is active.
+
+pub struct LinkRuntimeCoordinator {
+  pub enabled : Bool
+  pub gen : Int
+  pub starting_gen : Int
+  pub active_gen : Int
+  pub active_count : Int
+  pub max_active_seen : Int
+  pub starts_requested : Int
+  pub shutdown_calls : Int
+  pub wake_forwards : Int
+  pub last_account : (String, String, String)
+  pub account_forwards : Int
+}
+
+pub fn LinkRuntimeCoordinator::new() -> LinkRuntimeCoordinator {
+  LinkRuntimeCoordinator::{
+    enabled: false,
+    gen: 0,
+    starting_gen: 0,
+    active_gen: 0,
+    active_count: 0,
+    max_active_seen: 0,
+    starts_requested: 0,
+    shutdown_calls: 0,
+    wake_forwards: 0,
+    last_account: ("", "", ""),
+    account_forwards: 0,
+  }
+}
+
+/// Enable the plugin (idempotent). Does NOT spawn a runtime until mounted.
+pub fn LinkRuntimeCoordinator::enable(self : LinkRuntimeCoordinator) -> LinkRuntimeCoordinator {
+  if self.enabled {
+    return self
+  }
+  LinkRuntimeCoordinator::{ ..self, enabled: true, gen: self.gen + 1 }
+}
+
+/// Begin launching a runtime when mounted while enabled.
+/// Returns `Some(gen)` if a new worker should be spawned, or `None` if disabled or already starting/running for this epoch.
+pub fn LinkRuntimeCoordinator::begin_mount(self : LinkRuntimeCoordinator) -> (LinkRuntimeCoordinator, Option[Int]) {
+  if !self.enabled {
+    return (self, None)
+  }
+  if self.active_gen == self.gen && self.active_count > 0 {
+    return (self, None)
+  }
+  if self.starting_gen == self.gen && self.starting_gen > 0 {
+    return (self, None)
+  }
+  let next_gen = self.gen + 1
+  (
+    LinkRuntimeCoordinator::{
+      ..self,
+      gen: next_gen,
+      starting_gen: next_gen,
+      starts_requested: self.starts_requested + 1,
+    },
+    Some(next_gen),
+  )
+}
+
+/// Worker thread finished constructing `link_runtime` for `started_gen`.
+/// Returns `true` iff this runtime is the sole live owner (`enabled && started_gen == gen && active_count == 0`).
+/// When `false`, the caller MUST immediately call `handle.shutdown()` without publishing it.
+pub fn LinkRuntimeCoordinator::commit_started(self : LinkRuntimeCoordinator, started_gen : Int) -> (LinkRuntimeCoordinator, Bool) {
+  if !self.enabled || started_gen != self.gen || self.active_count > 0 {
+    let next_starting = if self.starting_gen == started_gen { 0 } else { self.starting_gen }
+    return (LinkRuntimeCoordinator::{ ..self, starting_gen: next_starting, shutdown_calls: self.shutdown_calls + 1 }, false)
+  }
+  let count = self.active_count + 1
+  let max_seen = if count > self.max_active_seen { count } else { self.max_active_seen }
+  (
+    LinkRuntimeCoordinator::{
+      ..self,
+      starting_gen: 0,
+      active_gen: started_gen,
+      active_count: count,
+      max_active_seen: max_seen,
+    },
+    true,
+  )
+}
+
+/// Worker thread exited or failed to start for `stopped_gen`.
+pub fn LinkRuntimeCoordinator::mark_stopped(self : LinkRuntimeCoordinator, stopped_gen : Int) -> LinkRuntimeCoordinator {
+  let next_starting = if self.starting_gen == stopped_gen { 0 } else { self.starting_gen }
+  if self.active_gen == stopped_gen && self.active_count > 0 {
+    return LinkRuntimeCoordinator::{
+      ..self,
+      starting_gen: next_starting,
+      active_gen: 0,
+      active_count: self.active_count - 1,
+    }
+  }
+  LinkRuntimeCoordinator::{ ..self, starting_gen: next_starting }
+}
+
+/// Disable plugin (or exit app): bumps generation so any in-flight starter aborts on commit,
+/// and returns the active runtime generation to shut down (if one was live).
+pub fn LinkRuntimeCoordinator::disable_and_take_active(self : LinkRuntimeCoordinator) -> (LinkRuntimeCoordinator, Option[Int]) {
+  let next_gen = self.gen + 1
+  if self.active_count > 0 && self.active_gen > 0 {
+    let take = self.active_gen
+    return (
+      LinkRuntimeCoordinator::{
+        ..self,
+        enabled: false,
+        gen: next_gen,
+        starting_gen: 0,
+        active_gen: 0,
+        active_count: 0,
+        shutdown_calls: self.shutdown_calls + 1,
+      },
+      Some(take),
+    )
+  }
+  (
+    LinkRuntimeCoordinator::{
+      ..self,
+      enabled: false,
+      gen: next_gen,
+      starting_gen: 0,
+    },
+    None,
+  )
+}
+
+/// Record a Monoid account change/logout; returns `true` iff a live runtime must be notified.
+pub fn LinkRuntimeCoordinator::note_account_changed(
+  self : LinkRuntimeCoordinator,
+  sub : String,
+  label : String,
+  name : String,
+) -> (LinkRuntimeCoordinator, Bool) {
+  let forward = self.enabled && self.active_count > 0
+  let count = if forward { self.account_forwards + 1 } else { self.account_forwards }
+  (
+    LinkRuntimeCoordinator::{
+      ..self,
+      last_account: (sub, label, name),
+      account_forwards: count,
+    },
+    forward,
+  )
+}
+
+/// Record a system wake / network change; returns `true` iff a live runtime must be notified.
+pub fn LinkRuntimeCoordinator::note_system_wake(self : LinkRuntimeCoordinator) -> (LinkRuntimeCoordinator, Bool) {
+  let forward = self.enabled && self.active_count > 0
+  let count = if forward { self.wake_forwards + 1 } else { self.wake_forwards }
+  (LinkRuntimeCoordinator::{ ..self, wake_forwards: count }, forward)
+}

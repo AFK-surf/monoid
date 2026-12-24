@@ -19,6 +19,7 @@ members = [
   "packages/sfplugin_fixture",
   "packages/sfgraphic",
   "packages/sfkept",
+  "packages/sflink_native",
   "packages/sfnoel",
   "packages/sfnoel_threep",
   "packages/sfpages",
@@ -137,5 +138,12 @@ wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_v
 # Public sanitized skydive_client v0.1.0 (commit 59c3b647c928c8a60010617bf7409bed0c80b39b, zero token)
 skydive_client = { git = "https://monoid.garden/afk-ai/skydive-client.git", tag = "v0.1.0" }
 
+# AFK-surf/monoid-link built-in native plugin (main@2693aee903d84bcc7b4a022223d4a71ee116bc32, invar@19e581fba3)
+link_core = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "core/packages/link_core" }
+link_transport = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "core/packages/link_transport" }
+link_keystore = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "ui/packages/link_keystore" }
+link_ui = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "ui/packages/link_ui" }
+link_runtime = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "ui/packages/link_runtime" }
+
 [native]
-allow_deps = ["film", "gpu", "halt", "host", "host_web", "hostapi"]
+allow_deps = ["film", "gpu", "halt", "host", "host_web", "hostapi", "link_keystore"]

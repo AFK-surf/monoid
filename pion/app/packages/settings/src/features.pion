@@ -35,10 +35,16 @@ pub fn feature_from(prefs : Option[codec::Json], id : String) -> Bool {
 
 ///|
 /// Whether experimental feature `id` is offered on this system: `winTextPolish` tunes Windows' own text drawing and
-/// is offered on Windows alone (`ui::platform() == 3`); everywhere else its switch, its search entry and its count are
-/// not there, and nothing reads it (faces.pion's `win_text_polish`).
+/// is offered on Windows alone (`ui::platform() == 3`); `monoidLink` is native-only (hidden on Web, `ui::platform() == 4`);
+/// everywhere else its switch, its search entry and its count are not there.
 pub fn experimental_here(id : String) -> Bool {
-  id != "winTextPolish" || ui::platform() == 3
+  if id == "winTextPolish" {
+    ui::platform() == 3
+  } else if id == "monoidLink" {
+    ui::platform() != 4
+  } else {
+    true
+  }
 }
 
 ///|

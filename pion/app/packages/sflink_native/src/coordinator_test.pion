@@ -1,0 +1,75 @@
+// Unit tests for `LinkRuntimeCoordinator`:
+// 1. Default-off state performs zero starts, zero account forwards, and zero wake forwards.
+// 2. Rapid enable -> disable -> enable -> disable leaves at most 1 live runtime and shuts down stale starters.
+// 3. Account switches / sign-out forward only while active; disable shuts down cleanly.
+
+fn mlc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sflink_native coordinator test failed: " + msg)
+  }
+}
+
+test "monoid.link coordinator: default off has zero starts, account forwards, or wake forwards" {
+  let c0 = LinkRuntimeCoordinator::new()
+  mlc_must(!c0.enabled && c0.active_count == 0 && c0.starts_requested == 0, "default disabled")
+  let (c1, spawn1) = c0.begin_mount()
+  mlc_must(spawn1 is None && c1.starts_requested == 0, "mount while disabled spawns nothing")
+  let (c2, fwd_acc) = c1.note_account_changed("sub-1", "Lin", "Lin")
+  mlc_must(!fwd_acc && c2.account_forwards == 0, "account change while disabled is no-op")
+  let (c3, fwd_wake) = c2.note_system_wake()
+  mlc_must(!fwd_wake && c3.wake_forwards == 0, "wake while disabled is no-op")
+  let (c4, take) = c3.disable_and_take_active()
+  mlc_must(take is None && c4.shutdown_calls == 0, "disable while idle is no-op")
+}
+
+test "monoid.link coordinator: rapid on-off-on-off never leaves two runtimes" {
+  let c0 = LinkRuntimeCoordinator::new().enable()
+  let (c1, g1_opt) = c0.begin_mount()
+  let g1 = match g1_opt { Some(g) => g; None => panic("expected g1") }
+  // Duplicate mount in same epoch reuses starting worker.
+  let (c1b, dup) = c1.begin_mount()
+  mlc_must(dup is None, "duplicate mount must not spawn second worker")
+  // Rapid disable before g1 finishes starting.
+  let (c2, take1) = c1b.disable_and_take_active()
+  mlc_must(take1 is None, "g1 not committed yet")
+  // Rapid re-enable + mount starts g2 while g1 is still in flight.
+  let (c3, g2_opt) = c2.enable().begin_mount()
+  let g2 = match g2_opt { Some(g) => g; None => panic("expected g2") }
+  mlc_must(g2 > g1, "monotonic gen")
+  // Stale g1 finishes late -> MUST be rejected and shut down!
+  let (c4, ok1) = c3.commit_started(g1)
+  mlc_must(!ok1 && c4.active_count == 0 && c4.shutdown_calls == 1, "stale g1 rejected and shut down")
+  // Current g2 finishes -> accepted as sole runtime.
+  let (c5, ok2) = c4.commit_started(g2)
+  mlc_must(ok2 && c5.active_count == 1 && c5.max_active_seen == 1, "g2 accepted as sole runtime")
+  // Re-mount while g2 is active reuses it.
+  let (c5b, reuse) = c5.begin_mount()
+  mlc_must(reuse is None && c5b.active_count == 1, "reuse existing runtime across workspace switch")
+  // Even an unexpected second commit while g2 is active is rejected.
+  let (c6, ok_dup) = c5b.commit_started(g2)
+  mlc_must(!ok_dup && c6.active_count == 1 && c6.max_active_seen == 1, "never exceed 1 active runtime")
+  // Rapid off shuts down g2.
+  let (c7, take2) = c6.disable_and_take_active()
+  mlc_must(take2 == Some(g2) && c7.active_count == 0 && !c7.enabled, "g2 taken for shutdown")
+  // Late mark_stopped is harmless.
+  let c8 = c7.mark_stopped(g2)
+  mlc_must(c8.active_count == 0, "clean stop count")
+}
+
+test "monoid.link coordinator: account switch, sign-out, and wake forward only when active" {
+  let c0 = LinkRuntimeCoordinator::new().enable()
+  let (c1, g1_opt) = c0.begin_mount()
+  let g1 = match g1_opt { Some(g) => g; None => panic("expected g1") }
+  let (c2, ok) = c1.commit_started(g1)
+  mlc_must(ok, "started")
+  let (c3, fwd1) = c2.note_account_changed("sub-lin", "Lin", "Lin")
+  mlc_must(fwd1 && c3.account_forwards == 1 && c3.last_account == ("sub-lin", "Lin", "Lin"), "switch forwarded")
+  let (c4, fwd2) = c3.note_account_changed("", "", "")
+  mlc_must(fwd2 && c4.account_forwards == 2 && c4.last_account == ("", "", ""), "logout forwarded")
+  let (c5, wake) = c4.note_system_wake()
+  mlc_must(wake && c5.wake_forwards == 1, "wake forwarded")
+  let (c6, taken) = c5.disable_and_take_active()
+  mlc_must(taken == Some(g1) && c6.active_count == 0, "shutdown returns g1")
+  let (c7, fwd3) = c6.note_account_changed("sub-2", "Ming", "Ming")
+  mlc_must(!fwd3 && c7.account_forwards == 2, "no forward after shutdown")
+}

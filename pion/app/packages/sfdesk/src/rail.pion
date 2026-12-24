@@ -49,13 +49,14 @@ fn words_in(a : Array[codec::Json]) -> Array[String] {
 /// `items` (rail_items') but the plugins' applets: the places a person puts in, moves and takes out, the last of which
 /// stays.
 fn rail_own(items : Array[String]) -> Array[String] {
-  collections::arr_filter(items, fn(i) { !i.starts_with("plugin:") })
+  collections::arr_filter(items, fn(i) { !i.starts_with("plugin:") && i != "monoid-link" })
 }
 
 ///|
 /// The rail's places in workspace `ws`, in their order: the core's, 看板 where it stands while 实验性功能's
 /// 对话列表看板视图 is on (board_rail_at), and at their end the workspace's plugins' sidebar applets while 实验性功能's
-/// `plugins` is on (sfbase's plugin_rail_places: off, nothing of them is read).
+/// `plugins` is on (sfbase's plugin_rail_places: off, nothing of them is read), plus the built-in `monoid.link`
+/// plugin while `monoidLink` is on (beta native only).
 pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
   let kept = words_in(settings::items(rail_of(src, ws), "items"))
   let places = collections::arr_filter(kept, fn(p) { rail_place_allowed(ws, p) })
@@ -65,6 +66,9 @@ pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
   }
   for p in sfbase::plugin_rail_places(src, ws) {
     places.push(p.0)
+  }
+  if sfbase::monoid_link_available() && !places.contains("monoid-link") {
+    places.push("monoid-link")
   }
   places
 }
@@ -132,6 +136,9 @@ fn board_rail_changed(src : sfbase::Source, ws : String) -> Bool {
 ///|
 /// A place's words (its tip, its menu's row): as the core says them (看板 the board's own).
 fn rail_label(src : sfbase::Source, place : String) -> String {
+  if place == "monoid-link" {
+    return sf::t("android-misc.bar.place.monoid-link")
+  }
   if place == "board" {
     return sf::t("web-main.board.board")
   }
@@ -158,7 +165,7 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
 /// Whether the place has no sidebar: its page is the pane's whole (连接, 用量, 密钥, and full-width `main_page` plugin
 /// views).
 pub fn place_bare(place : String) -> Bool {
-  if place == "connects" || place == "usage" || place == "vault" {
+  if place == "connects" || place == "usage" || place == "vault" || place == "monoid-link" {
     return true
   }
   if place.starts_with("plugin:") {
@@ -744,6 +751,7 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
+    "monoid-link" => "link"
     p if p.starts_with("plugin:") => {
       let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
       if ws != "" { sfbase::plugin_place_icon(src, ws, p) } else { "boxes" }

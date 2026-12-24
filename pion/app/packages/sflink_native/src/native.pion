@@ -1,0 +1,551 @@
+// Native-only monoid.link built-in client plugin bridge.
+// Strictly isolated from Wasm32 (`stillfail_web`).
+// Startup `install(w)` registers hooks ONLY: zero threads, zero sockets, zero file I/O, zero keystore loads.
+
+import "codec"
+import "collections"
+import "hostapi"
+import "link_core"
+import "link_keystore"
+import "link_runtime"
+import "link_transport"
+import "link_ui"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+extern "C" fn pion_sflink_get_data_dir(out_len : Ptr) -> Ptr
+extern "C" fn pion_sflink_post_ev(channel : Ptr, ch_len : Int64, json : Ptr, json_len : Int64) -> Unit
+extern "C" fn pion_sflink_spawn_worker() -> Int
+extern "C" fn pion_sflink_free(p : Ptr) -> Unit
+
+struct SflinkLive {
+  gen : Int
+  worker : ui::Worker[link_ui::Cmd, link_ui::Ev]
+  handle : link_runtime::LinkRuntimeHandle
+  stop_ch : Channel[Int]
+}
+
+struct SflinkPendingLaunch {
+  gen : Int
+  world : World
+  host : link_ui::LinkPluginHost
+  root_home_dir : String
+}
+
+struct SflinkState {
+  mut world : Option[World]
+  mut coord : LinkRuntimeCoordinator
+  mut live : Option[SflinkLive]
+  mut pending : Option[SflinkPendingLaunch]
+  mut account : (String, String, String)
+  mut next_auth_req_id : Int
+  auth_cbs : collections::OrderedMap[Int, (link_ui::MonoidIdentityTokenResult) -> Unit]
+}
+
+// monoid-process-global: thread-safe mutex coordinating UI thread and the single optional monoid.link worker thread.
+let sl_state : Mutex[SflinkState] = Mutex::new(SflinkState::{
+  world: None,
+  coord: LinkRuntimeCoordinator::new(),
+  live: None,
+  pending: None,
+  account: ("", "", ""),
+  next_auth_req_id: 1,
+  auth_cbs: collections::ordered_map_new(),
+})
+
+// monoid-process-global: UI-thread-only active Source and fixture override.
+let sl_ui_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+let sl_ready_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let sl_fixture_snap : signals::Ref[Option[(Bool) -> link_ui::UiSnapshot]] = signals::ref_new(Option::None)
+
+fn read_c_dir() -> String {
+  let len_buf = ptr_alloc(8L)
+  ptr_write_i64(len_buf, 0L, 0L)
+  let p = pion_sflink_get_data_dir(len_buf)
+  let n = ptr_read_i64(len_buf, 0L)
+  ptr_free(len_buf)
+  if ptr_is_null(p) || n <= 0L {
+    if !ptr_is_null(p) {
+      pion_sflink_free(p)
+    }
+    return ""
+  }
+  let s = bytes_from_ptr(p, n.to_int()).to_string()
+  pion_sflink_free(p)
+  s
+}
+
+fn sflink_data_dir() -> String {
+  let base = read_c_dir()
+  if base == "" {
+    return ""
+  }
+  if base.ends_with("/") || base.ends_with("\\") {
+    base + "monoid-link"
+  } else {
+    base + "/monoid-link"
+  }
+}
+
+fn post_ui_json(channel : String, body : String) -> Unit {
+  pion_sflink_post_ev(
+    str_data_ptr(channel),
+    channel.length().to_int64(),
+    str_data_ptr(body),
+    body.length().to_int64(),
+  )
+}
+
+fn finish_auth_cb(req_id : Int, res : link_ui::MonoidIdentityTokenResult) -> Unit {
+  let mut cb_opt : Option[(link_ui::MonoidIdentityTokenResult) -> Unit] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    cb_opt = st.auth_cbs.get(req_id)
+    if cb_opt is Some(_) {
+      let _ = st.auth_cbs.remove(req_id)
+    }
+  })
+  match cb_opt {
+    Some(cb) => cb(res)
+    None => ()
+  }
+}
+
+fn drop_all_auth_cbs() -> Unit {
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    st.auth_cbs.clear()
+  })
+}
+
+fn make_embedded_host() -> link_ui::LinkPluginHost {
+  link_ui::LinkPluginHost::{
+    embedded_in_monoid: true,
+    request_monoid_identity_token: fn(nonce : String, done : (link_ui::MonoidIdentityTokenResult) -> Unit) -> Unit {
+      let mut req_id = 0
+      let mut allowed = false
+      sl_state.with_lock(fn(st : SflinkState) -> Unit {
+        if st.coord.enabled && st.account.0 != "" {
+          req_id = st.next_auth_req_id
+          st.next_auth_req_id = req_id + 1
+          st.auth_cbs.set(req_id, done)
+          allowed = true
+        }
+      })
+      if !allowed {
+        done(link_ui::MonoidIdentityTokenResult::SignedOut)
+        return ()
+      }
+      let payload = codec::Json::Object(collections::ordered_map_from_array([
+        ("req_id", codec::Json::Number(req_id.to_double(), Option::None)),
+        ("nonce", codec::Json::String(nonce)),
+      ])).stringify()
+      post_ui_json("sflink.auth", payload)
+    },
+    monoid_account_sub: fn() -> String {
+      let mut s = ""
+      sl_state.with_lock(fn(st : SflinkState) -> Unit { s = st.account.0 })
+      s
+    },
+    monoid_account_label: fn() -> String {
+      let mut s = ""
+      sl_state.with_lock(fn(st : SflinkState) -> Unit { s = st.account.1 })
+      s
+    },
+    monoid_user_name: fn() -> String {
+      let mut s = ""
+      sl_state.with_lock(fn(st : SflinkState) -> Unit { s = st.account.2 })
+      s
+    },
+    relay_origin: link_ui::DEFAULT_SERVER_URL,
+    on_request_monoid_login: fn() -> Unit { () },
+    on_copy_text: fn(txt : String) -> Unit {
+      ui::clipboard_set_then(txt, fn(_ok : Bool) -> Unit { () })
+    },
+    on_open_url: fn(url : String) -> Unit {
+      let _ = hostapi::open_url(url)
+    },
+  }
+}
+
+fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
+  let parsed = match codec::parse_json(raw) { Ok(v) => Some(v), Err(_) => None }
+  let req_id = settings::number(parsed, "req_id").to_int()
+  let nonce = settings::text(parsed, "nonce")
+  if req_id <= 0 {
+    return ()
+  }
+  let mut sub = ""
+  let mut enabled = false
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    enabled = st.coord.enabled
+    sub = st.account.0
+  })
+  if !enabled || sub == "" {
+    finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::SignedOut)
+    return ()
+  }
+  if nonce == "" {
+    finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::NetworkError("invalid nonce"))
+    return ()
+  }
+  let src = match sl_ui_src.v {
+    Some(s) => s
+    Option::None => {
+      finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::SignedOut)
+      return ()
+    }
+  }
+  let params = codec::Json::Object(collections::ordered_map_from_array([
+    ("account", codec::Json::String(sub)),
+    ("audience", codec::Json::String("monoid.link")),
+    ("nonce", codec::Json::String(nonce)),
+  ]))
+  // Only `identity_token` (scoped to `monoid.link`, no email/access/refresh token) is ever forwarded.
+  (src.call)("auth.identityToken", params, fn(res) {
+    match res {
+      Ok(j) => {
+        let aud = settings::text(Some(j), "audience")
+        if aud != "" && aud != "monoid.link" {
+          finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::NetworkError("audience mismatch"))
+          return ()
+        }
+        let tok = settings::text(Some(j), "identity_token")
+        if tok != "" {
+          finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::Ok(tok))
+        } else {
+          finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::NetworkError("missing identity_token"))
+        }
+      }
+      Err(e) => {
+        let code = settings::text(Some(e), "code")
+        if code == "unauthenticated" {
+          finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::SignedOut)
+        } else {
+          finish_auth_cb(req_id, link_ui::MonoidIdentityTokenResult::NetworkError(settings::error_text(e)))
+        }
+      }
+    }
+  })
+}
+
+fn handle_ready_post(raw : String, _bytes : Option[Bytes]) -> Unit {
+  let parsed = match codec::parse_json(raw) { Ok(v) => Some(v), Err(_) => None }
+  let gen = settings::number(parsed, "gen").to_int()
+  let mut live_gen = 0
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    match st.live {
+      Some(lv) if lv.gen == gen && st.coord.enabled => live_gen = lv.gen
+      _ => ()
+    }
+  })
+  if live_gen > 0 {
+    sl_ready_gen.set(live_gen)
+  }
+}
+
+pub extern "C" fn pion_sflink_worker_entry() -> Unit {
+  let mut launch : Option[SflinkPendingLaunch] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    launch = st.pending
+    st.pending = None
+  })
+  let item = match launch {
+    Some(x) => x
+    None => return ()
+  }
+  scope(item.world, fn(s : Scope) -> Unit {
+    let (worker, handle) = link_runtime::start_link_plugin_runtime(
+      item.world,
+      s,
+      item.host,
+      item.root_home_dir,
+      "",
+      "",
+    )
+    let stop_ch : Channel[Int] = Channel::new(1)
+    let mut accepted = false
+    sl_state.with_lock(fn(st : SflinkState) -> Unit {
+      let (next_coord, ok) = st.coord.commit_started(item.gen)
+      st.coord = next_coord
+      if ok {
+        accepted = true
+        st.live = Some(SflinkLive::{
+          gen: item.gen,
+          worker: worker,
+          handle: handle,
+          stop_ch: stop_ch,
+        })
+      }
+    })
+    if !accepted {
+      handle.shutdown()
+      stop_ch.close()
+      return ()
+    }
+    let ready_json = codec::Json::Object(collections::ordered_map_from_array([
+      ("gen", codec::Json::Number(item.gen.to_double(), Option::None)),
+    ])).stringify()
+    post_ui_json("sflink.ready", ready_json)
+    let _ = stop_ch.recv()
+    handle.shutdown()
+    sl_state.with_lock(fn(st : SflinkState) -> Unit {
+      st.coord = st.coord.mark_stopped(item.gen)
+      match st.live {
+        Some(lv) if lv.gen == item.gen => st.live = None
+        _ => ()
+      }
+    })
+  })
+}
+
+fn ensure_started() -> Int {
+  let root_dir = sflink_data_dir()
+  if root_dir == "" {
+    return 0
+  }
+  let mut spawn_gen = 0
+  let mut active_gen = 0
+  let mut world_opt : Option[World] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    st.coord = st.coord.enable()
+    let (next_coord, req) = st.coord.begin_mount()
+    st.coord = next_coord
+    match req {
+      Some(g) => {
+        match st.world {
+          Some(w) => {
+            spawn_gen = g
+            world_opt = Some(w)
+            st.pending = Some(SflinkPendingLaunch::{
+              gen: g,
+              world: w,
+              host: make_embedded_host(),
+              root_home_dir: root_dir,
+            })
+          }
+          None => {
+            st.coord = st.coord.mark_stopped(g)
+          }
+        }
+      }
+      None => {
+        match st.live {
+          Some(lv) => active_gen = lv.gen
+          None => ()
+        }
+      }
+    }
+  })
+  if spawn_gen > 0 && world_opt is Some(_) {
+    if pion_sflink_spawn_worker() == 0 {
+      sl_state.with_lock(fn(st : SflinkState) -> Unit {
+        st.pending = None
+        st.coord = st.coord.mark_stopped(spawn_gen)
+      })
+      return 0
+    }
+    return 0
+  }
+  active_gen
+}
+
+fn sflink_shutdown() -> Unit {
+  let mut to_stop : Option[SflinkLive] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    let (next_coord, taken) = st.coord.disable_and_take_active()
+    st.coord = next_coord
+    st.pending = None
+    match taken {
+      Some(g) => {
+        match st.live {
+          Some(lv) if lv.gen == g => {
+            to_stop = Some(lv)
+            st.live = None
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  })
+  drop_all_auth_cbs()
+  sl_ready_gen.set(0)
+  match to_stop {
+    Some(lv) => {
+      lv.handle.shutdown()
+      lv.stop_ch.close()
+    }
+    None => ()
+  }
+}
+
+fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
+  let mut handle_opt : Option[link_runtime::LinkRuntimeHandle] = None
+  let mut should_fwd = false
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    st.account = (sub, label, name)
+    let (next_coord, fwd) = st.coord.note_account_changed(sub, label, name)
+    st.coord = next_coord
+    should_fwd = fwd
+    if fwd {
+      match st.live {
+        Some(lv) => handle_opt = Some(lv.handle)
+        None => ()
+      }
+    }
+  })
+  if should_fwd {
+    drop_all_auth_cbs()
+    match handle_opt {
+      Some(h) => h.notify_host_account_changed(sub)
+      None => ()
+    }
+  }
+}
+
+fn sflink_system_wake() -> Unit {
+  let mut handle_opt : Option[link_runtime::LinkRuntimeHandle] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    let (next_coord, fwd) = st.coord.note_system_wake()
+    st.coord = next_coord
+    if fwd {
+      match st.live {
+        Some(lv) => handle_opt = Some(lv.handle)
+        None => ()
+      }
+    }
+  })
+  match handle_opt {
+    Some(h) => h.notify_system_wake()
+    None => ()
+  }
+}
+
+fn sflink_active_runtimes() -> Int {
+  let mut n = 0
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { n = st.coord.active_count })
+  n
+}
+
+fn sflink_mount(parent : view::View, src : sfbase::Source, is_mobile : Bool) -> Unit {
+  parent
+  .grow(.Is(1.0), loc="src/sflink_native/native.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sflink_native/native.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sflink_native/native.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sflink_native/native.pion@stillfail")
+  |> ignore
+  let (sub, label, name) = signals::untracked(fn() { sfbase::monoid_link_account_snapshot(src) })
+  match sl_fixture_snap.v {
+    Some(mk_snap) => {
+      let (worker, _ctx) : (ui::Worker[link_ui::Cmd, link_ui::Ev], ui::WorkerCtx[link_ui::Cmd, link_ui::Ev]) = ui::Worker::pair()
+      let host = link_ui::LinkPluginHost::{
+        embedded_in_monoid: true,
+        request_monoid_identity_token: fn(_nonce, done) { done(link_ui::MonoidIdentityTokenResult::SignedOut) },
+        monoid_account_sub: fn() { sub },
+        monoid_account_label: fn() { label },
+        monoid_user_name: fn() { name },
+        relay_origin: link_ui::DEFAULT_SERVER_URL,
+        on_request_monoid_login: fn() { () },
+        on_copy_text: fn(_t) { () },
+        on_open_url: fn(_u) { () },
+      }
+      let snap = mk_snap(is_mobile)
+      link_ui::mount_link_plugin(
+        parent,
+        host,
+        worker,
+        is_mobile=is_mobile,
+        initial_dark=sf::theme().dark,
+        initial_snapshot=snap,
+      )
+      return ()
+    }
+    Option::None => ()
+  }
+  sl_ui_src.v = Some(src)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.account = (sub, label, name) })
+  let active = ensure_started()
+  if active > 0 {
+    sl_ready_gen.set(active)
+  }
+  let caps = link_keystore::query_capabilities()
+  let is_android = caps.platform == link_keystore::NativePlatform::NativeAndroid
+  parent.pick(at_once=true, fn() { sl_ready_gen.get() }, fn(slot, rgen) {
+    slot
+    .grow(.Is(1.0), loc="src/sflink_native/native.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sflink_native/native.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sflink_native/native.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sflink_native/native.pion@stillfail")
+    |> ignore
+    let mut worker_opt : Option[ui::Worker[link_ui::Cmd, link_ui::Ev]] = None
+    if rgen > 0 {
+      sl_state.with_lock(fn(st : SflinkState) -> Unit {
+        match st.live {
+          Some(lv) if lv.gen == rgen && st.coord.enabled => worker_opt = Some(lv.worker)
+          _ => ()
+        }
+      })
+    }
+    match worker_opt {
+      Some(worker) => {
+        let host = make_embedded_host()
+        let init_snap = link_ui::empty_live_snapshot(
+          link_ui::DEFAULT_SERVER_URL,
+          caps.platform.wire_name(),
+          caps.hw_presence.wire_name(),
+        )
+        link_ui::mount_link_plugin(
+          slot,
+          host,
+          worker,
+          is_mobile=is_mobile,
+          android=is_android,
+          initial_dark=sf::theme().dark,
+          initial_snapshot=init_snap,
+        )
+      }
+      None => {
+        slot.box(fn(box) {
+          box.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sflink_native/native.pion@stillfail") |> ignore
+          sf::words_node(box, fn() { sf::t("web-pages.plugins.monoidLink.summary") }, fn() { ui::text_style(size=.Body, color=.Subtle, leading=.L5, wrap=true) }, loc="src/sflink_native/native.pion@stillfail") |> ignore
+        }, loc="src/sflink_native/native.pion@stillfail")
+        |> ignore
+      }
+    }
+  }, loc="src/sflink_native/native.pion@stillfail")
+}
+
+/// Register the built-in `monoid.link` native hooks without starting threads, sockets, disk I/O, or keystore access.
+pub fn install(w : World) -> Unit {
+  let _ = pion_sflink_worker_entry
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.world = Some(w) })
+  ui::on_message("sflink.auth", handle_auth_post)
+  ui::on_message("sflink.ready", handle_ready_post)
+  sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
+    mount: sflink_mount,
+    account_changed: sflink_account_changed,
+    shutdown: sflink_shutdown,
+    system_wake: sflink_system_wake,
+    active_runtimes: sflink_active_runtimes,
+  })
+}
+
+/// Shut down any active `monoid.link` runtime on host exit (preserves local identity and keystore files).
+pub fn shutdown() -> Unit {
+  sflink_shutdown()
+}
+
+/// Register a deterministic offline fixture view for offscreen `sffilm` captures (zero threads, sockets, or disk I/O).
+pub fn install_fixture(make_snapshot : (Bool) -> link_ui::UiSnapshot) -> Unit {
+  sl_fixture_snap.v = Some(make_snapshot)
+  sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
+    mount: sflink_mount,
+    account_changed: fn(_, _, _) { () },
+    shutdown: fn() { () },
+    system_wake: fn() { () },
+    active_runtimes: fn() { 0 },
+  })
+}

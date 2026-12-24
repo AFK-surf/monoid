@@ -4,6 +4,7 @@
 import "film"
 import "host"
 import "hostapi"
+import "link_ui"
 import "settings"
 import "sf"
 import "sf_assets_native"
@@ -11,6 +12,7 @@ import "sfapp"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sflink_native"
 import "sfpages"
 import "sfapp_assets_native"
 import "sfnoel"
@@ -169,7 +171,7 @@ fn main() -> Unit {
     h.env = fn(name : String) -> String {
       match name {
         // (STILLFAIL_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
-        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
+        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_FILM_MONOID_LINK" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
         _ => ""
       }
     }
@@ -211,6 +213,11 @@ fn main() -> Unit {
     // window beside the first is not drawn here)
     // (after the source is made: making it starts the run anew)
     let src = src_fn()
+    if native_env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+      sflink_native::install_fixture(fn(is_mobile) {
+        if is_mobile { link_ui::demo_mobile_snapshot() } else { link_ui::demo_snapshot() }
+      })
+    }
     // Tester::tree omits sfapp::view. Give the fixture the frame so it can schedule its pending changes.
     (sfbase::made_frame.v)(ui::current())
     // (after src_fn()'s new_run() resets native_bars: match sfdesk::nav_frame when STILLFAIL_FILM_NAV_ABLE=1)

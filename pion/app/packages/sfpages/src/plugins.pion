@@ -106,9 +106,30 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
   }
   // (the cloud providers built in, where this device's core runs a plugin: never a browser's)
   let cloud = sfbase::speech_can().device
+  let monoid_link_row = fn(g : view::View) {
+    sf::row_box_node(g, fn() { sf::t("web-pages.plugins.monoidLink.name") }, press=fn() { (core.push)(.Plugin(monoid_link_route)) }, fn(r) {
+      r.icon("link")
+      r.title()
+      r.note(fn() { sf::t("web-pages.plugins.monoidLink.summary") })
+      r.value(fn() {
+        if settings::experimental_on(core, "monoidLink") {
+          sf::t("web-pages.plugins.monoidLink.on")
+        } else {
+          sf::t("web-pages.plugins.monoidLink.off")
+        }
+      })
+      r.chevron()
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }
   let builtin_rows = fn(g : view::View) {
     if ui::platform() != 4 {
       bitwarden_row(g)
+      g.show(fn() { monoid_link_offered(core) }, fn(m) {
+        if sf::look_node(m) is .Narrow {
+          sf::card_rule_node(m)
+        }
+        monoid_link_row(m)
+      }, loc="src/sfpages/plugins.pion@stillfail")
     }
   }
   let speech_rows = fn(g : view::View) {
@@ -167,6 +188,7 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
 pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, plugin_id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   match sfbase::plugin_route_of(plugin_id) {
     Some((station, id)) => workspace_plugin_node(v, core, here, station, id, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+    Option::None if plugin_id == monoid_link_route => monoid_link_detail_node(v, core, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
     Option::None if plugin_id == speech_dictation_route => speech_dictation_detail_node(v, core, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
     Option::None if speech_builtin_of_route(plugin_id) is Some(_) =>
     match speech_builtin_of_route(plugin_id) {
@@ -175,6 +197,45 @@ pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> se
     }
     Option::None => bitwarden_detail_node(v, core, here, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
   }
+}
+
+///|
+/// The built-in `monoid.link` plugin's page route argument (`设置 › 插件 › monoid.link`).
+let monoid_link_route : String = "monoid-link"
+
+///|
+/// Whether the built-in `monoid.link` plugin row is offered here (beta native only; never Web, never release).
+fn monoid_link_offered(core : settings::Core) -> Bool {
+  if ui::platform() == 4 {
+    return false
+  }
+  for e in settings::experimental_items(core) {
+    if e.0 == "monoidLink" {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The built-in `monoid.link` plugin's page (`设置 › 插件 › monoid.link`): shares the exact `monoidLink` toggle with
+/// `设置 › 实验性功能`.
+fn monoid_link_detail_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.monoidLink.name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.monoidLink.lead") }, fn() {
+    if monoid_link_offered(core) { ["toggle", "note"] } else { ["none"] }
+  }, fn(b, key) {
+    match key {
+      "toggle" =>
+      sf::group_node(b, fn(g) {
+        sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.monoidLink.enableLabel") }, fn() { settings::experimental_on(core, "monoidLink") }, fn(on) {
+          settings::set_experimental(core, "monoidLink", on)
+        }, loc="src/sfpages/plugins.pion@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+      "note" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
+      "none" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
+      _ => ()
+    }
+  })
 }
 
 ///|
