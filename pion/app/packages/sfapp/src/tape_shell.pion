@@ -119,7 +119,7 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
           let pages = sfbase::app.nav.pages()
           if pages.length() >= 2 { sfbase::back_label(pages[pages.length() - 2]) } else { sf::t("common.back") }
         }
-        sfpages::terminal_pane_node(n, src, at, back=back, on_back=fn() { sfbase::close_page(.Terminal(at)) |> ignore }, top=fn() { 0.0 }, width=fn() { n.window_w() }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
+        sfpages::terminal_pane_node(n, src, at, back=back, on_back=fn() { sfbase::close_page(.Terminal(at)) |> ignore }, top=fn() { status_top_now(n.window_w()) }, width=fn() { n.window_w() }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
       }
       Some(Read(at)) => {
         wide_page_overlay(n, fn() { sfbase::close_page(.DriveRead(at)) |> ignore })
@@ -136,7 +136,7 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
           let pages = sfbase::app.nav.pages()
           if pages.length() >= 2 { sfbase::back_label(pages[pages.length() - 2]) } else { sf::t("common.back") }
         }
-        sfpages::web_page_node(n, at, sfpages::WebPageIn::Wide, back, fn() { sfbase::close_page(.WebPage(at)) |> ignore }, fn() { 0.0 })
+        sfpages::web_page_node(n, at, sfpages::WebPageIn::Wide, back, fn() { sfbase::close_page(.WebPage(at)) |> ignore }, fn() { status_top_now(n.window_w()) })
       }
       None => ()
     }
