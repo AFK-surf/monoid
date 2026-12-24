@@ -838,7 +838,9 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
       Option::None => [].take_imm()
     }
   }
-  let many = fn() { match v() { Some(uv) => uv.many; Option::None => false } }
+  let many_c = signals::computed(fn(_) { match v() { Some(uv) => uv.many; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/usage_node.pion@stillfail")
+  parent.owns(fn() { many_c.dispose() }) |> ignore
+  let many = fn() { many_c.get() }
   let gap = fn() { if many() { 2.0 } else { 6.0 } }
   // The selected view knows whether its own cost was unpriced; the unfiltered parts do not.
   let shown_day = fn(d : Option[core_bus::TypedUsageDay]) -> Option[core_bus::TypedUsageDay] {
@@ -924,7 +926,7 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
       }
     })
     |> ignore
-    area.show(fn() { area.window_w() >= 380.0 }, fn(scale) {
+    area.show(fn() { area.window_w() >= 380.0 * collections::cmp_maximum(1.0, area.words_scale()) }, fn(scale) {
       let top_val = fn() { match v() { Some(uv) => uv.top.to_int(); Option::None => 0 } }
       scale.height(.Is(Some(sf::usage_plot)), loc="src/sfpages/usage_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       sf::words_node(scale, fn() { "$" + top_val().to_string() }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
@@ -933,6 +935,9 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
     }, loc="src/sfpages/usage_node.pion@stillfail")
     area.box(fn(col) {
       col.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      let peak_over = fn() -> Bool {
+        many() || (area.words_scale() > 1.0 && area.window_w() < 480.0 * area.words_scale())
+      }
       col.box(fn(row) {
         row.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").height(.Is(Some(sf::usage_plot)), loc="src/sfpages/usage_node.pion@stillfail").gap(.By(gap), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         row.each(fn() {
@@ -960,13 +965,13 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
             usage_bar_node(day, v, dv, fn() {
               let shown = usage_pick.day.get()
               shown == "" || key() == shown
-            }, fn() { if !many() && key() == said() { shown_cost_text(dv()) } else { "" } })
+            }, fn() { if !peak_over() && key() == said() { shown_cost_text(dv()) } else { "" } })
           }, loc="src/sfpages/usage_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/usage_node.pion@stillfail")
-        // (days too many for what is said over one to fit its day, where it was cut to "$…": said over all of them
+        // (days too narrow for what is said over one to fit its day, where it was cut to "$…": said over all of them
         // instead, whole, as near its day's middle as the days' row leaves it)
-        row.show(fn() { many() }, fn(o) {
+        row.show(at_once=true, peak_over, fn(o) {
           let at = fn() -> Option[Int] {
             let k = said()
             let ds = daily()
@@ -998,10 +1003,19 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
           for x in daily() { out.push(x) }
           out
         }, fn(d) { d.day }, fn(cell, d) {
-          cell.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          cell
+          .grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+          .lines_up(.By(fn() { if many() { Some(.Middle) } else { Option::None } }), loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
           cell.box(fn(room) {
-            // (as wide as the widest date, never wider: an old view's one-line words in a column, capped at its width)
-            room.width(.Is(Some(48.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+            // (7-day cells borrow 2pt of the 6pt gap on each side so dates center on their bars without ever colliding;
+            // 30-day sparse ticks keep a scaled 48pt cap centered over their bar)
+            room
+            .width(.By(fn() { if many() { Some(48.0 * collections::cmp_maximum(1.0, room.words_scale())) } else { Option::None } }), loc="src/sfpages/usage_node.pion@stillfail")
+            .margin(.By(fn() { if many() { (0.0, 0.0, 0.0, 0.0) } else { (-2.0, 0.0, -2.0, 0.0) } }), loc="src/sfpages/usage_node.pion@stillfail")
+            |> ignore
             room.box(fn(m) {
               m.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
               sf::words_node(m, fn() { d.get().tick }, fn() {
@@ -1026,9 +1040,10 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
 }
 
 ///|
-/// What the day `at` of `n` cost said over its bar `high` high (usage_chart_node's, where the days are many): over the
-/// days' row (`o`, laid out over it), its words whole and their middle on the day's where the row has the room, their
-/// sides kept in it at its ends (the room before and after them shared as the days before and after it are).
+/// What the day `at` of `n` cost said over its bar `high` high (usage_chart_node's, where the days are many or too
+/// narrow for a single day's column): over the days' row (`o`, laid out over it), its words whole and their middle on
+/// the day's where the row has the room, their sides kept in it at its ends (the room before and after them shared as
+/// the days before and after it are).
 fn usage_peak_node(o : view::View, n : () -> Int, at : () -> Option[Int], words : () -> String, high : () -> Double) -> Unit {
   o.over(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
   o.show(fn() { at() is Some(_) && words() != "" }, fn(p) {
@@ -1036,7 +1051,7 @@ fn usage_peak_node(o : view::View, n : () -> Int, at : () -> Option[Int], words 
     let i = fn() { at().unwrap_or(0).to_double() }
     p.box(fn(b) { b.grow(.By(i), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     p.box(fn(w) {
-      w.lies_along(.Is(.End), loc="src/sfpages/usage_node.pion@stillfail").padding(.By(fn() { (0.0, 0.0, 0.0, high()) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      w.min_height(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/usage_node.pion@stillfail").padding(.By(fn() { (0.0, 0.0, 0.0, high() + 2.0) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       sf::words_node(w, words, fn() { ug_peak }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
@@ -1059,7 +1074,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
     // (each in the day's middle across it: ug_day's align=ACenter)
     // (never wider than the day: an old view's one-line words in a column, capped at its width; where the days are many,
     // none: usage_peak_node says it over them)
-    at.show(fn() { said() != "" }, fn(s) { ug_centered_words(s, said, ug_peak) }, loc="src/sfpages/usage_node.pion@stillfail")
+    at.show(at_once=true, fn() { said() != "" }, fn(s) { ug_centered_words(s, said, ug_peak) }, loc="src/sfpages/usage_node.pion@stillfail")
     at.box(fn(m) {
       m.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       m.box(fn(bar) {
