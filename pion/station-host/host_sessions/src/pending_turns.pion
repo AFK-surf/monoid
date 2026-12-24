@@ -1037,9 +1037,15 @@ fn preturn_prepare_turn(
   now_ms : Int64,
   mirror_external~ : Bool = true,
   trigger_thread~ : Option[Int64] = None,
+  preloaded~ : Option[(base_codec::Json, Option[String])] = None,
 ) -> Bool {
-  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let home = failover_home_ws(w_opt, owner.data)
+  let (cfg, home) = match preloaded {
+    Some(pair) => pair
+    None => (
+      match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) },
+      failover_home_ws(w_opt, owner.data),
+    )
+  }
   // Turn-start local exhaustion trigger: O(1) eligibility + 30s failure cooldown fast-path before exhaustion check.
   let can_handoff = handoff_auto_eligible(db, owner, row, key, pinned, now_ms)
   // (a failed pre-turn handoff's next pick here is made once without asking another station again)
@@ -1095,6 +1101,16 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
+  // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
+  let cached_preturn : Array[(base_codec::Json, Option[String])] = []
+  let load_preturn_cfg = fn() -> (base_codec::Json, Option[String]) {
+    if cached_preturn.length() == 0 {
+      let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+      let home = failover_home_ws(Some(w), owner.data)
+      cached_preturn.push((cfg, home))
+    }
+    cached_preturn[0]
+  }
   deliver_pending_with(
     db,
     owner,
@@ -1102,7 +1118,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { start_legacy_edits_prep(w, s, db_path, stop, box) },
     fn(key : String) -> Bool { cmft_ready(db, owner, key, owner.mono_ms()) },
     fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
-    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w)) },
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), preloaded=Some(load_preturn_cfg())) },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
       let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, owner.mono_ms()) {
@@ -1183,7 +1199,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~)
+      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
     }),
   )
 }

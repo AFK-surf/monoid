@@ -59,12 +59,13 @@ fn workspace_runtime_candidates(
 ) -> Array[station_drivers::Profile] {
   let out : Array[station_drivers::Profile] = []
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return out }
+  let positions = Some(first_profile_positions(raw))
   let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   for entry in raw {
     let id = field(entry, "id")
     if id == "" { continue }
-    let prof = match failover_profile_config(w, cfg, data, id, runtime) { Ok(p) => p; Err(_) => continue }
-    if !profile_allowed_in(entry, prof, ws, home, console_only~) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
+    let prof = match failover_profile_config(w, cfg, data, id, runtime, positions~) { Ok(p) => p; Err(_) => continue }
+    if !profile_allowed_in(entry, prof, ws, home, console_only~) || !failover_borrowed_serves(w, cfg, data, id, ws, home, positions~) { continue }
     out.push(snap.live_catalog(prof))
   }
   out

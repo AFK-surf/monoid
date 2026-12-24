@@ -115,30 +115,40 @@ fn profile_supports_ultrafast(db : sql_db::Db, prof : station_drivers::Profile, 
   supports_reported_ultrafast(reported_ultrafast(stored_check_json(db, prof.id)), prof, model)
 }
 
-fn failover_profile_config(w : Option[World], cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile, String] {
-  match w {
-    Some(world) => profile_config(world, data, id, runtime)
-    None => parse_profile_config(cfg, data, id, runtime)
-  }
+fn failover_profile_config(
+  _w : Option[World],
+  cfg : base_codec::Json,
+  data : String,
+  id : String,
+  runtime : String,
+  positions~ : Option[Map[String, Int]] = None,
+) -> Result[station_drivers::Profile, String] {
+  parse_profile_config(cfg, data, id, runtime, positions~)
 }
 
-fn failover_borrowed_serves(w : Option[World], cfg : base_codec::Json, data : String, id : String, ws : Option[String], home : Option[String]) -> Bool {
-  match w {
-    Some(world) => borrowed_serves(world, data, id, ws, home)
-    None => {
-      match prop(cfg, "profiles") {
-        Arr(ps) => {
-          for p in ps {
-            if field(p, "id") == id && is_borrowed(p) {
-              return copy_serves(p, ws, home)
-            }
-          }
-          true
-        }
-        _ => true
-      }
+fn failover_borrowed_serves(
+  _w : Option[World],
+  cfg : base_codec::Json,
+  _data : String,
+  id : String,
+  ws : Option[String],
+  home : Option[String],
+  positions~ : Option[Map[String, Int]] = None,
+) -> Bool {
+  let entries = match prop(cfg, "profiles") {
+    Arr(ps) => ps
+    _ => return id == "default"
+  }
+  if let Some(first) = positions {
+    return match first.get(id) {
+      Some(i) => copy_serves(entries[i], ws, home)
+      None => false
     }
   }
+  for p in entries {
+    if field(p, "id") == id { return copy_serves(p, ws, home) }
+  }
+  false
 }
 
 // What a profile's last check (`profile_status.check_json`) says, as stored; null where none is.
