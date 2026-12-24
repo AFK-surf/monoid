@@ -270,14 +270,17 @@ fn cmft_restore_adopted_mcp_frame(db : sql_db::Db, owner : TurnOwner, key : Stri
     Ok(Some(r)) => r
     _ => return
   }
-  let frame_id = cmft_read_session_mcp_frame_id(text_column(cc, "meta_json"))
-  if frame_id == "" { return }
+  let meta_json = text_column(cc, "meta_json")
+  let frame_id = cmft_read_session_mcp_frame_id(meta_json)
+  let want_sha = cmft_read_session_mcp_sha256(meta_json)
+  let raw_mcp = text_column(cc, "session_mcp_json")
+  if frame_id == "" || want_sha == "" || cmft_session_mcp_sha256(raw_mcp) != want_sha { return }
   let server_url = match host_connects::find_connect_by_kind_id_strict(owner.data, "comma", text_column(cc, "connect_id")) {
     Ok(Some(c)) if c.enabled => c.comma_server
     _ => return
   }
   if server_url == "" { return }
-  let servers = match base_codec::json_parse(text_column(cc, "session_mcp_json")) {
+  let servers = match base_codec::json_parse(raw_mcp) {
     Ok(Obj(fs)) if fs.length() > 0 => base_codec::json_obj(fs)
     _ => return
   }

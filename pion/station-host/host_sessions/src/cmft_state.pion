@@ -148,7 +148,7 @@ fn CmftState::promote_frame(self : CmftState, key : String, t : CmftTurn, frame 
       }
     }
   }
-  if t.adopted && t.confirmed_keys.length() < 512 {
+  if t.confirmed_keys.length() < 512 {
     t.confirmed_keys.set(frame.thread.to_string() + ":" + frame.n.to_string(), true)
   }
   t.last_confirmed = Some(frame)
@@ -182,24 +182,21 @@ fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : Strin
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || turn_id == "" || deliveries.length() == 0 { return }
   let t = match self.turns.get(key) { Some(t) if t.ordinary_router && t.turn_id != "" && t.turn_id == turn_id => t; _ => return }
   let note_unstaged = fn(item : InputMark) -> Unit {
-    if !t.adopted { return }
     match mark_confirmed_key(item) {
       Some(mk) if t.confirmed_keys.contains(mk) => return
       _ => ()
     }
     match db {
-      Some(d) => if cmft_delivery_is_inbound(d, key, item) { t.unnamed_blocked = true }
-      None => t.unnamed_blocked = true
+      Some(d) => if cmft_delivery_is_inbound(d, key, item) { t.unnamed_blocked = true; t.ids_truncated = true }
+      None => { t.unnamed_blocked = true; t.ids_truncated = true }
     }
   }
   let list = match self.staged.get(key) {
     Some(xs) => xs
     None => {
-      if t.adopted {
-        for item in deliveries {
-          note_unstaged(item)
-          if t.unnamed_blocked { return }
-        }
+      for item in deliveries {
+        note_unstaged(item)
+        if t.unnamed_blocked { return }
       }
       return
     }
@@ -745,8 +742,7 @@ fn cmft_submit_call(db : sql_db::Db, owner : TurnOwner, key : String, server : S
   let use_live_tokens = server == "cft" && conn.kind == "http" && cmft_session_is_ordinary_router(db, owner, key)
   let meta_target = match cmft_task_create_call(orig, args) {
     Some(Some(id)) => id
-    Some(None) => match owner.cmft.turns.get(key) { Some(t) => match t.last_confirmed { Some(f) => f.source_message_id; None => "" }; None => "" }
-    None => ""
+    _ => match owner.cmft.turns.get(key) { Some(t) => match t.last_confirmed { Some(f) => f.source_message_id; None => "" }; None => "" }
   }
   let meta_json = match cmft_call_meta(db, owner, key, use_live_tokens, target_id=meta_target) {
     Ok(m) => m

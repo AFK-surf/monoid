@@ -10,6 +10,7 @@
 // 6. Capacity & scope isolation: 513-frame overflow keeping #1/#2 ambiguity & stable first 50, `staged` >128 overflow fail-closed,
 //    and full Worker / `swarm_task_request` exclusion.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -1449,11 +1450,24 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
   let clockMs = 1_700_004_000_000;
   const h = setupHarness({ frozenNow: () => clockMs });
   try {
-    // mergeSessionMetaJson rejects spoofed _session_mcp_frame_id and preserves/overwrites cleanly.
-    const meta1 = mergeSessionMetaJson("{}", { role: "router", _session_mcp_frame_id: "spoof" }, undefined, undefined, "f-real");
+    const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+    const mcpJsonFor = (tok: string) =>
+      JSON.stringify({ cft: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: `Bearer ${tok}` } } });
+
+    // mergeSessionMetaJson rejects spoofed _session_mcp_frame_id and _session_mcp_sha256 and preserves/overwrites cleanly.
+    const meta1 = mergeSessionMetaJson(
+      "{}",
+      { role: "router", _session_mcp_frame_id: "spoof", _session_mcp_sha256: "badsha" },
+      undefined,
+      undefined,
+      "f-real",
+      "realsha",
+    );
     assert.equal(JSON.parse(meta1)._session_mcp_frame_id, "f-real");
-    const meta2 = mergeSessionMetaJson(meta1, { _session_mcp_frame_id: "spoof2" });
+    assert.equal(JSON.parse(meta1)._session_mcp_sha256, "realsha");
+    const meta2 = mergeSessionMetaJson(meta1, { _session_mcp_frame_id: "spoof2", _session_mcp_sha256: "badsha2" });
     assert.equal(JSON.parse(meta2)._session_mcp_frame_id, "f-real");
+    assert.equal(JSON.parse(meta2)._session_mcp_sha256, "realsha");
 
     const markFrameDelivered = (frameId: string) => {
       const r = h.store.db
@@ -1462,7 +1476,7 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
       h.store.markDelivered(h.chatKey, [{ thread: r.thread, n: r.n, apart: false }]);
     };
 
-    const makeRt = (extra?: { previousGone?: Promise<void>; connectServerUrl?: (id: string) => string | undefined }) => {
+    const makeRt = (extra?: { previousGone?: Promise<void>; connectServerUrl?: (id: string) => string | null }) => {
       const clients: RecordingMcpClient[] = [];
       const rt = new CmftConnectRuntime({
         store: h.store,
@@ -1538,10 +1552,11 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
     // 2. P1: later delivery without session_mcp blocks unnamed on adopt while explicit src-p1-last still succeeds.
     clockMs += 100;
     await h.dispatch("p1-later", "src-p1-later", "tok-p1-later");
-    // Override meta_json back to p1-last as if p1-later omitted session_mcp.
+    // Override meta_json and session_mcp_json back to p1-last as if p1-later omitted session_mcp.
+    const mcpLastJson = mcpJsonFor("tok-p1-last");
     h.store.db.prepare("UPDATE cloud_channel_sessions SET meta_json=?1, session_mcp_json=?2 WHERE chat_key=?3").run(
-      JSON.stringify({ role: "router", _session_mcp_frame_id: "p1-last" }),
-      JSON.stringify({ cft: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-p1-last" } } }),
+      JSON.stringify({ role: "router", _session_mcp_frame_id: "p1-last", _session_mcp_sha256: sha256(mcpLastJson) }),
+      mcpLastJson,
       h.chatKey,
     );
     markFrameDelivered("p1-later");
@@ -1554,6 +1569,19 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
     assert.notEqual((await r2.call("im_api.internal.task.create", { source_message_id: "src-p1-last" })).isError, true);
     assert.equal(r2.clients[0]!.calls.at(-1)!.auth, "Bearer tok-p1-last");
     await r2.rt.close();
+
+    // 2b. P2-2: mismatched _session_mcp_sha256 fails closed without restoring.
+    h.store.db.prepare("UPDATE cloud_channel_sessions SET session_mcp_json=?1 WHERE chat_key=?2").run(
+      mcpJsonFor("tok-tampered"),
+      h.chatKey,
+    );
+    const r2b = makeRt();
+    r2b.rt.start();
+    await r2b.rt.syncSessionServers(h.chatKey, [
+      { name: "cft", config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-tampered" } }, headers: { Authorization: "Bearer tok-tampered" } },
+    ]);
+    assert.equal((await r2b.call("im_api.internal.task.create", { source_message_id: "src-p1-last" })).isError, true);
+    await r2b.rt.close();
 
     // 3. P1: undelivered latest session_mcp frame is re-staged (not prematurely confirmed) on adopt.
     clockMs += 100;
@@ -1573,8 +1601,10 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
 
     // 4. P1 + group 8 gaps: previous-turn frame not restored, missing turn_id widens window & sets idsTruncated,
     //    P2-3 rollback preserves idsTruncated=true, and non-object metadata_json fails closed.
-    h.store.db.prepare("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2").run(
-      JSON.stringify({ role: "router", _session_mcp_frame_id: "p1-old" }),
+    const mcpOldJson = mcpJsonFor("tok-p1-old");
+    h.store.db.prepare("UPDATE cloud_channel_sessions SET meta_json=?1, session_mcp_json=?2 WHERE chat_key=?3").run(
+      JSON.stringify({ role: "router", _session_mcp_frame_id: "p1-old", _session_mcp_sha256: sha256(mcpOldJson) }),
+      mcpOldJson,
       h.chatKey,
     );
     const r4 = makeRt();
@@ -1586,11 +1616,12 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
     await r4.rt.close();
 
     // Missing turn_id (empty turns match) -> windowUntrusted, no restore, rollback keeps idsTruncated=true.
-    h.store.db.prepare("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2").run(
-      JSON.stringify({ role: "router", _session_mcp_frame_id: "p1-last" }),
+    h.store.db.prepare("UPDATE cloud_channel_sessions SET meta_json=?1, session_mcp_json=?2 WHERE chat_key=?3").run(
+      JSON.stringify({ role: "router", _session_mcp_frame_id: "p1-last", _session_mcp_sha256: sha256(mcpLastJson) }),
+      mcpLastJson,
       h.chatKey,
     );
-    h.store.db.prepare("UPDATE turns SET outcome='completed' WHERE id='turn-p1'").run();
+    h.store.db.prepare("UPDATE turns SET outcome='completed', ended_at=?1 WHERE id='turn-p1'").run(clockMs);
     const r5 = makeRt();
     r5.rt.start();
     await r5.rt.syncSessionServers(h.chatKey, [
@@ -1612,7 +1643,7 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
 
     // Group 8 gap: stagedOverflow inherited on adopt + non-object metadata_json fails closed.
     const r6 = makeRt();
-    h.store.db.prepare("UPDATE turns SET outcome=NULL WHERE id='turn-p1'").run();
+    h.store.db.prepare("UPDATE turns SET outcome=NULL, ended_at=NULL WHERE id='turn-p1'").run();
     (r6.rt as Json).stagedOverflow.add(h.chatKey);
     r6.rt.start();
     await r6.rt.syncSessionServers(h.chatKey, [
@@ -1655,28 +1686,137 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
     await gate.promise;
     await rEarly.rt.close();
 
-    // 6. P2-2: >50 sources on adopted turn caps _meta.source_message_ids to 50, includes target, and marks truncated=true.
+    // 6. P2-2 + P2-3: >50 pre-handover sources on adopted turn caps _meta.source_message_ids to 50,
+    //    includes target, and marks truncated=true for both task.create and non-task.create (send_message).
     h.store.db.prepare("DELETE FROM cloud_channel_inbound WHERE id='bad-arr'").run();
     h.store.db.prepare("DELETE FROM deliveries WHERE session=?1 AND n=999").run(h.chatKey);
     h.store.db.prepare("DELETE FROM entries WHERE ts='bad-arr'").run();
+    const rSeed = makeRt();
+    for (let i = 1; i <= 52; i++) {
+      clockMs += 10;
+      await rSeed.dispatchOn(`cap-${i}`, `src-cap-${i}`, `tok-cap-${i}`);
+      markFrameDelivered(`cap-${i}`);
+    }
+    await rSeed.rt.close();
     const rCap = makeRt();
     rCap.rt.start();
     await rCap.rt.syncSessionServers(h.chatKey, [
-      { name: "cft", config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-cap" } }, headers: { Authorization: "Bearer tok-cap" } },
+      { name: "cft", config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-cap-52" } }, headers: { Authorization: "Bearer tok-cap-52" } },
     ]);
-    for (let i = 1; i <= 52; i++) {
-      clockMs += 10;
-      await rCap.dispatchOn(`cap-${i}`, `src-cap-${i}`, `tok-cap-${i}`);
-      markFrameDelivered(`cap-${i}`);
-      rCap.rt.confirmTurnFrames(h.chatKey, "turn-p1", [`cap-${i}`]);
-    }
     const capRes = await rCap.call("im_api.internal.task.create", { source_message_id: "src-cap-52" });
     assert.notEqual(capRes.isError, true);
     const capMeta = rCap.clients[0]!.calls.at(-1)!.meta!;
     assert.equal(capMeta.source_message_ids_truncated, true);
     assert.equal((capMeta.source_message_ids as string[]).length, 50);
     assert.ok((capMeta.source_message_ids as string[]).includes("src-cap-52"));
+    const smRes = await rCap.call("im_api.internal.send_message", {});
+    assert.notEqual(smRes.isError, true);
+    const smMeta = rCap.clients[0]!.calls.at(-1)!.meta!;
+    assert.equal(smMeta.source_message_ids_truncated, true);
+    assert.equal((smMeta.source_message_ids as string[]).length, 50);
+    assert.ok((smMeta.source_message_ids as string[]).includes("src-cap-52"));
     await rCap.rt.close();
+
+    // 7. P1-1: restored undelivered frame A carried with unstaged E into non-adopted Turn 2
+    //    blocks unnamed task.create and latches source_message_ids_truncated=true across rollback.
+    const hEa = setupHarness({ frozenNow: () => clockMs });
+    try {
+      const markEa = (frameId: string) => {
+        const r = hEa.store.db
+          .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts=?2")
+          .get(hEa.chatKey, frameId) as { thread: number; n: number };
+        hEa.store.markDelivered(hEa.chatKey, [{ thread: r.thread, n: r.n, apart: false }]);
+      };
+      const makeEaRt = (extra?: { previousGone?: Promise<void>; connectServerUrl?: (id: string) => string | null }) => {
+        const clients: RecordingMcpClient[] = [];
+        const rt = new CmftConnectRuntime({
+          store: hEa.store,
+          hub: {
+            config: () => ({ dataDir: hEa.dir, profiles: [{ id: "p1", enabled: true, runtimes: ["claude"], models: [], named: [] }] }),
+            workspaces: () => ["ws-1"],
+            projectsOn: () => false,
+            accounts: { pick: (fits: Json[]) => fits[0]! },
+            deliver: () => {},
+            notifySessionChanged: async () => {},
+            unarchiveSession: (key: string) => hEa.store.setArchived(key, false, "auto"),
+            live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+          } as Json,
+          dataDir: hEa.dir,
+          sendNotification: () => true,
+          connectServerUrl: extra?.connectServerUrl ?? (() => "https://comma.example"),
+          previousGone: extra?.previousGone,
+          makeClient: (name, cfg) => {
+            const c = new RecordingMcpClient(name, cfg.url, cfg.headers ?? {});
+            clients.push(c);
+            return c;
+          },
+        });
+        const call = (name: string, args: Record<string, unknown>) => {
+          const tool = rt.sessionToolsFor(hEa.chatKey).tools.find((x) => x.description === `[cft] orig:${name}`)!;
+          return tool.content!(hEa.chatKey, args);
+        };
+        return { rt, clients, call };
+      };
+      hEa.startTurn("turn-ea-1");
+      await hEa.dispatch("ea-e", "src-ea-e", "tok-ea-e");
+      clockMs += 10;
+      await hEa.dispatch("ea-a", "src-ea-a", "tok-ea-a");
+      await hEa.rt.close();
+
+      const rEa = makeEaRt();
+      rEa.rt.start();
+      await rEa.rt.syncSessionServers(hEa.chatKey, [
+        { name: "cft", config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-ea-a" } }, headers: { Authorization: "Bearer tok-ea-a" } },
+      ]);
+      // Close Turn 1 and start non-adopted Turn 2 delivering E + A.
+      hEa.store.setRunning(hEa.chatKey, false);
+      hEa.store.db.prepare("UPDATE turns SET outcome='completed', ended_at=?1 WHERE id='turn-ea-1'").run(clockMs);
+      clockMs += 100;
+      hEa.startTurn("turn-ea-2");
+      const eaTurn2 = (rEa.rt as Json).activeTurns.get(hEa.chatKey);
+      assert.equal(eaTurn2.adopted, false);
+      markEa("ea-e");
+      markEa("ea-a");
+      rEa.rt.confirmTurnFrames(hEa.chatKey, "turn-ea-2", ["ea-e", "ea-a"]);
+      assert.equal((await rEa.call("im_api.internal.task.create", {})).isError, true);
+      const okA = await rEa.call("im_api.internal.task.create", { source_message_id: "src-ea-a" });
+      assert.notEqual(okA.isError, true);
+      assert.equal(rEa.clients[0]!.calls.at(-1)!.auth, "Bearer tok-ea-a");
+      assert.equal(rEa.clients[0]!.calls.at(-1)!.meta!.source_message_ids_truncated, true);
+      // Rollback of A keeps idsTruncated latched because E was unstaged inbound.
+      const rowA = hEa.store.db.prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='ea-a'").get(hEa.chatKey) as { thread: number; n: number };
+      hEa.store.db.prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3").run(rowA.thread, rowA.n, hEa.chatKey);
+      (rEa.rt as Json).reconcileUndelivered(hEa.chatKey, eaTurn2);
+      assert.equal(eaTurn2.idsTruncated, true);
+      await rEa.rt.close();
+
+      // 8. P2-1: failed takeUpAfterHandover entry forces subsequent session event to adopt=true.
+      const ftGate = makeLatch();
+      const rFt = makeEaRt({ previousGone: ftGate.promise });
+      const origOnTurnStarted = (rFt.rt as Json).onTurnStarted.bind(rFt.rt);
+      let threwOnce = false;
+      (rFt.rt as Json).onTurnStarted = (row: Json, adopted: boolean, turnId: string) => {
+        if (adopted && !threwOnce) {
+          threwOnce = true;
+          throw new Error("simulated take-up failure");
+        }
+        return origOnTurnStarted(row, adopted, turnId);
+      };
+      rFt.rt.start();
+      ftGate.resolve();
+      await ftGate.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(threwOnce, true);
+      assert.equal((rFt.rt as Json).failedTakeUp.has(hEa.chatKey), true);
+      assert.equal((rFt.rt as Json).activeTurns.has(hEa.chatKey), false);
+      hEa.store.setTitle(hEa.chatKey, "nudge-after-failed-takeup");
+      const ftTurn = (rFt.rt as Json).activeTurns.get(hEa.chatKey);
+      assert.equal(ftTurn?.adopted, true);
+      await rFt.rt.close();
+    } finally {
+      await hEa.cleanup();
+    }
   } finally {
     await h.cleanup();
   }

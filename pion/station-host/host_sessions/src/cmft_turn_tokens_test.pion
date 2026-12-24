@@ -902,15 +902,21 @@ test "cmft turn tokens group 8: adopt restores latest session_mcp_json frame, bl
   let cfg_str = "{\"connects\":[{\"id\":\"comma-tt\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok\"}}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes(), mode=420)
 
-  // Spoofed _session_mcp_frame_id in incoming metadata is ignored; explicit mcp_frame_id writes and persists.
-  let m1 = cmft_merge_meta("{}", base_codec::json_obj([("role", base_codec::json_str("router")), ("_session_mcp_frame_id", base_codec::json_str("spoof"))]), None, mcp_frame_id=Some("f-real"))
+  // Spoofed _session_mcp_frame_id and _session_mcp_sha256 in incoming metadata are ignored; explicit values write and persist.
+  let m1 = cmft_merge_meta("{}", base_codec::json_obj([("role", base_codec::json_str("router")), ("_session_mcp_frame_id", base_codec::json_str("spoof")), ("_session_mcp_sha256", base_codec::json_str("badsha"))]), None, mcp_frame_id=Some("f-real"), mcp_sha256=Some("realsha"))
   debug_assert(cmft_read_session_mcp_frame_id(m1) == "f-real", "explicit mcp_frame_id wins over spoofed incoming")
-  let m2 = cmft_merge_meta(m1, base_codec::json_obj([("_session_mcp_frame_id", base_codec::json_str("spoof2"))]), None)
+  debug_assert(cmft_read_session_mcp_sha256(m1) == "realsha", "explicit mcp_sha256 wins over spoofed incoming")
+  let m2 = cmft_merge_meta(m1, base_codec::json_obj([("_session_mcp_frame_id", base_codec::json_str("spoof2")), ("_session_mcp_sha256", base_codec::json_str("badsha2"))]), None)
   debug_assert(cmft_read_session_mcp_frame_id(m2) == "f-real", "omitted mcp_frame_id preserves previous value and drops spoof")
+  debug_assert(cmft_read_session_mcp_sha256(m2) == "realsha", "omitted mcp_sha256 preserves previous value and drops spoof")
 
   let mcp_last = "{\"cft\":{\"type\":\"http\",\"url\":\"" + url + "\",\"headers\":{\"Authorization\":\"Bearer tok-last\"}}}"
+  let mcp_last_sha = cmft_session_mcp_sha256(mcp_last)
+  let mk_meta = fn(fid : String, sha : String) -> String {
+    cmft_merge_meta("{\"role\":\"router\"}", base_codec::json_obj([]), None, mcp_frame_id=Some(fid), mcp_sha256=Some(sha))
+  }
   let srow = tt_seed_custom_session(db, dir, key, tk, m2, 60L, now)
-  debug_assert(db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1, meta_json=?2 WHERE chat_key=?3", [base_codec::json_str(mcp_last), base_codec::json_str("{\"role\":\"router\",\"_session_mcp_frame_id\":\"f-last\"}"), base_codec::json_str(key)]).is_ok(), "set session_mcp_json")
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1, meta_json=?2 WHERE chat_key=?3", [base_codec::json_str(mcp_last), base_codec::json_str(mk_meta("f-last", mcp_last_sha)), base_codec::json_str(key)]).is_ok(), "set session_mcp_json")
   let conn = tt_mount_cft(owner, key, "http", url, "tok-last", now)
 
   // Previous turn frame must never be restored into a later turn.
@@ -942,13 +948,21 @@ test "cmft turn tokens group 8: adopt restores latest session_mcp_json frame, bl
   debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([]), true, db=Some(db)).is_err(), "unnamed blocked when f-after landed after f-last")
   debug_assert(tt_ok_auth(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_last, true, db=Some(db))) == "Bearer tok-last", "explicit f-last still allowed when f-after landed later")
 
+  // Mismatched _session_mcp_sha256 fails closed without restoring.
+  let mcp_tampered = "{\"cft\":{\"type\":\"http\",\"url\":\"" + url + "\",\"headers\":{\"Authorization\":\"Bearer tok-tampered\"}}}"
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1 WHERE chat_key=?2", [base_codec::json_str(mcp_tampered), base_codec::json_str(key)]).is_ok(), "tamper session_mcp_json")
+  let _ = owner.cmft.turns.remove(key)
+  cmft_adopt_running_turn_at(db, owner, key, srow, now + 650L, now + 650L, turn_id="turn-p1")
+  debug_assert(owner.cmft.turns[key].last_confirmed is None, "mismatched _session_mcp_sha256 must not restore")
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1 WHERE chat_key=?2", [base_codec::json_str(mcp_last), base_codec::json_str(key)]).is_ok(), "restore session_mcp_json")
+
   // Previous-turn frame is not restored; untrusted window is not restored.
-  debug_assert(db.run("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2", [base_codec::json_str("{\"role\":\"router\",\"_session_mcp_frame_id\":\"f-old\"}"), base_codec::json_str(key)]).is_ok(), "point to f-old")
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2", [base_codec::json_str(mk_meta("f-old", mcp_last_sha)), base_codec::json_str(key)]).is_ok(), "point to f-old")
   let _ = owner.cmft.turns.remove(key)
   cmft_adopt_running_turn_at(db, owner, key, srow, now + 700L, now + 700L, turn_id="turn-p1")
   debug_assert(owner.cmft.turns[key].last_confirmed is None, "previous-turn frame must not be restored")
 
-  debug_assert(db.run("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2", [base_codec::json_str("{\"role\":\"router\",\"_session_mcp_frame_id\":\"f-last\"}"), base_codec::json_str(key)]).is_ok(), "point back to f-last")
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2", [base_codec::json_str(mk_meta("f-last", mcp_last_sha)), base_codec::json_str(key)]).is_ok(), "point back to f-last")
   let _ = owner.cmft.turns.remove(key)
   cmft_adopt_running_turn_at(db, owner, key, srow, now + 800L, now + 800L, turn_id="turn-missing")
   debug_assert(owner.cmft.turns[key].last_confirmed is None, "window_untrusted must not restore session_mcp_json frame")
@@ -956,23 +970,111 @@ test "cmft turn tokens group 8: adopt restores latest session_mcp_json frame, bl
   // Undelivered frame is re-staged (not immediately confirmed).
   let m_pend = tt_seed_frame_on(db, owner, key, 60L, tk, 5L, "f-pend", "src-pend", url, "tok-last", now + 900L, false)
   let _ = m_pend
-  debug_assert(db.run("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2", [base_codec::json_str("{\"role\":\"router\",\"_session_mcp_frame_id\":\"f-pend\"}"), base_codec::json_str(key)]).is_ok(), "point to f-pend")
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET meta_json=?1 WHERE chat_key=?2", [base_codec::json_str(mk_meta("f-pend", mcp_last_sha)), base_codec::json_str(key)]).is_ok(), "point to f-pend")
   let _ = owner.cmft.turns.remove(key)
   let _ = owner.cmft.staged.remove(key)
   cmft_adopt_running_turn_at(db, owner, key, srow, now + 950L, now + 950L, turn_id="turn-p1")
   debug_assert(owner.cmft.turns[key].last_confirmed is None && owner.cmft.staged.contains(key), "undelivered frame is re-staged on adopt")
 
-  // >50 pre-handover sources + target src-cap-52 -> _meta caps at 50, includes src-cap-52, and sets truncated=true.
+  // >50 pre-handover sources + target src-cap-52 -> _meta caps at 50, includes src-cap-52, and sets truncated=true
+  // (for both direct cmft_call_meta and non-task.create cmft_submit_call using last_confirmed.source_message_id).
   for i in 1..=52 {
     let nn = 10L + i.to_int64()
     let fid = "f-cap-" + i.to_string()
     let sid = "src-cap-" + i.to_string()
-    let _ = tt_seed_frame_on(db, owner, key, 60L, tk, nn, fid, sid, url, "", now + 1000L + i.to_int64(), false)
+    let _ = tt_seed_frame_on(db, owner, key, 60L, tk, nn, fid, sid, url, if i == 52 { "tok-cap-52" } else { "" }, now + 1000L + i.to_int64(), false)
     debug_assert(db.run("UPDATE deliveries SET delivered_at=?1 WHERE thread=60 AND n=?2 AND session=?3", [sql_db::int64_to_json(now + 1000L + i.to_int64()), sql_db::int64_to_json(nn), base_codec::json_str(key)]).is_ok(), "deliver cap frame")
   }
   let meta_cap = match cmft_call_meta(db, owner, key, true, target_id="src-cap-52") { Ok(Some(m)) => m; _ => panic("expected capped meta") }
   let cap_ids = tt_meta_ids(Some(meta_cap))
   debug_assert(cap_ids.length() == 50 && cap_ids.contains("src-cap-52"), "adopted >50 _meta keeps target inside 50-id cap")
   debug_assert(station_common::json_bool_field(meta_cap, "source_message_ids_truncated") == Some(true), "adopted >50 _meta sets truncated=true")
+
+  let mcp_cap52 = "{\"cft\":{\"type\":\"http\",\"url\":\"" + url + "\",\"headers\":{\"Authorization\":\"Bearer tok-cap-52\"}}}"
+  let mcp_cap52_sha = cmft_session_mcp_sha256(mcp_cap52)
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1, meta_json=?2 WHERE chat_key=?3", [base_codec::json_str(mcp_cap52), base_codec::json_str(mk_meta("f-cap-52", mcp_cap52_sha)), base_codec::json_str(key)]).is_ok(), "point to f-cap-52")
+  let _ = owner.cmft.turns.remove(key)
+  let _ = owner.cmft.staged.remove(key)
+  cmft_adopt_running_turn_at(db, owner, key, srow, now + 1200L, now + 1200L, turn_id="turn-p1")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "tcp_listen cap send_message")
+  let port = tcp_local_port(w, lfd)
+  let cap_url = "http://127.0.0.1:" + port.to_string() + "/mcp"
+  let cap_conn = CmftMcpConn::new(CmftMcpSpec::{ name: "cft", kind: "http", url: cap_url, headers: [("Authorization", "Bearer tok-cap-52")] }, host_runtime::CancelToken::new())
+  let call_pool = WaitPool::new(1, 4)
+  owner.cmft.mcp_call_pool = Some(call_pool)
+  let cap_bodies : Mutex[Array[String]] = Mutex::new([])
+  let cap_done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    call_pool.start(w, s, None)
+    spawn(s, fn() -> Unit {
+      while cap_done.load() == 0 {
+        let peer = tcp_accept(w, lfd)
+        if peer < 0 { break }
+        let raw = tt_read_http_req(w, peer)
+        let sep = raw.index_of("\r\n\r\n")
+        let body = if sep >= 0 { raw.slice(sep + 4, raw.length()) } else { "" }
+        let msg = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let method = field(msg, "method")
+        let id_j = prop(msg, "id")
+        if method == "initialize" {
+          let resp = base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", id_j), ("result", base_codec::json_obj([]))]))
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: cap-sid-1\r\nContent-Length: " + resp.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp)
+        } else if method == "notifications/initialized" {
+          let _ = tcp_write(w, peer, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        } else if method == "tools/call" {
+          cap_bodies.with_lock(fn(xs) { xs.push(body) })
+          let resp = base_codec::json_stringify(base_codec::json_obj([
+            ("jsonrpc", base_codec::json_str("2.0")), ("id", id_j),
+            ("result", base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str("ok-cap"))])]))])),
+          ]))
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp)
+        } else {
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        tcp_close(w, peer)
+      }
+    })
+    let ch_sm : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(cmft_submit_call(db, owner, key, "cft", cap_conn, "im_api.internal.send_message", base_codec::json_obj([]), "cap-sm-1", host_http::Pending::waiting(ch_sm)) is None, "send_message submits upstream")
+    let _ = ch_sm.recv()
+    call_pool.stop()
+    cap_done.store(1)
+    let _ = host_connects::http_request_head_cancel(w, host_runtime::CancelToken::new(), "GET", cap_url, [], "", 500)
+  })
+  tcp_close(w, lfd)
+  cap_bodies.with_lock(fn(bs) {
+    debug_assert(bs.length() == 1, "expected 1 send_message request")
+    let parsed = match base_codec::json_parse(bs[0]) { Ok(v) => v; Err(_) => panic("invalid json body") }
+    let meta = prop(prop(prop(parsed, "params"), "arguments"), "_meta")
+    let meta2 = if meta is Obj(_) { meta } else { prop(prop(parsed, "params"), "_meta") }
+    debug_assert(station_common::json_bool_field(meta2, "source_message_ids_truncated") == Some(true), "non-task.create >50 sets source_message_ids_truncated=true")
+    let ids = tt_meta_ids(Some(meta2))
+    debug_assert(ids.length() == 50 && ids.contains("src-cap-52"), "non-task.create >50 keeps last_confirmed src-cap-52 in 50 ids")
+  })
+
+  // P1-1: Restored undelivered frame A carried with unstaged E into non-adopted Turn 2 blocks unnamed & latches ids_truncated.
+  let key_ea = "channel:c:comma-tt:cmft:router:proj-ad-ea"
+  let tk_ea = "cmft:router:proj-ad-ea"
+  let mcp_a = "{\"cft\":{\"type\":\"http\",\"url\":\"" + url + "\",\"headers\":{\"Authorization\":\"Bearer tok-a\"}}}"
+  let srow_ea = tt_seed_custom_session(db, dir, key_ea, tk_ea, mk_meta("f-a", cmft_session_mcp_sha256(mcp_a)), 61L, now)
+  debug_assert(db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1 WHERE chat_key=?2", [base_codec::json_str(mcp_a), base_codec::json_str(key_ea)]).is_ok(), "set mcp_a")
+  let conn_ea = tt_mount_cft(owner, key_ea, "http", url, "tok-a", now)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,outcome) VALUES('turn-ea-1',?1,'message',?2,NULL)", [base_codec::json_str(key_ea), sql_db::int64_to_json(now)]).is_ok(), "seed turn-ea-1")
+  let m_e = tt_seed_frame_on(db, owner, key_ea, 61L, tk_ea, 1L, "f-e", "src-e", url, "tok-e", now + 50L, false)
+  let m_a = tt_seed_frame_on(db, owner, key_ea, 61L, tk_ea, 2L, "f-a", "src-a", url, "tok-a", now + 60L, false)
+  cmft_adopt_running_turn_at(db, owner, key_ea, srow_ea, now + 100L, now + 100L, turn_id="turn-ea-1")
+  debug_assert(owner.cmft.staged.contains(key_ea), "f-a re-staged during adopt")
+  let _ = owner.cmft.turns.remove(key_ea)
+  debug_assert(db.run("UPDATE turns SET outcome='completed', ended_at=?1 WHERE id='turn-ea-1'", [sql_db::int64_to_json(now + 150L)]).is_ok(), "close turn-ea-1")
+  tt_seed_turn(db, owner, key_ea, srow_ea, "turn-ea-2", now + 200L)
+  debug_assert(!owner.cmft.turns[key_ea].adopted, "turn-ea-2 is non-adopted")
+  let r_ea2 = Running::{ ..r2_make_run("cea2", "turn-ea-2", ["cea2"]), steerable: true, pending: Some(tt_pending_of([m_e, m_a])) }
+  debug_assert(acknowledge(db, owner, key_ea, r_ea2, now + 200L).is_ok(), "ack E+A in non-adopted turn-ea-2")
+  debug_assert(owner.cmft.turns[key_ea].unnamed_blocked && owner.cmft.turns[key_ea].ids_truncated, "unstaged E in non-adopted Turn 2 blocks unnamed and sets ids_truncated")
+  debug_assert(cmft_call_headers(owner, key_ea, conn_ea, "im_api.internal.task.create", base_codec::json_obj([]), true, db=Some(db)).is_err(), "unnamed task.create refused when E lost credentials across handover")
+  debug_assert(tt_ok_auth(cmft_call_headers(owner, key_ea, conn_ea, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-a"))]), true, db=Some(db))) == "Bearer tok-a", "explicit src-a still allowed with tok-a")
+  let meta_ea2 = match cmft_call_meta(db, owner, key_ea, true) { Ok(Some(m)) => m; _ => panic("expected meta_ea2") }
+  debug_assert(station_common::json_bool_field(meta_ea2, "source_message_ids_truncated") == Some(true), "non-adopted Turn 2 missing E reports source_message_ids_truncated=true")
   db.close()
 }
