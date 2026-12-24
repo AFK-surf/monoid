@@ -41,10 +41,8 @@ env:
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
   # stillfail-cli and stillfail-updater are built there too, with the same pinned pionc.
   BRANCH_MAC_READER: pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64
-  # The Mac's station-enabled Apple shell and opt-in full Pion station, split into dedicated jobs
-  # (natives-mac-shell-station -> natives-mac-station-pion) so a cold client/shell rebuild never shares a 5-minute
-  # budget with pion-reader, and neither desktop-build nor check-mac waits on them.
-  BRANCH_MAC_SHELL_STATION: shell-apple-station:darwin-arm64
+  # The Mac's full Pion station, in a job of its own (natives-mac-station-pion): neither desktop-build nor check-mac
+  # waits on it.
   BRANCH_MAC_STATION_PION: station-pion:darwin-arm64
 jobs:
   plan:
@@ -73,7 +71,6 @@ jobs:
       mac_ghostty_vt_key: ${{ steps.natives.outputs.mac_ghostty_vt_key }}
       natives_mac_manifests: ${{ steps.natives.outputs.natives_mac_manifests }}
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
-      natives_mac_shell_station: ${{ steps.natives.outputs.natives_mac_shell_station }}
       mac_bundle_from_host: ${{ steps.natives.outputs.mac_bundle_from_host }}
       natives_mac_station_pion: ${{ steps.natives.outputs.natives_mac_station_pion }}
       natives_mac_main: ${{ steps.natives.outputs.natives_mac_main }}
@@ -88,7 +85,6 @@ jobs:
       linux_readers_matrix: ${{ steps.natives.outputs.linux_readers_matrix }}
       missing_mac_list: ${{ steps.natives.outputs.missing_mac_list }}
       missing_mac_reader_list: ${{ steps.natives.outputs.missing_mac_reader_list }}
-      missing_mac_shell_station_list: ${{ steps.natives.outputs.missing_mac_shell_station_list }}
       missing_mac_station_pion_list: ${{ steps.natives.outputs.missing_mac_station_pion_list }}
       missing_mac_main_list: ${{ steps.natives.outputs.missing_mac_main_list }}
       missing_win_list: ${{ steps.natives.outputs.missing_win_list }}
@@ -1098,7 +1094,7 @@ jobs:
           [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
           [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      # (the crates by the entry's lockfile, keyed as natives-mac-shell-station's for client; the queue only reads)
+      # (the crates by the entry's lockfile; the queue only reads)
       - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -1454,181 +1450,6 @@ jobs:
         timeout-minutes: 1
         with: { mode: save, slot: natives-mac-reader-darwin-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
-  # The station-enabled Apple static shell (`shell-apple-station:darwin-arm64`), isolated in its own 5-minute job
-  # so a cold client/shell rebuild (or MINI1=off on macos-26) never competes with reader/pion-reader or natives-mac.
-  # Neither desktop-build nor check-mac waits for it.
-  natives-mac-shell-station:
-    needs: plan
-    if: needs.plan.outputs.natives_mac_shell_station == 'needed'
-    runs-on: ${{ fromJSON(needs.plan.outputs.natives_mac_reader_runner) }}
-    environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
-    timeout-minutes: 5
-    permissions:
-      contents: write # the release native-artifacts' assets, on main only
-      id-token: write # the branch job can stage its native archives in R2
-    steps:
-      - run: |
-          echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - name: Disable Spotlight indexing on GitHub-hosted macOS
-        run: |
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
-          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
-            sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi </dev/null >/dev/null 2>&1 &
-      - uses: actions/checkout@v7
-        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
-        if: runner.environment == 'self-hosted'
-        with: { fetch-depth: 0 }
-      - uses: actions/checkout@v7
-        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
-        with:
-          sparse-checkout: &pipeline-shell-native-paths |
-            .github/actions
-            scripts
-            client/shell
-            client/iroh-wasm
-            libs
-            vendor
-        if: runner.environment != 'self-hosted'
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
-        with:
-          sparse-checkout: *pipeline-shell-native-paths
-        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - if: runner.environment == 'self-hosted'
-        uses: ./.github/actions/setup-mac
-      - if: runner.environment != 'self-hosted'
-        uses: ./.github/actions/node
-        with: { allow-preinstalled: 'true' }
-      - if: runner.environment != 'self-hosted'
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
-          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
-          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
-          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
-          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v3-client-mac-
-      - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v3-client-mac-
-      - id: apple-shell-station
-        if: runner.environment != 'self-hosted'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/target/native/shell-apple-station
-          key: native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: |
-            native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-
-            native-shell-cargo-v3-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-
-            native-mac-cargo-v1-shell-apple-station-
-      - if: steps.apple-shell-station.outputs.cache-matched-key != ''
-        run: |
-          python3 .github/cargo_cache.py unpack shell-apple-station
-          python3 .github/cargo_mtime.py restore shell-apple-station
-      - name: Get or build the Mac's station shell (shell-apple-station)
-        id: build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-          GITHUB_RUNNER: ${{ runner.environment }}
-          STILLFAIL_CARGO_REPORT: "1"
-          MISSING_MAC: ${{ needs.plan.outputs.missing_mac_shell_station_list }}
-        run: |
-          limit=()
-          if [ "$GITHUB_RUNNER" != self-hosted ]; then
-            if [ "$GITHUB_REF" = refs/heads/main ]; then
-              limit=(bash scripts/with-timeout.sh @$((JOB_END - 45)))
-            else
-              limit=(bash scripts/with-timeout.sh @$((JOB_END - 18)))
-            fi
-          fi
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            if [ "$GITHUB_RUNNER" = self-hosted ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
-              node scripts/native.ts ensure --publish-store $MISSING_MAC
-            else
-              ${limit[@]+"${limit[@]}"} node scripts/native.ts ensure --publish $MISSING_MAC
-            fi
-          else
-            ${limit[@]+"${limit[@]}"} node scripts/native.ts ensure --outbox "$RUNNER_TEMP/natives" $MISSING_MAC
-          fi
-      - id: trim-apple-shell-station
-        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.build.outcome == 'success' && steps.apple-shell-station.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          d="$CARGO_TARGET_DIR/native/shell-apple-station"
-          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
-          # A prebuilt archive can satisfy ensure without running Cargo.
-          compgen -G "$d.*.jsonl" >/dev/null || exit 0
-          python3 .github/cargo_mtime.py record shell-apple-station
-          python3 .github/cargo_cache.py shell-apple-station
-          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
-          find "$d" -type d -name incremental -prune -exec rm -rf {} +
-          python3 .github/cargo_cache.py pack shell-apple-station
-          echo "save=true" >> "$GITHUB_OUTPUT"
-      - if: steps.trim-apple-shell-station.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/target/native/shell-apple-station
-          key: native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-      - id: cargo-save-budget
-        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure'
-        env:
-          CACHE_DIR: ${{ runner.temp }}/target/native/shell-apple-station
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          if [ "$left" -ge 20 ] && [ -d "$CACHE_DIR" ]; then
-            find "$CACHE_DIR" -name '*.d' -type f -delete || true
-            find "$CACHE_DIR" -type d -name incremental -prune -exec rm -rf {} + || true
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "no target saved: ${left}s left"
-          fi
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/target/native/shell-apple-station
-          key: native-mac-cargo-v1-shell-apple-station-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Stage native archives in R2
-        if: github.ref != 'refs/heads/main'
-        env:
-          STILLFAIL_NATIVE_DIRECT_R2: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
-        run: node scripts/native-handoff.mjs put "$RUNNER_TEMP/natives" "$RUNNER_TEMP/natives-mac-shell-station.r2.json"
-      - if: github.ref != 'refs/heads/main'
-        uses: actions/upload-artifact@v7
-        with: { name: "natives-mac-shell-station-${{ github.sha }}", path: "${{ runner.temp }}/natives-mac-shell-station.r2.json", if-no-files-found: ignore, retention-days: 7 }
-
   publish-mac-station-pion-mq:
     name: publish (mac · station-pion · mq reuse)
     needs: [plan]
@@ -1670,11 +1491,11 @@ jobs:
         continue-on-error: true
         run: timeout 75s bash scripts/mq-mac-station-pion.sh publish
 
-  # The opt-in full Pion station for macOS (`station-pion:darwin-arm64`), built after natives-mac-shell-station
-  # restores/publishes shell-apple-station:darwin-arm64 so linking stays well under the 5-minute budget.
+  # The opt-in full Pion station for macOS (`station-pion:darwin-arm64`), linked with the
+  # prebuilt shell-apple-station:darwin-arm64 (prebuild.yml), so that it stays well under the 5-minute budget.
   natives-mac-station-pion:
-    needs: [plan, natives-mac-shell-station, publish-mac-station-pion-mq]
-    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.result == 'success' && needs.plan.outputs.natives_mac_station_pion == 'needed' && !(needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true') }}
+    needs: [plan, publish-mac-station-pion-mq]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.natives_mac_station_pion == 'needed' && !(needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true') }}
     runs-on: ${{ fromJSON(needs.plan.outputs.natives_mac_reader_runner) }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -1733,11 +1554,6 @@ jobs:
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         with: { slot: natives-mac-station-pion-darwin-arm64 }
-      - uses: ./.github/actions/natives
-        with:
-          targets: darwin-arm64
-          pattern: natives-mac-shell-station-${{ github.sha }}
-          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
       - name: Get or build the Mac's Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1791,8 +1607,8 @@ jobs:
   # macos-ci with Mini1 away held the branch's run in progress, its concurrency group with it (2026-11-17), and a
   # branch's checks need none of it.
   natives-mac-main:
-    needs: [plan, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && vars.MINI1 == 'on' && needs.plan.outputs.natives_mac_main == 'needed' && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) }}
+    needs: [plan, natives-mac, natives-mac-reader, natives-mac-station-pion]
+    if: ${{ !cancelled() && vars.MINI1 == 'on' && needs.plan.outputs.natives_mac_main == 'needed' && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) }}
     runs-on: ${{ vars.MINI1 == 'on' && fromJSON('["self-hosted","macos-ci"]') || 'macos-26' }}
     timeout-minutes: 5
     steps:
@@ -1916,7 +1732,13 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pipeline-shell-native-paths
+          sparse-checkout: &pipeline-shell-native-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2497,7 +2319,7 @@ jobs:
   # four in its station job (stable.yml). Seconds when the store has them. Node alone: release-put.sh goes through
   # Cloudflare's API with the token.
   natives-store:
-    needs: [plan, natives-build-android, natives-build-wasm, api, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
+    needs: [plan, natives-build-android, natives-build-wasm, api, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-station-pion]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.api.result)
     runs-on: ubuntu-24.04
     environment: production
@@ -3396,8 +3218,8 @@ jobs:
   # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
   # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
   mac-build:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.plan.outputs.mac_bundle_from_host != 'true' && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') && github.event_name != 'pull_request' }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-station-pion]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.plan.outputs.mac_bundle_from_host != 'true' && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') && github.event_name != 'pull_request' }}
     runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps: &mac-bundle-steps
@@ -3453,8 +3275,8 @@ jobs:
 
   # A separate dependency list keeps the ordinary bundle independent of host tests.
   mac-build-from-host:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-shell-station, station-host-macos-build]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.station-host-macos-build.result == 'success' && github.event_name == 'merge_group' && needs.plan.outputs.mac_bundle_from_host == 'true' }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, station-host-macos-build]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.station-host-macos-build.result == 'success' && github.event_name == 'merge_group' && needs.plan.outputs.mac_bundle_from_host == 'true' }}
     runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps: *mac-bundle-steps
@@ -4033,8 +3855,8 @@ jobs:
   # A manual run on main uses Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
   # from `desktop-build`/`desktop`/`station`; branches and `vars.MINI1 == 'off'` stay on `macos-26`.
   station-host-macos:
-    needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos_unit == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.station_host_macos_unit == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -4094,7 +3916,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          PREFETCH_SHELL: ${{ needs.natives-mac-shell-station.result != 'success' && '1' || '0' }}
           PREFETCH_TOOLCHAIN: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -4103,30 +3924,23 @@ jobs:
           rc_file="$RUNNER_TEMP/prefetch-tools.rc"
           tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
           log_file="$RUNNER_TEMP/prefetch-tools.log"
-          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
           tc_pid_file="$RUNNER_TEMP/prefetch-tools.tc_pid"
           tc_done_file="$RUNNER_TEMP/prefetch-tools.tc_done"
           prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
-          rm -f "$shell_dir_file" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$shell_flag" "$tc_pid_file" "$tc_done_file"
+          rm -f "$shell_dir_file" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$tc_pid_file" "$tc_done_file"
           rm -rf "$prefetch_inbox"
           mkdir -p "$prefetch_inbox"
-          if [ "$PREFETCH_SHELL" = "1" ]; then
-            : > "$shell_flag"
-          fi
           perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
             env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
             STILLFAIL_NATIVE_INBOX="$prefetch_inbox" \
             bash -c '
               set -uo pipefail
-              shell_dir_file="$1" rc_file="$2" tmp_rc="$3" prefetch_shell="$4" prefetch_tc="$5" tc_pid_file="$6" tc_done_file="$7"
+              shell_dir_file="$1" rc_file="$2" tmp_rc="$3" prefetch_tc="$4" tc_pid_file="$5" tc_done_file="$6"
               rc=1
               trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
               trap '\''exit 143'\'' TERM
-              p_shell=
               p_tc=
-              if [ "$prefetch_shell" = "1" ]; then
-                node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-              fi
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
               if [ "$prefetch_tc" = "1" ]; then
                 (
                   set +e
@@ -4145,13 +3959,13 @@ jobs:
               ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
               ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
               step_rc=0
-              if [ -n "$p_shell" ]; then wait "$p_shell" || step_rc=1; fi
+              wait "$p_shell" || step_rc=1
               if [ -n "$p_tc" ]; then wait "$p_tc" || true; fi
               wait "$p_runner" || step_rc=1
               wait "$p_zstd" || step_rc=1
               rc="$step_rc"
               exit "$rc"
-            ' _ "$shell_dir_file" "$rc_file" "$tmp_rc" "$PREFETCH_SHELL" "$PREFETCH_TOOLCHAIN" "$tc_pid_file" "$tc_done_file" \
+            ' _ "$shell_dir_file" "$rc_file" "$tmp_rc" "$PREFETCH_TOOLCHAIN" "$tc_pid_file" "$tc_done_file" \
             </dev/null >"$log_file" 2>&1 &
           echo "$!" > "$pid_file"
       - id: pion-cas
@@ -4165,11 +3979,6 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
-      - uses: ./.github/actions/natives
-        with:
-          targets: darwin-arm64
-          pattern: natives-mac-shell-station-${{ github.sha }}
-          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
       - name: Resolve host compiler and reach key
         id: reach-key
         env:
@@ -4224,21 +4033,15 @@ jobs:
           rc_file="$RUNNER_TEMP/prefetch-tools.rc"
           tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
           log_file="$RUNNER_TEMP/prefetch-tools.log"
-          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
           prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
           if [ -s "$pid_file" ]; then
             pid="$(cat "$pid_file")"
-            p_shell=
-            if [ ! -f "$shell_flag" ]; then
-              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-            fi
             tick=0
             while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
               if [ "$tick" -ge 600 ]; then
                 echo "station-host-macos: timed out waiting for prefetched host tools" >&2
                 source scripts/station-host-macos-cleanup.sh
                 stop_tree "$pid" || true
-                if [ -n "$p_shell" ]; then stop_tree "$p_shell" || true; fi
                 cat "$log_file" 2>/dev/null || true
                 exit 1
               fi
@@ -4247,20 +4050,17 @@ jobs:
             done
             if [ ! -f "$rc_file" ]; then
               echo "station-host-macos: prefetched host tools exited without status" >&2
-              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
               cat "$log_file" 2>/dev/null || true
               exit 1
             fi
             p_rc="$(cat "$rc_file")"
             if [ "$p_rc" -ne 0 ]; then
               echo "station-host-macos: prefetched host tools failed (rc=$p_rc)" >&2
-              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
               cat "$log_file" 2>/dev/null || true
               exit "$p_rc"
             fi
-            if [ -n "$p_shell" ]; then wait "$p_shell"; fi
             [ -s "$shell_dir_file" ] || { echo "station-host-macos: missing shell-apple-station directory" >&2; cat "$log_file" 2>/dev/null || true; exit 1; }
-            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$shell_flag" "$log_file"
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$log_file"
             rm -rf "$prefetch_inbox"
           else
             node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
@@ -4448,7 +4248,7 @@ jobs:
             source scripts/station-host-macos-cleanup.sh
             stop_tree "$pid" || true
           fi
-          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.shell" "$RUNNER_TEMP/prefetch-tools.log"
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.log"
           rm -rf "$RUNNER_TEMP/natives-prefetch"
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -4500,8 +4300,8 @@ jobs:
 
   # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
   station-host-macos-sessions:
-    needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.station_host_macos_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -4561,7 +4361,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          PREFETCH_SHELL: ${{ needs.natives-mac-shell-station.result != 'success' && '1' || '0' }}
           PREFETCH_TOOLCHAIN: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -4573,30 +4372,23 @@ jobs:
           rc_file="$RUNNER_TEMP/prefetch-tools.rc"
           tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
           log_file="$RUNNER_TEMP/prefetch-tools.log"
-          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
           tc_pid_file="$RUNNER_TEMP/prefetch-tools.tc_pid"
           tc_done_file="$RUNNER_TEMP/prefetch-tools.tc_done"
           prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
-          rm -f "$shell_dir_file" "$cli_dir_file" "$cli_rc_file" "$cli_rc_tmp" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$shell_flag" "$tc_pid_file" "$tc_done_file"
+          rm -f "$shell_dir_file" "$cli_dir_file" "$cli_rc_file" "$cli_rc_tmp" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$tc_pid_file" "$tc_done_file"
           rm -rf "$prefetch_inbox"
           mkdir -p "$prefetch_inbox"
-          if [ "$PREFETCH_SHELL" = "1" ]; then
-            : > "$shell_flag"
-          fi
           perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
             env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
             STILLFAIL_NATIVE_INBOX="$prefetch_inbox" \
             bash -c '
               set -uo pipefail
-              shell_dir_file="$1" cli_dir_file="$2" cli_rc_file="$3" cli_rc_tmp="$4" rc_file="$5" tmp_rc="$6" prefetch_shell="$7" prefetch_tc="$8" tc_pid_file="$9" tc_done_file="${10}"
+              shell_dir_file="$1" cli_dir_file="$2" cli_rc_file="$3" cli_rc_tmp="$4" rc_file="$5" tmp_rc="$6" prefetch_tc="$7" tc_pid_file="$8" tc_done_file="$9"
               rc=1
               trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
               trap '\''exit 143'\'' TERM
-              p_shell=
               p_tc=
-              if [ "$prefetch_shell" = "1" ]; then
-                node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-              fi
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
               if [ "$prefetch_tc" = "1" ]; then
                 (
                   set +e
@@ -4616,14 +4408,14 @@ jobs:
               node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
               step_rc=0
               cli_rc=0
-              if [ -n "$p_shell" ]; then wait "$p_shell" || step_rc=1; fi
+              wait "$p_shell" || step_rc=1
               if [ -n "$p_tc" ]; then wait "$p_tc" || true; fi
               wait "$p_runner" || step_rc=1
               wait "$p_cli" || cli_rc=$?
               printf "%s\n" "$cli_rc" > "$cli_rc_tmp" && mv -f "$cli_rc_tmp" "$cli_rc_file" || true
               rc="$step_rc"
               exit "$rc"
-            ' _ "$shell_dir_file" "$cli_dir_file" "$cli_rc_file" "$cli_rc_tmp" "$rc_file" "$tmp_rc" "$PREFETCH_SHELL" "$PREFETCH_TOOLCHAIN" "$tc_pid_file" "$tc_done_file" \
+            ' _ "$shell_dir_file" "$cli_dir_file" "$cli_rc_file" "$cli_rc_tmp" "$rc_file" "$tmp_rc" "$PREFETCH_TOOLCHAIN" "$tc_pid_file" "$tc_done_file" \
             </dev/null >"$log_file" 2>&1 &
           echo "$!" > "$pid_file"
       - id: pion-cas
@@ -4637,12 +4429,6 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
-      - uses: ./.github/actions/natives
-        with:
-          targets: darwin-arm64
-          exclude-parts: pion-reader
-          pattern: natives-mac-shell-station-${{ github.sha }}
-          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
       - name: Resolve host compiler and reach key
         id: reach-key
         env:
@@ -4701,22 +4487,16 @@ jobs:
           rc_file="$RUNNER_TEMP/prefetch-tools.rc"
           tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
           log_file="$RUNNER_TEMP/prefetch-tools.log"
-          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
           prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
           cli_rc=1
           if [ -s "$pid_file" ]; then
             pid="$(cat "$pid_file")"
-            p_shell=
-            if [ ! -f "$shell_flag" ]; then
-              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-            fi
             tick=0
             while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
               if [ "$tick" -ge 600 ]; then
                 echo "station-host-macos-sessions: timed out waiting for prefetched host tools" >&2
                 source scripts/station-host-macos-cleanup.sh
                 stop_tree "$pid" || true
-                if [ -n "$p_shell" ]; then stop_tree "$p_shell" || true; fi
                 cat "$log_file" 2>/dev/null || true
                 exit 1
               fi
@@ -4725,23 +4505,20 @@ jobs:
             done
             if [ ! -f "$rc_file" ]; then
               echo "station-host-macos-sessions: prefetched host tools exited without status" >&2
-              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
               cat "$log_file" 2>/dev/null || true
               exit 1
             fi
             p_rc="$(cat "$rc_file")"
             if [ "$p_rc" -ne 0 ]; then
               echo "station-host-macos-sessions: prefetched host tools failed (rc=$p_rc)" >&2
-              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
               cat "$log_file" 2>/dev/null || true
               exit "$p_rc"
             fi
-            if [ -n "$p_shell" ]; then wait "$p_shell"; fi
             if [ -s "$cli_rc_file" ]; then
               cli_rc="$(cat "$cli_rc_file")"
             fi
             [ -s "$shell_dir_file" ] || { echo "station-host-macos-sessions: missing shell-apple-station directory" >&2; cat "$log_file" 2>/dev/null || true; exit 1; }
-            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$cli_rc_file" "$cli_rc_tmp" "$shell_flag" "$log_file"
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$cli_rc_file" "$cli_rc_tmp" "$log_file"
             rm -rf "$prefetch_inbox"
           else
             rm -f "$cli_dir_file"
@@ -4951,7 +4728,7 @@ jobs:
             source scripts/station-host-macos-cleanup.sh
             stop_tree "$pid" || true
           fi
-          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.cli_rc" "$RUNNER_TEMP/prefetch-tools.cli_rc.tmp" "$RUNNER_TEMP/prefetch-tools.shell" "$RUNNER_TEMP/prefetch-tools.log"
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.cli_rc" "$RUNNER_TEMP/prefetch-tools.cli_rc.tmp" "$RUNNER_TEMP/prefetch-tools.log"
           rm -rf "$RUNNER_TEMP/natives-prefetch"
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -5003,8 +4780,8 @@ jobs:
 
   # macOS arm64 station-host build and contract/integration shard (parallel with unit test shards).
   station-host-macos-build:
-    needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos_build == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.station_host_macos_build == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -5106,7 +4883,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          PREFETCH_SHELL: ${{ needs.natives-mac-shell-station.result != 'success' && '1' || '0' }}
           PREFETCH_TOOLCHAIN: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -5115,25 +4891,18 @@ jobs:
           rc_file="$RUNNER_TEMP/prefetch-tools.rc"
           tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
           log_file="$RUNNER_TEMP/prefetch-tools.log"
-          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
           tc_done_file="$RUNNER_TEMP/prefetch-tools.tc_done"
-          rm -f "$shell_dir_file" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$shell_flag" "$tc_done_file"
-          if [ "$PREFETCH_SHELL" = "1" ]; then
-            : > "$shell_flag"
-          fi
+          rm -f "$shell_dir_file" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$tc_done_file"
           perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
             env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
             bash -c '
               set -uo pipefail
-              shell_dir_file="$1" rc_file="$2" tmp_rc="$3" prefetch_shell="$4" prefetch_tc="$5" tc_done_file="$6"
+              shell_dir_file="$1" rc_file="$2" tmp_rc="$3" prefetch_tc="$4" tc_done_file="$5"
               rc=1
               trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
               trap '\''exit 143'\'' TERM
-              p_shell=
               p_tc=
-              if [ "$prefetch_shell" = "1" ]; then
-                node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-              fi
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
               if [ "$prefetch_tc" = "1" ]; then
                 (
                   set +e
@@ -5151,13 +4920,13 @@ jobs:
               ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
               ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
               step_rc=0
-              if [ -n "$p_shell" ]; then wait "$p_shell" || step_rc=1; fi
+              wait "$p_shell" || step_rc=1
               if [ -n "$p_tc" ]; then wait "$p_tc" || true; fi
               wait "$p_runner" || step_rc=1
               wait "$p_zstd" || step_rc=1
               rc="$step_rc"
               exit "$rc"
-            ' _ "$shell_dir_file" "$rc_file" "$tmp_rc" "$PREFETCH_SHELL" "$PREFETCH_TOOLCHAIN" "$tc_done_file" \
+            ' _ "$shell_dir_file" "$rc_file" "$tmp_rc" "$PREFETCH_TOOLCHAIN" "$tc_done_file" \
             </dev/null >"$log_file" 2>&1 &
           echo "$!" > "$pid_file"
       - id: pion-cas
@@ -5171,11 +4940,6 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
-      - uses: ./.github/actions/natives
-        with:
-          targets: darwin-arm64
-          pattern: natives-mac-shell-station-${{ github.sha }}
-          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
       - name: Install native Apple station shell and host tools
         env:
           GH_TOKEN: ${{ github.token }}
@@ -5186,20 +4950,14 @@ jobs:
           rc_file="$RUNNER_TEMP/prefetch-tools.rc"
           tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
           log_file="$RUNNER_TEMP/prefetch-tools.log"
-          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
           if [ -s "$pid_file" ]; then
             pid="$(cat "$pid_file")"
-            p_shell=
-            if [ ! -f "$shell_flag" ]; then
-              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-            fi
             tick=0
             while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
               if [ "$tick" -ge 600 ]; then
                 echo "station-host-macos-build: timed out waiting for prefetched host tools" >&2
                 source scripts/station-host-macos-cleanup.sh
                 stop_tree "$pid" || true
-                if [ -n "$p_shell" ]; then stop_tree "$p_shell" || true; fi
                 cat "$log_file" 2>/dev/null || true
                 exit 1
               fi
@@ -5208,20 +4966,17 @@ jobs:
             done
             if [ ! -f "$rc_file" ]; then
               echo "station-host-macos-build: prefetched host tools exited without status" >&2
-              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
               cat "$log_file" 2>/dev/null || true
               exit 1
             fi
             p_rc="$(cat "$rc_file")"
             if [ "$p_rc" -ne 0 ]; then
               echo "station-host-macos-build: prefetched host tools failed (rc=$p_rc)" >&2
-              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
               cat "$log_file" 2>/dev/null || true
               exit "$p_rc"
             fi
-            if [ -n "$p_shell" ]; then wait "$p_shell"; fi
             [ -s "$shell_dir_file" ] || { echo "station-host-macos-build: missing shell-apple-station directory" >&2; cat "$log_file" 2>/dev/null || true; exit 1; }
-            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$shell_flag" "$log_file"
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$log_file"
           else
             node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
             ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
@@ -5487,7 +5242,7 @@ jobs:
             source scripts/station-host-macos-cleanup.sh
             stop_tree "$pid" || true
           fi
-          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.shell" "$RUNNER_TEMP/prefetch-tools.log"
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.log"
       - id: cas-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
@@ -5508,7 +5263,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -6223,8 +5978,8 @@ jobs:
         with: { mode: save, slot: tui-linux, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
 
   tui-mac:
-    needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.tui == 'true' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) }}
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.tui == 'true' }}
     runs-on: macos-26
     environment: production
     timeout-minutes: 5
@@ -8739,8 +8494,8 @@ jobs:
 
   # Move deployed/beta only after every planned release and any checks run by a manual dispatch pass.
   done:
-    needs: [plan, changelog-build, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, check-linux, check-station, api, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    needs: [plan, changelog-build, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, check-linux, check-station, api, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -8780,8 +8535,8 @@ jobs:
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
   # runs measured), with nothing to check out. Independent of done and the tag.
   planned-out:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, publish-mac-station-pion-mq, natives-win-reader, natives-win-reader-main, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
-    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
+    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, natives-win-reader, natives-win-reader-main, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

@@ -377,7 +377,6 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   assert.deepEqual(Object.keys(BRANCH).sort(), [
     "BRANCH_MAC_NATIVES",
     "BRANCH_MAC_READER",
-    "BRANCH_MAC_SHELL_STATION",
     "BRANCH_MAC_STATION_PION",
     "BRANCH_NATIVES",
     "BRANCH_WIN_NATIVES",
@@ -385,7 +384,6 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64", "updater:darwin-arm64"]);
-  assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);
   // One flag alone, parts alone, or neither: what missing took before.
@@ -458,7 +456,6 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
     ...BRANCH.BRANCH_WIN_READER!,
     ...BRANCH.BRANCH_MAC_NATIVES!,
     ...BRANCH.BRANCH_MAC_READER!,
-    ...BRANCH.BRANCH_MAC_SHELL_STATION!,
     ...BRANCH.BRANCH_MAC_STATION_PION!,
     "station-pion:linux-x64",
     "station-pion:linux-arm64",
@@ -2337,7 +2334,6 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     ...s2.flatMap((e) => e.parts.split(/\s+/)),
     ...(full.missing_mac_list ? full.missing_mac_list.split(/\s+/) : []),
     ...(full.missing_mac_reader_list ? full.missing_mac_reader_list.split(/\s+/) : []),
-    ...(full.missing_mac_shell_station_list ? full.missing_mac_shell_station_list.split(/\s+/) : []),
     ...(full.missing_mac_station_pion_list ? full.missing_mac_station_pion_list.split(/\s+/) : []),
   ].filter(Boolean);
   assert.deepEqual(s2, []);
@@ -2661,13 +2657,12 @@ exec "${process.execPath}" "$@"
     ...(mainOut.missing_win_list ? mainOut.missing_win_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_list ? mainOut.missing_mac_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_reader_list ? mainOut.missing_mac_reader_list.split(/\s+/) : []),
-    ...(mainOut.missing_mac_shell_station_list ? mainOut.missing_mac_shell_station_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_station_pion_list ? mainOut.missing_mac_station_pion_list.split(/\s+/) : []),
   ].filter(Boolean);
   assert.equal(mainPlanned.length, allParts.length, "no duplicate specs on main");
   assert.deepEqual([...mainPlanned].sort(), [...allParts].sort());
 
-  for (const key of ["mac", "mac_reader", "mac_shell_station", "mac_station_pion", "mac_main", "win"]) {
+  for (const key of ["mac", "mac_reader", "mac_station_pion", "mac_main", "win"]) {
     assert.equal(pr[`missing_${key}_list`], "", key);
   }
   assert.doesNotMatch(pr.branch_manifests!, /win32|mac|ios|android/);
@@ -2710,10 +2705,8 @@ exec "${process.execPath}" "$@"
   assert.equal(quietBranch.linux_matrix, '{"include":[]}', "non-station branch builds zero cross targets");
   assert.equal(quietBranch.linux_readers_matrix, '{"include":[]}');
   assert.equal(quietBranch.missing_win_list, "");
-  assert.equal(quietBranch.missing_mac_shell_station_list, "");
 
-  // 3. Branch with station_host_macos_sessions=true (and station=false): plans the station shell only; sessions fetches or builds cli in place.
-  assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
+  // 3. Branch with station_host_macos_sessions=true (and station=false): plans no native build; sessions fetches or builds cli in place.
   assert.equal(macHostBranch.missing_mac_reader_list, "");
   assert.equal(macHostBranch.natives_mac_reader, "ready");
   assert.ok(!macHostBranch.branch_manifests!.split(" ").includes("natives-mac-reader"));
@@ -3196,7 +3189,7 @@ if [ "\${1:-}" = "scripts/native.ts" ] && [ "\${2:-}" = "missing" ]; then
   }
   for a in "$@"; do
     if [ "$a" = "--mac" ]; then
-      for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION; do emit "$p"; done
+      for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_STATION_PION; do emit "$p"; done
     else
       emit "$a"
     fi
@@ -3349,13 +3342,11 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
   // merge_group macOS station-host shard split: neither unit/build nor sessions plans natives-mac-reader (sessions builds missing cli in place).
   cases.push(async () => {
     const unitOnly = await runNatives("merge_group", { station_host_macos: "true", station_host_macos_unit: "true", station_host_macos_sessions: "false" });
-    assert.deepEqual(unitOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
-    assert.equal(unitOnly.out.natives_mac_shell_station, "needed");
+    assert.deepEqual(unitOnly.missingCalls, []);
     assert.equal(unitOnly.out.natives_mac_reader, "ready");
 
     const sessOnly = await runNatives("merge_group", { station_host_macos: "true", station_host_macos_sessions: "true" });
-    assert.deepEqual(sessOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
-    assert.equal(sessOnly.out.natives_mac_shell_station, "needed");
+    assert.deepEqual(sessOnly.missingCalls, []);
     assert.equal(sessOnly.out.natives_mac_reader, "ready");
 
     // station=true still plans BRANCH_MAC_READER (including cli:darwin-arm64) in natives-mac-reader.
@@ -3958,7 +3949,7 @@ exec ${shSq(process.execPath)} "$@"
   const quiet = await run("off", "refs/heads/feat/x", { check_mac: "false" });
   assert.equal(quiet.mac_matrix, '{"include":[]}');
   assert.equal(quiet.natives_mac_manifests, "");
-  assert.doesNotMatch(quiet.branch_manifests!, /natives-mac(?!-reader|-shell-station|-station-pion)/);
+  assert.doesNotMatch(quiet.branch_manifests!, /natives-mac(?!-reader|-station-pion)/);
 
   // main-natives-linux.yml's plan: the same split for publish-mac
   const mn = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
