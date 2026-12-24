@@ -176,6 +176,7 @@ fn ClientCore::prune_unused_failed_chat_peeks(self : ClientCore, ignore_sid : Op
 /// Drop a `chat` subscription's open snapshot on `Unsubscribe` and reclaim its `chat_windows` entry
 /// when no other live subscription targets the same chat (`views.ts:1453`).
 pub fn ClientCore::close_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
+  let _ = self.chat_ahead_ended(id)
   self.drop_chat_sub_snapshot(id)
   self.prune_unused_failed_chat_peeks(ignore_sid=Some(id))
 }
@@ -255,7 +256,8 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
       self.snapshot_counts.adjust(snap.station, snap.thread, snap.session, -1)
       match snap.thread {
         Some(th) => {
-          if !self.snapshot_counts.threads.contains(chat_page_key(snap.station, th)) {
+          // (no page of it left, whatever still reads it ahead: open no more)
+          if !self.snapshot_counts.threads.contains(chat_page_key(snap.station, th)) || self.chat_only_ahead(snap.station, th) {
             if !self.chat_window_in_use(snap.station + ":t:" + th.to_string()) {
               self.chat_windows.remove(snap.station + ":t:" + th.to_string())
             }

@@ -889,6 +889,8 @@ pub enum CoreRequest {
   Subscribe(Int64, Topic, Bool, Option[Int64], Option[String], SubGen)
   Unsubscribe(Int64, Bool, Bool)
   Cancel(Int64, Bool)
+  /// A subscription made ahead of its page (`"ahead": true` beside its topic): its page shows.
+  Shown(Int64)
 }
 
 pub struct CoreError {
@@ -1061,6 +1063,7 @@ pub fn parse_client_message(raw : base_codec::Json, bytes : Option[Bytes] = None
     Some(c) => return ParseRequestResult::Ok(CoreRequest::Cancel(id, c))
     None => ()
   }
+  if opt_bool_field(raw, "shown") == Some(true) { return ParseRequestResult::Ok(CoreRequest::Shown(id)) }
   ParseRequestResult::Invalid(bad)
 }
 

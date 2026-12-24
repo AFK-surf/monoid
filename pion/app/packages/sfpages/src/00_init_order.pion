@@ -19207,6 +19207,10 @@ pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = sign
 // monoid-process-global: process-wide telemetry callback registered once at app startup
 pub let chat_open_sub_id : signals::Ref[Option[(sfbase::ChatRef) -> Int]] = signals::ref_new(Option::None)
 
+/// The last press of a row that opens its chat, till that chat's page takes it (chat_press_taken).
+// monoid-process-global: one press opens one page; its chat is named and it lasts a second, whichever window took it
+let chat_pressed : signals::Ref[Option[ChatPress]] = signals::ref_new(Option::None)
+
 /// How many chats' openings were told in this process (chat_open_timing).
 let chat_opens_told : signals::Ref[Int] = signals::ref_new(0)
 
