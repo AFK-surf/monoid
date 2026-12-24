@@ -1,0 +1,56 @@
+// Where the time of making chat lists goes (`RowsMemo.laps`): held only while a refresh that is reported is made
+// (`sync`'s `ChatListWork`), so a list made for any other reason reads no clock.
+
+/// The parts a list is made in, one after the other.
+enum ListLap {
+  /// Its window, its counts and what is read apart of it: which rows it shows.
+  Pick
+  /// Those rows read of what is kept of them or of their records, and parsed.
+  Read
+  /// Each row made or taken as it was.
+  Build
+  /// The rows put in their days, groups and folders.
+  Group
+}
+
+/// What making lists spent on each part, by `now` (any unit), and how much it made.
+pub struct ListLaps {
+  now : () -> Int64
+  mut at : Int64
+  pub mut pick : Int64
+  pub mut read : Int64
+  pub mut build : Int64
+  pub mut group : Int64
+  /// Rows taken of what was kept made on disk (`chat_row`).
+  pub mut kept : Int
+}
+
+pub fn ListLaps::new(now : () -> Int64) -> ListLaps {
+  ListLaps::{ now, at: 0L, pick: 0L, read: 0L, build: 0L, group: 0L, kept: 0 }
+}
+
+/// The time from here on is a list's.
+pub fn ListLaps::begin(self : ListLaps) -> Unit {
+  self.at = (self.now)()
+}
+
+/// The time since the last part ended is what ends the list.
+pub fn ListLaps::end(self : ListLaps) -> Unit {
+  self.took(ListLap::Group)
+}
+
+fn ListLaps::took(self : ListLaps, part : ListLap) -> Unit {
+  let now = (self.now)()
+  let spent = now - self.at
+  self.at = now
+  match part {
+    ListLap::Pick => self.pick += spent
+    ListLap::Read => self.read += spent
+    ListLap::Build => self.build += spent
+    ListLap::Group => self.group += spent
+  }
+}
+
+fn RowsMemo::lap(self : RowsMemo, part : ListLap) -> Unit {
+  match self.laps { Some(laps) => laps.took(part); None => () }
+}

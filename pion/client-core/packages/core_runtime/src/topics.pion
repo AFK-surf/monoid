@@ -217,6 +217,7 @@ fn emit_topic_refresh_sliced(
   only_sub_ids : Option[Map[Int64, Bool]] = None,
   skip_core_deltas : Bool = false,
   should_yield : Option[() -> Bool] = None,
+  why : Option[String] = None,
 ) -> RefreshLeft {
   // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
   // waiting, now)
@@ -275,7 +276,7 @@ fn emit_topic_refresh_sliced(
   if dirty_more {
     return RefreshLeft::DirtyPages
   }
-  let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work() } else { None }
+  let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work(why=chat_list_why(why, changed_keys.is_some(), header_only, deferred_only)) } else { None }
   let readers = if topic_name == "chat" && touched_threads is Some(keys) {
     runtime_chat_readers(sess, sess.core.chat_frame_candidates(keys, unresolved_chat_ids))
   } else {
@@ -435,6 +436,12 @@ fn emit_topic_refresh_sliced(
   }
   sess.core.finish_chat_list_work(chat_work)
   RefreshLeft::Done
+}
+
+/// Why chat lists are made again, as it is reported: the chats that changed alone, the header, what was left behind while
+/// the app was hidden, or the cause the frame said (`FrameRefresh.why`) of a whole list.
+fn chat_list_why(why : Option[String], keyed : Bool, header_only : Bool, deferred_only : Bool) -> String {
+  if header_only { "header" } else if keyed { "changed" } else if deferred_only { "shown" } else { why.unwrap_or("whole") }
 }
 
 /// What only the runtime knows as `sess.core` answers `chats`, `chat` and `stations` for it: the wall clock and

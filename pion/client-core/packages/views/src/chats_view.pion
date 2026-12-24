@@ -160,6 +160,8 @@ pub struct RowsMemo {
   pub mut rows_reused : Int
   pub mut json_reads : Int
   pub mut listed_prefix_builds : Int
+  /// Where the lists being made spend their time, while they are timed.
+  pub mut laps : Option[ListLaps]
 }
 
 let memo_max_entries : Int = 1024
@@ -180,6 +182,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     rows_reused: 0,
     json_reads: 0,
     listed_prefix_builds: 0,
+    laps: None,
   }
 }
 
@@ -561,26 +564,6 @@ fn station_place(stations : Array[StationBrief], address : String) -> Int {
     }
   }
   -1
-}
-
-/// What of `stations`' failures let go (`goneIn`, of each that let some go) a list's body is made with, said after its
-/// other inputs: nothing at all where none let any go, so a list's key is then as it was before any were.
-fn fails_gone_sig(stations : Array[StationBrief], by_station : Map[String, Array[String]]) -> String {
-  if by_station.length() == 0 { return "" }
-  let parts : Array[String] = []
-  for st in stations {
-    match by_station.get(st.address) {
-      Some(fg) if fg.length() > 0 => parts.push(st.address + "=" + fg.join("\u{03}"))
-      _ => ()
-    }
-  }
-  if parts.length() == 0 { "" } else { "|" + parts.join("\u{04}") }
-}
-
-/// `station`'s failures let go of `by_station`, `none` where it let none go.
-fn gone_at(by_station : Map[String, Array[String]], station : String, none : Array[String]) -> Array[String] {
-  if by_station.length() == 0 { return none }
-  match by_station.get(station) { Some(fg) => fg; None => none }
 }
 
 /// Project the `chats` topic for `workspace` across `stations`, matching `shapes/chat.ts ChatsView`.
@@ -974,6 +957,7 @@ pub fn project_chats(
       _ => read_rows.push(wr)
     }
   }
+  memo.lap(ListLap::Pick)
   list.clear_told()
   store::kept_for_language(db, lang)
   let mut need = read_rows
@@ -1018,6 +1002,7 @@ pub fn project_chats(
             archived: j_bool(state, "archived"), client_key: j_opt_str(saved, "clientKey"),
             db: Some(db), chat_gen: row_gen, session, thread: th, ov_thread: ov_th, asked, answered: false})
           memo.rows_reused += 1
+          match memo.laps { Some(laps) => laps.kept += 1; None => () }
           match (th, asked) { (Some(t), Some(seq)) => kept_asking.push((wr, t, seq)); _ => () }
         }
       }
@@ -1038,6 +1023,7 @@ pub fn project_chats(
   }
   // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
+  memo.lap(ListLap::Read)
   let apart_group_rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)] = []
   let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
   for item in selected {
@@ -1328,6 +1314,7 @@ pub fn project_chats(
     }
   }
 
+  memo.lap(ListLap::Build)
   sort_chat_rows(projected, item_before)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
   if paging.is_none() && !personal_collapsed && window_limit >= 0 && projected.length() > window_limit + extra_shown {

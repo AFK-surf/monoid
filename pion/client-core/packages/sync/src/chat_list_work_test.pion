@@ -1,0 +1,82 @@
+// What a refresh of chat lists says of itself (`ChatListWork`, `core.flush`): each stretch of its rows' time once
+// whatever a list is made over again, its parts and counts, and no clock read where this device reports nothing.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "views"
+
+fn clw_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+}
+
+/// A list whose collapsed group is its only one: projected collapsed, then again open.
+fn clw_twice(rt : effect::Runtime) -> ClientCore {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<20 { rows.push(personal_row(gp_chat("u" + i.to_string(), i + 1, "", 1790000000000L - i.to_int64() * 1000L))) }
+  let (core, _) = ok_core(rt, rows)
+  let _ = gp_call(core, 11, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":true,\\\"x\\\":[]}\"}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  core
+}
+
+test "a chat list projected twice counts its rows' time once" {
+  let core = clw_twice(effect::Runtime::new())
+  let clock = [0L]
+  let work = ChatListWork::new(fn() -> Int64 { clock[0] += 60L; clock[0] })
+  gp_must(core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work=Some(work)) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  gp_must(work.makes == 2, "the list is projected twice: " + work.makes.to_string())
+  // (the clock steps 60 a read: its rows from their beginning to the first body, then to the second)
+  gp_must(work.rows == 120L && work.compute == 240L, "rows " + work.rows.to_string() + " of " + work.compute.to_string())
+}
+
+test "a slow refresh of chat lists says its parts and counts, and nothing a chat says" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pa_core(rt, false)
+  let _ = core.take_client_spans()
+  let us = [0L]
+  core.set_spent_clock_us(Some(fn() -> Int64 { us[0] += 1000L; us[0] }))
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  let work = core.start_chat_list_work(why="event")
+  let _ = core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work~)
+  gp_must(core.rows_memo.laps.is_none(), "no list is timed past its refresh")
+  rt.advance(60)
+  core.finish_chat_list_work(work)
+  let said = base_codec::json_stringify(base_codec::json_arr(core.take_client_spans()))
+  let made = core.rows_memo.rows_made
+  let filed = match core.arc_folder_rows([pa_station(0), pa_station(1), pa_station(2)]) { Ok(rows) => rows.length(); Err(e) => panic(e.to_string()) }
+  gp_must(made > 0 && filed > 0, "rows made and filed")
+  for want in [
+    "\"stillfail.chats.why\":\"event\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + made.to_string() + ",",
+    "\"stillfail.n.chats.records\":" + core.rows_memo.json_reads.to_string() + ",", "\"stillfail.n.chats.kept\":0",
+    "\"stillfail.n.chats.filed\":" + filed.to_string(), "\"stillfail.n.chats.window\":", "\"stillfail.n.chats.sql\":",
+    "\"stillfail.ms.chats.sql\":", "\"stillfail.ms.chats.pick\":1", "\"stillfail.ms.chats.read\":1", "\"stillfail.ms.chats.build\":1",
+    "\"stillfail.ms.chats.group\":1",
+  ] { gp_must(said.contains(want), want + " in " + said) }
+  gp_must(!said.contains("s0c0") && !said.contains(OPS_WS), "no chat or workspace is named: " + said)
+}
+
+test "a device that reports nothing times no chat list" {
+  let (core, _) = pa_core(effect::Runtime::new(), false)
+  let reads = [0]
+  core.set_spent_clock_us(Some(fn() -> Int64 { reads[0] += 1; 0L }))
+  let read = fn(work : Option[ChatListWork]) -> Int {
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+    let from = reads[0]
+    let _ = core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work~)
+    gp_must(core.rows_memo.rows_made > 0, "rows made")
+    reads[0] - from
+  }
+  let _ = read(None)
+  let plain = read(None)
+  // (its beginning, its three parts and its end)
+  gp_must(read(core.start_chat_list_work()) == plain + 5, "a list reported reads the clock five times more")
+  core.stop_client_reporting()
+  let work = core.start_chat_list_work()
+  gp_must(work.is_none() && read(work) == plain, "no work is begun and no clock is read for it")
+}

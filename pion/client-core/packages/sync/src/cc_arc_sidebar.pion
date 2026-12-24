@@ -28,7 +28,6 @@ struct ChatsAsk {
   moves : Array[(String, base_codec::Json)]
   move_parts : base_codec::Json
   work : Option[ChatListWork]
-  rows_began : Int64
 }
 
 /// Workspace `ws`'s Arc top as kept (`arcTopOf`): none where it says none or cannot be read.
@@ -56,6 +55,7 @@ fn ClientCore::chats_project(
   personal_collapsed~ : Bool = false,
   out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
+  match a.work { Some(w) => w.makes += 1; None => () }
   views::project_chats(
     self.db,
     a.ws,
@@ -86,7 +86,7 @@ fn ClientCore::chats_project(
     prepare_body=Some(fn(body : base_codec::Json) -> (base_codec::Json, Array[String]) {
       let (list, unknown) = self.arc_known(body)
       let decorated = self.with_chats_moves(list, a.ws, a.moves)
-      match a.work { Some(w) => w.rows += (w.now)() - a.rows_began; None => () }
+      match a.work { Some(w) => w.rows_to_here(); None => () }
       (decorated, unknown)
     }),
     out_unknown_runtimes=unknown,
@@ -119,6 +119,7 @@ fn ClientCore::chats_project_arc(
 ) -> sql::SqlResult[base_codec::Json] {
   let arc = paging.is_some() && (match topic.param("groupBy") { Some(base_codec::Json::Str(g)) => g == "arc"; _ => false })
   let window = match window { Some(n) => n; None => self.chats_window_for(topic) }
+  match a.work { Some(w) => w.asked(window); None => () }
   if !arc { return self.chats_project(a, filter, window, paging, changed_keys, header_only, working, unknown, None) }
   // Arc owns activation. Home needs only the chat list, even on the first launch.
   self.activate_folders(a.ws)
@@ -141,6 +142,7 @@ fn ClientCore::chats_project_arc(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    let mut filed = 0
     // (none read where no folder is live, `has_live_folder`)
     if has_live_folder(doc) {
       // Without statistics SQLite can prefer chat_named_id and walk every active chat: one statement for every station.
@@ -148,6 +150,7 @@ fn ClientCore::chats_project_arc(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => { read = Some(rows); for row in rows {
           if !live_folder(doc,row.folder) { continue }
+          filed += 1
           created.set(row.station + "/" + row.id,row.created_at)
           active.set(row.station + "/" + row.id,row.last_active)
           match row.thread {
@@ -158,6 +161,7 @@ fn ClientCore::chats_project_arc(
         } }
       }
     }
+    match a.work { Some(w) => w.beside(filed); None => () }
     if pg.collapsed("unclassified") && window > 0 &&
     (self.db.verified_tables.contains("chat_visible") || self.db.verified_tables.contains("chat_counts") || self.db.verified_tables.contains("station_part")) {
       let empty = !a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none()
