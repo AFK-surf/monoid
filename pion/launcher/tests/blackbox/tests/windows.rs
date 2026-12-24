@@ -293,6 +293,10 @@ fn main() -> io::Result<()> {
     let mcp = serve(format!("{pid} {build} mcp\n"))?;
     let mut pipe = OpenOptions::new().read(true).write(true).open(arg("--launcher-pipe"))?;
     writeln!(pipe, r#"{{"ready":true,"version":"0.1.{build}"}}"#)?;
+    if data.join(format!("exit-ready-{build}")).exists() {
+        pipe.flush()?;
+        std::process::exit(1);
+    }
     writeln!(pipe, r#"{{"serving":"admin","port":{admin}}}"#)?;
     writeln!(pipe, r#"{{"serving":"mcp","port":{mcp}}}"#)?;
     pipe.flush()?;
@@ -576,6 +580,28 @@ impl Station {
         s.pion_release(16818);
         s
     }
+}
+
+#[test]
+fn windows_new_pion_that_exits_before_it_took_over_is_said_failed_and_the_release_before_serves() {
+    let mut s = Station::empty("exit-not-taken");
+    s.pion_release(16817);
+    std::fs::write(s.data.join("exit-ready-16818"), "1").unwrap();
+    let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,rollback=3000");
+    s.until("the first release serving", |s| s.serving(pid, "0.1.16817"));
+    let first = s.said().unwrap();
+    s.pion_update(pid);
+    s.until("failed handover", |s| s.data.join("run/handoff-failed").exists());
+    let why = s.file("run/handoff-failed");
+    assert!(why.contains("did not take over") && why.contains("exited with 1"), "{why}");
+    assert_eq!(s.said().unwrap(), first, "not said handed over");
+    // What the installer does then: the release before goes back, within the wait for it.
+    std::fs::rename(&s.app, s.dir.join("app.failed")).unwrap();
+    std::fs::rename(s.dir.join("app.old-1"), &s.app).unwrap();
+    s.until("the release before serving again", |s| s.said().is_some_and(|now| now != first && now["version"] == "0.1.16817"));
+    assert_eq!(s.file("starts"), "16817\n16818\n16817\n");
+    assert_eq!(s.events().iter().filter(|e| e["kind"] == "handoff_failed").count(), 1);
+    s.stop_pion();
 }
 
 #[test]

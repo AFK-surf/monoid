@@ -62,6 +62,10 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if !next { route_current(s) }
   if s.stopping { return }
   if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
+  // (one ended by the launcher said so already, `abandon`; a stall's trial is no release to put back, `postpone`)
+  if !next && a.handed && !a.taken && !a.ending && !a.trial {
+    not_taken_over(w, s, a, t, engine_label(a.engine.kind) + " did not take over: " + how(status))
+  }
   let slow = slow_start(a)
   // (a trial that never served is no crash of the engine, nor a stall: what served before goes on)
   let tried = a.trial && !a.taken
