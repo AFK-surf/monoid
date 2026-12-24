@@ -67,6 +67,9 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
     if settings::flag(rig(), "vouched") && (settings::field(rig(), "software") is Some(codec::Json::Object(_)) || settings::flag(rig(), "reached")) {
       keys.push("software")
     }
+    if settings::flag(rig(), "vouched") && settings::field(rig(), "network") is Some(codec::Json::Object(_)) {
+      keys.push("network")
+    }
     keys.push("more")
     keys
   }, fn(b, key) {
@@ -83,6 +86,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
       "devices" => settings::station_devices_node(b, core, here, id, true, fn() { false })
       "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { settings::text(rig(), "name") })
       "software" => rig_software_node(b, core, here, rig, id, tips)
+      "network" => rig_network_node(b, core, here, rig, id)
       _ => rig_more_node(b, core, here, rig, id)
     }
   })
@@ -444,6 +448,38 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
       g.show(fn() { !has_sw() && reached() }, fn(r) {
         said_row_node(r, fn() { sf::t("web-pages.rigs.softwareOld") })
       }, loc="src/sfpages/station_rig.pion@stillfail")
+    }, loc="src/sfpages/station_rig.pion@stillfail")
+  }, loc="src/sfpages/station_rig.pion@stillfail")
+}
+
+///|
+/// The rig's advanced network settings (Mainline DHT relay discovery toggle, owner-signed via `rig.setDht`).
+fn rig_network_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[codec::Json], id : String) -> Unit {
+  let ws = fn() { here().workspace }
+  let mine = fn() { settings::flag(rig(), "mine") }
+  let vouched = fn() { settings::flag(rig(), "vouched") }
+  let reached = fn() { settings::flag(rig(), "reached") }
+  let net = fn() {
+    match settings::field(rig(), "network") {
+      Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+      _ => Option::None
+    }
+  }
+  let dht_env_off = fn() { settings::flag(net(), "dhtEnvOff") }
+  let busy = fn() { settings::is_doing(core, ["rig.setDht"], [("rig", id)]) }
+  sf::section_node(b, fn() { sf::t("web-pages.stations.network.advanced") }, fn(s) {
+    sf::group_node(s, fn(g) {
+      sf::switch_row_node(g, fn() { sf::t("web-pages.stations.network.dht") }, fn() { settings::flag(net(), "dht") }, fn(to) {
+        settings::act(core, sf::t("web-pages.stations.network.dhtWhat"), "rig.setDht", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id)), ("dht", if to { codec::Json::True } else { codec::Json::False })]), done=sf::t("web-pages.stations.network.dhtSaved"))
+      }, note=fn() {
+        if dht_env_off() {
+          sf::t("web-pages.stations.network.dhtNoteEnvOff")
+        } else if settings::field(net(), "dhtDefault") is Some(codec::Json::False) {
+          sf::t("web-pages.stations.network.dhtNoteSingle")
+        } else {
+          sf::t("web-pages.stations.network.dhtNote")
+        }
+      }, disabled=fn() { !mine() || !vouched() || !reached() || dht_env_off() || busy() }, busy=busy, loc="src/sfpages/station_rig.pion@stillfail")
     }, loc="src/sfpages/station_rig.pion@stillfail")
   }, loc="src/sfpages/station_rig.pion@stillfail")
 }

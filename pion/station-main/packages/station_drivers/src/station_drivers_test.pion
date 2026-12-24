@@ -329,7 +329,7 @@ test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs 
     invocation_unix ==
     "set -- \"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\"/stillfail-repo-rules/agy-waiting/*; if [ -e \"$1\" ]; then " +
     agy_unix +
-    "; else printf '{}'; fi",
+    "; else cat >/dev/null; printf '{}'; fi",
     "agy PostInvocation gated on a mark: " + invocation_unix,
   )
   expect(agy_post_invocation_command("C:\\node.exe", "C:\\h.mjs", "win32", native=Some("C:\\pion.exe")) == agy_win, "agy PostInvocation on Windows every time")
@@ -1712,7 +1712,7 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
   let got_stillfail = base_codec::json_stringify(
     agy_stillfail_hooks_json("/opt/node", "/opt/repo-rules-hook.mjs", "/opt/agy-stop-hook.mjs", "linux"),
   )
-  let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"set -- \\\"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\\\"/stillfail-repo-rules/agy-waiting/*; if [ -e \\\"$1\\\" ]; then '/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'; else printf '{}'; fi\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/agy-stop-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
+  let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"set -- \\\"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\\\"/stillfail-repo-rules/agy-waiting/*; if [ -e \\\"$1\\\" ]; then '/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'; else cat >/dev/null; printf '{}'; fi\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/agy-stop-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
   expect(got_stillfail == expected_stillfail, "stillfail hooks JSON must match Node agy.ts:539-543 byte-for-byte, got: " + got_stillfail)
   let merged_hooks = merge_agy_hooks_json(
     Some("{\"customHook\":{\"foo\":1},\"stillfail\":{\"old\":true}}"),

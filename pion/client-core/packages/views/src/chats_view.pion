@@ -669,7 +669,7 @@ pub fn project_chats(
   let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
   if tag_changes.length() == 0 && list.filed_holds(pick) && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
-  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(open_reader, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
+  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(if list.open_extra { reader } else { open_reader }, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
         list.open_take(open_reader)
@@ -1165,7 +1165,7 @@ pub fn project_chats(
     if !entry.archived && chat_row_matches(entry.row, filter) {
       // (one read apart is counted here, as the stations' counts leave it out)
       if apart {
-        if arc_extra_in(arc_threads, arc_sessions, wr.station, wr.id, entry.thread) { extra_shown += 1 }
+        if arc_extra_in(arc_threads, arc_sessions, wr.station, wr.id, entry.row) { extra_shown += 1 }
         total += 1
         if filter.group_by_project || personal_collapsed {
           apart_group_rows.push((wr, entry.row, entry.last_active))
@@ -1323,15 +1323,9 @@ pub fn project_chats(
   memo.lap(ListLap::Build)
   sort_chat_rows(projected, item_before)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
-  if paging.is_none() && !personal_collapsed && window_limit >= 0 && projected.length() > window_limit + extra_shown {
-    let kept : Array[ProjectedItem] = []
-    for i in 0..<(window_limit + extra_shown) {
-      kept.push(projected[i])
-    }
-    projected.clear()
-    for i in 0..<kept.length() {
-      projected.push(kept[i])
-    }
+  if paging.is_none() && !personal_collapsed && window_limit >= 0 && (projected.length() > window_limit + extra_shown || changing_by_station.length() > 0) {
+    // (what is past it goes by the chat open, so the body is made again as another is opened: `open_holds`)
+    list.open_extra = window_cut(projected, window_limit, (arc_threads, arc_sessions), reader)
   }
   let mut more = total - projected.length()
   chat_rows_failed_sends(projected, failed_sends, lang)

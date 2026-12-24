@@ -142,7 +142,7 @@ fn FiledPick::take(self : FiledPick, dk : String, arc : (Map[String, Bool], Map[
     station: r.station, id: r.id, pinned_at: None, created_at: r.created_at, last_active: r.last_active, row,
     place: station_place(stations, r.station), ord: r.ord,
   })
-  Some(if arc_extra_in(arc.0, arc.1, r.station, r.id, match r.thread { Some(t) => Some(t.to_int()); None => None }) { 1 } else { 0 })
+  Some(if arc_extra_in(arc.0, arc.1, r.station, r.id, row) { 1 } else { 0 })
 }
 
 /// Whether the body `list` holds shows each row this choice wants whole as a whole one: none of its stubs is one.

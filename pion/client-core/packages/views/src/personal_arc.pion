@@ -237,7 +237,9 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
     }
     let shown = if loose_collapsed { GroupBucket::{items:[],breaks:[]} } else { loose }
     let mut loose_group = make_group("unclassified","unclassified","",None,loose,loose_totals,lang,shown=shown,collapsed=loose_collapsed)
-    if loose_collapsed && loose_summary.is_none() && body_more > 0 {
+    // (all it holds, those past the window too, folded or not. What the window left out is unclassified alone: filed
+    // chats are read whole beside it, and pinned ones come before any unclassified one it holds)
+    if loose_summary.is_none() && body_more > 0 {
       loose_group = cl_with(loose_group,"chatCount",b::json_int(loose.items.length() + body_more))
     }
     groups.push(loose_group)

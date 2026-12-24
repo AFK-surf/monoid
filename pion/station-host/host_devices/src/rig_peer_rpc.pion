@@ -433,6 +433,12 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
       }
       Ok(form::Json::Obj(fs))
     },
+    on_network: fn(_ws : String, body : station_rig::NetworkBody) -> Result[form::Json, String] {
+      Ok(form::Json::Obj([
+        ("verified", form::Json::Bool(true)),
+        ("dht", form::Json::Bool(body.dht)),
+      ]))
+    },
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("handled by host_devices tunnel") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },

@@ -427,3 +427,16 @@ test "sqlite_memory_now reads SQLite's own allocator and handle tables" {
   let zero = zero_sqlite_memory()
   debug_assert(zero.used == 0L && zero.conns == 0L, "none sampled: zeros")
 }
+
+test "self-memory action: a sample that did something has one line, one that did nothing none" {
+  let none = host_upkeep::SelfMemVerdict::{ trimmed: None, evicted_warm: None, handover: None, front: None }
+  let line = fn(verdict : host_upkeep::SelfMemVerdict, failed : Bool, known_total : Int64) -> String {
+    match self_memory_action(verdict, failed, failed, known_total, 16L * host_upkeep::SELF_MEM_GIB, (11L, 12L), 13L, "high") { Some(f) => base_codec::json_stringify(base_codec::json_obj(f)); None => "" }
+  }
+  // (a front over its limit with no launcher to ask, `said`: nothing was done)
+  debug_assert(line(none, false, 1L) == "" && line(host_upkeep::SelfMemVerdict::{ ..none, front: Some("said") }, false, 1L) == "", "nothing done")
+  let trimmed = line(host_upkeep::SelfMemVerdict::{ ..none, trimmed: Some(0), evicted_warm: Some(2) }, false, 1L)
+  debug_assert(trimmed == "{\"action\":\"trim,evict_warm\",\"totalBytes\":17179869184,\"totalAssumed\":false,\"rssBytes\":11,\"footprintBytes\":12,\"childrenBytes\":13,\"softBytes\":3435973836,\"hardBytes\":5153960755,\"pressure\":\"high\"}", trimmed)
+  let failed = line(host_upkeep::SelfMemVerdict::{ ..none, handover: Some("asked"), front: Some("asked") }, true, 0L)
+  debug_assert(failed.contains("\"action\":\"restart_front_failed,handover_failed\"") && failed.contains("\"totalAssumed\":true"), failed)
+}

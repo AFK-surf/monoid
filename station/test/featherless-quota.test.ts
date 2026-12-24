@@ -1,12 +1,35 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { featherlessApiBase, featherlessQuotaOf } from "../src/accounts/quota.ts";
+import { featherlessApiBase, featherlessCreditsUrl, featherlessQuotaOf } from "../src/accounts/quota.ts";
 import { providerFaviconOrigins } from "../src/accounts/favicon.ts";
 
 describe("featherless quota", () => {
-  it("normalizes api base", () => {
+  it("normalizes api base and credits balance url", () => {
     assert.equal(featherlessApiBase(undefined), "https://api.featherless.ai/v1");
     assert.equal(featherlessApiBase("https://api.featherless.ai/v1///"), "https://api.featherless.ai/v1");
+    assert.equal(featherlessCreditsUrl("https://api.featherless.ai/v1"), "https://api.featherless.ai/credits/balance");
+    assert.equal(featherlessCreditsUrl("http://127.0.0.1:8080"), "http://127.0.0.1:8080/credits/balance");
+  });
+
+  it("parses Pay-As-You-Go /v1/plan credits string and /credits/balance available_usd", () => {
+    const fromPlan = featherlessQuotaOf(
+      { id: "feather_request_pricing", name: "Pay-As-You-Go", concurrency: 100, credits: "50.00" },
+      "en",
+    );
+    assert.equal(fromPlan.state, "ok");
+    assert.equal(fromPlan.plan, "Pay-As-You-Go");
+    assert.equal(fromPlan.detail, "100 concurrency");
+    assert.deepEqual(fromPlan.credits, { hasCredits: true, unlimited: false, balance: "$50.00" });
+
+    const fromBalance = featherlessQuotaOf(
+      { id: "feather_request_pricing", name: "Pay-As-You-Go", concurrency: 100, credits: null },
+      "en",
+      { balance_usd: "42.500000000", reserved_usd: "0.012000000", available_usd: "42.488000000", currency: "usd" },
+    );
+    assert.equal(fromBalance.state, "ok");
+    assert.equal(fromBalance.plan, "Pay-As-You-Go");
+    assert.equal(fromBalance.detail, "100 concurrency");
+    assert.deepEqual(fromBalance.credits, { hasCredits: true, unlimited: false, balance: "$42.49" });
   });
 
   it("parses credit balance PAYG plan", () => {

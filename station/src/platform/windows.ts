@@ -532,8 +532,9 @@ const q = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
 /// run/update.ps1 (startInstaller): the STILLFAIL_ variables of `env`, then run/install.ps1 (the
 /// installer the release carries, copied there) run, what it says (both streams, UTF-8) in run/update.log and its exit
-/// in run/update.exit, then `task` removed. With a BOM, as PowerShell 5.1 reads a file of non-ASCII words.
+/// in run/update.exit (unix.ts startInstaller says where one with a name does), then `task` removed. With a BOM, as PowerShell 5.1 reads a file of non-ASCII words.
 export function windowsUpdateScript(runDir: string, env: Record<string, string>, task: string): string {
+  const run = env.STILLFAIL_UPDATE_RUN ?? "";
   return String.fromCharCode(0xfeff) + `${[
     ...Object.entries(env).filter(([k]) => k.startsWith("STILLFAIL_")).map(([k, v]) => `$env:${k} = ${q(v)}`),
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
@@ -541,6 +542,7 @@ export function windowsUpdateScript(runDir: string, env: Record<string, string>,
     "$log = Join-Path $run 'update.log'",
     "$err = Join-Path $run 'update.err'",
     "$code = 1",
+    "Get-ChildItem -LiteralPath $run -Filter 'update.exit.*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue",
     "try {",
     `  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $run 'install.ps1') + '"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru`,
     "  $null = $p.Handle",
@@ -549,7 +551,13 @@ export function windowsUpdateScript(runDir: string, env: Record<string, string>,
     "  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8",
     "  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }",
     "} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }",
+    ...(run === "" ? [] : [
+      "$began = Get-Content -LiteralPath (Join-Path $run 'update.started') -Raw -ErrorAction SilentlyContinue",
+      `$mine = -not $began -or $began.Contains(${q(`"run":"${run}"`)})`,
+      "if ($mine) {",
+    ]),
     "Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII",
+    ...(run === "" ? [] : ["}", `Set-Content -LiteralPath (Join-Path $run ${q(`update.exit.${run}`)}) -Value $code -Encoding ASCII`]),
     `try { Unregister-ScheduledTask -TaskName ${q(task)} -Confirm:$false -ErrorAction Stop } catch {}`,
   ].join("\r\n")}\r\n`;
 }
@@ -597,7 +605,7 @@ async function startInstaller(script: string, runDir: string, env: Record<string
     "$ErrorActionPreference = 'Stop'",
     "$ps = (Get-Process -Id $PID).Path",
     `$action = New-ScheduledTaskAction -Execute ${q(hidden)} -Argument ('--run "' + $ps + '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ${q(ps1)} + '"') -WorkingDirectory ${q(runDir)}`,
-    "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew",
+    "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances IgnoreNew",
     `$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel ${admin ? "Highest" : "Limited"}`,
     `Register-ScheduledTask -TaskName ${q(task)} -Action $action -Settings $settings -Principal $principal -Force | Out-Null`,
     `Start-ScheduledTask -TaskName ${q(task)}`,

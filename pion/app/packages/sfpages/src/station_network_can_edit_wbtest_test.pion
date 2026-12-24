@@ -37,3 +37,36 @@ test "station network can edit controls the congestion picker and falls back on 
   check(settings::obj([current]), true, true, false)
   check(settings::obj([current]), false, false, false)
 }
+
+test "station settings keys include network when online and station_network_node shows DHT toggle and notes" {
+  let online_station = sfbase::station_view_from_json(settings::obj([("online", codec::Json::True), ("overview", settings::obj([("network", settings::obj([("congestion", settings::str("bbr")), ("dht", codec::Json::False)]))]))]))
+  let keys = station_settings_keys(Some(online_station), true)
+  let mut has_net = false
+  for k in keys { if k == "network" { has_net = true } }
+  if !has_net { panic("station_settings_keys missing network") }
+
+  let offline_station = sfbase::station_view_from_json(settings::obj([("online", codec::Json::False), ("overview", settings::obj([("network", settings::obj([("congestion", settings::str("bbr"))]))]))]))
+  for k in station_settings_keys(Some(offline_station), true) {
+    if k == "network" { panic("offline station_settings_keys should not include network") }
+  }
+
+  let check_note = fn(network : codec::Json, expected_key : String) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    settings::station_network_open.set("ws1/st1", true)
+    let t = station_part_tester(fn(p) {
+      station_network_node(p, core, "ws1/st1", fn() { typed_network_of(network) }, true)
+    }, w=390.0, h=600.0, platform=2)
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.stations.network.dht")).is_none() { panic("missing dht toggle row") }
+    if t.find(sf::t(expected_key)).is_none() { panic("missing expected dht note: " + expected_key) }
+  }
+  check_note(settings::obj([("congestion", settings::str("bbr")), ("dht", codec::Json::False), ("dhtDefault", codec::Json::False), ("dhtEnvOff", codec::Json::False)]), "web-pages.stations.network.dhtNoteSingle")
+  check_note(settings::obj([("congestion", settings::str("bbr")), ("dht", codec::Json::False), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::True)]), "web-pages.stations.network.dhtNoteEnvOff")
+  check_note(settings::obj([("congestion", settings::str("bbr")), ("dht", codec::Json::True), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::False)]), "web-pages.stations.network.dhtNote")
+}

@@ -393,6 +393,7 @@ fn make_r4_test_rig_mod(
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
     on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
     on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },
@@ -728,6 +729,7 @@ test "R5 P1-2: corrupt grants.json reload failure refuses delivery confirmation 
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
     on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
     on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
   }

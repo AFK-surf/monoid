@@ -185,7 +185,13 @@ fn st_search_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationSearch]
 
 fn st_network_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNetwork] {
   if !ct_is_obj(v) { return Option::None }
-  Some(core_bus::TypedStationNetwork::{ congestion: settings::text(v, "congestion"), can_edit: ct_opt_bool(v, "canEdit") })
+  Some(core_bus::TypedStationNetwork::{
+    congestion: settings::text(v, "congestion"),
+    can_edit: ct_opt_bool(v, "canEdit"),
+    dht: ct_opt_bool(v, "dht"),
+    dht_default: ct_opt_bool(v, "dhtDefault"),
+    dht_env_off: ct_opt_bool(v, "dhtEnvOff"),
+  })
 }
 
 fn st_context_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationContext] {
