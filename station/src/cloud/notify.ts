@@ -5,7 +5,7 @@
 // pushes them to people's devices. Only what happens from now on is noticed. A batch that cannot be
 // sent is dropped; an older cloud (404) has no pushes.
 import { Clock, Effect, Exit, FiberSet, Scope } from "effect";
-import { stationLang, tr } from "../ops/i18n.ts";
+import { productName, stationLang, tr } from "../ops/i18n.ts";
 import { code, forPush } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import type { Readers } from "../read/pool.ts";
@@ -313,7 +313,7 @@ export class Notifier {
     const ws = info.workspace ?? this.cloud.home();
     if (ws === null || this.cloud.membership(ws) === null) return false;
     if (!options.cooled && !this.billedCooldown.take(ws, info.runtime, info.at)) return false;
-    const title = this.cloud.membership(ws)?.name ?? this.cloud.state?.name ?? "still.fail";
+    const title = this.cloud.membership(ws)?.name ?? this.cloud.state?.name ?? productName();
     this.queue([{
       to: [],
       audience: "managers",

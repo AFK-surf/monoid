@@ -1,6 +1,8 @@
 // Compact wire-format Protobuf codec, varint framing, and Google Android TV Remote Protocol v2 messages.
 // Supports both Pairing (:6467) and Remote (:6466) protocols with zero external dependencies.
 
+import { productName } from "../../ops/i18n.ts";
+
 // ── Wire-format Protobuf primitives ──
 
 export const WIRE_VARINT = 0;
@@ -287,8 +289,8 @@ export function encodeRemoteConfigure(opts?: {
 }): Buffer {
   const code1 = opts?.code1 ?? 622;
   const deviceInfo = Buffer.concat([
-    pbString(1, opts?.model ?? "still.fail"),
-    pbString(2, opts?.vendor ?? "still.fail"),
+    pbString(1, opts?.model ?? productName()),
+    pbString(2, opts?.vendor ?? productName()),
     pbVarint(3, 1),
     pbString(4, "1"),
     pbString(5, opts?.packageName ?? "fail.still.remote"),

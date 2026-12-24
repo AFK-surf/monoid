@@ -8,6 +8,7 @@
 // closed still sleeps.
 import { Effect, Layer } from "effect";
 import { Fibers } from "./fibers.ts";
+import { productName } from "./i18n.ts";
 import { log } from "./log.ts";
 import { platform } from "../platform/index.ts";
 import { Store } from "../services.ts";
@@ -67,7 +68,7 @@ export class Awake {
     if (this.#working(now)) this.#lastWork = now;
     const wanted = now - this.#lastWork < LINGER;
     if (wanted && this.#release === null) {
-      this.#release = this.#hold("still.fail agents are working");
+      this.#release = this.#hold(`${productName()} agents are working`);
       if (this.#release !== null) log.info("awake", "holding the machine awake while agents work");
       else if (!this.#unheld) {
         this.#unheld = true;

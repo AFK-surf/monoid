@@ -197,10 +197,11 @@ fn CloudNotifier::drain_idle_wire_batches(
 }
 
 fn cloud_notifier_membership_name(cloud : base_codec::Json, ws : String) -> String {
-  if ws == "" { return "still.fail" }
+  let product = station_ops::product_of(field(cloud, "origin")).name
+  if ws == "" { return product }
   if field(cloud, "workspace") == ws {
     let n = field(cloud, "name")
-    return if n != "" { n } else { "still.fail" }
+    return if n != "" { n } else { product }
   }
   match prop(cloud, "joined") {
     Arr(items) => {
@@ -214,7 +215,7 @@ fn cloud_notifier_membership_name(cloud : base_codec::Json, ws : String) -> Stri
     _ => ()
   }
   let fallback = field(cloud, "name")
-  if fallback != "" { fallback } else { "still.fail" }
+  if fallback != "" { fallback } else { product }
 }
 
 fn cloud_notifier_is_removed(cloud : base_codec::Json) -> Bool {

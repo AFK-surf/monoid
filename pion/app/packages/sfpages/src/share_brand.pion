@@ -1,0 +1,22 @@
+///|
+/// The product's name as a picture to share draws it (still.fail, monoid: `sf::product()`), one run a part: `part`
+/// draws a part of it, told whether it is a dot (still.fail's, in the picture's orange). Every picture's name comes
+/// from here, never written out: a picture made in monoid says monoid.
+fn product_runs(part : (String, Bool) -> text::Run) -> Array[text::Run] {
+  name_runs(sf::product(), part)
+}
+
+///|
+/// `name` a part at a time, its dots parts of their own.
+fn name_runs(name : String, part : (String, Bool) -> text::Run) -> Array[text::Run] {
+  let runs : Array[text::Run] = []
+  for i, word in name.split(".") {
+    if i > 0 {
+      runs.push(part(".", true))
+    }
+    if word != "" {
+      runs.push(part(word, false))
+    }
+  }
+  runs
+}

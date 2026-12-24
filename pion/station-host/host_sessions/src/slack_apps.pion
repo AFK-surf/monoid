@@ -296,7 +296,9 @@ fn slack_groups() -> Array[(String,Array[String],Array[String])] {
   ]
 }
 
-let DEFAULT_APP_NAME : String = "still.fail"
+/// What a Slack app is said to be, and what one is called when nobody named it: the station's product's name
+/// (`Words::product`), still.fail's where a caller names none.
+let DEFAULT_APP_NAME : String = "still.fail" // brand: the product's own default
 let NEW_CHAT_COMMAND : String = "/sf"
 
 fn uniq(xs : Array[String]) -> Array[String] { let out : Array[String] = []; for x in xs { if !out.contains(x) { out.push(x) } }; out }
@@ -352,12 +354,12 @@ fn with_command(manifest : base_codec::Json) -> base_codec::Json {
 
 // Form edits put on a manifest (`applySettings`): a group off removes only what no group that stays on needs; scopes
 // and events the station does not know kept.
-fn apply_slack_settings(manifest : base_codec::Json, edit : base_codec::Json) -> base_codec::Json {
+fn apply_slack_settings(manifest : base_codec::Json, edit : base_codec::Json, product : String = DEFAULT_APP_NAME) -> base_codec::Json {
   let mut next = if is_obj(manifest) { manifest } else { base_codec::json_obj([]) }
   if !is_obj(prop(next,"display_information")) { next = with_key(next,"display_information",base_codec::json_obj([])) }
   let named = fn(k : String) -> Option[String] { match prop(edit,k) { Str(s) => Some(s); _ => None } }
   if prop(at_path(next,["features"]),"bot_user") is Null {
-    let shown = match named("displayName") { Some(s) => s; None => named("name").unwrap_or(DEFAULT_APP_NAME) }
+    let shown = match named("displayName") { Some(s) => s; None => named("name").unwrap_or(product) }
     next = with_at(next,["features"],fn(f : base_codec::Json) -> base_codec::Json { with_key(f,"bot_user",base_codec::json_obj([("display_name",base_codec::json_str(shown)),("always_online",base_codec::json_bool(true))])) })
   }
   next = with_at(next,["features","app_home"],fn(h : base_codec::Json) -> base_codec::Json { with_key(with_key(h,"messages_tab_enabled",base_codec::json_bool(true)),"messages_tab_read_only_enabled",base_codec::json_bool(false)) })
@@ -407,16 +409,16 @@ fn with_socket_mode(manifest : base_codec::Json, on : Bool) -> base_codec::Json 
   with_command(with_at(next,["settings","event_subscriptions"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot_events",slack_apps_strs(uniq(events))) }))
 }
 
-// The manifest of a still.fail connect's app, every group on (`slackManifest`).
-fn slack_manifest(name : String, redirect : Option[String]) -> base_codec::Json {
+// The manifest of a connect's app, every group on (`slackManifest`).
+fn slack_manifest(name : String, redirect : Option[String], product : String = DEFAULT_APP_NAME) -> base_codec::Json {
   let oauth : Array[(String,base_codec::Json)] = [("scopes",base_codec::json_obj([("bot",slack_apps_strs(uniq(known_scopes())))]))]
   match redirect { Some(r) => oauth.push(("redirect_urls",slack_apps_strs([r]))); None => () }
   with_command(base_codec::json_obj([
-    ("display_information",base_codec::json_obj([("name",base_codec::json_str(name)),("description",base_codec::json_str("Coding agent in your threads (still.fail)")),("background_color",base_codec::json_str("#7a2e0e"))])),
+    ("display_information",base_codec::json_obj([("name",base_codec::json_str(name)),("description",base_codec::json_str("Coding agent in your threads (" + product + ")")),("background_color",base_codec::json_str("#7a2e0e"))])),
     ("features",base_codec::json_obj([
       ("bot_user",base_codec::json_obj([("display_name",base_codec::json_str(name)),("always_online",base_codec::json_bool(true))])),
       ("app_home",base_codec::json_obj([("home_tab_enabled",base_codec::json_bool(false)),("messages_tab_enabled",base_codec::json_bool(true)),("messages_tab_read_only_enabled",base_codec::json_bool(false))])),
-      ("agent_view",base_codec::json_obj([("agent_description",base_codec::json_str("A coding agent in your threads (still.fail)"))])),
+      ("agent_view",base_codec::json_obj([("agent_description",base_codec::json_str("A coding agent in your threads (" + product + ")"))])),
     ])),
     ("oauth_config",base_codec::json_obj(oauth)),
     ("settings",base_codec::json_obj([
@@ -429,8 +431,8 @@ fn slack_manifest(name : String, redirect : Option[String]) -> base_codec::Json 
   ]))
 }
 
-fn create_app_url(name : String) -> String {
-  "https://api.slack.com/apps?new_app=1&manifest_json=" + station_common::encode_uri_component(base_codec::json_stringify(slack_manifest(name,None)))
+fn create_app_url(name : String, product : String = DEFAULT_APP_NAME) -> String {
+  "https://api.slack.com/apps?new_app=1&manifest_json=" + station_common::encode_uri_component(base_codec::json_stringify(slack_manifest(name,None,product=product)))
 }
 
 // Pages in Slack's app settings a person may need (`slackAppLinks`).

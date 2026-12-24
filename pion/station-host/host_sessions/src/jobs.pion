@@ -389,6 +389,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
       Err(_) => false
     }
   }
+  jobs.said_as = fn() -> String { host_upkeep::config_lang(w,data).product.name }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let stop_due = j.stop_deadline_at.unwrap_or(-1L)

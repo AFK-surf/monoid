@@ -20,18 +20,30 @@
 // agent's turn, a job), a restart goes on in the background, apart from the caller: the drain waits for the caller's
 // own turn to end, which does not end while it waits. A station already on this release is left as it is.
 
-import { tr, type Lang } from "./i18n.ts";
-import { PRODUCTS } from "../../client/i18n/brand.ts";
+import { trOf, type Lang } from "./i18n.ts";
+import { PRODUCTS, STILLFAIL } from "../../client/i18n/brand.ts";
 import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
 import { WEB_DELTA } from "./release-names.ts";
 export { tuiInstallScript } from "./install-tui.ts";
+
+/**
+ * An installer's words, the product's name and its command in them the script's own to say as it runs: `name` and
+ * `command` stand for them. A release carries one installer for every product's stations, and a station gone on with
+ * from still.fail keeps that command, so neither is known where the script is made.
+ */
+export function installWords(lang: Lang, key: string, args: Record<string, string>, name: string, command: string): string {
+  // (the station come from still.fail is still.fail's, its command too, whatever cloud says so)
+  if (key === "cloud.install.goesOn") return trOf(STILLFAIL, lang, key, args);
+  // (marks first: a `{` in what stands for them is not one of the words' own arguments)
+  return trOf({ ...STILLFAIL, name: "\u0001", id: "\u0002" }, lang, key, args).replaceAll("\u0001", () => name).replaceAll("\u0002", () => command);
+}
 
 /**
  * The installer for a still.fail cloud at `origin`, getting the release of `channel` by default: the stable one, or the
  * test channel's (beta/, scripts/release.sh --beta). STILLFAIL_CHANNEL where it runs says otherwise.
  */
 export function installScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh", pairing = false): string {
-  return script((key, args) => tr(lang, key, args)).replace("__PAIRING__", pairing ? "yes" : "").replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
+  return script((key, args = {}) => installWords(lang, key, args, "${product_name}", "${product}")).replace("__PAIRING__", pairing ? "yes" : "").replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
 }
 
 /** The installer's `case "$origin"` for each product other than still.fail (client/i18n/brand.ts): its id and reverse
@@ -39,7 +51,7 @@ export function installScript(origin: string, channel: "stable" | "beta" = "stab
 function productCases(): string {
   return PRODUCTS.map(({ zones, product }) => {
     const hosts = zones.flatMap((zone) => [`*://${zone}`, `*://${zone}:*`, `*://*.${zone}`, `*://*.${zone}:*`]);
-    return `  ${hosts.join("|")}) product=${product.id} reverse=${product.reverse} ;;`;
+    return `  ${hosts.join("|")}) product=${product.id} reverse=${product.reverse} product_name=${product.name} ;;`;
   }).join("\n");
 }
 
@@ -213,7 +225,7 @@ export function releaseType(file: string): string | null {
 // What it says is in the language it was asked for (?lang=, Accept-Language); `say` gives it, with what the shell puts
 // in ($names, $(commands)) given as arguments.
 const script = (say: (key: string, args?: Record<string, string>) => string) => `#!/bin/sh
-# Installs the still.fail station on this machine and joins it to a workspace in still.fail cloud:
+# Installs the station on this machine and joins it to a workspace:
 #   curl __ORIGIN__/i | sh
 #   curl -fsSL __ORIGIN__/install.sh | sh -s -- <token> [<lock>] [rig:<person>]
 # /i (index.ts) is this script asking for a code: the six characters 「添加 station」 shows, asked for at the terminal
@@ -222,7 +234,7 @@ const script = (say: (key: string, args?: Record<string, string>) => string) => 
 # <lock>: the workspace lock's hash the station pins (a locked workspace's command gives it).
 # rig:<person>: the machine joins as a rig (a station that only runs tasks), its person's own lock's hash pinned (a rig's command gives it).
 # STILLFAIL_CHANNEL=beta gets the test channel's release (stable: the usual one); this copy defaults to __CHANNEL__.
-# The token comes from 「添加 station」 in still.fail. Running it again updates it and keeps its data (~/.stillfail).
+# The token comes from 「添加 station」 in the app. Running it again updates it and keeps its data.
 set -eu
 origin="__ORIGIN__"
 token="\${1:-}"
@@ -239,7 +251,7 @@ rig="\${3:-}"
 case "$lock" in rig:*) rig="$lock" lock="" ;; esac
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a
 # service of its own beside still.fail's on the same machine (monoid's: ~/.monoid, \`monoid\`, build.monoid.station).
-product=stillfail reverse=fail.still
+product=stillfail reverse=fail.still product_name=still.fail
 case "$origin" in
 __PRODUCTS__
 esac
@@ -950,7 +962,7 @@ elif user_systemd; then
   # station running; systemd's default stops the whole service then, every session and job with it.
   cat > "$tmp/service" <<UNIT
 [Unit]
-Description=still.fail station
+Description=$product_name station
 After=network-online.target
 
 [Service]
@@ -1151,8 +1163,8 @@ if [ -f "$station_json" ]; then
     pid=""
   fi
 fi
-# The service's definition, less its PATH: what makes a service "changed".
-without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' "$1"; }
+# The service's definition, less its PATH and the name it is shown by: what makes a service "changed".
+without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' -e '/^Description=/d' "$1"; }
 # (another product's service beside it for the same data is a change too: taken away by a restart)
 same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
 # Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
@@ -1450,7 +1462,7 @@ RPLIST
     mkdir -p "$unit_dir"
     cat > "$tmp/rescue.service" <<RUNIT
 [Unit]
-Description=still.fail rescue daemon
+Description=$product_name rescue daemon
 After=network-online.target
 
 [Service]
@@ -1468,6 +1480,11 @@ StandardError=append:$rescue_dir/rescue.log
 [Install]
 WantedBy=default.target
 RUNIT
+    if [ -f "$unit_dir/$rescue_unit" ] && ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit" && [ "$(without_path "$tmp/rescue.service")" = "$(without_path "$unit_dir/$rescue_unit")" ]; then
+      # (only the name people read in systemctl is another: put right without a restart)
+      cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
+      systemctl --user daemon-reload 2>/dev/null || true
+    fi
     if [ ! -f "$unit_dir/$rescue_unit" ] || ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit"; then
       cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
       systemctl --user daemon-reload 2>/dev/null || true

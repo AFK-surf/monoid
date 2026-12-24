@@ -1174,7 +1174,7 @@ fn weixin_post_job_message(
     Some(cr) => match base_codec::json_parse(cr) {
       Ok(card_j) => {
         let wx_words = host_upkeep::config_lang(w, data)
-        station_connects::format_weixin_card(text, card_j, multi_hint=wx_words.tr("station.feishu.replyMultiHint", []), rec_tag=wx_words.tr("station.card.recommended", []))
+        station_connects::format_weixin_card(text, card_j, multi_hint=wx_words.tr("station.feishu.replyMultiHint", []), rec_tag=wx_words.tr("station.card.recommended", []), login_app=station_ops::branded("Complete sign-in in the still.fail app.", wx_words.product))
       }
       Err(_) => text
     }

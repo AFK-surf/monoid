@@ -289,6 +289,19 @@ test("install.sh seeds stillfail-rescue outside app on first install and never o
         assert.doesNotMatch(r2.said, /launchctl bootout \S*fail\.still\.rescue/, `${os}: unchanged rescue plist is not booted out`);
       } else {
         assert.doesNotMatch(r2.said, /systemctl --user restart stillfail-rescue\.service/, `${os}: unchanged active rescue unit is not restarted`);
+
+        // 4. A unit that differs only in the name people read (the product's, still.fail's on monoid before) is put
+        //    right without a restart; any other difference restarts it.
+        const unit = readFileSync(rescueService, "utf8");
+        assert.match(unit, /^Description=still\.fail rescue daemon$/m);
+        for (const [was, restarts] of [[unit.replace(/^Description=.*$/m, "Description=other rescue daemon"), false], [unit.replace("RestartSec=3", "RestartSec=9"), true]] as const) {
+          writeFileSync(rescueService, was);
+          writeFileSync(join(m.home, "said"), "");
+          const r3 = runWithArchive(makeTarball("v2", v2Body));
+          assert.equal(r3.status, 0, r3.out);
+          assert.equal(readFileSync(rescueService, "utf8"), unit);
+          assert.equal(/systemctl --user restart stillfail-rescue\.service/.test(r3.said), restarts, r3.said);
+        }
       }
     } finally {
       m.done();

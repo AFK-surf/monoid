@@ -1064,6 +1064,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-shell-station.sh",
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/brand-words.allow",
     "scripts/build-sw.mjs",
     "scripts/build-ui-pack-seed.sh",
     "scripts/changelog-put.sh",

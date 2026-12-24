@@ -347,7 +347,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
   }
   let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip1 = chrome_clipboard(BrowserClipboard::new(), req_err)
-  let mic1 = chrome_mic_port(ChromeScreenMic::new("0000"), req_err, fn(_m, _p) { 1 })
+  let mic1 = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_err, fn(_m, _p) { 1 })
   let login1 = chrome_screen_login(ChromeScreenLogin::new(), req_err)
   let pk1 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_err)
   let mut got_w = 0
@@ -389,7 +389,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
   }
   let src_exh = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip_exh = chrome_clipboard(BrowserClipboard::new(), req_exh)
-  let mic_exh = chrome_mic_port(ChromeScreenMic::new("0000"), req_exh, fn(_m, _p) { 1 })
+  let mic_exh = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_exh, fn(_m, _p) { 1 })
   let login_exh = chrome_screen_login(ChromeScreenLogin::new(), req_exh)
   let pk_exh = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_exh)
   let mut second_call_err = ""
@@ -428,7 +428,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
   }
   let src2 = BrowserViewOpen::{ ws: "", stop: stop2, target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip2 = chrome_clipboard(BrowserClipboard::new(), req_cancel)
-  let mic2 = chrome_mic_port(ChromeScreenMic::new("0000"), req_cancel, fn(_m, _p) { 1 })
+  let mic2 = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_cancel, fn(_m, _p) { 1 })
   let login2 = chrome_screen_login(ChromeScreenLogin::new(), req_cancel)
   let pk2 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_cancel)
   let r2 = chrome_capture_frames(req_cancel, src2, "browser:T", doc, None, false, clip2, mic2, login2, pk2, fn(cap : ScreenCapture) -> Result[Unit, String] {
@@ -462,7 +462,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
     }
     let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
     let clip3 = chrome_clipboard(BrowserClipboard::new(), req_push)
-    let mic3 = chrome_mic_port(ChromeScreenMic::new("0000"), req_push, fn(_m, _p) { 1 })
+    let mic3 = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_push, fn(_m, _p) { 1 })
     let login3 = chrome_screen_login(ChromeScreenLogin::new(), req_push)
     let pk3 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_push)
     let mut pushed_w = 0
@@ -524,7 +524,7 @@ test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR fai
   }
   let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip1 = chrome_clipboard(BrowserClipboard::new(), req_dpr_fail)
-  let mic1 = chrome_mic_port(ChromeScreenMic::new("0000"), req_dpr_fail, fn(_m, _p) { 1 })
+  let mic1 = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_dpr_fail, fn(_m, _p) { 1 })
   let login1 = chrome_screen_login(ChromeScreenLogin::new(), req_dpr_fail)
   let pk1 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_dpr_fail)
   let r1 = chrome_capture_frames(req_dpr_fail, src1, "browser:T", smooth_doc, None, false, clip1, mic1, login1, pk1, fn(cap : ScreenCapture) -> Result[Unit, String] {
@@ -558,7 +558,7 @@ test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR fai
   }
   let src2 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip2 = chrome_clipboard(BrowserClipboard::new(), req_oversize)
-  let mic2 = chrome_mic_port(ChromeScreenMic::new("0000"), req_oversize, fn(_m, _p) { 1 })
+  let mic2 = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_oversize, fn(_m, _p) { 1 })
   let login2 = chrome_screen_login(ChromeScreenLogin::new(), req_oversize)
   let pk2 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_oversize)
   let mut final_w = 0
@@ -595,7 +595,7 @@ test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR fai
   }
   let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip3 = chrome_clipboard(BrowserClipboard::new(), req_fit)
-  let mic3 = chrome_mic_port(ChromeScreenMic::new("0000"), req_fit, fn(_m, _p) { 1 })
+  let mic3 = chrome_mic_port(ChromeScreenMic::new("0000",station_ops::stillfail_product()), req_fit, fn(_m, _p) { 1 })
   let login3 = chrome_screen_login(ChromeScreenLogin::new(), req_fit)
   let pk3 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_fit)
   let fit_opt = Some(BrowserViewFit::{ width: 960, height: 675, scale: 1.0 })

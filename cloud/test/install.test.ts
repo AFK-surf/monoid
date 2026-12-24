@@ -500,6 +500,7 @@ test("monoid's installer goes on with the still.fail station already here, whate
       assert.ok(existsSync(join(m.home, "Library", "LaunchAgents", "fail.still.station.plist")), what);
       assert.ok(!existsSync(join(m.home, "Library", "LaunchAgents", "build.monoid.station.plist")), what);
       assert.ok(done.out.includes(`STILLFAIL_DATA=${join(m.home, ".monoid")}`), `${what}: how to have one apart is said`);
+      assert.match(done.out, /已有 still\.fail 的 station.*命令仍是 stillfail/, `${what}: whose station and command it is`);
     } finally {
       m.done();
     }
@@ -768,6 +769,45 @@ test("an install waits for the one under way, and takes over one whose installer
 });
 
 const sha256Of = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+test("the installer a release carries names the product of the cloud it is told, and the command its station has", () => {
+  const monoid = "https://app.monoid.build";
+  const cases: [origin: string, home: string, name: string, command: string][] = [
+    ["https://app.still.fail", ".stillfail", "still.fail", "stillfail"],
+    [monoid, ".monoid", "monoid", "monoid"],
+    // (come from still.fail: monoid's now, its command still.fail's as before)
+    [monoid, ".stillfail", "monoid", "stillfail"],
+  ];
+  for (const [origin, home, name, command] of cases) {
+    const what = `${origin} ~/${home}`;
+    const m = machine();
+    let pid = 0;
+    try {
+      const data = join(m.home, home);
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({ origin }));
+      const update = () => m.run([], { STILLFAIL_ORIGIN: origin, STILLFAIL_DATA: data, STILLFAIL_INSTALL_LANG: "en" }, bundledInstallScript("en"));
+      const installed = update();
+      assert.equal(installed.status, 0, `${what}: ${installed.out}`);
+      assert.ok(installed.out.includes(`Downloading ${name} station`), `${what}: ${installed.out}`);
+      assert.ok(installed.out.includes(`${name} station is installed`) || installed.out.includes(`${name} station updated`), `${what}: ${installed.out}`);
+      assert.ok(installed.out.includes(`Status: ${command} status`), `${what}: ${installed.out}`);
+      // (running, as what is up to date is)
+      const fake = join(m.root, "stillfail-station");
+      writeFileSync(fake, `#!/bin/sh\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
+      pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+      while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      mkdirSync(join(data, "run"), { recursive: true });
+      writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000}`);
+      const again = update();
+      assert.ok(again.out.includes(`${name} station is already up to date`), `${what}: ${again.out}`);
+      if (name !== "still.fail") assert.doesNotMatch(installed.out + again.out, /still\.fail/, what);
+    } finally {
+      if (pid > 0) process.kill(pid);
+      m.done();
+    }
+  }
+});
 
 test("a station updating itself installs only the release its signed words name, by that release's own installer", () => {
   const m = machine();
