@@ -150,6 +150,7 @@ function Download([string]$url, [string]$file) {
                   $n = $rt.GetAwaiter().GetResult()
                   if ($n -le 0) { break }
                   $fs.Write($buf, 0, $n)
+                  if ($beat) { & $beat }
                 }
               } finally { $fs.Dispose() }
               $doneWhole = $true
@@ -277,7 +278,14 @@ function Download([string]$url, [string]$file) {
             }
             $etagChanged = $false
             $firstErr = $null
+            $most = 0L
             foreach ($t in $tasks) {
+              while ($beat -and -not $t.Handle.AsyncWaitHandle.WaitOne($beatMs)) {
+                # (by handle: a directory says an open file's length late)
+                $got = 0L
+                foreach ($o in $tasks) { try { $ofs = [IO.File]::Open($o.Part, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite); try { $got += $ofs.Length } finally { $ofs.Dispose() } } catch {} }
+                if ($got -gt $most) { $most = $got; & $beat }
+              }
               $res = $t.Ps.EndInvoke($t.Handle)
               $t.Ps.Dispose()
               $val = if ($res -and $res.Count -gt 0) { [string]$res[$res.Count - 1] } else { 'ERR:empty' }
@@ -345,6 +353,7 @@ function Download([string]$url, [string]$file) {
                 $sn = $srt.GetAwaiter().GetResult()
                 if ($sn -le 0) { break }
                 $sfs.Write($sbuf, 0, $sn)
+                if ($beat) { & $beat }
               }
             } finally { $sfs.Dispose() }
             if ($null -ne $total -and (Get-Item -LiteralPath $file).Length -ne $total) {
@@ -363,6 +372,7 @@ function Download([string]$url, [string]$file) {
                 $sn = $srt.GetAwaiter().GetResult()
                 if ($sn -le 0) { break }
                 $sfs.Write($sbuf, 0, $sn)
+                if ($beat) { & $beat }
               }
             } finally { $sfs.Dispose() }
             $haveNow = (Get-Item -LiteralPath $file).Length
@@ -450,7 +460,33 @@ if ($fullData -and $fullHome -and (Split-Path -Parent $fullData) -eq $fullHome) 
 }
 $run = Join-Path $data 'run'
 # Where the update is, for the station to show on its pages: download, restart.
-function Step([string]$what) { if (Test-Path $run) { Set-Content -Path (Join-Path $run 'update.step') -Value $what -ErrorAction SilentlyContinue } }
+function Step([string]$what) { if (-not (AnotherUpdate) -and (Test-Path $run)) { Set-Content -Path (Join-Path $run 'update.step') -Value $what -ErrorAction SilentlyContinue } }
+# Which of the station's own updates this is, and whether another took its place: install.sh's rule.
+$runId = [string]$env:STILLFAIL_UPDATE_RUN
+$runBase = [string]$env:STILLFAIL_UPDATE_BASE
+foreach ($name in 'STILLFAIL_UPDATE_RUN', 'STILLFAIL_UPDATE_BASE') { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+if ($runId -notmatch '\\A[0-9]+\\z') { $runId = '' }
+function AppNow {
+  $at = [string](Get-Item -LiteralPath $app -Force -ErrorAction SilentlyContinue).CreationTimeUtc.Ticks
+  $words = foreach ($name in 'VERSION', 'BUILD', 'OVERRIDE') { try { [IO.File]::ReadAllText((Join-Path $app $name)).Trim() } catch { '' } }
+  return (($at + '|' + ($words -join '|')) -replace '\\s+', ' ')
+}
+function AnotherUpdate {
+  if (-not $runId) { return $false }
+  try { $began = [IO.File]::ReadAllText((Join-Path $run 'update.started')) } catch { return $false }
+  return ([bool]$began -and -not $began.Contains('"run":"' + $runId + '"'))
+}
+function StandDown {
+  if (-not $runId -or (-not (AnotherUpdate) -and (AppNow) -eq $runBase)) { return }
+  Say 'Another update took the place of this one while it was downloading: nothing changed.'
+  Step 'superseded'
+  exit 0
+}
+# A download that goes on says so to the station that follows it: its step written again, now and then (curl's bar in
+# update.log is install.sh's way).
+$beatMs = 15000
+$beatAt = @{ At = [DateTime]::UtcNow }
+$beat = { if ($runId -and ([DateTime]::UtcNow - $beatAt.At).TotalMilliseconds -ge $beatMs) { $beatAt.At = [DateTime]::UtcNow; Step "download" } }
 # A pairing code (the six characters 「添加 station」 shows) asked of the person at this console: '' where nobody is.
 function AskCode {
   while ($true) {
@@ -491,6 +527,7 @@ while (IsCode $Token) {
   if (-not $Token) { exit 3 }
 }
 $app = Join-Path $data 'app'
+if ($runId -and -not $runBase) { $runBase = AppNow }
 # The machine's own architecture, as the system keeps it: PowerShell run as x64 on ARM64 (its emulation) says AMD64 in
 # PROCESSOR_ARCHITECTURE and sets no PROCESSOR_ARCHITEW6432 (that is x86's on 64-bit Windows), the registry ARM64.
 # STILLFAIL_ARCH says it instead (a test's).
@@ -595,12 +632,15 @@ $new = Join-Path $tmp 'stillfail'
 $lang = if ($env:STILLFAIL_INSTALL_LANG) { $env:STILLFAIL_INSTALL_LANG } else { '__LANG__' }
 $itsOwn = Join-Path $new "bin\\install.$lang.ps1"
 if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and (Test-Path -LiteralPath $itsOwn)) {
+  # (here too: the installer handed on to may be one from before it looked)
+  StandDown
   $keep = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force $keep | Out-Null
   Move-Item -LiteralPath $zip (Join-Path $keep 'stillfail.zip')
   Copy-Item -LiteralPath $itsOwn (Join-Path $keep 'install.ps1')
   $env:STILLFAIL_ARCHIVE = Join-Path $keep 'stillfail.zip'
   $env:STILLFAIL_INSTALLER_HANDED = '1'
+  if ($runId -and (Select-String -LiteralPath $itsOwn -Pattern 'STILLFAIL_UPDATE_RUN' -SimpleMatch -Quiet)) { $env:STILLFAIL_UPDATE_RUN = $runId; $env:STILLFAIL_UPDATE_BASE = $runBase }
   if ($adminRun) { $env:STILLFAIL_ADMIN = '1' }
   & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $keep 'install.ps1') @(if ($Token) { $Token })
   $code = $LASTEXITCODE
@@ -633,6 +673,7 @@ while (-not $installLock) {
     Start-Sleep 1
   }
 }
+StandDown
 
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as

@@ -25,6 +25,7 @@ pub fn windows_update_script(run_dir : String, given : Array[(String, String)], 
   sb.write_string("$log = Join-Path $run 'update.log'\r\n")
   sb.write_string("$err = Join-Path $run 'update.err'\r\n")
   sb.write_string("$code = 1\r\n")
+  sb.write_string("Get-ChildItem -LiteralPath $run -Filter 'update.exit.*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\r\n")
   sb.write_string("try {\r\n")
   sb.write_string("  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + (Join-Path $run 'install.ps1') + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru\r\n")
   sb.write_string("  $null = $p.Handle\r\n")
@@ -33,12 +34,24 @@ pub fn windows_update_script(run_dir : String, given : Array[(String, String)], 
   sb.write_string("  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n")
   sb.write_string("  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }\r\n")
   sb.write_string("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n")
+  let mut named = ""
+  for kv in given { if kv.0 == "STILLFAIL_UPDATE_RUN" { named = kv.1 } }
+  if named != "" {
+    // As installer_end_shell does it.
+    sb.write_string("$began = Get-Content -LiteralPath (Join-Path $run 'update.started') -Raw -ErrorAction SilentlyContinue\r\n")
+    sb.write_string("$mine = -not $began -or $began.Contains(" + ps_quote("\"run\":\"" + named + "\"") + ")\r\n")
+    sb.write_string("if ($mine) {\r\n")
+  }
   sb.write_string("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n")
+  if named != "" {
+    sb.write_string("}\r\n")
+    sb.write_string("Set-Content -LiteralPath (Join-Path $run " + ps_quote("update.exit." + named) + ") -Value $code -Encoding ASCII\r\n")
+  }
   sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_quote(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
   sb.to_string()
 }
 
-pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None) -> base_codec::Json {
+pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None, run~ : Option[Int64] = None) -> base_codec::Json {
   let fields = [("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })]
   match boot_id {
     Some(b) if b != "" => fields.push(("bootId", base_codec::json_str(b)))
@@ -48,7 +61,21 @@ pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[S
     Some(t) if t != "" => fields.push(("to", base_codec::json_str(t)))
     _ => ()
   }
+  // The update's own name: what its installer is told (STILLFAIL_UPDATE_RUN) and looks for here.
+  match run { Some(r) => fields.push(("run", base_codec::json_str(r.to_string()))); None => () }
   base_codec::json_obj(fields)
+}
+
+/// What a shell starting an installer (`$2` the run directory) clears first: how updates before it ended, and their log,
+/// taken away rather than emptied, so one whose installer still runs goes on writing to its own.
+pub fn installer_leftovers_shell() -> String { "rm -f -- \"$2/update.log\" \"$2\"/update.exit.[0-9]*\n" }
+
+/// How an installer ended (`$s`), said by that shell: in update.exit unless another update began since (`run`, the
+/// shell's parameter with this one's name; one with none always), then in update.exit.<name>, last, as whoever follows
+/// the update by its name takes it for ended then.
+pub fn installer_end_shell(run : String) -> String {
+  "w=\"$2/update.exit.writing.$$\"; case \"" + run + ":$(cat \"$2/update.started\" 2>/dev/null)\" in :*|*:|*\"\\\"run\\\":\\\"" + run + "\\\"\"*) printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit\" ;; esac; " +
+  "[ -z \"" + run + "\" ] || { printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit." + run + "\"; }"
 }
 
 /// Windows scheduled-task station installer (`station/src/platform/windows.ts:547` `startInstaller`).
@@ -59,9 +86,12 @@ pub fn start_windows_installer(
   let sep = staging_sep()
   let run_dir = nodepath::join(sep, [data, "run"])
   let marker = nodepath::join(sep, [run_dir, "update.started"])
-  let started = update_started_json(at, from, boot_id, to=to)
-  let _ = station_sys::write_file_atomic(marker, base_codec::json_stringify(started).to_bytes())
-  let ok = register_windows_installer(w, data, app, script, given, run_dir, runner)
+  let started = update_started_json(at, from, boot_id, to=to, run=Some(at))
+  let told : Array[(String, String)] = []
+  for kv in given { told.push(kv) }
+  if station_sys::write_file_atomic(marker, base_codec::json_stringify(started).to_bytes()) { told.push(("STILLFAIL_UPDATE_RUN", at.to_string())) }
+  for name in ["update.exit", "update.step"] { let _ = fs_remove(w, nodepath::join(sep, [run_dir, name])) }
+  let ok = register_windows_installer(w, data, app, script, told, run_dir, runner)
   if !ok { let _ = fs_remove(w, marker) }
   ok
 }
@@ -97,7 +127,7 @@ fn register_windows_installer(
   let register = "$ErrorActionPreference = 'Stop'\r\n" +
   "$ps = (Get-Process -Id $PID).Path\r\n" +
   "$action = New-ScheduledTaskAction -Execute " + ps_quote(hidden) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_quote(ps1) + " + '\"') -WorkingDirectory " + ps_quote(run_dir) + "\r\n" +
-  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew\r\n" +
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances IgnoreNew\r\n" +
   "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
   "Register-ScheduledTask -TaskName " + ps_quote(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
   "Start-ScheduledTask -TaskName " + ps_quote(task)
