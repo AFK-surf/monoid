@@ -339,7 +339,7 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
   // Socket missing or unreachable: clean ONLY if confirmed dead (ESRCH) or confirmed PID-reused, or once a runner that
   // no station can reach any more was ended (`end_lost_runner`).
   let _ = host_reap_nohang(pid)
-  let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
+  let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) && !host_upkeep::runner_pid_taken(pid)
   let kept = match decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid)) {
     Err(why) => Some(why)
     // (a start time that does not match is no reused pid where the process is this very runner)

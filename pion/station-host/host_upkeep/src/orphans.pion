@@ -79,7 +79,7 @@ pub fn is_runner_alive_for_sweep(pid_alive : Bool, started_at : Int64, proc_star
 pub fn live_runner_info(_id : String, pid : Int, started_at : Int64) -> Bool {
   if pid <= 1 { return false }
   let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
-  if !alive { return false }
+  if !alive || runner_pid_taken(pid) { return false }
   is_runner_alive_for_sweep(true, started_at, station_sys::proc_start_time_ms(pid))
 }
 

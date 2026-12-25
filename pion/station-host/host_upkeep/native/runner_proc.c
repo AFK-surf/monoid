@@ -60,6 +60,14 @@ static int runner_named(DWORD pid) {
     return is;
 }
 
+// Whether `pid` runs, nobody may open it, and it is no runner by its name: a system service's as a rule, since Windows
+// started again and gave the pid out anew. (Its start cannot be read, so nothing else tells it from a runner.)
+int hu_runner_pid_taken(int pid) {
+    HANDLE h = pid > 4 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid) : NULL;
+    if (h) CloseHandle(h);
+    return pid > 4 && !h && GetLastError() == ERROR_ACCESS_DENIED && !runner_named((DWORD)pid);
+}
+
 // Whether the runner that ran as `pid` when it said `started` runs still. -1: not known.
 static int runner_live(int pid, uint64_t started) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
@@ -183,6 +191,7 @@ int hu_runner_stop(int pid, long long started, int wait_ms) {
     (void)pid; (void)started; (void)wait_ms;
     return 0;
 }
+int hu_runner_pid_taken(int pid) { (void)pid; return 0; }
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
