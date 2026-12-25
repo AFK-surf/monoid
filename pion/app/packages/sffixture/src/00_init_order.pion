@@ -710,7 +710,7 @@ pub let fix_home : String = "/Users/lin"
 pub let fix_docs : String = "/Users/lin/文档"
 
 // origin: drive_fixture.mbt:103:5:50:84
-pub let fix_folders : collections::OrderedMap[String, Array[codec::Json]] = collections::ordered_map_new()
+pub let fix_folders : collections::OrderedMap[String, Array[core_bus::TypedDriveEntry]] = collections::ordered_map_new()
 
 // origin: drive_fixture.mbt:169:5:42:76
 pub let fix_places : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()

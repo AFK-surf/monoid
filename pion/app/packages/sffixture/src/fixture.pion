@@ -2956,7 +2956,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     fix_later(3600.0, fn() {
       let a = fix_folder(fix_docs, "")
       for i, e in a {
-        if settings::text(Some(e), "name") == "发布清单.md" {
+        if e.name == "发布清单.md" {
           collections::arr_remove(a, i) |> ignore
 
           break

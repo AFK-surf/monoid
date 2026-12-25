@@ -1109,7 +1109,7 @@ let init_drawable_data : Unit = {
 }
 
 // origin: drive.mbt:84:1:49:49
-let dv_entries_read : Derived[ImmArray[core_bus::TypedDriveEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
+let dv_entries_read : Derived[ImmArray[core_bus::TypedDriveEntry]] = Derived::new("drive", fn(v, _) { match drive_view_of(Some(v)) { Some(d) => d.entries.items; None => [] } })
 
 // origin: drive_keep.mbt:14:5:28:28
 pub let drive_part : Int = 4 * 1024 * 1024

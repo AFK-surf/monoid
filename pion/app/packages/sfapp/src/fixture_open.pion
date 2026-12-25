@@ -1111,7 +1111,7 @@ pub fn open_mode(mode : String) -> Unit {
           dir: false,
           size: 2048.0,
           station: "Maple",
-          there: sfbase::dv_entry((sfbase::made().entry)("说明.txt", false, 320, "10/01")),
+          there: (sfbase::made().entry)("说明.txt", false, 320, "10/01"),
         }],
         answers: collections::ordered_map_new(),
         all: false,
