@@ -15,6 +15,10 @@ let CLONE_ERROR_MOST : Int = 300
 let CLONE_STDERR_HELD : Int = 8192
 let CLONE_TEMP_PREFIX : String = ".cloning-"
 let CLONE_TIMEOUT_MS : Int64 = 1800000L
+let CLONE_POLL_MS : Int = 20
+let CLONE_IDLE_SLEEP_MS : Int = 20
+let CLONE_STDERR_READ_CHUNK : Int = 4096
+let CLONE_STDOUT_READ_CHUNK : Int = 65536
 
 struct HeldClone {
   id : String
@@ -262,7 +266,7 @@ fn PresetClones::drop(self : PresetClones, ws : String, id : String, events : Op
 }
 
 // (`told`: where the clone, on its own thread, tells the presets changed)
-fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String, ws : String, given : base_codec::Json, by : String, now : Int64, events : Option[MemberEvents], told~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[base_codec::Json,String] {
+fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String, ws : String, given : base_codec::Json, by : String, now : Int64, events : Option[MemberEvents], told~ : Option[host_runtime::Mailbox[Request]] = None, stop~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
   let url = clone_url(given)?
   let kept = safe_clone_url(url)
   let repo = repo_name_of(kept)
@@ -331,7 +335,7 @@ fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String,
   let active = self.active
   let _ = active.fetch_add(1)
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("preset_clone", fn() -> Unit {
-    run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,told)
+    run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,told,stop~)
     let _ = active.fetch_add(-1)
   }) })
   Ok(started_shown.unwrap_or(base_codec::json_obj([])))
@@ -398,10 +402,122 @@ fn clone_git_argv(url : String, temp : String) -> Array[String] {
   ]
 }
 
-fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], sweep_lock : Mutex[Array[Bool]], repos_dir : String, ws : String, clone_id : String, clone_name : String, url : String, owner : String, told : Option[host_runtime::Mailbox[Request]]) -> Unit {
+fn clone_stopped(stop : Option[host_runtime::CancelToken]) -> Bool {
+  match stop {
+    Some(tok) => host_runtime::cancelled(tok)
+    None => false
+  }
+}
+
+fn append_clone_stderr(stderr : String, bytes : Bytes) -> String {
+  let next = stderr + bytes.to_string()
+  if next.length() > CLONE_STDERR_HELD {
+    next.slice(next.length() - CLONE_STDERR_HELD, next.length())
+  } else {
+    next
+  }
+}
+
+fn drain_clone_stderr(w : World, child : proc::Child, initial : String) -> String {
+  let mut stderr = initial
+  // Bound non-blocking drain passes so a lingering grandchild holding stderr open cannot spin forever.
+  for _ in 0..<256 {
+    match proc::child_read_stderr_timeout(w, child, CLONE_STDERR_HELD, 0) {
+      Ok(Data(bytes)) => stderr = append_clone_stderr(stderr, bytes)
+      _ => break
+    }
+  }
+  stderr
+}
+
+enum CloneWaitOutcome {
+  Exited(Bool, String)
+  TimedOut(String)
+  Cancelled
+}
+
+fn wait_preset_clone_child(
+  w : World,
+  child : proc::Child,
+  should_cancel : () -> Bool,
+  timeout_ms~ : Int64 = CLONE_TIMEOUT_MS,
+) -> CloneWaitOutcome {
+  proc::child_close_stdin(w, child)
+  let mut stderr = ""
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  let mut out_eof = false
+  let mut err_eof = false
+  while true {
+    if should_cancel() {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      return CloneWaitOutcome::Cancelled
+    }
+    let now_ms = clock_monotonic_us() / 1000L
+    if now_ms >= deadline {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      if !err_eof { stderr = drain_clone_stderr(w, child, stderr) }
+      return CloneWaitOutcome::TimedOut(stderr)
+    }
+    let rem = deadline - now_ms
+    let wait_ms = if rem < CLONE_POLL_MS.to_int64() { rem.to_int() } else { CLONE_POLL_MS }
+    let mut got_err = false
+    if !err_eof {
+      let err_wait = if out_eof { wait_ms } else { 0 }
+      match proc::child_read_stderr_timeout(w, child, CLONE_STDERR_READ_CHUNK, err_wait) {
+        Ok(Data(bytes)) => {
+          stderr = append_clone_stderr(stderr, bytes)
+          got_err = true
+        }
+        Ok(Timeout) => ()
+        Ok(Eof) | Err(_) => err_eof = true
+      }
+    }
+    if should_cancel() {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      return CloneWaitOutcome::Cancelled
+    }
+    if !out_eof {
+      let out_wait = if got_err { 0 } else { wait_ms }
+      match proc::child_read_stdout_timeout(w, child, CLONE_STDOUT_READ_CHUNK, out_wait) {
+        Ok(Data(_)) => ()
+        Ok(Timeout) => ()
+        Ok(Eof) | Err(_) => out_eof = true
+      }
+    }
+    match proc::child_try_wait(w, child) {
+      Ok(Some(st)) => {
+        if !err_eof { stderr = drain_clone_stderr(w, child, stderr) }
+        let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
+        return CloneWaitOutcome::Exited(ok, stderr)
+      }
+      Ok(None) => ()
+      Err(_) => {
+        let _ = proc::child_kill_tree(w, child)
+        let _ = proc::child_wait(w, child)
+        if !err_eof { stderr = drain_clone_stderr(w, child, stderr) }
+        if should_cancel() { return CloneWaitOutcome::Cancelled }
+        return CloneWaitOutcome::Exited(false, stderr)
+      }
+    }
+    if out_eof && err_eof {
+      let left = deadline - clock_monotonic_us() / 1000L
+      if left > 0L {
+        let nap = if left < CLONE_IDLE_SLEEP_MS.to_int64() { left.to_int() } else { CLONE_IDLE_SLEEP_MS }
+        sleep_ms(w, nap) // timer: child closed stdout/stderr before exit; poll exit until stop or deadline
+      }
+    }
+  }
+  CloneWaitOutcome::Cancelled
+}
+
+fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], sweep_lock : Mutex[Array[Bool]], repos_dir : String, ws : String, clone_id : String, clone_name : String, url : String, owner : String, told : Option[host_runtime::Mailbox[Request]], stop~ : Option[host_runtime::CancelToken] = None) -> Unit {
+  if clone_stopped(stop) || is_clone_dropped_by_id(by_ws,ws,clone_id) { return }
   let _ = station_sys::mkdir_p(repos_dir)
   sweep_cloning_once(sweep_lock,repos_dir)
-  if is_clone_dropped_by_id(by_ws,ws,clone_id) { return }
+  if clone_stopped(stop) || is_clone_dropped_by_id(by_ws,ws,clone_id) { return }
   let temp = nodepath::join("/",[repos_dir,CLONE_TEMP_PREFIX + clone_id])
   let env : Map[String,String] = Map::new()
   env.set("GIT_TERMINAL_PROMPT","0")
@@ -410,46 +526,31 @@ fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], swee
   let argv = clone_git_argv(url,temp)
   let child = match proc::child_spawn(w,argv,opts) {
     Ok(c) => c
-    Err(e) => { mark_clone_failed_by_id(by_ws,ws,clone_id,e.to_string(),told); return }
+    Err(e) => {
+      if !clone_stopped(stop) && !is_clone_dropped_by_id(by_ws,ws,clone_id) {
+        mark_clone_failed_by_id(by_ws,ws,clone_id,e.to_string(),told)
+      }
+      return
+    }
   }
-  let mut stderr = ""
-  let deadline = clock_monotonic_us() / 1000L + CLONE_TIMEOUT_MS
-  let mut ok = false
-  let mut late = false
-  while true {
-    if is_clone_dropped_by_id(by_ws,ws,clone_id) {
-      let _ = proc::child_kill_tree(w,child)
-      let _ = proc::child_wait(w,child)
-      proc::child_close(w,child)
+  proc::child_close_stdin(w,child)
+  let outcome = wait_preset_clone_child(
+    w,
+    child,
+    fn() -> Bool { clone_stopped(stop) || is_clone_dropped_by_id(by_ws,ws,clone_id) },
+  )
+  proc::child_close(w,child)
+  let (ok, late, stderr) = match outcome {
+    CloneWaitOutcome::Cancelled => {
       clone_rm_rf(temp)
       return
     }
-    match proc::child_read_stderr_timeout(w,child,4096,100) {
-      Ok(Data(bytes)) => {
-        stderr = stderr + bytes.to_string()
-        if stderr.length() > CLONE_STDERR_HELD { stderr = stderr.slice(stderr.length() - CLONE_STDERR_HELD,stderr.length()) }
-      }
-      _ => ()
-    }
-    match proc::child_try_wait(w,child) {
-      Ok(Some(st)) => {
-        ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
-        break
-      }
-      Ok(None) => ()
-      Err(_) => break
-    }
-    if clock_monotonic_us() / 1000L >= deadline {
-      late = true
-      let _ = proc::child_kill_tree(w,child)
-      let _ = proc::child_wait(w,child)
-      break
-    }
+    CloneWaitOutcome::Exited(succeeded, err) => (succeeded, false, err)
+    CloneWaitOutcome::TimedOut(err) => (false, true, err)
   }
-  proc::child_close(w,child)
-  if !ok || is_clone_dropped_by_id(by_ws,ws,clone_id) {
+  if !ok || clone_stopped(stop) || is_clone_dropped_by_id(by_ws,ws,clone_id) {
     clone_rm_rf(temp)
-    if !is_clone_dropped_by_id(by_ws,ws,clone_id) {
+    if !clone_stopped(stop) && !is_clone_dropped_by_id(by_ws,ws,clone_id) {
       let msg = if late { stderr + "\ngit clone took longer than 30 minutes and was stopped" } else { stderr }
       mark_clone_failed_by_id(by_ws,ws,clone_id,msg,told)
     }
