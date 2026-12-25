@@ -300,7 +300,7 @@ describe("one probe at a time", () => {
     const w = world();
     const io = ioOf(w);
     const scopes = new AgentScopes(() => ({ ...io, run: async (p, a) => {
-      if (p === w.systemdRun) {
+      if (a.includes(SCOPE_PROBE_SCRIPT)) {
         probes++;
         await new Promise<void>((r) => (release = r));
       }
