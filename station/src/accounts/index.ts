@@ -3520,7 +3520,7 @@ export class Accounts {
   /// keeps its existing `seenAt` / `#toldBy` contract; normal OAuth losslessly merges standard windows while
   /// preserving `/api/oauth/usage`-only fields, throttles identical writes to 60s, and defers active fallback polling
   /// to 6h ± 1h).
-  async claudeRateLimit(id: string, info: Json, token?: string): Promise<void> {
+  async claudeRateLimit(id: string, info: Json, token?: string | null): Promise<void> {
     if (!token) return;
     const profile = this.profile(id);
     if (!profile || profile.enabled === false || profile.runtime !== "claude" || accessKind(profile) !== "subscription" || profile.machine === true || borrowed(profile)) return;
