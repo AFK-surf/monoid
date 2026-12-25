@@ -15,7 +15,8 @@ fn archive_source(db : sql_db::Db,client : station_replica::S3Client, r : statio
   }
 }
 
-fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "", sink : Option[station_replica::ReplicaSink] = None, allow_archive_preserving : Bool = false) -> Result[CloudSource,String] {
+fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "", sink : Option[station_replica::ReplicaSink] = None, allow_archive_preserving : Bool = false,
+  round_leaves : Option[CatalogRoundLeaves] = None) -> Result[CloudSource,String] {
   let eff_sink = match sink {
     Some(s) => s
     None => if client.target.kind == "broker" {
@@ -39,7 +40,7 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
   let cat = if !station_replica::is_station(sealer) { None } else if replay_key!="" {
     Some(Catalog::open(client,r.ws,sealer,None,sink=sink)?)
   } else {
-    let c = Catalog::open(client,r.ws,sealer,None,read=Some(catalog_read(Some(db),t,r.ws,sealer,allow_archive_preserving=allow_archive_preserving)?),sink=sink)?
+    let c = Catalog::open(client,r.ws,sealer,None,read=Some(catalog_read(Some(db),t,r.ws,sealer,allow_archive_preserving=allow_archive_preserving)?),sink=sink,round_leaves=round_leaves)?
     if allow_archive_preserving { c.loaded_limit = 64 }
     Some(c)
   }
@@ -86,16 +87,17 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
 }
 
 fn CloudArchive::read_source(self : CloudArchive, db : sql_db::Db, t : station_replica::NormalizedS3Target,
-  r : station_store::CloudReceipt, eviction : Bool = false) -> Result[CloudSource,String] {
+  r : station_store::CloudReceipt, eviction : Bool = false,
+  round_leaves : Option[CatalogRoundLeaves] = None) -> Result[CloudSource,String] {
   assert_receipt_target(db,r,t,self.cfg.origin)?
   let sink = self.sink_of(t)?
   if eviction {
     let sealer = if r.origin != "" { r.origin } else { self.cfg.origin }
     let pre_mod_seq = catalog_mod_seq(t, r.ws, sealer)
-    return match archive_open_once(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink),allow_archive_preserving=true) {
+    return match archive_open_once(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink),allow_archive_preserving=true,round_leaves=round_leaves) {
       Err(e) if r.manifest_key.starts_with("a:") && e == s3_error_text(station_replica::S3ErrorKind::NotFound) &&
       catalog_mod_seq(t, r.ws, sealer) != pre_mod_seq =>
-      archive_open_once(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink),allow_archive_preserving=true)
+      archive_open_once(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink),allow_archive_preserving=true,round_leaves=round_leaves)
       res => res
     }
   }
@@ -120,7 +122,7 @@ fn CloudSource::reopen(self : CloudSource, error : String) -> Result[Unit,String
   let prior = match old.read { Some(r) if r.db.is_some() => r; _ => return Err(error) }
   self.reopened = true
   let read = catalog_read(prior.db,self.client.target,self.manifest.ws,self.origin)?
-  let next = Catalog::open(self.client,self.manifest.ws,self.origin,None,read=Some(read),sink=Some(old.sink))?
+  let next = Catalog::open(self.client,self.manifest.ws,self.origin,None,read=Some(read),sink=Some(old.sink),round_leaves=old.round_leaves)?
   match (old.state,next.state) {
     (Some(a),Some(b)) if b.pin.revision > a.pin.revision => ()
     _ => return Err(error)
@@ -192,7 +194,7 @@ fn CloudSource::reopen_preserving(self : CloudSource, error : String, reopens : 
   let old_pin = match old.state { Some(s) => s.pin; None => return Err(error) }
   reopens[0] += 1
   let read = catalog_read(prior.db,self.client.target,self.manifest.ws,self.origin,allow_archive_preserving=true)?
-  let next = Catalog::open(self.client,self.manifest.ws,self.origin,None,read=Some(read),sink=Some(old.sink))?
+  let next = Catalog::open(self.client,self.manifest.ws,self.origin,None,read=Some(read),sink=Some(old.sink),round_leaves=old.round_leaves)?
   next.loaded_limit = 64
   let next_pin = match next.state { Some(s) => s.pin; None => return Err(error) }
   if next_pin.revision <= old_pin.revision { return Err(error) }
