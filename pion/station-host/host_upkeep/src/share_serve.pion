@@ -38,7 +38,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.autoChats" {
-    match self.heard_auto(w,req.peer,jtrue(request,"acceptAutoChats") && !jtrue(request,"tasksOnly"),base_codec::json_get(request,"scheduling")) {
+    match self.heard_auto(w,req.peer,jtrue(request,"acceptAutoChats") && !jtrue(request,"tasksOnly"),base_codec::json_get(request,"scheduling"),reads_selector=jtrue(request,"shareSelector")) {
       Ok(_) => answer_json(req,base_codec::json_obj([("heard",base_codec::json_bool(true))]))
       Err(e) => req.answer(Err(e))
     }
@@ -205,9 +205,16 @@ fn share_refused(p : base_codec::Json, rosters : Rosters, auto_peers : Map[Strin
 // scheduling (`scheduling`: null where it sets none; not said at all by a station from before, whose `describe` is
 // then asked: share_selector.pion `pushed_scheduling`), kept for this run; a change brings the shares following
 // either in line (index.ts `heardAuto`).
-fn Sharing::heard_auto(self : Sharing, w : Option[World], peer : String, on : Bool, scheduling : Option[base_codec::Json] = None) -> Result[Unit,String] {
+fn Sharing::heard_auto(self : Sharing, w : Option[World], peer : String, on : Bool, scheduling : Option[base_codec::Json] = None, reads_selector~ : Bool = false) -> Result[Unit,String] {
   self.auto_peers_checked.set(peer,true)
-  let rescheduled = self.pushed_scheduling(peer,scheduling)
+  // (a pre-`#16387` Pion station's `share.autoChats` already carries `scheduling` without `WHITELIST_LABEL` while
+  // reporting `acceptAutoChats: true`; synthesize the label when absent so its copy is not revoked on re-push. New
+  // stations compute `acceptAutoChats = on_whitelist(scheduling)` so `on && !on_whitelist(s)` never fires for them.)
+  let effective = match scheduling {
+    Some(s) if on && !reads_selector && !on_whitelist(s) => Some(scheduling_with_whitelist(s))
+    other => other
+  }
+  let rescheduled = self.pushed_scheduling(peer,effective)
   let changed = kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) })?
   self.auto_peers_gen.set(peer,self.auto_peers_gen.get(peer).unwrap_or(0L) + 1L)
   if changed || rescheduled { self.pass(w) }
@@ -261,10 +268,16 @@ fn Sharing::auto_describe_answered(self : Sharing, w : Option[World], peer : Str
       let sessions_ok = match base_codec::json_get(got,"sessions") { Some(Bool(false)) => false; _ => true }
       // (a station that reads selectors (`shareSelector`) is on the whitelist by its label alone, whatever it says of
       // taking chats; one from before by `acceptAutoChats`)
-      let listed = if jtrue(got,"shareSelector") { on_whitelist(jget(got,"scheduling")) } else { jtrue(got,"acceptAutoChats") }
+      let reads_selector = jtrue(got,"shareSelector")
+      let listed = if reads_selector { on_whitelist(jget(got,"scheduling")) } else { jtrue(got,"acceptAutoChats") }
       let on = listed && jstr(got,"mode") != "tasks" && sessions_ok
       self.auto_peers_checked.set(peer,true)
-      let rescheduled = if scheduled { self.heard_scheduling(peer,jget(got,"scheduling")) } else { !self.sel.said.contains(peer) }
+      // (a station from before `shareSelector` does not carry `WHITELIST_LABEL` in `scheduling`: synthesize it while
+      // it takes automatic chats so migrated whitelist selectors still lend to it; never synthesize once it reports
+      // `shareSelector: true` or stops taking automatic chats)
+      let raw_scheduling = jget(got,"scheduling")
+      let effective_scheduling = if !reads_selector && on { scheduling_with_whitelist(raw_scheduling) } else { raw_scheduling }
+      let rescheduled = if scheduled { self.heard_scheduling(peer,effective_scheduling) } else { !self.sel.said.contains(peer) }
       match kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) }) {
         Ok(true) => self.pass(w)
         Ok(false) => if rescheduled { self.pass(w) }

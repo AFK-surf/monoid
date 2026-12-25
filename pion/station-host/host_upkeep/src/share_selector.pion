@@ -108,6 +108,28 @@ fn scheduling_fields(scheduling : base_codec::Json) -> base_codec::Json {
   if fields.length() == 0 { base_codec::json_null() } else { base_codec::json_obj(fields) }
 }
 
+// A pre-`shareSelector` station's scheduling with `WHITELIST_LABEL: "true"` synthesized only when that label key is
+// absent (matching `share_whitelist_label.pion`), preserving any valid labels, explicit `WHITELIST_LABEL`, and egress
+// group it already reported.
+fn scheduling_with_whitelist(scheduling : base_codec::Json) -> base_codec::Json {
+  let labels : Array[(String,base_codec::Json)] = []
+  let mut has_whitelist_key = false
+  match jget(scheduling,"labels") {
+    Obj(ls) => {
+      for pair in ls {
+        if pair.0 == WHITELIST_LABEL { has_whitelist_key = true }
+        match pair.1 { Str(_) => labels.push(pair); _ => () }
+      }
+    }
+    _ => ()
+  }
+  if !has_whitelist_key { labels.push((WHITELIST_LABEL,base_codec::json_str("true"))) }
+  let fields : Array[(String,base_codec::Json)] = []
+  if labels.length() > 0 { fields.push(("labels",base_codec::json_obj(labels))) }
+  match jget(scheduling,"egressGroup") { Str(g) if g != "" => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
+  if fields.length() == 0 { base_codec::json_null() } else { base_codec::json_obj(fields) }
+}
+
 // What this station says of its scheduling for a selector to read: config.json's, as its `describe` says it
 // (`station_scheduling_of`: one that is not right is said as none, never half of it).
 fn scheduling_said(cfg : base_codec::Json) -> base_codec::Json { scheduling_fields(station_scheduling_of(cfg)) }

@@ -355,6 +355,10 @@ const notRenewedThere = (e: unknown) => e instanceof Error && /\bcannot be renew
 const sameStations = (a: string[] | null, b: string[] | null) =>
   a === null || b === null ? a === b : a.length === b.length && new Set([...a, ...b]).size === new Set(a).size;
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
+/// Whether a hosted profile's share uses a Pion `share.selector`. The Node station does not evaluate selectors;
+/// on an emergency rollback to Node, fail closed (`allow: []`, local only) rather than treating `allow: null` as
+/// every station (emergency rollback fix exception under station/AGENTS.md).
+const hasShareSelector = (share: unknown): boolean => isObject(share) && share.selector != null;
 const hashOf = (v: unknown) => createHash("sha256").update(typeof v === "string" ? v : JSON.stringify(v)).digest("hex");
 const newId = () => `sh-${randomBytes(10).toString("hex")}`;
 /// An object's fields by their names, so that one said in another order is the same (none: none).
@@ -1090,8 +1094,9 @@ export class Sharing {
     const profiles = consoleOnly ? [] : this.profiles();
     for (const p of profiles) {
       if (!isObject(p.share) || p.share.borrowed === true || typeof p.share.id !== "string") continue;
-      const auto = p.share.allowAuto === true;
-      out.set(p.share.id, { kind: "profile", name: String(p.name ?? p.id), allow: auto ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null, ...(auto ? { allowAuto: true } : {}), profile: p });
+      const selector = hasShareSelector(p.share);
+      const auto = !selector && p.share.allowAuto === true;
+      out.set(p.share.id, { kind: "profile", name: String(p.name ?? p.id), allow: selector ? [] : auto ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null, ...(auto ? { allowAuto: true } : {}), profile: p });
     }
     for (const [name, { id, allow }] of Object.entries(this.sharedSkills())) out.set(id, { kind: "skill", name, allow, skill: name });
     // A profile an account pool lends and that is shared with no station of this one's workspaces: lent to the
@@ -3654,7 +3659,7 @@ export class Sharing {
     const shown = new Set(among);
     const yes = new Set(allow ?? among);
     // (one that followed the whitelist: the stations it made, so that another workspace's keep what they had)
-    const before: string[] | null = isObject(p.share) && p.share.allowAuto === true ? this.autoAllow(p.share.allow) : isObject(p.share) && Array.isArray(p.share.allow) ? p.share.allow : null;
+    const before: string[] | null = hasShareSelector(p.share) ? [] : isObject(p.share) && p.share.allowAuto === true ? this.autoAllow(p.share.allow) : isObject(p.share) && Array.isArray(p.share.allow) ? p.share.allow : null;
     const rosters = this.rosters();
     const reached = rosters === null ? null : [...rosters.keys()].filter((peer) => this.reach({ kind: "profile", profile: p }, peer, rosters) !== null);
     if (before === null && allow === null) return null;
@@ -3730,8 +3735,9 @@ export class Sharing {
     if (this.moving.has(id)) throw new Said(code("station.share.moving"), lang);
     // (one that follows the whitelist: the stations it makes now, said to the station it goes to with what it follows,
     // and to one from before as the list it is)
-    const auto = !sharing && p.share.allowAuto === true;
-    const allow: string[] | null = sharing ? [me!, to] : auto ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null;
+    const selector = hasShareSelector(p.share);
+    const auto = !sharing && !selector && p.share.allowAuto === true;
+    const allow: string[] | null = sharing ? [me!, to] : selector ? [] : auto ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null;
     const following = auto ? { allowAuto: true, extra: Array.isArray(p.share.allow) ? p.share.allow : null } : {};
     const state = this.readState();
     const was = sharing ? undefined : state.hosted[id];
@@ -3793,6 +3799,7 @@ export class Sharing {
   canLendTo(profileId: string, to: string): boolean {
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p || p.machine === true || !isObject(p.share) || p.share.borrowed === true || shareRefusal(p, this.services) !== null) return false;
+    if (hasShareSelector(p.share)) return false;
     if (p.share.allowAuto === true) return this.autoAllow(p.share.allow).includes(to);
     return !Array.isArray(p.share.allow) || p.share.allow.includes(to);
   }
@@ -3807,7 +3814,7 @@ export class Sharing {
     if (me === null) throw new Error("this station is in no workspace");
     const lang = stationLang();
     if (!isObject(p.share)) throw new Said(code("station.move.why.accountNeedsShare"), lang);
-    const permitted = p.share.allowAuto === true ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null;
+    const permitted = hasShareSelector(p.share) ? [] : p.share.allowAuto === true ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null;
     if (permitted !== null && !permitted.includes(to)) throw new Said(code("station.move.why.accountNeedsShare"), lang);
     const made = false;
     const widened = false;
@@ -3891,9 +3898,9 @@ export class Sharing {
       log.info("share", "a share a move made is not undone: this station does not host it", { share });
       return false;
     }
-    const allow: string[] | null = Array.isArray(p.share.allow) ? p.share.allow : null;
-    // (one a person set to follow the whitelist since stays shared too)
-    if (p.share.allowAuto === true || allow === null || allow.some((s) => !stations.includes(s))) {
+    const allow: string[] | null = hasShareSelector(p.share) ? [] : Array.isArray(p.share.allow) ? p.share.allow : null;
+    // (one a person set to follow the whitelist or a selector since stays shared too)
+    if (hasShareSelector(p.share) || p.share.allowAuto === true || allow === null || allow.some((s) => !stations.includes(s))) {
       log.info("share", "a share a move made stays shared: a person allowed other stations since", { profile: p.id, share, allow: allow === null ? "every station" : allow.map((s) => s.slice(0, 8)).join(",") });
       return false;
     }
@@ -5992,6 +5999,7 @@ export class Sharing {
     const told = this.readState().hosted[id]?.told ?? {};
     const users = Object.entries(told).filter(([k, v]) => v >= 0 && seen(k)).map(([k]) => k);
     // (one that follows the whitelist: always a list, the stations it makes now, for apps from before that read it so)
+    if (hasShareSelector(p.share)) return { id, role: "host", host: me ?? "", allow: [], reachable: null, users };
     if (p.share.allowAuto === true) return { id, role: "host", host: me ?? "", allow: this.autoAllow(p.share.allow).filter(seen), allowAuto: true, reachable: null, users };
     return { id, role: "host", host: me ?? "", allow: Array.isArray(p.share.allow) ? p.share.allow.filter(seen) : null, reachable: null, users };
   }
