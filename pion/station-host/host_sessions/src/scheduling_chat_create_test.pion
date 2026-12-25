@@ -1,0 +1,454 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// chat_create auto-placement via `chat_placement` (scheduling_chat_create.pion):
+// - omitted `station` and `station: "auto"` route through `chat_placement`
+// - `station: "here"`, `"self"`, explicit local id/name, explicit `profile`, and bound-station presets stay local or targeted
+// - `(session, key)` idempotency (`opened_record`) checks local and cross-station `child_station` rows before placement
+// - `enforce` policy vs compiled default policy (`sched_default_policy_of`), `shadow` recording, and `ChatHolds`
+// - single-station / no-workspace fast path falls directly to local
+
+let SCCHAT_NOW : Int64 = 1796600000000L
+
+let SCCHAT_ENFORCE_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"capacity\",\"offline\"]}]}"
+
+let SCCHAT_SHADOW_POLICY : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"shadow-standby\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[]}]}"
+
+fn scc_cloud(ws : String, station : String, name : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(station)),
+    ("name", base_codec::json_str(name)),
+  ])
+}
+
+fn scc_station_row(
+  id : String,
+  here : Bool,
+  accept_auto : Bool,
+  role : String,
+  turns : Int,
+  summary : String,
+  extra : String = "",
+) -> base_codec::Json {
+  let here_f = if here { "\"here\":true," } else { "" }
+  let extra_f = if extra == "" { "" } else { extra + "," }
+  let sched = if role == "" {
+    "{\"accountSummary\":" + summary + "}"
+  } else {
+    "{\"labels\":{\"role\":\"" + role + "\"},\"accountSummary\":" + summary + "}"
+  }
+  sched_j(
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\"," + here_f + extra_f +
+    "\"acceptAutoChats\":" + (if accept_auto { "true" } else { "false" }) + "," +
+    "\"os\":\"linux\",\"arch\":\"x64\"," +
+    "\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":17179869184,\"availableBytes\":8589934592},\"disk\":{\"freeBytes\":107374182400},\"loadAvg\":[0,0,0],\"running\":{\"turns\":" + turns.to_string() + "}}," +
+    "\"scheduling\":" + sched + "}",
+  )
+}
+
+fn scc_bucket(runtime : String, usable : Int, active : Int, cap : Int) -> String {
+  "{\"runtime\":\"" + runtime + "\",\"billing\":\"prepaid\",\"usableCount\":" + usable.to_string() +
+  ",\"maxConcurrent\":" + cap.to_string() + ",\"activeSessions\":" + active.to_string() + "}"
+}
+
+fn scc_job_place(
+  policy : base_codec::Json,
+  source : String,
+  rows : Array[base_codec::Json],
+  local_cfg : base_codec::Json,
+  request : base_codec::Json,
+  args : base_codec::Json,
+  shadow_policy : String = "",
+  shadow_mark : String = "",
+  shadow : Option[SchedShadow] = None,
+) -> ChatPlaced {
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  let input = sched_world_input(rows, local_cfg, "node-a", "w1", Some("w1"))
+  let book = match shadow { Some(s) => s; None => SchedShadow::new() }
+  let job = SchedChatJob::{
+    box: box,
+    plugins: None,
+    ws: "w1",
+    session: "chat:parent",
+    workspace: "w1",
+    has_workspace: true,
+    here: "node-a",
+    rid: "42",
+    args: base_codec::json_stringify(args),
+    policy: base_codec::json_stringify(policy),
+    source: source,
+    input: base_codec::json_stringify(input),
+    request: base_codec::json_stringify(request),
+    now_ms: SCCHAT_NOW,
+    done: host_http::Pending::waiting(Channel::new(1)),
+    call: 0L,
+    shadow_policy: shadow_policy,
+    shadow_mark: shadow_mark,
+    shadow: book,
+  }
+  job.run_with(None)
+  match box.try_recv() {
+    Ok(Some(ChatPlaced(p))) => p
+    _ => panic("expected Request::ChatPlaced")
+  }
+}
+
+fn scc_setup_db(tag : String) -> (String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/sf-scc-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("open db: " + e.message)
+  }
+  let db = store.db
+  debug_assert(sched_policy_ensure(db).is_ok(), "ensure sched_policy table")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES('chat:parent','chat','chat:parent','claude','acct-a','claude-opus-5-6',?1,'tok',100,100,'lin@example.com','w1')",
+      [base_codec::json_str(dir)],
+    ).is_ok(),
+    "seed parent session",
+  )
+  (dir, db)
+}
+
+test "chat_create routing mode: omitted and auto schedule, here/self/local/profile/bound-preset stay local or targeted" {
+  let cloud = scc_cloud("w1", "st-local-id", "Office Mac")
+  let presets = fn(name : String) -> Option[base_codec::Json] {
+    if name == "SingleBound" {
+      Some(sched_j("{\"id\":\"p-single\",\"name\":\"SingleBound\",\"station\":\"st-remote-1\"}"))
+    } else if name == "LocalBound" {
+      Some(sched_j("{\"id\":\"p-local\",\"name\":\"LocalBound\",\"station\":\"st-local-id\"}"))
+    } else if name == "MultiBound" {
+      Some(sched_j("{\"id\":\"p-multi\",\"name\":\"MultiBound\",\"stations\":[\"st-remote-1\",\"st-remote-2\"]}"))
+    } else if name == "Unbound" {
+      Some(sched_j("{\"id\":\"p-free\",\"name\":\"Unbound\"}"))
+    } else {
+      None
+    }
+  }
+  let mode = fn(raw : String) -> ChatStationMode {
+    let args = with_preset_station(sched_j(raw), presets)
+    sched_chat_station_mode(cloud, args, presets)
+  }
+  // Omitted station and explicit "auto" -> ChatAuto
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\"}") is ChatAuto, "omitted station is ChatAuto")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"\"}") is ChatAuto, "empty station is ChatAuto")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"auto\"}") is ChatAuto, "station auto is ChatAuto")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\" AUTO \"}") is ChatAuto, "station AUTO trimmed is ChatAuto")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"preset\":\"Unbound\"}") is ChatAuto, "unbound preset is ChatAuto")
+  // Explicit here / self / local id / local name -> ChatLocal
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"here\"}") is ChatLocal, "here stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\" HERE \"}") is ChatLocal, "HERE stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"self\"}") is ChatLocal, "self stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"st-local-id\"}") is ChatLocal, "local id stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"office mac\"}") is ChatLocal, "local name stays local")
+  // Explicit profile pins local even when station is omitted or auto
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"profile\":\"acct-1\"}") is ChatLocal, "omitted + profile stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"auto\",\"profile\":\"acct-1\"}") is ChatLocal, "auto + profile stays local")
+  // Explicit other station and bound-station presets
+  match mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"st-remote-1\"}") {
+    ChatRemote(s) => sched_must(s == "st-remote-1", "remote station preserved: " + s)
+    _ => panic("explicit remote station should be ChatRemote")
+  }
+  match mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"preset\":\"SingleBound\"}") {
+    ChatRemote(s) => sched_must(s == "st-remote-1", "single-bound preset routes to bound station: " + s)
+    _ => panic("single-bound preset should be ChatRemote via with_preset_station")
+  }
+  match mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"auto\",\"preset\":\"SingleBound\"}") {
+    ChatRemote(s) => sched_must(s == "st-remote-1", "auto + single-bound preset routes to bound station: " + s)
+    _ => panic("auto + single-bound preset should be ChatRemote")
+  }
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"auto\",\"preset\":\"LocalBound\"}") is ChatLocal, "auto + local-bound preset stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"preset\":\"MultiBound\"}") is ChatLocal, "multi-bound preset stays local")
+  sched_must(mode("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\",\"station\":\"auto\",\"preset\":\"MultiBound\"}") is ChatLocal, "auto + multi-bound preset stays local")
+}
+
+test "chat_create auto fast path: single-station, rigs, sandboxes, and offline peers stay local" {
+  let solo = [scc_station_row("node-a", true, true, "main", 0, "[]")]
+  sched_must(!sched_chat_has_remote(solo, "node-a"), "only here")
+  let non_chat = [
+    scc_station_row("node-a", true, true, "main", 0, "[]"),
+    scc_station_row("sandbox:colab-1", false, true, "", 0, "[]"),
+    scc_station_row("rig-1", false, true, "", 0, "[]", extra="\"mode\":\"tasks\""),
+    scc_station_row("rig-2", false, true, "", 0, "[]", extra="\"sessions\":false"),
+    scc_station_row("node-off", false, true, "", 0, "[]", extra="\"offline\":\"sleeping\""),
+    scc_station_row("node-mute", false, true, "", 0, "[]", extra="\"unanswered\":\"timeout\""),
+  ]
+  sched_must(!sched_chat_has_remote(non_chat, "node-a"), "only non-chat or offline peers")
+  let with_peer = [
+    scc_station_row("node-a", true, true, "main", 0, "[]"),
+    scc_station_row("node-b", false, true, "standby", 0, "[]"),
+  ]
+  sched_must(sched_chat_has_remote(with_peer, "node-a"), "online full peer enables auto placement")
+}
+
+test "chat_create auto placement: omitted and auto pick optimal remote station matching runtime" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  // node-a (here) is busy with no codex account; node-b (remote) is idle with a healthy codex account.
+  let rows = [
+    scc_station_row("node-a", true, true, "main", 6, "[" + scc_bucket("claude", 1, 1, 8) + "]"),
+    scc_station_row("node-b", false, true, "main", 0, "[" + scc_bucket("codex", 1, 0, 8) + "]"),
+    scc_station_row("node-c", false, true, "standby", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let args_omitted = sched_j("{\"for\":\"me\",\"key\":\"sub-1\",\"text\":\"fix it\",\"runtime\":\"codex\"}")
+  let req = sched_chat_request("chat:parent", "sub-1", "lin@example.com", "codex", "", "fast", "")
+  sched_must(
+    base_codec::json_stringify(req) ==
+    "{\"kind\":\"chat_placement\",\"event\":\"place\",\"source\":\"chat\",\"key\":\"chat:parent/sub-1\",\"requester\":\"lin@example.com\",\"runtime\":\"codex\",\"speed\":\"fast\"}",
+    "chat_placement request shape: " + base_codec::json_stringify(req),
+  )
+  // Default compiled policy (no workspace policy kept) picks node-b for codex.
+  let default_pol = sched_default_policy_of(rows, sched_j("{\"acceptAutoChats\":true}"), [])
+  let placed_default = scc_job_place(default_pol, "default", rows, cfg_empty, req, args_omitted)
+  sched_must(placed_default.placed is Ok("node-b"), "default policy picks remote codex station node-b")
+  // Explicit "auto" under enforce policy picks node-b too (and never routes codex to claude-only node-c).
+  let args_auto = sched_j("{\"for\":\"me\",\"key\":\"sub-2\",\"text\":\"fix it\",\"station\":\"auto\",\"runtime\":\"codex\"}")
+  let req_auto = sched_chat_request("chat:parent", "sub-2", "lin@example.com", "codex", "", "", "")
+  let enforce_pol = match sched_kept(SCCHAT_ENFORCE_POLICY).enforced() { Some(p) => p; None => panic("enforce") }
+  let placed_enforce = scc_job_place(enforce_pol, "workspace", rows, cfg_empty, req_auto, args_auto)
+  sched_must(placed_enforce.placed is Ok("node-b"), "enforce policy picks remote codex station node-b")
+  // When no station has the requested runtime: enforce rejects (no local fallback), default falls back local ("").
+  let req_missing = sched_chat_request("chat:parent", "sub-3", "lin@example.com", "kiro", "", "", "")
+  let rejected_enforce = scc_job_place(enforce_pol, "workspace", rows, cfg_empty, req_missing, args_auto)
+  match rejected_enforce.placed {
+    Err(msg) => sched_must(msg.contains("no station fits this chat"), "enforce reject message: " + msg)
+    Ok(s) => panic("enforce must not fall back on reject, got: " + s)
+  }
+  let fallback_default = scc_job_place(default_pol, "default", rows, cfg_empty, req_missing, args_omitted)
+  sched_must(fallback_default.placed is Ok(""), "default reject falls back to local (empty station)")
+}
+
+test "chat_create auto placement: enforce holds concurrent chats, default compiles and records shadow" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  let enforce_pol = match sched_kept(SCCHAT_ENFORCE_POLICY).enforced() { Some(p) => p; None => panic("enforce") }
+  // main (node-main) has 1 free session left (7/8); standby (node-b) is empty (0/8); node-a (here) is outside both pools.
+  let rows = [
+    scc_station_row("node-a", true, true, "office", 0, "[]"),
+    scc_station_row("node-main", false, true, "main", 7, "[" + scc_bucket("claude", 1, 7, 8) + "]"),
+    scc_station_row("node-b", false, true, "standby", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let book = SchedShadow::new()
+  let req1 = sched_chat_request("chat:parent", "k1", "lin@example.com", "claude", "", "", "")
+  let req2 = sched_chat_request("chat:parent", "k2", "lin@example.com", "claude", "", "", "")
+  let p1 = scc_job_place(enforce_pol, "workspace", rows, cfg_empty, req1, sched_j("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"1\"}"), shadow=Some(book))
+  let p2 = scc_job_place(enforce_pol, "workspace", rows, cfg_empty, req2, sched_j("{\"for\":\"me\",\"key\":\"k2\",\"text\":\"2\"}"), shadow=Some(book))
+  sched_must(p1.placed is Ok("node-main"), "first chat takes last slot on node-main")
+  sched_must(p2.placed is Ok("node-b"), "second concurrent chat spills to node-b via ChatHolds")
+
+  // Default policy with shadow policy kept: actual uses default (node-main, lower turns), shadow records divergence to node-b.
+  let (_, db) = scc_setup_db("shadow")
+  sched_must(sched_policy_merge(db, "w1", sched_kept(SCCHAT_SHADOW_POLICY)) is Ok(_), "merge shadow policy")
+  let rows_shadow = [
+    scc_station_row("node-a", true, false, "office", 0, "[]"),
+    scc_station_row("node-main", false, true, "main", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_station_row("node-b", false, true, "standby", 5, "[" + scc_bucket("claude", 1, 5, 8) + "]"),
+  ]
+  match sched_chat_policy(db, "w1", rows_shadow, sched_j("{\"acceptAutoChats\":false}"), []) {
+    Ok((pol, source, Some(sp))) => {
+      sched_must(source == "default", "shadow uses default source")
+      let obs = SchedShadow::new()
+      let req_s = sched_chat_request("chat:parent", "ks", "lin@example.com", "claude", "", "", "")
+      let ps = scc_job_place(pol, source, rows_shadow, cfg_empty, req_s, sched_j("{\"for\":\"me\",\"key\":\"ks\",\"text\":\"s\"}"), shadow_policy=sp.text, shadow_mark=sp.mark(), shadow=Some(obs))
+      sched_must(ps.placed is Ok("node-main"), "default picks idler node-main")
+      let stats = obs.stats("w1", sp.mark())
+      sched_must(sched_num(prop(stats, "evaluated")) == 1.0 && sched_num(prop(stats, "diverged")) == 1.0, "shadow recorded divergence: " + base_codec::json_stringify(stats))
+    }
+    Ok((_, source, None)) => panic("expected shadow policy beside default, got source=" + source)
+    Err(e) => panic("sched_chat_policy failed: " + e)
+  }
+  // Enforce policy path
+  let enforced = SchedPolicy::{ ..sched_kept(SCCHAT_ENFORCE_POLICY), epoch: 2L }
+  sched_must(sched_policy_merge(db, "w1", enforced) is Ok(_), "merge enforce policy")
+  match sched_chat_policy(db, "w1", rows_shadow, sched_j("{\"acceptAutoChats\":true}"), []) {
+    Ok((_, source, None)) => sched_must(source == "workspace", "enforce uses workspace source")
+    _ => panic("expected workspace enforce source")
+  }
+  // No policy compiled default: when no station has acceptAutoChats=true, default rejects and falls back locally.
+  let rows_no_auto = [
+    scc_station_row("node-a", true, false, "main", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_station_row("node-b", false, false, "standby", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let empty_auto_pol = sched_default_policy_of(rows_no_auto, sched_j("{}"), [])
+  let local_fb = scc_job_place(empty_auto_pol, "default", rows_no_auto, cfg_empty, req1, sched_j("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"1\"}"))
+  sched_must(local_fb.placed is Ok(""), "empty auto pool falls back locally")
+  db.close()
+}
+
+test "chat_create idempotency: opened_record finds both local and cross-station keys before placement" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_setup_db("idem")
+  let cloud = scc_cloud("w1", "node-a", "Node A")
+  // No row yet
+  match opened_record(db, cloud, "chat:parent", "fresh") {
+    Ok(OpenedNone) => ()
+    _ => panic("expected OpenedNone for fresh key")
+  }
+  // Seed a local opened chat and a remote opened chat
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('chat:child-local','chat','chat:child-local','claude','acct-a','/tmp','t2',101,101,'lin@example.com','w1')",
+      [],
+    ).is_ok(),
+    "seed local child session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('','chat:child-local','','chat:parent','k-local','Local',NULL,101,1)",
+      [],
+    ).is_ok(),
+    "seed local opened_chats",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('node-b','chat:child-remote','','chat:parent','k-remote','Remote','https://app.monoid.build/o/w1/node-b/chat:child-remote',102,1)",
+      [],
+    ).is_ok(),
+    "seed remote opened_chats",
+  )
+  match opened_record(db, cloud, "chat:parent", "k-local") {
+    Ok(OpenedLocal(msg)) => sched_must(msg.contains("already opened") && msg.contains("chat:child-local"), "local retry answer: " + msg)
+    _ => panic("expected OpenedLocal for k-local")
+  }
+  match opened_record(db, cloud, "chat:parent", "k-remote") {
+    Ok(OpenedRemote(station)) => {
+      sched_must(station == "node-b", "remote retry targets recorded station node-b, got " + station)
+    }
+    _ => panic("expected OpenedRemote for k-remote")
+  }
+  // Empty key never matches an existing record
+  match opened_record(db, cloud, "chat:parent", "") {
+    Ok(OpenedNone) => ()
+    _ => panic("empty key must return OpenedNone")
+  }
+  db.close()
+}
+
+test "chat_create default mode uses station_account_fit: skips CLI-only empty summary and prefers Available > AtCap > CircuitOpen" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  // Station A is idle and advertises "claude" in runtimes, but accountSummary is [] (0 usable accounts).
+  // Station B is busier, but has a usable claude account.
+  let rows = [
+    scc_station_row("node-a", false, true, "", 0, "[]", extra="\"runtimes\":[\"claude\"]"),
+    scc_station_row("node-b", false, true, "", 4, "[" + scc_bucket("claude", 1, 1, 8) + "]"),
+  ]
+  let req = sched_chat_request("chat:parent", "fit-1", "lin@example.com", "claude", "", "", "")
+  let default_pol = sched_default_policy_of(rows, sched_j("{}"), [])
+  let placed = scc_job_place(default_pol, "default", rows, cfg_empty, req, sched_j("{\"for\":\"me\",\"key\":\"fit-1\",\"text\":\"hi\",\"runtime\":\"claude\"}"))
+  sched_must(placed.placed is Ok("node-b"), "must skip CLI-only node-a (accountSummary:[]) and pick node-b")
+
+  // Rank ordering: AtCap beats CircuitOpen when no Available exists, and non-auto Available station never masks auto AtCap.
+  let rows_ranked = [
+    scc_station_row("node-empty", false, true, "", 0, "[]", extra="\"runtimes\":[\"claude\"]"),
+    scc_station_row("node-open", false, true, "", 0, "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"circuit\":\"open\",\"maxConcurrent\":8,\"activeSessions\":0}]"),
+    scc_station_row("node-cap", false, true, "", 8, "[" + scc_bucket("claude", 1, 8, 8) + "]"),
+    scc_station_row("node-nonauto", false, false, "", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let pol_ranked = sched_default_policy_of(rows_ranked, sched_j("{}"), [])
+  let placed_cap = scc_job_place(pol_ranked, "default", rows_ranked, cfg_empty, req, sched_j("{\"for\":\"me\",\"key\":\"fit-2\",\"text\":\"hi\",\"runtime\":\"claude\"}"))
+  sched_must(placed_cap.placed is Ok("node-cap"), "auto AtCap must beat CircuitOpen and not be masked by non-auto Available")
+
+  // All auto candidates NoMatch -> fall back locally ("") rather than dispatching to a station with no account.
+  let rows_none = [
+    scc_station_row("node-a", false, true, "", 0, "[]", extra="\"runtimes\":[\"claude\"]"),
+    scc_station_row("node-b", false, true, "", 0, "[" + scc_bucket("codex", 1, 0, 8) + "]"),
+  ]
+  let pol_none = sched_default_policy_of(rows_none, sched_j("{}"), [])
+  let placed_none = scc_job_place(pol_none, "default", rows_none, cfg_empty, req, sched_j("{\"for\":\"me\",\"key\":\"fit-3\",\"text\":\"hi\",\"runtime\":\"claude\"}"))
+  sched_must(placed_none.placed is Ok(""), "all auto candidates NoMatch must fall back locally")
+}
+
+test "chat_create default mode spreads concurrent burst via inflight hold without maxSessions and keeps same-key retry" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  // Two identical idle auto stations with NO maxSessions.
+  let rows = [
+    scc_station_row("node-1", false, true, "", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_station_row("node-2", false, true, "", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let pol = sched_default_policy_of(rows, sched_j("{}"), [])
+  let book = SchedShadow::new()
+  let req1 = sched_chat_request("chat:parent", "burst-1", "lin@example.com", "claude", "", "", "")
+  let req2 = sched_chat_request("chat:parent", "burst-2", "lin@example.com", "claude", "", "", "")
+  let p1 = scc_job_place(pol, "default", rows, cfg_empty, req1, sched_j("{\"for\":\"me\",\"key\":\"burst-1\",\"text\":\"1\",\"runtime\":\"claude\"}"), shadow=Some(book))
+  let p2 = scc_job_place(pol, "default", rows, cfg_empty, req2, sched_j("{\"for\":\"me\",\"key\":\"burst-2\",\"text\":\"2\",\"runtime\":\"claude\"}"), shadow=Some(book))
+  let s1 = match p1.placed { Ok(s) => s; Err(e) => panic("p1 failed: " + e) }
+  let s2 = match p2.placed { Ok(s) => s; Err(e) => panic("p2 failed: " + e) }
+  sched_must(s1 != "" && s2 != "" && s1 != s2, "burst chats must spread across distinct stations: s1=" + s1 + " s2=" + s2)
+  // Retrying burst-1 with the same key ignores its own hold and stays on s1.
+  let p1_retry = scc_job_place(pol, "default", rows, cfg_empty, req1, sched_j("{\"for\":\"me\",\"key\":\"burst-1\",\"text\":\"1\",\"runtime\":\"claude\"}"), shadow=Some(book))
+  let s1_retry = match p1_retry.placed { Ok(s) => s; Err(e) => panic("p1 retry failed: " + e) }
+  sched_must(s1_retry == s1, "same-key retry must stay on " + s1 + ", got " + s1_retry)
+}
+
+test "chat_create enforce policy rejects when plane missing or remote-only pool is offline" (w : World) {
+  station_sys::set_world(w)
+  // Without plane: enforce refuses, non-enforce takes local fast path.
+  sched_must(sched_chat_auto_without_plane(false) is Ok(true), "non-enforce without plane falls back local")
+  match sched_chat_auto_without_plane(true) {
+    Err(e) => sched_must(e.contains("station directory unavailable"), "enforce without plane refuses: " + e)
+    Ok(_) => panic("enforce without plane must refuse")
+  }
+  // Enforce policy allowing only remote standby, which is offline -> must reject with no local fallback.
+  let remote_only = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"remote\",\"members\":[\"node-b\"]}],\"rules\":[{\"id\":\"remote-only\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"remote\",\"pool\":\"remote\"}],\"spilloverOn\":[]}]}"
+  let pol = match sched_kept(remote_only).enforced() { Some(p) => p; None => panic("enforce") }
+  let rows = [
+    scc_station_row("node-a", true, true, "", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_station_row("node-b", false, true, "", 0, "[" + scc_bucket("claude", 1, 0, 8) + "]", extra="\"offline\":\"sleeping\""),
+  ]
+  let req = sched_chat_request("chat:parent", "off-1", "lin@example.com", "claude", "", "", "")
+  let res = scc_job_place(pol, "workspace", rows, sched_j("{\"profiles\":[]}"), req, sched_j("{\"for\":\"me\",\"key\":\"off-1\",\"text\":\"hi\",\"runtime\":\"claude\"}"))
+  match res.placed {
+    Err(msg) => sched_must(msg.contains("no station fits this chat"), "enforce with offline remote rejects: " + msg)
+    Ok(s) => panic("enforce with offline remote must not fall back local, got: " + s)
+  }
+}
+
+test "chat_create resolve_target omits local guessed model when caller passes no model" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = scc_setup_db("resolve-model")
+  // Parent session has model "claude-opus-5-6" and local profile lists it.
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}]}")
+  let src = match db.first("SELECT * FROM sessions WHERE key='chat:parent' LIMIT 1", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing parent session")
+  }
+  let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
+  let (_, rt, model, _, _) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-nomod\",\"text\":\"hi\"}"), no_preset, SCCHAT_NOW)
+  sched_must(rt == "claude" && model == "", "omitted model must not leak local model into placement request: rt=" + rt + " model=" + model)
+  let (_, rt_exp, model_exp, _, _) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-mod\",\"text\":\"hi\",\"model\":\"claude-sonnet-4\"}"), no_preset, SCCHAT_NOW)
+  sched_must(rt_exp == "claude" && model_exp == "claude-sonnet-4", "explicit model preserved: rt=" + rt_exp + " model=" + model_exp)
+  let preset_fn = fn(name : String, _ : Option[String]) -> Option[base_codec::Json] {
+    if name == "PinnedModel" { Some(sched_j("{\"id\":\"pm-1\",\"name\":\"PinnedModel\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-astra\"}}")) } else { None }
+  }
+  let (_, rt_p, model_p, _, pid_p) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-pre\",\"text\":\"hi\",\"preset\":\"PinnedModel\"}"), preset_fn, SCCHAT_NOW)
+  sched_must(rt_p == "codex" && model_p == "gpt-6.2-astra" && pid_p == "pm-1", "preset bound model preserved")
+  let _ = dir
+  db.close()
+}
+
+test "chat_create in-flight chat_places remembers remote target before opened_chats persists" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = scc_setup_db("chat-places")
+  let owner = wt_test_owner(dir)
+  let admin = publication_slot()
+  let engine = r2_test_engine(dir, admin)
+  let r = open_remoting(w, engine, dir, dir, 0, db, waiting_jobs(dir), owner.notices, None, owner.box, admin, None)
+  sched_must(r.chat_kept("chat:parent", "inflight-k") is None, "initially unrecorded")
+  r.chat_keep("chat:parent", "inflight-k", "node-b")
+  sched_must(r.chat_kept("chat:parent", "inflight-k") == Some("node-b"), "remembers node-b for retry")
+  sched_must(r.chat_kept("chat:parent", "other-k") is None, "other key unaffected")
+  sched_must(r.chat_kept("chat:parent", "") is None, "empty key never matches")
+  r.chat_keep("chat:parent", "", "node-c")
+  sched_must(r.chat_kept("chat:parent", "") is None, "empty key never stored")
+  db.close()
+}

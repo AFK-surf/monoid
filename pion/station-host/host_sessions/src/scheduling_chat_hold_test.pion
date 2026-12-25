@@ -183,3 +183,27 @@ test "chat holds: on the account it was placed with alone, only while it has a c
   for i in 0..<(CHAT_HOLDS_MOST + 8) { many.hold("k" + i.to_string(), "station-main", "", input, CH_NOW) }
   sched_must(many.holds.length() == CHAT_HOLDS_MOST && many.holds[0].key == "k8", "the last 256")
 }
+
+test "chat holds: stations without maxSessions report uncounted inflight turns without double counting" {
+  let make = fn(turns : Int, active : Int) -> base_codec::Json {
+    sched_j("{\"stations\":[{\"id\":\"node-a\",\"load\":{\"cpus\":8,\"loadAvg\":[0,0,0],\"running\":{\"turns\":" + turns.to_string() + "}},\"scheduling\":{\"accountSummary\":[" + ch_bucket(active) + "]}}],\"accounts\":[],\"fullAccountStations\":[]}")
+  }
+  let holds = ChatHolds::{ holds: [], next_seq: 0L }
+  holds.hold("k1", "node-a", "summary:node-a:0", make(0, 0), CH_NOW)
+  holds.hold("k2", "node-a", "summary:node-a:0", make(0, 0), CH_NOW)
+  // Same snapshot: both holds show as inflight: 2
+  let same = values(prop(holds.held_input("other", make(0, 0), CH_NOW), "stations"))[0]
+  sched_must(base_codec::json_stringify(prop(same, "inflight")) == "2", "unchanged snapshot reports inflight=2: " + base_codec::json_stringify(same))
+  // Same key ignores its own hold: inflight: 1
+  let self_retry = values(prop(holds.held_input("k1", make(0, 0), CH_NOW), "stations"))[0]
+  sched_must(base_codec::json_stringify(prop(self_retry, "inflight")) == "1", "same-key retry excludes own hold: " + base_codec::json_stringify(self_retry))
+  // Account count caught up by 1 (turns still 0): inflight: 1 (bounded by account_uncounted)
+  let acct_one = values(prop(holds.held_input("other", make(0, 1), CH_NOW), "stations"))[0]
+  sched_must(base_codec::json_stringify(prop(acct_one, "inflight")) == "1", "account +1 leaves inflight=1: " + base_codec::json_stringify(acct_one))
+  // Turns caught up by 2 (account still 0): inflight omitted (no double counting)
+  let turns_two = values(prop(holds.held_input("other", make(2, 0), CH_NOW), "stations"))[0]
+  sched_must(prop(turns_two, "inflight") is Null, "turns +2 clears inflight: " + base_codec::json_stringify(turns_two))
+  // Account caught up by 2 (turns still 0): inflight omitted (no double counting)
+  let acct_two = values(prop(holds.held_input("other", make(0, 2), CH_NOW), "stations"))[0]
+  sched_must(prop(acct_two, "inflight") is Null, "account +2 clears inflight: " + base_codec::json_stringify(acct_two))
+}

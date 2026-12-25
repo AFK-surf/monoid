@@ -1,0 +1,723 @@
+import "base_codec"
+import "form"
+import "host_http"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "station_rules_bridge"
+
+// chat_create with no station named (or station "auto"), no explicit profile and no bound-station preset:
+// the workspace's scheduler places the new chat via pion/sched `chat_placement` over the workspace's
+// stations and this station's accounts, mirroring scheduling_task.pion (`station_task` "auto").
+//
+// Routing rules:
+// - `station: "here"`, `"self"`, or this station's own name/id -> local (`ChatLocal`).
+// - Any other explicit `station` (including a single-station preset filled by `with_preset_station`)
+//   -> peer forwarding (`ChatRemote`).
+// - Omitted `station` or `"auto"` with an explicit `profile` or a bound-station preset -> `ChatLocal`.
+// - Otherwise -> `ChatAuto`:
+//   1. Check `opened_record` FIRST (local and cross-station `child_station`) so retries never duplicate.
+//   2. Outside a workspace or with no other online chat-capable station in the directory, fall straight
+//      to local `create_chat` with zero describe fanout or wait-pool work.
+//   3. Use the workspace's `enforce` policy if one stands; else compile `sched_default_policy_of`
+//      (evaluating any `shadow` policy beside it in `SchedShadow`).
+//   4. Run `chat_placement` on the wait pool with `ChatHolds` (under `enforce`) and send `Request::ChatPlaced`
+//      back to the sessions actor. Rejections under `enforce` fail without local fallback; rejections
+//      under the compiled default fall back to this station so unconfigured workspaces keep working.
+
+enum ChatStationMode {
+  ChatLocal
+  ChatRemote(String)
+  ChatAuto
+}
+
+fn is_chat_create_here(cloud : base_codec::Json, named : String) -> Bool {
+  let low = station_common::ascii_lower(named.trim())
+  low != "" && (low == "here" || is_here_station(cloud, named))
+}
+
+fn sched_chat_station_mode(cloud : base_codec::Json, args : base_codec::Json, find_preset : (String) -> Option[base_codec::Json]) -> ChatStationMode {
+  let station = field(args, "station").trim()
+  let low = station_common::ascii_lower(station)
+  if is_chat_create_here(cloud, station) { return ChatLocal }
+  if station != "" && low != "auto" { return ChatRemote(station) }
+  if field(args, "profile").trim() != "" { return ChatLocal }
+  let preset = field(args, "preset").trim()
+  if preset != "" {
+    match find_preset(preset) {
+      Some(p) => {
+        let bound = preset_stations_bound(p)
+        if bound.length() == 1 {
+          return if is_chat_create_here(cloud, bound[0]) { ChatLocal } else { ChatRemote(bound[0]) }
+        }
+        if bound.length() > 1 { return ChatLocal }
+      }
+      None => ()
+    }
+  }
+  ChatAuto
+}
+
+// Directory rows eligible to host a new chat: full online stations (no sandboxes, rigs, or offline/unanswered rows).
+fn sched_chat_eligible_row(row : base_codec::Json) -> Bool {
+  let id = field(row, "id")
+  if id == "" || id.starts_with("sandbox:") { return false }
+  if field(row, "mode") == "tasks" || prop(row, "sessions") is Bool(false) || !(prop(row, "rig") is Null) { return false }
+  if !(prop(row, "offline") is Null) || !(prop(row, "unanswered") is Null) || prop(row, "online") is Bool(false) { return false }
+  true
+}
+
+// True when the directory contains at least one online chat-capable station other than this one.
+fn sched_chat_has_remote(rows : Array[base_codec::Json], here : String) -> Bool {
+  for row in rows {
+    if !sched_chat_eligible_row(row) { continue }
+    let id = field(row, "id")
+    if prop(row, "here") is Bool(true) || (here != "" && id == here) { continue }
+    return true
+  }
+  false
+}
+
+// The chat-placement policy for workspace `ws`: the workspace's own when `enforce`, else the compiled default
+// (with any `shadow` policy returned beside it for observation). Unreadable policies fail closed.
+fn sched_chat_policy_mode(db : sql_db::Db, ws : String) -> Result[(Option[SchedPolicy], Option[SchedPolicy]), String] {
+  let kept = match sched_policy_standing(db, ws) { Ok(p) => p; Err(e) => return Err(e) }
+  if kept.epoch <= 0L { return Ok((None, None)) }
+  match field(kept.policy(), "mode") {
+    "enforce" => Ok((Some(kept), None))
+    "off" => Ok((None, None))
+    "shadow" => Ok((None, Some(kept)))
+    _ => Err("the scheduling policy kept cannot be read")
+  }
+}
+
+fn sched_chat_policy(
+  db : sql_db::Db,
+  ws : String,
+  rows : Array[base_codec::Json],
+  cfg : base_codec::Json,
+  connects : Array[base_codec::Json],
+) -> Result[(base_codec::Json, String, Option[SchedPolicy]), String] {
+  match sched_chat_policy_mode(db, ws)? {
+    (Some(enforced), _) => Ok((enforced.policy(), "workspace", None))
+    (None, shadow) => Ok((sched_default_policy_of(rows, cfg, connects), "default", shadow))
+  }
+}
+
+fn sched_chat_named(args : base_codec::Json, station : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  match args {
+    Obj(given) => { for kv in given { if kv.0 != "station" { fields.push(kv) } } }
+    _ => ()
+  }
+  fields.push(("station", base_codec::json_str(station)))
+  base_codec::json_obj(fields)
+}
+
+fn sched_chat_request(
+  session : String,
+  user_key : String,
+  requester : String,
+  runtime : String,
+  model : String,
+  speed : String,
+  preset_id : String,
+) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str("chat_placement")),
+    ("event", base_codec::json_str("place")),
+    ("source", base_codec::json_str("chat")),
+    ("key", base_codec::json_str(session + "/" + user_key)),
+  ]
+  if requester != "" { out.push(("requester", base_codec::json_str(requester))) }
+  if preset_id != "" { out.push(("presetId", base_codec::json_str(preset_id))) }
+  if runtime != "" { out.push(("runtime", base_codec::json_str(runtime))) }
+  if model != "" { out.push(("model", base_codec::json_str(model))) }
+  let sp = speed.trim()
+  if sp == "standard" || sp == "fast" || sp == "ultrafast" { out.push(("speed", base_codec::json_str(sp))) }
+  base_codec::json_obj(out)
+}
+
+// Resolves `(requester, runtime, model, speed, preset_id)` read-only for the `chat_placement` request.
+// Failures deriving defaults on this station never fail placement because another station may serve the request.
+fn sched_chat_resolve_target(
+  db : sql_db::Db,
+  cfg : base_codec::Json,
+  statuses : Map[String, (base_codec::Json, base_codec::Json)],
+  ws : String,
+  home : String,
+  session : String,
+  src : Map[String, base_codec::Json],
+  args : base_codec::Json,
+  find_preset : (String, Option[String]) -> Option[base_codec::Json],
+  now_ms : Int64,
+) -> (String, String, String, String, String) {
+  let requester = resolve_chat_opener(db, session, sql_db::row_val(src, "created_by")).unwrap_or("")
+  let caller_runtime = text_column(src, "runtime")
+  let preset_name = field(args, "preset").trim()
+  let preset_opt = if preset_name != "" { find_preset(preset_name, optional(text_column(src, "ws"))) } else { None }
+  let preset_id = match preset_opt { Some(p) => field(p, "id").trim(); None => "" }
+  match preset_opt {
+    Some(p) => match base_codec::json_get(p, "model") {
+      Some(Obj(_)) => {
+        let pm = prop(p, "model")
+        let prt = field(pm, "runtime").trim()
+        let pmod = field(pm, "model").trim()
+        let pspeed = optional(field(pm, "speed")).unwrap_or(field(args, "speed"))
+        let rt = if prt != "" { prt } else if pmod != "" {
+          preset_model_runtime(cfg, statuses, preset_name, pmod, ws, home, caller_runtime).unwrap_or("")
+        } else {
+          caller_runtime
+        }
+        return (requester, rt, pmod, pspeed, preset_id)
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let explicit_rt = optional(field(args, "runtime").trim())
+  let explicit_mod = match base_codec::json_get(args, "model") { Some(Str(s)) => optional(s.trim()); _ => None }
+  let speed = field(args, "speed")
+  // Do not constrain placement with a model guessed from this station's `chosen_here` or caller session.
+  // Only an explicitly requested model (or a preset's bound model above) enters the placement request.
+  let rt = if explicit_mod.is_none() && values(prop(cfg, "profiles")).length() > 0 {
+    match chosen_here(db, cfg, statuses, requester, optional(text_column(src, "ws")), optional(home), explicit_rt, now_ms) {
+      Ok(chosen) => chosen.runtime
+      Err(_) => explicit_rt.unwrap_or(caller_runtime)
+    }
+  } else {
+    explicit_rt.unwrap_or(caller_runtime)
+  }
+  let model = explicit_mod.unwrap_or("")
+  (requester, rt, model, speed, preset_id)
+}
+
+// Decision outcome of one `chat_placement` evaluation. `station == ""` on `Ok` means fall back locally (`default` policy).
+struct ChatPlaceDecision {
+  station : String
+  account : String
+  action : String
+  decision : base_codec::Json
+}
+
+fn sched_chat_placed(
+  policy : base_codec::Json,
+  source : String,
+  world : base_codec::Json,
+  request : base_codec::Json,
+  now_ms : Int64,
+  plugins~ : Option[host_plugins::SchedPlugins] = None,
+) -> Result[ChatPlaceDecision, String] {
+  let given : Array[(String, form::Json)] = [
+    ("policy", station_rules_bridge::base_to_form(policy)),
+    ("world", station_rules_bridge::base_to_form(world)),
+    ("nowMs", station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
+  ]
+  let out = sched_decide_with_plugins(plugins, true, given, request)
+  if !(prop(out, "ok") is Bool(true)) {
+    return Err(base_codec::json_stringify(base_codec::json_obj([("error", prop(out, "error")), ("errors", prop(out, "errors"))])))
+  }
+  let decision = prop(out, "decision")
+  let trace = prop(out, "trace")
+  let selected = prop(decision, "selected")
+  let action = field(decision, "action")
+  let station = field(selected, "targetId")
+  let account = field(selected, "accountId")
+  if station == "" || action == "reject" {
+    if source == "workspace" {
+      let placement : Array[(String, base_codec::Json)] = [
+        ("action", prop(decision, "action")),
+        ("policy", base_codec::json_str(source)),
+        ("rule", prop(trace, "matchedRuleId")),
+      ]
+      match prop(decision, "why") { Null => (); why => placement.push(("why", why)) }
+      return Err(base_codec::json_stringify(base_codec::json_obj([
+        ("error", base_codec::json_str("no station fits this chat: nothing was opened. Name a station or adjust the scheduling policy")),
+        ("placement", base_codec::json_obj(placement)),
+        ("filteredOut", prop(trace, "filteredOut")),
+      ])))
+    }
+    return Ok(ChatPlaceDecision::{ station: "", account: "", action: action, decision: decision })
+  }
+  Ok(ChatPlaceDecision::{ station: station, account: account, action: action, decision: decision })
+}
+
+struct SchedChatJob {
+  box : host_runtime::Mailbox[Request]
+  plugins : Option[host_plugins::PluginTools]
+  ws : String
+  session : String
+  workspace : String
+  has_workspace : Bool
+  here : String
+  rid : String
+  args : String
+  policy : String
+  source : String
+  input : String
+  request : String
+  now_ms : Int64
+  done : host_http::Pending
+  call : Int64
+  shadow_policy : String
+  shadow_mark : String
+  shadow : SchedShadow
+}
+
+pub struct ChatPlaced {
+  session : String
+  workspace : String
+  has_workspace : Bool
+  here : String
+  rid : String
+  args : String
+  placed : Result[String, String]
+  done : host_http::Pending
+  call : Int64
+}
+
+fn SchedChatJob::run(self : SchedChatJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
+  let plugins = sched_plugins_live(w, self.plugins, self.ws, cache)
+  self.run_with(plugins)
+  sched_plugins_done(w, plugins)
+}
+
+// For the compiled default policy (`default:chat` has `stationOnly: true` and only inspects `target.runtimes`),
+// filter and rank candidate stations in pool `auto` by `station_account_fit` so a station with the CLI installed
+// but zero usable accounts (`accountSummary: []`) is never picked over a busy station with a usable account.
+// Returns `None` when no `auto` candidate can run `(runtime, model)` (caller falls back locally).
+fn sched_chat_default_rows(
+  rows : Array[base_codec::Json],
+  policy : base_codec::Json,
+  runtime : String,
+  model : String,
+) -> Option[Array[base_codec::Json]] {
+  if runtime == "" && model == "" { return Some(rows) }
+  let auto_members : Array[String] = []
+  for p in values(prop(policy, "pools")) {
+    if field(p, "name") == "auto" {
+      for m in string_items(prop(p, "members")) { auto_members.push(m) }
+    }
+  }
+  let has_auto = auto_members.length() > 0
+  let mut best_rank = -1
+  let ranks : Array[Int] = []
+  for row in rows {
+    let id = field(row, "id")
+    let in_auto = !has_auto || auto_members.contains(id)
+    let rank = if in_auto { station_fit_rank(station_account_fit(row, runtime, model)) } else { -1 }
+    ranks.push(rank)
+    if rank >= 0 && (best_rank < 0 || rank < best_rank) { best_rank = rank }
+  }
+  if best_rank < 0 { return None }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<rows.length() {
+    if ranks[i] == best_rank { out.push(rows[i]) }
+  }
+  Some(out)
+}
+
+fn sched_chat_with_stations(input : base_codec::Json, rows : Array[base_codec::Json]) -> base_codec::Json {
+  match input {
+    Obj(given) => {
+      let out = given.copy()
+      base_codec::json_obj_set(out, "stations", base_codec::json_arr(rows))
+      base_codec::json_obj(out)
+    }
+    _ => input
+  }
+}
+
+fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::SchedPlugins]) -> Unit {
+  let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
+  let policy = j(self.policy)
+  let input = j(self.input)
+  let request = j(self.request)
+  let key = field(request, "key")
+  let runtime = field(request, "runtime")
+  let model = field(request, "model")
+  let world_for = fn(given : base_codec::Json, pol : base_codec::Json) -> base_codec::Json {
+    sched_fair_world(sched_projected(given, runtime=runtime), pol, input, self.ws, request)
+  }
+  let book = self.shadow.chats_of(self.ws)
+  let outcome : Result[ChatPlaceDecision, String] = book.with_lock(fn(chats) {
+    let held = chats.held_input(key, input, self.now_ms)
+    let res = if self.source == "workspace" {
+      sched_chat_placed(policy, self.source, world_for(held, policy), request, self.now_ms, plugins~)
+    } else {
+      match sched_chat_default_rows(values(prop(held, "stations")), policy, runtime, model) {
+        Some(fit_rows) => sched_chat_placed(policy, self.source, world_for(sched_chat_with_stations(held, fit_rows), policy), request, self.now_ms, plugins~)
+        None => Ok(ChatPlaceDecision::{ station: "", account: "", action: "reject", decision: base_codec::json_obj([("action", base_codec::json_str("reject")), ("why", base_codec::json_str("no_account"))]) })
+      }
+    }
+    match res {
+      Ok(d) if d.action == "admit_now" && d.station != "" => chats.hold(key, d.station, d.account, input, self.now_ms)
+      _ => ()
+    }
+    res
+  })
+  if self.source != "workspace" && self.shadow_policy != "" {
+    let sp = j(self.shadow_policy)
+    let shadow_plugins = match plugins { Some(p) => Some(p.read_only()); None => None }
+    let judged = world_for(input, sp)
+    let actual = match outcome { Ok(d) if d.station != "" => d.station; _ => self.here }
+    let (shadow_station, shadow_reason) = match sched_chat_placed(sp, "workspace", judged, request, self.now_ms, plugins=shadow_plugins) {
+      Ok(sd) => (sd.station, sched_shadow_reason(sd.decision))
+      Err(err_text) => ("", sched_shadow_reason(prop(j(err_text), "placement")))
+    }
+    self.shadow.record(
+      self.ws,
+      self.shadow_mark,
+      "chat",
+      self.now_ms,
+      actual,
+      shadow_station,
+      shadow_reason,
+      judged=Some((sched_live_world(judged, match plugins { Some(p) => p.soft; None => [] }), request)),
+    )
+  }
+  let placed : Result[String, String] = match outcome { Ok(d) => Ok(d.station); Err(e) => Err(e) }
+  let msg = ChatPlaced::{
+    session: self.session,
+    workspace: self.workspace,
+    has_workspace: self.has_workspace,
+    here: self.here,
+    rid: self.rid,
+    args: self.args,
+    placed: placed,
+    done: self.done,
+    call: self.call,
+  }
+  if self.box.send(Request::ChatPlaced(msg)) { wake() } else { answer(self.rid, Err("station stopping"), self.done) }
+}
+
+// Local `chat_create` shared by `mcp.pion` and `Remoting::chat_placed`.
+// Returns `(Some(reply), made_local)` when answered synchronously, `(None, false)` when staged async on `waits`.
+fn create_chat_local_reply(
+  w : World,
+  db : sql_db::Db,
+  waits : WaitPool,
+  owner : TurnOwner,
+  session : String,
+  args : base_codec::Json,
+  id : base_codec::Json,
+  done : host_http::Pending,
+) -> (Option[host_http::Reply], Bool) {
+  let rid = base_codec::json_stringify(id)
+  let result = match validate_chat_create_args(args) {
+    Err(e) => Err(reject(e))
+    Ok(_) => match parse_chat_create_files(args) {
+      Err(e) => Err(reject(e))
+      Ok(paths) if paths.length() > 0 => match start_create_chat_files(db, waits, owner.data, owner.box, session, args, paths, rid, done) {
+        None => return (None, false)
+        Some(Ok(s)) => Ok(s)
+        Some(Err(e)) => Err(reject(e))
+      }
+      Ok(_) => {
+        let made : Array[String] = []
+        let told : Array[base_codec::Json] = []
+        let r = create_chat(w, db, owner.data, session, args, made~, told~, owner=Some(owner))
+        if r is Ok(_) {
+          told_rows(owner, told)
+          for k in made { chat_made(owner, k, clock_now_ms(w)) }
+        }
+        r
+      }
+    }
+  }
+  let (out, made_local) = match result {
+    Ok(s) => (text_result(s, false), true)
+    Err(e) => (text_result(e.message, true), false)
+  }
+  (Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: out }.to_json())), made_local)
+}
+
+fn Remoting::submit_peer_chat_create(
+  self : Remoting,
+  owner : TurnOwner,
+  waits : WaitPool,
+  session : String,
+  workspace : Option[String],
+  args : base_codec::Json,
+  station : String,
+  rid : String,
+  done : host_http::Pending,
+) -> Bool {
+  let req_stop = mcp_request_stop(owner.stop, done)
+  let named = sched_chat_named(args, station)
+  let call = StationTool::{
+    name: "chat_create",
+    stop: req_stop,
+    data: owner.data,
+    assets: owner.assets,
+    session: session,
+    workspace: workspace,
+    plane: self.plane,
+    upkeep: None,
+    xshare: self.xshare,
+    id: rid,
+    args: base_codec::json_stringify(named),
+    done: done,
+    box: Some(owner.box),
+  }
+  waits.submit(Tool(call))
+}
+
+// In-memory map of `(session, key) -> remote station` for placements not yet persisted in `opened_chats`.
+// Mirrors `Remoting::task_keep` so a retry after queue saturation or timeout returns to the same station.
+let CHAT_PLACES_MOST : Int = 4096
+
+fn Remoting::chat_keep(self : Remoting, session : String, key : String, station : String) -> Unit {
+  if key == "" || station == "" { return }
+  if self.sched.chat_places.length() >= CHAT_PLACES_MOST { self.sched.chat_places.clear() }
+  self.sched.chat_places.set(session + "\u{0}" + key, station)
+}
+
+fn Remoting::chat_kept(self : Remoting, session : String, key : String) -> Option[String] {
+  if key == "" { return None }
+  self.sched.chat_places.get(session + "\u{0}" + key)
+}
+
+fn sched_chat_auto_without_plane(has_enforce : Bool) -> Result[Bool, String] {
+  if has_enforce {
+    Err("station directory unavailable: no station is picked under an enforcing scheduling policy. Name a station")
+  } else {
+    Ok(true)
+  }
+}
+
+fn Remoting::chat_auto_local(
+  self : Remoting,
+  session : String,
+  workspace : Option[String],
+  here : String,
+  args : base_codec::Json,
+  rid : String,
+  done : host_http::Pending,
+  call : Int64,
+) -> Unit {
+  let msg = ChatPlaced::{
+    session: session,
+    workspace: workspace.unwrap_or(""),
+    has_workspace: workspace.is_some(),
+    here: here,
+    rid: rid,
+    args: base_codec::json_stringify(args),
+    placed: Ok(""),
+    done: done,
+    call: call,
+  }
+  if self.box.send(Request::ChatPlaced(msg)) { wake() } else { answer(rid, Err("station stopping"), done) }
+}
+
+fn Remoting::chat_auto(
+  self : Remoting,
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  waits : WaitPool,
+  session : String,
+  workspace : Option[String],
+  args : base_codec::Json,
+  rid : String,
+  done : host_http::Pending,
+) -> Unit {
+  match validate_chat_create_args(args) { Err(e) => { answer(rid, Err(e), done); return }; Ok(_) => () }
+  match parse_chat_create_files(args) { Err(e) => { answer(rid, Err(e), done); return }; Ok(_) => () }
+  if is_external_plugin_session(db, session) { answer(rid, Err(PLUGIN_EXTERNAL_REFUSAL), done); return }
+  match check_not_led_for_chat_create(db, session) { Err(e) => { answer(rid, Err(e.message), done); return }; Ok(_) => () }
+  let cloud = self.cloud_state()
+  let user_key = field(args, "key").trim()
+  // Idempotency hard invariant: check local and recorded cross-station `(session, key)` BEFORE auto-placement.
+  match opened_record(db, cloud, session, user_key) {
+    Err(e) => { answer(rid, Err(e.message), done); return }
+    Ok(OpenedLocal(said)) => { answer(rid, Ok(said), done); return }
+    Ok(OpenedRemote(child_station)) => {
+      if !self.submit_peer_chat_create(owner, waits, session, workspace, args, child_station, rid, done) {
+        answer(rid, Err("the station is busy; ask again shortly"), done)
+      }
+      return
+    }
+    Ok(OpenedNone) => ()
+  }
+  match self.chat_kept(session, user_key) {
+    Some(kept_station) => {
+      if !self.submit_peer_chat_create(owner, waits, session, workspace, args, kept_station, rid, done) {
+        answer(rid, Err("the station is busy; ask again shortly"), done)
+      }
+      return
+    }
+    None => ()
+  }
+  let (here, _) = sched_here(owner.data)
+  let ws = match workspace { Some(v) if v != "" => v; _ => home_workspace(w, owner.data).unwrap_or("") }
+  if ws == "" {
+    self.chat_auto_local(session, workspace, here, args, rid, done, 0L)
+    return
+  }
+  let (enforced_opt, _) = match sched_chat_policy_mode(self.db, ws) {
+    Ok(m) => m
+    Err(e) => { answer(rid, Err(e + ": no station is picked without it. Name one"), done); return }
+  }
+  let has_enforce = enforced_opt.is_some()
+  let plane = match self.plane {
+    Some(p) => p
+    None => {
+      match sched_chat_auto_without_plane(has_enforce) {
+        Ok(_) => self.chat_auto_local(session, workspace, here, args, rid, done, 0L)
+        Err(e) => answer(rid, Err(e), done)
+      }
+      return
+    }
+  }
+  let unsent = fn() -> Unit { answer(rid, Err("station stopping"), done) }
+  if self.peer_calls.closing { unsent(); return }
+  let call = self.peer_calls.begin(unsent)
+  let finish_err = fn(why : String) -> Unit { if self.peer_calls.end(call) { answer(rid, Err(why), done) } }
+  let _ = plane.try_list_to(Some(ws), "", self.pending(fn(result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    if !self.peer_calls.waits(call) { return }
+    let listed = match result {
+      Ok(a) => values(prop(a.json(), "stations"))
+      Err(e) => {
+        if has_enforce {
+          finish_err("the workspace's stations could not be listed: " + e + ". Name a station")
+        } else {
+          self.chat_auto_local(session, workspace, here, args, rid, done, call)
+        }
+        return
+      }
+    }
+    // Single-station fast path (non-enforce only): no other online chat-capable station -> straight to local without
+    // describe fanout. Under an enforce policy, always evaluate the policy so it can spill over or reject.
+    if !has_enforce && !sched_chat_has_remote(listed, here) {
+      self.chat_auto_local(session, workspace, here, args, rid, done, call)
+      return
+    }
+    let describe_req = base_codec::json_obj([("method", base_codec::json_str("describe")), ("workspace", base_codec::json_str(ws))])
+    let _ = plane.try_fanout_to(ws, describe_req, DESCRIBED_ALL_MS, self.pending(fn(all : Result[host_mesh::PeerAnswer, String]) -> Unit {
+      if !self.peer_calls.waits(call) { return }
+      let answers = match all { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+      self.describe_rows(plane, Some(ws), listed, answers, fn(rows : Result[Array[base_codec::Json], String]) -> Unit {
+        if !self.peer_calls.waits(call) { return }
+        let rs = match rows {
+          Ok(rs) => rs
+          Err(e) => {
+            if has_enforce {
+              finish_err("the workspace's stations could not be listed: " + e + ". Name a station")
+            } else {
+              self.chat_auto_local(session, workspace, here, args, rid, done, call)
+            }
+            return
+          }
+        }
+        // Re-check idempotency after async directory listing in case a concurrent call with the same key finished.
+        match opened_record(self.db, self.cloud_state(), session, user_key) {
+          Ok(OpenedLocal(said)) => { if self.peer_calls.end(call) { answer(rid, Ok(said), done) }; return }
+          Ok(OpenedRemote(child_station)) => {
+            if !self.peer_calls.end(call) { return }
+            if !self.submit_peer_chat_create(owner, waits, session, workspace, args, child_station, rid, done) {
+              answer(rid, Err("the station is busy; ask again shortly"), done)
+            }
+            return
+          }
+          Err(e) => { finish_err(e.message); return }
+          Ok(OpenedNone) => ()
+        }
+        match self.chat_kept(session, user_key) {
+          Some(kept_station) => {
+            if !self.peer_calls.end(call) { return }
+            if !self.submit_peer_chat_create(owner, waits, session, workspace, args, kept_station, rid, done) {
+              answer(rid, Err("the station is busy; ask again shortly"), done)
+            }
+            return
+          }
+          None => ()
+        }
+        if !waits.has_room() { finish_err("the station is busy; ask again shortly"); return }
+        let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
+        let connects = sched_default_connects(w, owner.data, cfg, ws, here)
+        let (policy, source, shadow) = match sched_chat_policy(self.db, ws, rs, cfg, connects) {
+          Ok(p) => p
+          Err(e) => { finish_err(e + ": no station is picked without it. Name one"); return }
+        }
+        let home = home_workspace(w, owner.data).unwrap_or("")
+        let src = match self.db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [base_codec::json_str(session)]) {
+          Ok(Some(r)) => r
+          Ok(None) => { finish_err("unknown chat"); return }
+          Err(e) => { finish_err(e.message); return }
+        }
+        let now_ms = owner.wall_ms(w)
+        let statuses = statuses_kept(self.db)
+        let (requester, rt, model, speed, preset_id) = sched_chat_resolve_target(
+          self.db,
+          cfg,
+          statuses,
+          ws,
+          home,
+          session,
+          src,
+          args,
+          fn(name, ws_opt) { find_preset_by_name_or_id(w, owner.data, name, ws=ws_opt) },
+          now_ms,
+        )
+        let request = sched_chat_request(session, user_key, requester, rt, model, speed, preset_id)
+        let input = sched_live_input(w, self.db, owner, ws, rs)
+        let (shadow_policy, shadow_mark) = match shadow { Some(p) => (p.text, p.mark()); None => ("", "") }
+        let job = SchedChatJob::{
+          box: self.box,
+          plugins: self.plugins,
+          ws: ws,
+          session: session,
+          workspace: workspace.unwrap_or(""),
+          has_workspace: workspace.is_some(),
+          here: here,
+          rid: rid,
+          args: base_codec::json_stringify(args),
+          policy: base_codec::json_stringify(policy),
+          source: source,
+          input: base_codec::json_stringify(input),
+          request: base_codec::json_stringify(request),
+          now_ms: now_ms,
+          done: done,
+          call: call,
+          shadow_policy: shadow_policy,
+          shadow_mark: shadow_mark,
+          shadow: self.sched.shadow,
+        }
+        if !waits.submit(SchedChat(job)) { finish_err("the station is busy; ask again shortly") }
+      })
+    }))
+  }))
+}
+
+// Applies a completed `ChatPlaced` decision on the sessions actor. Returns true when a local chat was created.
+fn Remoting::chat_placed(
+  self : Remoting,
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  waits : WaitPool,
+  p : ChatPlaced,
+) -> Bool {
+  if p.call != 0L && !self.peer_calls.end(p.call) { return false }
+  let target = match p.placed { Ok(t) => t; Err(e) => { answer(p.rid, Err(e), p.done); return false } }
+  let args = match base_codec::json_parse(p.args) { Ok(v) => v; Err(e) => { answer(p.rid, Err(e), p.done); return false } }
+  let ws_opt : Option[String] = if p.has_workspace { Some(p.workspace) } else { None }
+  let id_json = match base_codec::json_parse(p.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  if target == "" || target == p.here {
+    let (rep, made_local) = create_chat_local_reply(w, db, waits, owner, p.session, args, id_json, p.done)
+    match rep { Some(r) => { let _ = p.done.send(r) }; None => () }
+    if made_local { owner.inbox_changed = true }
+    return made_local
+  }
+  // Remember the chosen remote station before submitting so a retry after pool saturation or timeout returns here.
+  self.chat_keep(p.session, field(args, "key").trim(), target)
+  if !self.submit_peer_chat_create(owner, waits, p.session, ws_opt, args, target, p.rid, p.done) {
+    answer(p.rid, Err("placed on " + target + ", but the station is busy; retry with the same key"), p.done)
+    return false
+  }
+  owner.inbox_changed = true
+  false
+}

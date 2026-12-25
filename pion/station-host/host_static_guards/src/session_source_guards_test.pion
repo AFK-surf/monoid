@@ -137,7 +137,7 @@ test "plugin hooks: every place this station makes a chat tells chat.created onc
   // (file, what makes the chat, the call telling it after)
   for site in [
     ("admin.pion", "new_chat(", "chat_made(owner,key,"),
-    ("mcp.pion", "create_chat(w,db,owner.data,session,coerced,made~,told~,owner=Some(owner))", "chat_made(owner,k,"),
+    ("scheduling_chat_create.pion", "create_chat(w, db, owner.data, session, args, made~, told~, owner=Some(owner))", "chat_made(owner, k,"),
     ("peer_chat_writes.pion", "made.push(child)", "r.hooks.made(k,now)"),
     ("member_handoff.pion", "new_chat(", "chat_made(owner, p.0,"),
     ("machine_sessions.pion", "BroughtHere(_, profile, _, model, last, staged) => match continued(", "chat_made(owner, key,"),

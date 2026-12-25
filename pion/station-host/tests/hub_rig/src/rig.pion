@@ -335,6 +335,11 @@ fn HubTestRig::start_in_dir(
             ("stations", base_codec::json_arr([])),
           ]), None)))
         }
+        Some(host_mesh::PlaneMessage::List(_, _, reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("stations", base_codec::json_arr([])),
+          ]), None)))
+        }
         Some(_) => ()
       }
     }

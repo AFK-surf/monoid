@@ -82,11 +82,10 @@ A file's Node source is its head comment's to say.
 - A policy in force (`mode` "enforce") only narrows and orders what the station would do without it: a connect's new
   chat among the stations the connect may start on, a session's account among `select_profile`'s candidates, and a new
   chat's (POST /sessions) among those its `chat_placement` tiers here take. It never widens them; what it refuses
-  is never done another way (no local fallback, no first account of the runtime). None in force, off or shadowed:
-  nothing changes. Each judgment is `sched_core::decide_json`'s over `sched_core::project_world_json`'s world, a live
-  one with plugins' signals as soft taints: no pool, share scope, taint or egress group is read here. A `station_task`
-  naming no station is placed so too. A policy store that cannot be read is never read as no policy: what was last
-  read stands, and with nothing read the judgment is refused.
+  is never done another way (no local fallback, no first account of the runtime). Without one, unpinned
+  `chat_create`/`station_task` use the default policy; else nothing changes. Each judgment is `sched_core::decide_json`'s
+  over `sched_core::project_world_json`'s world (live: plugins' soft taints); none reads pools, scopes, taints or
+  egress here. An unreadable policy store keeps what last stood, else refuses.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on (whichever its message
   came through), among the accounts its connect binds alone (kept in the session's `profiles`), with the model and
   effort it binds (a group connect's too). The station's own cap of sessions is held where a new chat is admitted
