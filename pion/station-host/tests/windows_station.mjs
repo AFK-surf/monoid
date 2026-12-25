@@ -42,6 +42,18 @@ export async function again(late) {
   late.throwIfAborted();
 }
 
+/** What Task Scheduler registers: `command`, run by hand only, as the person `user` (a SID) signed in, unelevated. */
+export function taskXml({ user, command, args, cwd }) {
+  const text = (value) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals><Principal id="Author"><UserId>${text(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries></Settings>
+  <Actions Context="Author"><Exec><Command>${text(command)}</Command><Arguments>${text(args)}</Arguments><WorkingDirectory>${text(cwd)}</WorkingDirectory></Exec></Actions>
+</Task>
+`;
+}
+
 const TASK = "--in-task";
 /**
  * This program's arguments, once it runs in a scheduled task of the person signed in, as the installer's task runs the
@@ -59,29 +71,48 @@ export async function inTask() {
   }
   const name = `stillfail-test-${process.pid}`;
   const dir = mkdtempSync(join(tmpdir(), "in-task-"));
-  const [log, pipe] = [join(dir, "log"), `\\\\.\\pipe\\${name}`];
-  const server = createServer().listen(pipe);
-  await once(server, "listening");
-  const connected = once(server, "connection");
+  const [log, xml, pipe] = [join(dir, "log"), join(dir, "task.xml"), `\\\\.\\pipe\\${name}`];
+  const served = async (at) => {
+    const server = createServer().listen(at);
+    await once(server, "listening");
+    return server;
+  };
+  const connected = once(await served(pipe), "connection");
+  // (cmd opens it once it has closed the log, which can be read whole and removed from then on)
+  const ended = once(await served(`${pipe}-ended`), "connection");
   const line = [process.execPath, script, ...args, TASK, pipe].map((a) => `"${a}"`).join(" ");
-  const said = (text) => `'${text.replaceAll("'", "''")}'`;
-  const powershell = (command) => execFileSync("powershell.exe", ["-NoProfile", "-Command", `$ErrorActionPreference = 'Stop'; ${command}`], { stdio: "inherit" });
-  let result = "";
+  const command = `/d /s /c "${line} > "${log}" 2>&1 & echo ended>${pipe}-ended"`;
+  // (Windows' own, by their path: Git's bash has a whoami too, which knows no SID)
+  const sys32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+  // (not PowerShell: on ARM64 its ScheduledTasks module takes half a minute to load, each time)
+  const schtasks = (...args) => execFileSync(join(sys32, "schtasks.exe"), args, { stdio: "inherit" });
+  let [result, created, started] = ["", false, false];
   try {
-    powershell(`
-$action = New-ScheduledTaskAction -Execute cmd.exe -Argument ${said(`/d /s /c "${line} > "${log}" 2>&1"`)} -WorkingDirectory ${said(process.cwd())}
-$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
-Register-ScheduledTask -TaskName ${name} -Action $action -Principal $principal -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries) | Out-Null
-Start-ScheduledTask -TaskName ${name}`);
-    const [socket] = await within(() => connected);
+    const [user] = execFileSync(join(sys32, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).match(/S-1-[\d-]+/);
+    writeFileSync(xml, "\ufeff" + taskXml({ user, command: "cmd.exe", args: command, cwd: process.cwd() }), "utf16le");
+    schtasks("/Create", "/TN", name, "/XML", xml, "/F");
+    created = true;
+    schtasks("/Run", "/TN", name);
+    started = true;
+    const early = ended.then(() => { throw new Error("the test ended before it connected"); });
+    const [socket] = await within(() => Promise.race([connected, early]));
     // (less than the checks that run it are given, so what it said is told and the task taken away)
     await within(async () => { for await (const chunk of socket) result += chunk; }, 150000);
   } finally {
     const [pid, end] = result.split(" ");
-    if (pid && end !== "passed") try { execFileSync("taskkill.exe", ["/PID", pid, "/T", "/F"], { stdio: "inherit" }); } catch {}
-    powershell(`Get-ScheduledTask | Where-Object TaskName -eq ${name} | Unregister-ScheduledTask -Confirm:$false`);
-    if (existsSync(log)) console.log(readFileSync(log, "utf8"));
-    rmSync(dir, { recursive: true, force: true });
+    if (pid && end !== "passed") try { execFileSync(join(sys32, "taskkill.exe"), ["/PID", pid, "/T", "/F"], { stdio: "inherit" }); } catch {}
+    // (each whatever the others did, and none in place of an error above: one that fails fails the test)
+    for (const undo of [
+      () => started && within(() => ended, result.endsWith(" passed") ? 60000 : 5000),
+      () => existsSync(log) && console.log(readFileSync(log, "utf8")),
+      () => created && schtasks("/Delete", "/TN", name, "/F"),
+      () => rmSync(dir, { recursive: true, force: true }),
+    ]) {
+      try { await undo(); } catch (e) {
+        result = "";
+        console.log(`windows_station: ${e.message}`);
+      }
+    }
   }
   process.exit(result.endsWith(" passed") ? 0 : 1);
 }
