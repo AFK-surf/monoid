@@ -467,3 +467,39 @@ test "multiline send keeps the foot blur continuous as the keyboard closes" {
 test "multiline send keeps the foot blur continuous during an interrupted opening" {
   check_send_fade(interrupt_open=true)
 }
+
+///|
+test "a chat's composer over its messages, on 大屏 and 小屏: a drag from its edge picks none of the words under it" {
+  for size in [(1280.0, 800.0), (390.0, 844.0)] {
+    let (w, h) = size
+    new_run()
+    let src = sffixture::fixture("chat")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=0, loc="src/sfapp/composer_cover_wbtest_test.pion:1:1@stillfail")
+    t.run_for(ui::move_most_ms)
+    t.ctx().blur()
+    let mut over_words = 0
+    for _ in 0..<14 {
+      t.wheel(w / 2.0 + 100.0, 300.0, -37.0)
+      t.run_for(ui::wheel_ease_ms + ui::move_most_ms)
+      let (gx, gy, gw, gh) = collections::opt_unwrap(sfpages::composer_node_shown(t.time()))
+      for dy in [2.0, gh - 2.0] {
+        let y = gy + dy
+        // (a message's words lying under its edge there)
+        let under = collections::arr_filter(t.words(), fn(x) { x.2 <= y && x.2 + x.4 >= y && x.1 >= gx && x.3 > 60.0 && x.1 < gx + gw })
+        if under.length() == 0 { continue }
+        over_words += 1
+        let x = under[0].1 + 12.0
+        t.press_at(x, y)
+        t.move_to(x + 60.0, y)
+        t.frame()
+        let picked = t.ctx().selected_text()
+        t.release(x + 60.0, y)
+        if picked != "" { panic("\{w} wide: 「\{picked}」 picked from the composer's edge at \{dy}") }
+        t.ctx().blur()
+        t.frame()
+      }
+    }
+    if over_words < 3 { panic("\{w} wide: words under its edge \{over_words} times alone") }
+  }
+}
