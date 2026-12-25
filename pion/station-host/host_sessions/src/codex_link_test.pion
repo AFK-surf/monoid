@@ -263,6 +263,7 @@ fn clk_told(input : RunnerInput) -> (Array[String], String) {
 }
 
 test "link: a prompt whose write failed is given again only where it certainly never arrived" (w : World) {
+  station_sys::set_world(w)
   // (the write that failed: the turn's own prompt, or what came after it; nothing says that its app-server is gone)
   for case in [("own", true, "network"), ("own", false, "out,unanswered"), ("answer", true, "out,unanswered"), ("stopped", true, "out,other")] {
     let (what, unsent, want) = case
