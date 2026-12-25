@@ -28,9 +28,12 @@ fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last
     if !probed && out.length() == before && selected.length() - pos > 1 {
       let rest : Array[String] = []
       for i in pos..<selected.length() { rest.push(selected[i]) }
+      // (wrap single EXISTS in CASE when q.mine is true: SQLite 3.51+ EXISTS-to-JOIN with
+      // ORDER BY k.key LIMIT ?4 jumps top-N IdxLE rejects to inner Next instead of outer VNext,
+      // scanning every matching row of post-LIMIT stations)
       let hit = "EXISTS (SELECT 1 FROM chat INDEXED BY chat_visible WHERE station = k.value AND archived = 0 " +
       "AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
-      let mut hits = "SELECT k.value FROM json_each(?1) k WHERE " + (if q.mine { "" } else { hit + "0) OR " }) + hit + "1) ORDER BY k.key"
+      let mut hits = "SELECT k.value FROM json_each(?1) k WHERE " + (if q.mine { "CASE WHEN " + hit + "1) THEN 1 ELSE 0 END = 1" } else { hit + "0) OR " + hit + "1)" }) + " ORDER BY k.key"
       let args = [json_array_param(rest), pin, sql::SqlParam::Int64(last.last_active)]
       let slots = q.limit - out.length()
       if rest.length() > slots {

@@ -559,6 +559,37 @@ fn ProfileDoor::drain_share_events_at(
         self.pool_configured(words, owner.borrow.share_events, ops, w_opt=w_opt, db_opt=Some(db), owner_opt=Some(owner))
         changed = true
       }
+      host_upkeep::ShareEvent::PoolProfileAdded(pid) => {
+        self.login_cooldown.clear(pid)
+        match profile_from_config(w_opt, self.data, pid) {
+          Some(next_prof) => {
+            match w_opt {
+              Some(w) => {
+                if is_local_claude_setup_token(w, self.data, next_prof) {
+                  let _ = self.token_quota(w, db, owner, pid, false, None)
+                } else {
+                  let _ = self.submit_quota(pid, next_prof, None)
+                }
+              }
+              None => {
+                let _ = self.submit_quota(pid, next_prof, None)
+              }
+            }
+            let (prev_check, _) = status_of(db, pid)
+            let _ = self.submit_check_any(pid, base_codec::json_stringify(next_prof), false, "", prev_check_opt_json(prev_check), from="pool_move:added")
+            changed = true
+          }
+          None => ()
+        }
+      }
+      host_upkeep::ShareEvent::PoolProfileRemoved(pid) => {
+        fail_auth_recheck_for_profile(db, owner, pid, "Profile " + pid + " moved to another pool machine", now_ms)
+        match w_opt {
+          Some(w) => retire_withdrawn_profiles_from_disk(w, db, owner)
+          None => ()
+        }
+        changed = true
+      }
     }
   }
   changed

@@ -3,8 +3,10 @@
 // overview tells it, so a code another device took, let go or made anew reaches a page open on this one.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
+import "protocol"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -46,24 +48,24 @@ test "connect page: a Telegram connect carries its code and the code's QR, made 
   ch_must(base_codec::json_stringify(ch_at(first, ["telegramPairingQr"])) == cp_qr("K7Q2M9XA"), "its link as a QR code")
   // C4: another connect's page has none of it
   let other = cp_page(core, 2, "otherbot")
-  ch_must(ch_s(other, "telegramPairing") == "absent" && ch_s(other, "telegramPairingQr") == "absent", "another connect's page has none: " + base_codec::json_stringify(other))
+  ch_must(ch_s(other, "telegramPairing") == "null" && ch_s(other, "telegramPairingQr") == "null", "another connect's page has none: " + base_codec::json_stringify(other))
   // C2: made anew on another device
   ch_overview(core, "st1", cp_overview(cp_pairing("mybot", "SECOND22"), "[]"))
   let second = cp_page(core, 3, "mybot")
   ch_must(ch_text(second, ["telegramPairing", "code"]) == "SECOND22" && base_codec::json_stringify(ch_at(second, ["telegramPairingQr"])) == cp_qr("SECOND22"), "the page follows: " + base_codec::json_stringify(second))
   // C4: only another connect's code: none here
   ch_overview(core, "st1", cp_overview(cp_pairing("otherbot", "OTHER222"), "[]"))
-  ch_must(ch_s(cp_page(core, 4, "mybot"), "telegramPairing") == "absent", "another connect's code is not this one's")
+  ch_must(ch_s(cp_page(core, 4, "mybot"), "telegramPairing") == "null", "another connect's code is not this one's")
   ch_must(ch_text(cp_page(core, 5, "otherbot"), ["telegramPairing", "code"]) == "OTHER222", "but is its own")
   // C3: used: the code is gone, the user is there
   ch_overview(core, "st1", cp_overview("", "[{\"id\":\"987\",\"name\":\"@alice\",\"by\":\"me@example.com\"}]"))
   let used = cp_page(core, 6, "mybot")
-  ch_must(ch_s(used, "telegramPairing") == "absent" && ch_s(used, "telegramPairingQr") == "absent", "no used code is shown again: " + base_codec::json_stringify(used))
+  ch_must(ch_s(used, "telegramPairing") == "null" && ch_s(used, "telegramPairingQr") == "null", "no used code is shown again: " + base_codec::json_stringify(used))
   ch_must(ch_text(used, ["connect", "telegram", "users"]).contains("@alice"), "the paired account shows")
   // C5: as the shape says it (a code of no link has no QR code)
   ch_overview(core, "st1", cp_overview("{\"connect\":\"mybot\",\"code\":\"NOLINK22\",\"link\":\"\",\"expiresAt\":1790000600000}", "[]"))
   let bare = cp_page(core, 7, "mybot")
-  ch_must(ch_text(bare, ["telegramPairing", "code"]) == "NOLINK22" && ch_s(bare, "telegramPairingQr") == "absent", "no link, no QR: " + base_codec::json_stringify(bare))
+  ch_must(ch_text(bare, ["telegramPairing", "code"]) == "NOLINK22" && ch_s(bare, "telegramPairingQr") == "null", "no link, no QR: " + base_codec::json_stringify(bare))
 }
 
 fn cp_column(db : sql::Sql, address : String, column : String) -> String {
@@ -148,4 +150,35 @@ test "connect page: telegram.pair answers with an overview, and a page open on t
   let mut all = ""
   for i in 0..<evs.length() { all = all + evs[i].0.slice(0, 160) + " ## " }
   ch_must(told, "the open page was told the new code and its QR: " + all)
+}
+
+test "connect page: one subscription waits, is read, follows its connect gone and there again, and says nothing new as a minute goes" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let page = "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st2") + "\",\"id\":\"mybot\"}"
+  ch_must(base_codec::json_stringify(ch_topic(core, 1, page)) == "\"waiting\"", "its station not read yet")
+  let told = fn() -> String {
+    let out = StringBuilder::new()
+    for e in core.router.refresh_topic_name("connect") {
+      match e {
+        protocol::CoreEvent::View(_, core_bus::TypedView::Connect(v)) => out.write_string(v.connect.name + ";")
+        protocol::CoreEvent::Value(_, base_codec::Json::Null, _) => out.write_string("null;")
+        _ => out.write_string("another;")
+      }
+    }
+    out.to_string()
+  }
+  ch_overview(core, "st2", cp_overview("", "[]"))
+  ch_must(told() == "mybot;", "read")
+  ch_must(told() == "", "alike")
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  ch_must(told() == "", "a minute after")
+  ch_overview(core, "st2", "{\"connects\":[" + cp_bot("otherbot", "[]") + "],\"profiles\":[]}")
+  let gone = told()
+  ch_must(gone == "null;", "gone: " + gone)
+  ch_overview(core, "st2", cp_overview("", "[]"))
+  let back = told()
+  ch_must(back == "mybot;", "there again: " + back)
 }

@@ -1,0 +1,85 @@
+// What `core.held` says of the writes of the `vault` record: the fields that moved, by the program's names alone.
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "vault_core"
+
+fn vws_core() -> ClientCore {
+  let rt = effect::Runtime::new()
+  let core = vjm_open(rt, sqlite_shell::SqliteShell::new(rt), VtStation::new())
+  core.db.write_stats = true
+  let _ = take_vault_field_writes_all([core])
+  core
+}
+
+fn vws_arr(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_arr(out)
+}
+
+fn vws_put(core : ClientCore, field : String, v : base_codec::Json) -> Unit {
+  vt_must(core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.put(field, v) }), "write " + field)
+}
+
+fn vws_said(core : ClientCore, want : String, why : String) -> Unit {
+  let said = take_vault_field_writes_all([core])
+  vt_must(said == want, why + ": " + said)
+}
+
+test "vault_write_stats: each write says the fields it changed, how often and in how many bytes" {
+  let core = vws_core()
+  vws_put(core, "keeps", vws_arr(["st-1"]))
+  vws_said(core, "keeps=1/8", "one field, not those that stood")
+  vws_put(core, "keeps", vws_arr(["st-1"]))
+  vws_said(core, "", "the same again writes nothing")
+  vws_put(core, "keeps", vws_arr(["st-2"]))
+  vws_put(core, "keeps", vws_arr(["st-1"]))
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.put("memberRoles", base_codec::json_obj([("u-mem-000", base_codec::json_str("member"))]))
+    h.drop("keeps")
+  })
+  vws_said(core, "memberRoles=1/22,keeps=3/16", "each write's fields, one gone of no bytes")
+  vws_said(core, "", "told once")
+  core.stop()
+}
+
+test "vault_write_stats: a name the program does not write is other, and nothing held is ever said" {
+  let core = vws_core()
+  let secret = "u-secret-person"
+  vws_put(core, secret, base_codec::json_str("1"))
+  vws_put(core, "vaultsX", base_codec::json_str("22"))
+  vws_put(core, "memberRoles", base_codec::json_obj([(secret, base_codec::json_str("owner"))]))
+  core.vault.field_writes.set("raw-" + secret, (1, 5L))
+  let said = take_vault_field_writes_all([core])
+  vt_must(!said.contains("secret") && !said.contains("owner") && !said.contains("vaultsX"), "said " + said)
+  vt_must(said == "memberRoles=1/27,other=3/12", "counted under other, last: " + said)
+  core.stop()
+}
+
+test "vault_write_stats: every field the record is checked for, and every one a read writes, has its name" {
+  let rt = effect::Runtime::new()
+  let (core, _st) = vss_build_world_of(rt, sqlite_shell::SqliteShell::new(rt), 2)
+  for f in vjm_held(core).held.fields { vt_must(VAULT_FIELDS_SAID.contains(f.0), "no name for " + f.0) }
+  core.stop()
+}
+
+test "vault_write_stats: nothing is counted while reporting is off, and what was is let go of" {
+  let core = vws_core()
+  core.client_reports.enabled = true
+  let set = fn(on : Bool) -> Unit {
+    let _ = core.call_client_reports(11L, cue_json("{\"on\":" + on.to_string() + "}"))
+    vt_must(core.client_reporting() == Some(on), "switch")
+  }
+  set(true)
+  vws_put(core, "keeps", vws_arr(["st-1"]))
+  set(false)
+  vt_must(core.vault.field_writes.length() == 0, "let go of as it stops")
+  vws_put(core, "keeps", vws_arr(["st-2"]))
+  vt_must(core.vault.field_writes.length() == 0, "counted while off")
+  set(true)
+  vws_said(core, "", "said once on again")
+  vws_put(core, "keeps", vws_arr(["st-1"]))
+  vws_said(core, "keeps=1/8", "counted again")
+  core.stop()
+}

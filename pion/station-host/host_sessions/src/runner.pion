@@ -45,9 +45,7 @@ struct RunnerInput {
 let STOP_GRACE_MS : Int64 = 30000L
 
 fn RunnerInput::report(self : RunnerInput, event : Request) -> Bool {
-  if !self.sessions.send(event) { return false }
-  wake()
-  true
+  tell_in_order(self.sessions, self.key, self.turn, event)
 }
 
 fn prompt_text(message : UserContent) -> String {
@@ -730,7 +728,7 @@ fn claude_handle_control_and_result(
     return Ok(false)
   }
   if kind == "system" && field(frame, "subtype") == "compact_boundary" {
-    if sessions.send(Request::Compacted(key, turn)) { wake() }
+    let _ = tell_in_order(sessions, key, turn, Request::Compacted(key, turn))
     return Ok(false)
   }
   if kind == "result" {
@@ -742,7 +740,7 @@ fn claude_handle_control_and_result(
       return Err((TurnFailKind::Other, compact_error[0]))
     }
     if !compact && field(frame, "result").trim() != "" {
-      if sessions.send(Request::Answer(key, turn, field(frame, "result"))) { wake() }
+      let _ = tell_in_order(sessions, key, turn, Request::Answer(key, turn, field(frame, "result")))
     }
     return Ok(true)
   }

@@ -348,6 +348,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let suggests = WaitPool::new(4,8,name="suggests")
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
+    let catch_up = owner.failover.catch_up
     owner.failover.handoff_pool = Some(connect_pool)
     owner.failover.handoff_plane = plane
     owner.failover.handoff_plugins = plugins
@@ -454,6 +455,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
     let identity_checked_viewers : Map[String, Bool] = Map::new()
+    let identity_looks = IdentityLooks::new()
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       owner.link.start = Some(fn(line : host_link::RoomLine) -> Unit { link_spawn(w, s, data, box, line) })
@@ -900,6 +902,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        } else if catch_up.delay(owner.mono_ms()) == 0L {
+          match catch_up.go_on(fn() -> Result[Unit,String] { deliver_pending(w,s,engine,db,owner) }) { Err(e) => io_eprintln(w,e); _ => () }
         }
         if has_pending_platform_edits() {
           let _ = replay_pending_platform_edits(db, on_rows=events_rows_sink(remoting.events))
@@ -1055,6 +1059,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         screens.publish(data,remoting.events,connect_pool)
         watch.at_sub(SUB_AUX_SUMMARY)
         if remoting.account_summary_tick(w,owner,box.waiting() && owner.mono_ms() - summary_at < ACCOUNT_SUMMARY_REST_MS,phase~) { summary_at = owner.mono_ms() }
+        identity_looks.pump(waits, data, box)
         watch.at_sub(SUB_TIMERS)
         settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
@@ -1116,7 +1121,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a deadline: the soonest a session's servers idle past their grace are let go, cmft_idle.pion)
         let cmft_idle_ms = owner.cmft.sweep_idle_servers(owner.mono_ms(), fn(k : String) -> Bool { cmft_session_busy(owner, k) })
         if cmft_idle_ms >= 0L && (wait_ms < 0L || cmft_idle_ms < wait_ms) { wait_ms = cmft_idle_ms }
-        if serving {
+        let catch_up_ms = catch_up.delay(owner.mono_ms())
+        if catch_up_ms >= 0L && (wait_ms < 0L || catch_up_ms < wait_ms) { wait_ms = catch_up_ms }
+        if serving && !catch_up.before_waits() {
           let wait_timer_ms = waiting_delay_ms(owner,owner.mono_ms())
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
@@ -1330,7 +1337,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let vk = ask.viewer.workspace + "\u{0}" + station_common::ascii_lower(ask.viewer.email.trim())
                 if !identity_checked_viewers.contains(vk) {
                   identity_checked_viewers.set(vk, true)
-                  let _ = backfill_platform_identities(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, filter_ws=Some(ask.viewer.workspace), extra_live_emails=[ask.viewer.email])
+                  // (one whose platform's email is known and not bound to them yet sees their chats in this very answer)
+                  if platform_email_unbound(db, data, ask.viewer.email) {
+                    let _ = backfill_platform_identities(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, filter_ws=Some(ask.viewer.workspace), extra_live_emails=[ask.viewer.email])
+                  } else {
+                    let v = ask.viewer
+                    identity_looks.ask(v.workspace, Some(MemberLooked::{ sub: v.sub, email: v.email, revoked_at: member_revoked_at(w, data, v.workspace, v.sub, owner.wall_ms(w)) }))
+                  }
                 }
               }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
@@ -1408,6 +1421,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             match taken { Some(req) => watch.at_request(request_name(req)); None => () }
             match taken {
               Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
+              Some(LeaseMoved(key, at, ws, room, age, look, ch)) => {
+                let _ = ch.send(match remoting.moved_next(key, at, ws, age, owner.wall_ms(w), look) {
+                  Leased(_, told) => match lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts) { Some(paths) => MovedNext::Leased(paths, told); None => MovedNext::Wait(false) }
+                  next => next
+                })
+              }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
                 let held = hold_for_move(db,jobs,owner,key) is MoveHoldResult::Held
@@ -1488,7 +1507,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 lengths.note(db, key, n, owner.mono_ms(), w=Some(w))
                 note_timeline_end_taken(owner.data)
               }
-              Some(LiveEvent(session, payload)) => {
+              Some(live) if is_live_step(live) => take_live_steps(box, live, fn(session : String, payload : String) -> Unit {
                 let now_wall = owner.wall_ms(w)
                 let now_m = owner.mono_ms()
                 if !lengths.note_live_payload(db, session, payload, now_m, w=Some(w)) {
@@ -1499,9 +1518,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 note_live_said(owner, session, payload)
                 working_step(db, owner, session, payload, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
-              }
+              })
               Some(PlatformIdentityResolved(ev)) => {
                 let _ = auto_bind_platform_identity(w, db, data, remoting.events, ev.ws, ev.user, ev.email, owner.wall_ms(w), publish)
+              }
+              Some(PlatformUsersFound(found)) => {
+                identity_looks.asking = false
+                for f in found {
+                  let _ = bind_platform_users(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, f.users, extra_live_emails=f.still_members(w, data, owner.wall_ms(w)))
+                }
               }
               Some(Notified(_)) => {
                 owner.inbox_changed = true
@@ -1548,9 +1573,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor, waits),
                 )
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~)
-                let _ = backfill_platform_identities(w, db, data, owner, remoting.events, now_serve, publish)
-                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-                fire_due_waiting(w,s,engine,db,owner,owner.mono_ms())
+                identity_looks.ask("", None)
+                // (what waits in the store, then the waits that are over, a step a round from here on)
+                catch_up.begin(owner.mono_ms())
               }
               // (a pause's end: what the paused connects took before it is in the store now)
               Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => match pausing.get(ev.connect_id) { Some(reply) => { let _ = pausing.remove(ev.connect_id); let _ = reply.send(ev.kind == "drained") }; None => () }
@@ -1890,7 +1915,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                     match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
                       Ok(_) => continue
-                      Err(err) => reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
+                      Err(err) => unmoved_refused(err)
                     }
                   }
                   Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said_refusal(code,err) }
@@ -2476,7 +2501,9 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
     None => ()
   }
   let req = followed_taken(owner, box.receive())
-  if req.is_some() && box.waiting() { again() }
+  // (a live step's own handling asks again, after those behind it: `take_live_steps`)
+  let live = match req { Some(r) => is_live_step(r); None => false }
+  if req.is_some() && !live && box.waiting() { again() }
   maybe_redeliver_taken(data, req, deliver)
   req
 }

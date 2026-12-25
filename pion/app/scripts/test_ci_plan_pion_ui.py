@@ -630,6 +630,7 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/app/native/station_uninstall_win.ps1",
             "pion/app/packages/stillfail_host/native/stillfail_station_win.c",
             "pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c",
+            "pion/app/packages/stillfail_host/native/stillfail_station_win_test.c",
             "pion/app/scripts/win.sh",
         ):
             r = plan_paths([p], event="pull_request")

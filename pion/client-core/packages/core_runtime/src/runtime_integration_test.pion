@@ -1049,7 +1049,7 @@ test "runtime Hub: workspace authorization and lock changes refresh an online co
   let first = hub_ws_sent(h, "connect.list")
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + first + "\",\"connects\":[]}")
   send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
-  let shown = fn() { base_codec::json_get(emitted_view(81L), "hubConnectorsAvailable") is Some(base_codec::Json::Bool(true)) }
+  let shown = fn() { base_codec::json_get(emitted_view(81L), "hubCanManage") is Some(base_codec::Json::Bool(_)) }
   runtime_integration_must(shown(), "initial Hub connector view is online: " + emitted_text())
 
   let _ = sess.core.auth.bump_workspace(IT_WS1)

@@ -40,6 +40,12 @@ fn chat_move_size_said(read : sfbase::TopicState, full : Bool) -> String {
   if size == "" { "" } else { sfbase::fill("web-pages.stations.move.thisSize", [("size", size)]) }
 }
 
+// Why the chat cannot go to `x` ("": it can): what stands in any move's way, else, where it goes light (not `full`), in
+// that one's.
+fn chat_move_why(x : core_bus::TypedMoveTarget, full : Bool) -> String {
+  if x.why != "" || full { x.why } else { x.light }
+}
+
 /// The stations its things may go to.
 fn move_targets_of(v : Option[core_bus::TypedStationMoveView]) -> ImmArray[core_bus::TypedMoveTarget] {
   match v { Some(x) => x.targets.items; None => ImmArray::new() }
@@ -75,7 +81,7 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem, full :
   for x in targets {
     let id = x.station
     let name = x.name
-    let why = x.why
+    let why = chat_move_why(x, full.get())
     let free = x.free
     let disabled = why != ""
     let at = ws + "/" + id
@@ -230,7 +236,7 @@ fn chat_move_pick(src : sfbase::Source, item : sfbase::ChatItem, targets : ImmAr
     // (a station's id here, its address its workspace's and that: topics.ts #moveShown)
     let at = settings::workspace_of(item.station) + "/" + x.station
     let (emoji, icon) = sfbase::station_mark_in(marks, at)
-    all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=at, note=x.why, value=x.free, disabled=x.why != ""))
+    all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=at, note=x.why, value=x.free, disabled=x.why != "", needs_tick=x.light))
   }
   let full = signals::signal(false)
   // (its size read while the pick is open, come or measured again meanwhile)

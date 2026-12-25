@@ -220,7 +220,7 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     match sfbase::connects_view_of(read.value) {
       Some(cv) => {
         let out : Array[core_bus::TypedConnectRow] = []
-        for it in cv.items {
+        for it in cv.items.items {
           if it.hub_hosted == Some(true) || it.station == "hub" {
             out.push(it)
           }
@@ -279,29 +279,8 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
       }) })
       "connects" =>
       sf::section_node(b, fn() { sf::t("web-pages.stations.hub.connects") }, fn(sec) { sf::group_node(sec, fn(g) {
-        g.each(fn() { connects.get() }, fn(it) {
-          match it.connect {
-            Some(c) => c.id
-            Option::None => ""
-          }
-        }, fn(row, it) {
-          let c = fn() { it.get().connect }
-          sf::link_row_node(row, fn() {
-            match c() {
-              Some(x) => x.name
-              Option::None => ""
-            }
-          }, fn() {
-            match signals::untracked(c) {
-              Some(x) => (core.push)(.Connect("hub", x.id))
-              Option::None => (core.push)(.Connect("hub", ""))
-            }
-          }, note=fn() {
-            match c() {
-              Some(x) => x.place_text
-              Option::None => ""
-            }
-          })
+        g.each(fn() { connects.get() }, fn(it) { it.connect.id }, fn(row, it) {
+          sf::link_row_node(row, fn() { it.get().connect.name }, fn() { (core.push)(.Connect("hub", it.untracked().connect.id)) }, note=fn() { it.get().connect.place_text })
         })
       }) })
       _ => ()

@@ -54,12 +54,24 @@ test "an open of an account whose overviews all have their parts kept reads no o
   let lines : Array[String] = []
   for r in plans { lines.push(sql::col_text(r, 3)) }
   let plan = lines.join(" | ")
-  kli_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && plan.contains("SEARCH s2 USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)") && !plan.contains("SCAN"), "plan: " + plan)
-  // (as many VM steps as the same check with no overview at all: the overview's subquery never ran)
+  kli_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && (plan.contains("SEARCH s2 USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)") || plan.contains("SEARCH s2 EXISTS USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)")) && !plan.contains("SCAN"), "plan: " + plan)
+  // (no overview row read: on 3.45 the subquery never opens s2 (diff 0); on 3.51+ EXISTS-to-JOIN hoists
+  // constant s2 cursor setup (+4 steps), so check both a small constant cap and zero extra steps as stations double)
   let checked = s.ran.length()
   let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_MISSING + ")")
   let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_UNREAD + ")")
-  kli_must(s.ran_steps[checked] == s.ran_steps[checked + 1], "no overview read: " + s.ran_steps[checked].to_string() + " vs " + s.ran_steps[checked + 1].to_string())
+  let diff1 = s.ran_steps[checked] - s.ran_steps[checked + 1]
+  kli_must(diff1 >= 0L && diff1 <= 4L, "no overview read (12 stations): " + s.ran_steps[checked].to_string() + " vs " + s.ran_steps[checked + 1].to_string())
+  for i in 12..<24 {
+    kli_run(again, "INSERT INTO station (address, kind, json) VALUES (?, 'overview', '{\"id\":\"x\",\"name\":\"X\",\"counts\":{\"running\":1},\"profiles\":[{\"id\":\"p\"}]}')", params=[
+      base_codec::json_str("ws/s" + i.to_string()),
+    ])
+  }
+  let checked2 = s.ran.length()
+  let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_MISSING + ")")
+  let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_UNREAD + ")")
+  let diff2 = s.ran_steps[checked2] - s.ran_steps[checked2 + 1]
+  kli_must(diff2 == diff1, "constant setup only (24 vs 12 stations): diff2=" + diff2.to_string() + " diff1=" + diff1.to_string())
   s.dispose()
 }
 

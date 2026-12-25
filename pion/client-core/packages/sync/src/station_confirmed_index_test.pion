@@ -156,7 +156,7 @@ test "a new account makes station_kind_addr_confirmed at once, and the stations'
       params.push(base_codec::json_str(ws + "0"))
     }
     let plan = sci_plan(db, stmts[0], params)
-    let want = if ws == "" { "SEARCH s USING INDEX station_kind_addr_confirmed (kind=?)" } else { "SEARCH s USING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)" }
+    let want = if ws == "" { "SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)" } else { "SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)" }
     sci_must(plan.contains(want) && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), ws + ": plan " + plan)
   }
   // (the workspace's briefs: of the same index, the brief and origin kept)

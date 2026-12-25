@@ -301,3 +301,19 @@ test "a grant of an item of another library is not taken up again" {
   pa_must(restore_item_allows(item, PA_NEW, PA_NEW, "", "proxy", "hour", ["api.example.com"]), "its own")
   pa_must(!restore_item_allows(item, PA_NEW, PA_OLD, "", "proxy", "hour", ["api.example.com"]), "another's")
 }
+
+test "a grant with no owner is nobody's, a viewer whose library cannot be said among them, and a decision not taken for now says so" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  let mine = fn(owner : String, name : String) -> Bool {
+    let request = base_codec::json_obj([("owner", text(owner))])
+    let lease = Lease::{ vault: "plain", item: PA_ITEM, cross_ws: "", cross_owner: "", scope_name: "hour", session: "s1", mode: "proxy", hosts: [].to_imm(), signer: "", device: "",
+      sign_key: "", filename: "", secret: "", username: "", once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L }
+    grant_access(w.db, Listed::{ ws: "w1", id: "r1", lease, until: 9L, uses: 0, pool: false, plain: true, request, kept: base_codec::json_null() }, GrantViewer::{ sub: "acct-mei", email: name, lock: None, device: None }).0
+  }
+  pa_must(!mine("", ""), "nobody's")
+  pa_must(mine(PA_OLD, PA_OLD) && !mine(PA_OLD, PA_NEW), "its owner's alone")
+  let (s, b) = said_grant(Refused(503, SEEN_UNREAD))
+  pa_must(s == 503 && b.contains("vault_unavailable") && b.contains("try again"), b)
+  w.done()
+}

@@ -42,6 +42,32 @@ test "people without a name, or with the same one, are told apart as people see 
   debug_assert(claims.contains(from("a person of the other side", "your person")), claims)
 }
 
+test "whose words the task is and whom its I and you name is told to both sides, in the owner's language" (w : World) {
+  let q = "\\\""
+  let task = fn(from : String, means : String) -> String {
+    "\"task\":{\"from\":\"" + from + "\",\"means\":\"" + means + "\",\"text\":\"Fields\"}"
+  }
+  let own = read_of(w, LIN_LINK, true, "zh", "", "")
+  debug_assert(own.contains(task("你的主人", "这是你的主人写给对方的：话里的「我」是你的主人，「你」是对方，不是你。")), own)
+  let other = read_of(w, MAYA_LINK, false, "zh", "", "")
+  debug_assert(other.contains(task("对方，不是你的主人", "这是对方写给你的主人的：话里的「我」是对方，「你」是你的主人。")), other)
+  let own_en = read_of(w, LIN_LINK, true, "en", "", "")
+  debug_assert(own_en.contains(task("your person", "Your person wrote this to the other side: " + q + "I" + q + " in it is your person, and " + q + "you" + q + " is the other side, not you.")), own_en)
+  let other_en = read_of(w, MAYA_LINK, false, "en", "", "")
+  debug_assert(other_en.contains(task("the other side, not your person", "The other side wrote this to your person: " + q + "I" + q + " in it is the other side, and " + q + "you" + q + " is your person.")), other_en)
+  debug_assert(opening_words("zh", "你来核对").contains("你的主人写给对方的，话里的「我」是你的主人，「你」是对方，不是你：\"你来核对\"。"), opening_words("zh", "你来核对"))
+  debug_assert(opening_words("en", "You check it").contains("Your person wrote this to the other side, so \"I\" in it is your person and \"you\" is the other side, not you: \"You check it\"."), opening_words("en", "You check it"))
+}
+
+test "only a message that is out, with nothing left to read, is told as one whose answer wakes the agent" {
+  debug_assert(answer_words("zh", Answer::Sent) == "已发送。对方回了会叫醒你，不用等，也不用反复读。手上没有别的事就结束这一轮。", answer_words("zh", Answer::Sent))
+  debug_assert(answer_words("en", Answer::Sent) == "Sent. You are woken when the other side answers: do not wait for it or keep reading. If you have nothing else to do, end your turn.", answer_words("en", Answer::Sent))
+  for a in [Answer::SentNew, Answer::PeerNotIn, Answer::Unsettled] {
+    debug_assert(!answer_words("zh", a).contains("对方回了会叫醒你") && !answer_words("en", a).contains("when the other side answers"), answer_words("en", a))
+  }
+  debug_assert(answer_words("zh", Answer::SentNew).contains("link_read") && answer_words("en", Answer::SentNew).contains("link_read"), "read first")
+}
+
 test "a room is named by the task alone, or by who asked and the task, whoever has no name too" {
   debug_assert(title_words("zh", true, "林小满", "对齐字段") == "对齐字段", "one's own")
   debug_assert(title_words("zh", false, "林小满", "对齐字段") == "林小满：对齐字段", "another's")

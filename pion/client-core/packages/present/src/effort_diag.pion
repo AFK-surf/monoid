@@ -91,7 +91,7 @@ pub fn pick_effort_diag(
     if state == "failed" || state == "login" || state == "needs_login" { check_failed = true }
     let share = cj_at(profile, "share")
     let host = if cj_string(share, "role") == Some("user") { cj_text(share, "host").unwrap_or("") } else { "" }
-    let from = if host == "" { "" } else if ps_pooled(share) { ps_pool_name(share) } else { effort_station_name(stations, host, if host.length() > 8 { host.slice(0, 8) } else { host }) }
+    let from = if host == "" { "" } else if ps_pooled(share) { ps_pool_name(share) } else { effort_station_name(stations, host, unlisted_station_name(host, lang)) }
     if reports.is_empty() { common_host = host; common_from = from } else if common_host != host || common_from != from { common_host = "" }
     let name = cj_text(account, "name").unwrap_or(profile_name_of(profile))
     reports.push(EffortReport::{ name, host, from, check, levels, error, count })

@@ -133,6 +133,7 @@ enum DeviceCommand {
   CheckRigStation(String, String, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
+  RigBring(String, String, Int64)
   NotifyRigChanged(String)
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
@@ -617,6 +618,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::CheckRigStation(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
+    DeviceCommand::RigBring(_, _, _) => ()
     DeviceCommand::NotifyRigChanged(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -636,6 +638,7 @@ fn run_devices_actor(
   ready : Channel[Result[Unit, String]],
   clock : Option[DevicesClock] = None,
   external_card_outbox : Bool = false,
+  rig_unsent : host_runtime::RigUnsent = host_runtime::RigUnsent::new(),
 ) -> Unit {
   let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
     Ok(st) => st
@@ -645,6 +648,8 @@ fn run_devices_actor(
     }
   }
   store.external_card_outbox = external_card_outbox
+  store.rig_unsent = rig_unsent
+  rig_unsent_load(store)
   store.words = Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) })
   let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened_r {
@@ -741,7 +746,7 @@ fn run_devices_actor(
     rig_reqs.outbox.async_flush = None
     rig_reqs.outbox.async_delegate_release = None
     for k in rig_reqs.outbox.flush_waiters.keys() {
-      finish_rig_flush(rig_reqs.outbox, k, Err("devices actor shutting down"))
+      finish_rig_flush(store, rig_reqs.outbox, k, Err("devices actor shutting down"))
     }
     while true {
       match mailbox.try_recv() { Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down"); _ => break }

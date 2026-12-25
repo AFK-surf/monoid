@@ -119,6 +119,8 @@ pub fn reading_words(r : Reading) -> String {
   if r.task != "" {
     f.push(("task", base_codec::json_obj([
       ("from", say(if r.task_own { "station.link.who.person" } else { "station.link.who.taskOther" })),
+      // (written by one person to the other, so the "you" in it is never the agent)
+      ("means", say(if r.task_own { "station.link.read.taskOwn" } else { "station.link.read.taskOther" })),
       ("text", base_codec::json_str(r.task)),
     ])))
   }

@@ -2,7 +2,7 @@
 // `client/core-ts/src/views/views.ts` `#connects`, `#connectShown`, `connectsPartOf` and `isMine`,
 // `client/core-ts/src/present.ts` `person` (`memberOf`, `isViewer`) and `client/core-ts/src/looks.ts` `waitNote`: each
 // station's connects made of its overview alone, all or the viewer's, the Slack apps no connect took yet, whether the
-// first step is a profile, the platforms each station up offers a new connect on, and what the list still waits on; its times in words and shaped as `ConnectsView`.
+// first step is a profile, the platforms each station up offers a new connect on, and what the list still waits on.
 
 import "base_codec"
 import "core_bus"
@@ -30,43 +30,40 @@ fn cv_member_of(members : views::Members, email : String) -> base_codec::Json {
   members.of_email(email)
 }
 
-/// `present.ts` `person`: a person as the viewer knows them among the workspace's `members` (`shown`: their name, the
-/// viewer's own said as such, their picture).
-pub fn person_shown_of(p : base_codec::Json, me_email : Option[String], members : views::Members, lang : String) -> base_codec::Json {
-  let fields = match p {
-    base_codec::Json::Obj(fs) => fs
-    _ => return p
-  }
-  let id = match cj_text(p, "id") { Some(i) => i; None => "" }
+/// `present.ts` `person`: a person as the viewer knows them among the workspace's `members`: their name and picture, and
+/// whether it is the viewer.
+fn person_known(p : base_codec::Json, me_email : Option[String], members : views::Members, lang : String) -> core_bus::TypedPersonShown {
+  let id = cj_text(p, "id").unwrap_or("")
   let email = cj_text(p, "email")
-  let member = cv_member_of(members, match email { Some(e) => e; None => id })
-  let m_name = cj_text(member, "name")
+  let member = cv_member_of(members, email.unwrap_or(id))
   let name = if id == "local" {
     i18n::tr(lang, "core-views.present.local_page")
   } else {
-    match m_name {
-      Some(n) => n
-      None => match cj_text(p, "name") { Some(n) => n; None => match email { Some(e) => e; None => id } }
-    }
+    cj_text(member, "name").unwrap_or(cj_text(p, "name").unwrap_or(email.unwrap_or(id)))
   }
-  let mine = cv_is_viewer(me_email, me_email, id) || (match email { Some(e) => cv_is_viewer(me_email, me_email, e); None => false })
-  let picture = match cj_text(p, "picture") {
-    Some(x) => base_codec::json_str(x)
-    None => match cj_text(member, "picture") { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }
+  core_bus::TypedPersonShown::{
+    name,
+    picture: match cj_text(p, "picture") { Some(x) => Some(x); None => cj_text(member, "picture") },
+    mine: cv_is_viewer(me_email, me_email, id) || (match email { Some(e) => cv_is_viewer(me_email, me_email, e); None => false }),
   }
-  let shown = base_codec::json_obj([
-    ("name", base_codec::json_str(name)),
-    ("display", base_codec::json_str(if mine { i18n::tr(lang, "core-views.present.you") } else { name })),
-    ("picture", picture),
-    ("mine", base_codec::json_bool(mine)),
-  ])
+}
+
+/// `person_known`'s as `shown` of `p`, for a view told as JSON (`display`: the viewer's own said as such).
+pub fn person_shown_of(p : base_codec::Json, me_email : Option[String], members : views::Members, lang : String) -> base_codec::Json {
+  if !cj_is_obj(p) { return p }
+  let known = person_known(p, me_email, members, lang)
   let out : Array[(String, base_codec::Json)] = []
-  for f in fields {
+  for f in cj_fields(p) {
     if f.0 != "shown" {
       out.push(f)
     }
   }
-  out.push(("shown", shown))
+  out.push(("shown", base_codec::json_obj([
+    ("name", base_codec::json_str(known.name)),
+    ("display", base_codec::json_str(if known.mine { i18n::tr(lang, "core-views.present.you") } else { known.name })),
+    ("picture", cj_opt_str(known.picture)),
+    ("mine", base_codec::json_bool(known.mine)),
+  ])))
   base_codec::json_obj(out)
 }
 
@@ -89,17 +86,27 @@ fn cv_is_mine(me_email : Option[String], creator_id : base_codec::Json) -> Bool 
 
 /// `#connectShown`: a connect as it is shown, its owner said as the viewer knows them; None where only the viewer's are
 /// asked (`mine`) and it is another's.
-pub fn cv_connect_shown(c : base_codec::Json, me_email : Option[String], members : views::Members, mine : Bool, lang : String) -> Option[base_codec::Json] {
-  if mine {
-    let id = match cj_get(cj_at(c, "createdBy"), "id") { Some(x) => x; None => base_codec::Json::Null }
-    if !cv_is_mine(me_email, id) {
-      return None
-    }
+pub fn cv_connect_shown(c : base_codec::Json, me_email : Option[String], members : views::Members, mine : Bool, lang : String) -> Option[core_bus::TypedConnect] {
+  let by = cj_at(c, "createdBy")
+  if !cj_is_obj(c) || (mine && !cv_is_mine(me_email, cj_at(by, "id"))) {
+    return None
   }
-  let shown = present_connect(c, lang)
-  match cj_get(shown, "createdBy") {
-    Some(by) => Some(cj_with(shown, "createdBy", person_shown_of(by, me_email, members, lang)))
-    None => Some(shown)
+  Some(connect_shown(c, lang, owner=if cj_is_obj(by) {
+    Some(core_bus::TypedConnectOwner::{ id: cj_string(by, "id").unwrap_or(""), name: cj_string(by, "name").unwrap_or(""), shown: Some(person_known(by, me_email, members, lang)) })
+  } else {
+    None
+  }))
+}
+
+/// A Slack app no connect took yet, as its station says it.
+fn cv_slack_app(app : base_codec::Json) -> core_bus::TypedMadeSlackApp {
+  core_bus::TypedMadeSlackApp::{
+    app_id: cj_string(app, "appId").unwrap_or(""),
+    name: cj_string(app, "name").unwrap_or(""),
+    team: cj_string(app, "team"),
+    install: cj_string(app, "install"),
+    installed: cj_true(app, "installed"),
+    installed_team: cj_string(app, "installedTeam"),
   }
 }
 
@@ -139,26 +146,29 @@ pub fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, St
   ])
 }
 
-/// The `connects` topic's value (`ConnectsView`), its times in words: the scope's connects, every station's up, all or
-/// the viewer's (`mine`).
+/// The `connects` topic's value (`ConnectsView`): the scope's connects, every station's up, all or the viewer's
+/// (`mine`), then the Hub's (`hub_rows`) and those of the stations that are down (`offline_rows`).
 pub fn connects_view(
   stations : Array[ConnectsStation],
   me_email : Option[String],
   member_index : views::Members,
   mine : Bool,
-  c : PresentClock,
+  lang : String,
   hub_waiting : Bool = false,
   hub_failing : Option[String] = None,
-  hub_has_items : Bool = false,
-) -> base_codec::Json {
-  let items : Array[base_codec::Json] = []
+  hub_can_manage : Option[Bool] = None,
+  hub_rows : Array[core_bus::TypedConnectRow] = [],
+  offline_rows : Array[core_bus::TypedConnectRow] = [],
+) -> core_bus::TypedConnectsView {
+  let items : Array[core_bus::TypedConnectRow] = []
   let waiting : Array[String] = []
   let failing : Array[(String, String, String)] = []
-  let apps : Array[base_codec::Json] = []
+  let apps : Array[core_bus::TypedWaitingSlackApp] = []
   let mut no_profile = stations.length() > 0
-  // (the platforms each station up offers a new connect on, by its address: those whose overview is read alone, offering
-  // other than Slack's and Feishu's; of its kept part's `platforms`, else of the overview itself)
-  let platforms = ObjBuilder::new()
+  // (the platforms each station up offers a new connect on: those whose overview is read alone, offering other than
+  // Slack's and Feishu's; of its kept part's `platforms`, else of the overview itself)
+  let offered : Array[core_bus::TypedConnectPlatforms] = []
+  let offered_at : Map[String, Int] = Map::new()
   for s in stations {
     match s.overview {
       // (`profiled`: none known of one that is not an object)
@@ -167,7 +177,7 @@ pub fn connects_view(
           no_profile = false
         }
         for app in cj_arr(o, "slackApps") {
-          apps.push(base_codec::json_obj([("station", base_codec::json_str(s.station)), ("stationName", base_codec::json_str(s.name)), ("app", app)]))
+          apps.push(core_bus::TypedWaitingSlackApp::{ station: s.station, station_name: s.name, app: cv_slack_app(app) })
         }
       }
       None => {
@@ -184,27 +194,24 @@ pub fn connects_view(
         None => waiting.push(s.name)
       }
       Some(o) => {
-        let offered = match cj_get(o, "platforms") {
-          Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs)
-          _ => {
-            let ps : Array[base_codec::Json] = []
-            for p in connect_platforms(o) {
-              ps.push(base_codec::json_str(p))
-            }
-            base_codec::json_arr(ps)
-          }
+        let platforms = match cj_get(o, "platforms") {
+          Some(base_codec::Json::Arr(xs)) => ch_strings(xs)
+          _ => connect_platforms(o)
         }
         // (Slack's and Feishu's alone not said: what the app takes a station not said to offer)
-        let plain = match offered {
-          base_codec::Json::Arr(xs) => xs.length() == 2 && cj_text_of(xs[0]) == Some("slack") && cj_text_of(xs[1]) == Some("feishu")
-          _ => false
-        }
-        if !plain {
-          platforms.set(s.station, offered)
+        if !(platforms.length() == 2 && platforms[0] == "slack" && platforms[1] == "feishu") {
+          let said = core_bus::TypedConnectPlatforms::{ station: s.station, platforms: core_bus::Rows::of(platforms) }
+          match offered_at.get(s.station) {
+            Some(at) => offered[at] = said
+            None => {
+              offered_at.set(s.station, offered.length())
+              offered.push(said)
+            }
+          }
         }
         for connect in cj_arr(o, "connects") {
-          match cv_connect_shown(connect, me_email, member_index, mine, c.lang) {
-            Some(shown) => items.push(base_codec::json_obj([("station", base_codec::json_str(s.station)), ("stationName", base_codec::json_str(s.name)), ("connect", shown)]))
+          match cv_connect_shown(connect, me_email, member_index, mine, lang) {
+            Some(shown) => items.push(core_bus::TypedConnectRow::{ station: s.station, station_name: s.name, connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: None, offline: None })
             None => ()
           }
         }
@@ -218,20 +225,15 @@ pub fn connects_view(
     Some(m) => failing.push(("hub", "Monoid Hub", m))
     None => ()
   }
-  let me = match me_email {
-    Some(e) => base_codec::json_obj([("id", base_codec::json_str(e)), ("email", base_codec::json_str(e))])
-    None => base_codec::json_obj([("id", base_codec::Json::Null), ("email", base_codec::Json::Null)])
-  }
-  let value = base_codec::json_obj([
-    ("me", me),
-    ("items", base_codec::json_arr(items)),
-    ("wait", cv_wait_note(waiting, failing, items.length() == 0 && !hub_has_items, c.lang)),
-    ("slackApps", base_codec::json_arr(apps)),
-    ("noProfile", base_codec::json_bool(no_profile)),
-    ("stationPlatforms", platforms.build()),
-  ])
-  match conform_ty(SchTy::Named("ConnectsView"), present_times(value, c)) {
-    Some(v) => v
-    None => base_codec::Json::Null
+  for r in hub_rows { items.push(r) }
+  let wait = uv_wait(waiting, failing, items.length() == 0, lang)
+  for r in offline_rows { items.push(r) }
+  core_bus::TypedConnectsView::{
+    items: core_bus::Rows::of(items),
+    hub_can_manage,
+    wait: Some(wait),
+    slack_apps: core_bus::Rows::of(apps),
+    no_profile,
+    offered: core_bus::Rows::of(offered),
   }
 }

@@ -51,11 +51,18 @@ fn install_async_rig_release(s : Scope, mailbox : host_runtime::Mailbox[DeviceCo
   })
 }
 
-fn finish_rig_flush(outbox : RigOutboxState, k : String, result : Result[Bool, String]) -> Unit {
+fn finish_rig_flush(store : DevicesStore, outbox : RigOutboxState, k : String, result : Result[Bool, String]) -> Unit {
   match outbox.flush_waiters.get(k) {
     Some(waiters) => {
       let _ = outbox.flush_waiters.remove(k)
       for reply in waiters { let _ = reply.send(result) }
+    }
+    None => ()
+  }
+  match outbox.bring_asked.get(k) {
+    Some((ws, rig, asked)) => {
+      let _ = outbox.bring_asked.remove(k)
+      let _ = store.rig_unsent.tell(host_runtime::RigNote::Tried(ws, rig, asked))
     }
     None => ()
   }
@@ -72,7 +79,7 @@ fn handle_rig_outbox_enqueue_async_with(
   reply : Channel[Result[Bool, String]],
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
-  if !rig_outbox_queue(store.db, ws, rig_id, kind, body_json) {
+  if !rig_change_queue(store, ws, rig_id, kind, body_json) {
     let _ = reply.send(Err("failed to persist rig_outbox item"))
     return
   }
@@ -92,7 +99,7 @@ fn handle_rig_outbox_enqueue_async_with(
     None => outbox.flush_waiters.set(k, [reply])
   }
   dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
-  if !outbox.in_flight.contains(k) { finish_rig_flush(outbox, k, Ok(true)) }
+  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(true)) }
 }
 
 fn spawn_rig_describe_dispatch(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand]) -> (String, String, Channel[RigHostOp]) -> Unit {

@@ -663,7 +663,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertFalse(res["host_engines"], path)
             self.assertFalse(res["host_portable_x64"], path)
 
-        r_hr_js = planner.plan_paths(["pion/station-host/tests/hub_rig/hub_rig.test.mjs"])
+        r_hr_js = planner.plan_paths(["pion/station-host/tests/hub_rig/foo.test.mjs"])
         self.assertTrue(r_hr_js["host_upkeep"])
         self.assertFalse(r_hr_js["host_unit"])
         self.assertFalse(r_hr_js["host_e2e"])
@@ -1422,7 +1422,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_vault/src/vault.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_runtime/src/run.pion",
-            "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+            "pion/station-host/tests/hub_rig/foo.test.mjs",
             "pion/station-host/tests/runtime/src/main.pion",
             "pion/station-host/tests/streams/src/main.pion",
             "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
@@ -2344,7 +2344,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             ("pion/client-core/packages/sync/src/a_test.pion", set()),
             ("pion/client-core/packages/core_gate/src/a.pion", set()),
             *((f"pion/station-host/host_plugins/tests/a.{ext}", set()) for ext in ("ts", "mjs", "json", "py", "sh")),
-            ("pion/station-host/tests/hub_rig/hub_rig.test.mjs", set()),
+            ("pion/station-host/tests/hub_rig/foo.test.mjs", set()),
             ("pion/station-host/tests/hub_rig/src/main.pion", {"host_upkeep"}),
             ("pion/station-host/tests/runtime/src/main.pion", {"host_upkeep"}),
             ("pion/station-host/tests/streams/src/main.pion", {"host_upkeep"}),

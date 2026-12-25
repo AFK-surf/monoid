@@ -24,6 +24,7 @@ int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
 void stq_set_no_ckpt_on_close_all(int32_t enable);
 int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable);
+int32_t stq_set_qpsg(int64_t db_h, int32_t enable);
 int32_t stq_close(int64_t db);
 int64_t stq_table_use(int32_t what);
 void *stq_errmsg(int64_t db, int64_t *out_len);
