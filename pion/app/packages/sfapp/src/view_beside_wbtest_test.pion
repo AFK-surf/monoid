@@ -51,6 +51,7 @@ fn beside_tester(mode? : String, w? : Double, h? : Double, platform? : Int, inse
 
 ///|
 /// Where the chat's own compare.png is (the message's, not a tab's picture of it: the leftmost), scrolled up to it.
+/// When the floating composer and its snow ledge cover the picture's center, returns the midpoint of the exposed slice above them.
 fn chat_picture(t : ui::Tester) -> (Double, Double) {
   let mut tries = 0
   while t.locate("img:compare.png").length() == 0 && tries < 12 {
@@ -67,6 +68,25 @@ fn chat_picture(t : ui::Tester) -> (Double, Double) {
   for p in at {
     if p.0 < most.0 {
       most = p
+    }
+  }
+  // (the floating composer and its snow ledge reach 12 pt above the composer's top edge: keep the point clear of both)
+  let limit = match sfpages::composer_node_shown(t.time()) {
+    Some((_, cy, _, _)) => cy - 16.0
+    Option::None => most.1 + 1.0
+  }
+  if most.1 >= limit {
+    let btns = t.all(.Button, label=sf::t("web-main.file.view", args=[("name", "compare.png")]))
+    if btns.length() > 0 {
+      let mut left = btns[0]
+      for b in btns {
+        if b.rect.0 < left.rect.0 {
+          left = b
+        }
+      }
+      if left.rect.1 < limit {
+        return (most.0, (sf::dmax(left.rect.1, 0.0) + sf::dmin(left.rect.1 + left.rect.3, limit)) / 2.0)
+      }
     }
   }
   most
