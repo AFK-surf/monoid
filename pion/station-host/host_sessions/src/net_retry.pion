@@ -164,7 +164,7 @@ fn net_start_again(
   }
   net_tell(w_opt, db, owner, key, run.turn, now_ms, notice~)
   engine.app.gen().counters.now = now_ms.to_double()
-  // (waiting, so its notice offers 取消 as a turn's does, never a 重试 refused while the start is held; `network:` is
+  // (waiting, so its notice offers 取消 as a turn's does, and a 重试 makes it now: `retry_wait_now`; `network:` is
   // what waiting_timers.pion reads a wait of this kind by, a restart's too)
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
   engine.end_or_owe(key, run.turn, "failed", base_codec::json_str("network: " + error_msg), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
@@ -311,6 +311,30 @@ fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, 
   }
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + again * 1000L, seconds: if secs > 0L { secs } else { again } })
   false
+}
+
+// A person's 重试 on a turn the station tries again by itself (`last`, `is_retrying_wait`): that try is made now, by the
+// timer or the hold it waited for, so nothing is given twice; it takes its runtime's probe over, and waits for no
+// circuit. One whose timer is gone is armed anew.
+fn retry_wait_now(owner : TurnOwner, key : String, runtime : String, last : Map[String, base_codec::Json], now_mono_ms : Int64) -> Unit {
+  let state = owner.retries.entry_or_new(key)
+  match state.net_redeliver {
+    Some(r) => { state.net_redeliver = Some(NetRedeliver::{ ..r, due_mono_ms: now_mono_ms }); return }
+    None => ()
+  }
+  match state.borrow_redeliver {
+    Some(r) => { state.borrow_redeliver = Some(BorrowRetry::{ ..r, due_mono_ms: now_mono_ms }); return }
+    None => ()
+  }
+  state.asked_now = true
+  let seconds = match owner.waiting.get(key) {
+    Some(t) => t.seconds
+    None => { clear_failed_input(owner, key); 30L }
+  }
+  if text_column(last, "detail").starts_with("network:") && !is_silent_wait(owner, key) && net_model_waited_on(owner, runtime) {
+    owner.retries.net_probes.set(runtime, key)
+  }
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds })
 }
 
 // The starts due to be made again now: their held messages let go of (`failed_input`), handed by the caller's

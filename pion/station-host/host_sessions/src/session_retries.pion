@@ -43,6 +43,8 @@ struct SessionRetryState {
   mut silent_retries : Int
   mut silent_waiting : Bool
   mut net_starts : Int
+  // A person pressed 重试 during its wait: the wake it brings waits for no circuit (`retry_wait_now`).
+  mut asked_now : Bool
   mut net_redeliver : Option[NetRedeliver]
   mut borrow_retries : Int
   mut borrow_starts : Int
@@ -58,6 +60,7 @@ fn SessionRetryState::new() -> SessionRetryState {
     silent_retries: 0,
     silent_waiting: false,
     net_starts: 0,
+    asked_now: false,
     net_redeliver: None,
     borrow_retries: 0,
     borrow_starts: 0,
@@ -73,6 +76,7 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   self.silent_retries == 0 &&
   !self.silent_waiting &&
   self.net_starts == 0 &&
+  !self.asked_now &&
   self.net_redeliver.is_none() &&
   self.borrow_retries == 0 &&
   self.borrow_starts == 0 &&
@@ -184,6 +188,14 @@ fn SessionRetries::is_silent_waiting(self : SessionRetries, key : String) -> Boo
   match self.sessions.get(key) {
     Some(s) => s.silent_waiting
     None => false
+  }
+}
+
+// Whether a person asked for the wake of `key` that begins now, said once.
+fn SessionRetries::take_asked_now(self : SessionRetries, key : String) -> Bool {
+  match self.sessions.get(key) {
+    Some(s) if s.asked_now => { s.asked_now = false; self.prune(key); true }
+    _ => false
   }
 }
 
@@ -302,6 +314,7 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.silent_retries = 0
       s.silent_waiting = false
       s.net_starts = 0
+      s.asked_now = false
       s.net_redeliver = None
       self.prune(key)
     }

@@ -750,6 +750,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if begins_held(owner, key) || moving_here(owner,key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
+    let asked = owner.retries.take_asked_now(key)
     if owner.active.contains(key) || has_suspended_turn(owner, key) { borrow_cancel_wait(owner, key); continue }
     if owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto.is_some() {
       owner.failover.cap_queue.state.with_lock(fn(st) { let _ = st.blocked.remove(key) })
@@ -793,7 +794,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let db_secs = wait_seconds_of(last)
     let secs = if timer.seconds > 0L { timer.seconds } else { db_secs }
     if !refill && secs <= 0L { continue }
-    let _ = run_waiting_wake(w, s, e, db, owner, key, srow, last, secs, now_mono_ms)
+    let _ = run_waiting_wake(w, s, e, db, owner, key, srow, last, secs, now_mono_ms, asked~)
   }
   if untaken.length() > 0 { match deliver_pending(w, s, e, db, owner, only_keys=Some(untaken)) { Err(err) => io_eprintln(w, err); _ => () } }
   if drain { let _ = deliver_pending(w, s, e, db, owner) }
@@ -852,7 +853,7 @@ fn waiting_wake_held(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
 }
 
 // True only while this wake still needs admission or launch preparation.
-fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json], secs : Int64, now_mono_ms : Int64) -> Bool {
+fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json], secs : Int64, now_mono_ms : Int64, asked~ : Bool = false) -> Bool {
   let k = base_codec::json_str(key)
   let refill = is_rate_limit_refill(last)
   let retrying = is_retrying_wait(last)
@@ -890,7 +891,8 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if retrying && text_column(last, "detail").starts_with("network:") && !is_silent_wait(owner, key) && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { return true }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-  let held = waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w))
+  // (a person's 重试 runs at once, as what a person says does: `retry_wait_now`)
+  let held = if asked && retrying { 0L } else { waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w)) }
   if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); return true }
   let rt = text_column(srow, "runtime")
   if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return false }
