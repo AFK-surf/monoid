@@ -115,7 +115,9 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
           let sev = runtime_wire_view(sub, raw_ev)
           match sev {
             protocol::CoreEvent::Value(_, new_val, _) => {
+              let wf = sub.wire_from
               note_runtime_sent(sess, sub, Some(new_val))
+              sub.wire_from = wf
               sub.last_err = None
             }
             // (said under the new authorization: not again by a refresh after it, `emit_topic_refresh`)

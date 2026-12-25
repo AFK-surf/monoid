@@ -199,7 +199,7 @@ fn search_opt_int64(v : base_codec::Json, key : String) -> Option[Int64] {
   }
 }
 
-fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : String, lang : String, mine~ : Bool = false) -> core_bus::TypedChatItem {
+fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : String, lang : String) -> core_bus::TypedChatItem {
   let id = search_text(hit, "chat")
   let (shown, untitled) = views::search_hit_chat_title(title, search_text(hit, "surface"), search_text(hit, "channel"), lang)
   let archived = present::cj_true(hit, "archived")
@@ -490,7 +490,7 @@ fn ClientCore::merge_search(
             None => {
               seen_chats.set(key, items.length())
               remote_chat_at.set(key, search_opt_int64(hit, "at").unwrap_or(0L))
-              items.push(search_hit_chat(hit, brief, search_text(hit, "title"), lang, mine=mine_only))
+              items.push(search_hit_chat(hit, brief, search_text(hit, "title"), lang))
             }
           }
         } else if name == "message" {
@@ -890,7 +890,10 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
         if self.station_searches.find_partial && self.station_searches.find_defer {
           match self.router.active_sub_view(id) {
             Some(prev) => return Some(protocol::CoreEvent::View(id, prev))
-            None => ()
+            None => match self.router.active_sub_value(id) {
+              Some(prev) => return Some(protocol::CoreEvent::Value(id, prev, None))
+              None => ()
+            }
           }
         }
         Some(rows)

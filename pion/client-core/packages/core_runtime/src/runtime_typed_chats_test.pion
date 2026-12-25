@@ -294,3 +294,111 @@ test "runtime: off-bus chats emit Value then keyed Delta, and handle have/keep a
   let _ = drain_and_emit(sess)
   rtc_must(emitted("{\"id\":36,\"value\"") == 1, "the bus off: JSON")
 }
+
+test "runtime: native chats Waiting to View Same keeps focus elision and off-bus keeps wire_from" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 12)
+  sess.live_sync_enabled = true
+  sess.telemetry.steps.own_mark = 0L
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  let _ = rtc_frames()
+  // 1) Native Waiting->View with matching have emits Same, clears asked, sets last_view, and unblocks keep_group_on_focus.
+  match sess.runtime_subs.get(30L) {
+    Some(s) => match s.last_view {
+      Some(v) => {
+        let tok = sess.core.router.kept.remember_view(s.topic, v, s.auth_gen, s.vault_gen)
+        rtc_must(tok != "", "native chats kept token")
+        s.asked = Some((Some(tok), None))
+        s.last_view = None
+      }
+      None => rtc_must(false, "missing initial native last_view")
+    }
+    None => rtc_must(false, "missing native chats sub")
+  }
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  let (same_t, same_o) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(same_t.length() == 0 && same_o == "s", "native chats Waiting->View hit returns Same: " + same_o)
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.asked.is_none() && s.last_view is Some(core_bus::TypedView::Chats(_)) && read_lists_ready(sess, [s]), "asked cleared and last_view set")
+    None => rtc_must(false, "missing sub after Same")
+  }
+  // 2) Native Waiting->View with mismatched have emits View, clears asked and kept_token.
+  match sess.runtime_subs.get(30L) {
+    Some(s) => match s.last_view {
+      Some(v) => {
+        let tok2 = sess.core.router.kept.remember_view(s.topic, v, s.auth_gen, s.vault_gen)
+        s.asked = Some((Some(tok2 + "-miss"), None))
+        s.last_view = None
+        s.kept_token = Some(tok2)
+        sess.runtime_subs.note_token(30L, true)
+      }
+      None => rtc_must(false, "missing last_view before miss")
+    }
+    None => rtc_must(false, "missing sub before miss")
+  }
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  let (miss_t, miss_o) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(miss_t.length() == 1 && miss_o == "", "native chats Waiting->View miss returns View: " + miss_o)
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.asked.is_none() && s.kept_token.is_none() && s.last_view is Some(core_bus::TypedView::Chats(_)), "miss clears asked and kept_token and sets last_view")
+    None => rtc_must(false, "missing sub after miss")
+  }
+  // 3) Native Waiting->View across auth gen change forgets kept, clears kept_token, emits full View.
+  match sess.runtime_subs.get(30L) {
+    Some(s) => match s.last_view {
+      Some(v) => {
+        let tok3 = sess.core.router.kept.remember_view(s.topic, v, s.auth_gen, s.vault_gen)
+        s.asked = Some((Some(tok3), None))
+        s.auth_gen -= 1L
+        s.kept_token = Some(tok3)
+        sess.runtime_subs.note_token(30L, true)
+      }
+      None => rtc_must(false, "missing last_view before gen change")
+    }
+    None => rtc_must(false, "missing sub before gen change")
+  }
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  let (gen_t, gen_o) = rtc_typed(rtc_frames(), 30L)
+  rtc_must(gen_t.length() == 1 && gen_o == "", "native chats Waiting->View gen change returns View: " + gen_o)
+  rtc_must(sess.core.router.kept.length() == 0, "gen change forgot kept view")
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.asked.is_none() && s.kept_token.is_none() && s.last_view is Some(core_bus::TypedView::Chats(_)), "gen change resets asked and kept_token")
+    None => rtc_must(false, "missing sub after gen change")
+  }
+  // Off-bus chats preserve wire_from across auth boundary refresh and Waiting->Value.
+  let _ = core_bus::enable(typed=false)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  let _ = rtc_frames()
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.auth.bump_workspace(IT_WS1)
+  let _ = drain_and_emit(sess)
+  let _ = rtc_frames()
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.wire_from is Some(core_bus::TypedView::Chats(_)), "wire_from preserved after auth boundary")
+    None => rtc_must(false, "missing sub after boundary")
+  }
+  match sess.runtime_subs.get(30L) {
+    Some(s) => {
+      s.last_val = None
+      s.asked = Some((None, None))
+      s.wire_from = None
+    }
+    None => rtc_must(false, "missing sub before Waiting->Value")
+  }
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  let _ = rtc_frames()
+  match sess.runtime_subs.get(30L) {
+    Some(s) => rtc_must(s.wire_from is Some(core_bus::TypedView::Chats(_)), "wire_from preserved after Waiting->Value")
+    None => rtc_must(false, "missing sub after Waiting->Value")
+  }
+  core_bus::disable()
+}

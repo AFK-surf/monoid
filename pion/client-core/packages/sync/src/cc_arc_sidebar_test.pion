@@ -466,3 +466,43 @@ test "an Arc list: a window cut inside a folder shows no empty folder listed aft
   // (no `more` is sent once none is left)
   gp_must(arc_n(w3, "more") == -1, "window 3 more " + arc_n(w3, "more").to_string())
 }
+
+test "list_known strips unknown runtimes from days and groups, deduplicates words, and reuses cached arrays" {
+  let core = personal_core(effect::Runtime::new(), FileStation::new(), [])
+  let mk_item = fn(id : String, runtimes : Array[String]) -> core_bus::TypedChatItem {
+    let agents : Array[core_bus::TypedRowAgent] = []
+    for r in runtimes { agents.push(core_bus::TypedRowAgent::{ runtime: r, agent_text: r, maker: None }) }
+    core_bus::TypedChatItem::{ ..core_bus::TypedChatItem::empty(id, id, DL_ST, "St", id, false), agents: core_bus::Rows::of(agents) }
+  }
+  let day_row = mk_item("a", ["nova", "claude"])
+  let grp_row = mk_item("b", ["nova", "quasar"])
+  let body = core_bus::TypedChatsView::{
+    stations: core_bus::Rows::of([]),
+    days: core_bus::Rows::of([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([day_row]) }]),
+    groups: Some(core_bus::Rows::of([core_bus::TypedChatProjectGroup::{
+      key: "folder:alpha", kind: "folder", label: "alpha", project: Some("alpha"),
+      chat_count: 1L, running_count: 0L, alert_count: None, asking_count: 0L, unread_count: 0L,
+      latest_active_at: 1L, collapsed: None, day_breaks: None, has_info: None, icon: None,
+      items: core_bus::Rows::of([grp_row]),
+    }])),
+    more: None, trouble: None, members: None, leading: None, glyph: None, note: None,
+    syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None,
+  }
+  let (out1, unknown1) = core.list_known(body)
+  gp_must(unknown1.join(",") == "nova,quasar", "deduped unknown runtimes: " + unknown1.join(","))
+  let d_agents = out1.days.items[0].items.items[0].agents.items
+  gp_must(d_agents.length() == 1 && d_agents[0].runtime == "claude", "day keeps known runtime only")
+  let g1 = match out1.groups { Some(gs) => gs; None => panic("missing out1 groups") }
+  let g_agents = g1.items[0].items.items[0].agents.items
+  gp_must(g_agents.length() == 0, "group drops all unknown runtimes")
+  // Input cached row was not mutated.
+  gp_must(body.days.items[0].items.items[0].agents.items.length() == 2, "input day unchanged")
+  let gb = match body.groups { Some(gs) => gs; None => panic("missing body groups") }
+  gp_must(gb.items[0].items.items[0].agents.items.length() == 2, "input group unchanged")
+  // Cache hit reuses both output arrays by reference.
+  let (out2, unknown2) = core.list_known(body)
+  gp_must(unknown2.join(",") == "nova,quasar", "cached unknown list")
+  gp_must(physical_equal(out2.days.items, out1.days.items), "cached days reused")
+  let g2 = match out2.groups { Some(gs) => gs; None => panic("missing out2 groups") }
+  gp_must(physical_equal(g2.items, g1.items), "cached groups reused")
+}

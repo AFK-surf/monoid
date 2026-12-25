@@ -953,7 +953,10 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
       if self.station_searches.find_partial && self.station_searches.find_defer {
         match self.router.active_sub_view(id) {
           Some(prev) => return Some(protocol::CoreEvent::View(id, prev))
-          None => ()
+          None => match self.router.active_sub_value(id) {
+            Some(prev) => return Some(protocol::CoreEvent::Value(id, prev, None))
+            None => ()
+          }
         }
       }
       rows
