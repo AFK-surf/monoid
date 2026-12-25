@@ -616,13 +616,18 @@ CREATE TABLE IF NOT EXISTS inbox_state (
 );
 -- The emails each account came with here (store/account-emails.ts), kept though the account's email changes: what is
 -- kept by an email alone is told by it whose it was. first_at, last_at: when seen with it, unix ms; 0: before the
--- station kept when.
+-- station kept when. cred_iat: when the newest credential with it was issued, unix seconds (0: not said). settled:
+-- whether the marks kept by it (store/account-marks.ts) were dealt with. shown: the email in the case its newest
+-- credential says it, which marks are kept by ('': not said).
 CREATE TABLE IF NOT EXISTS account_emails (
   ws TEXT NOT NULL,
   sub TEXT NOT NULL,
   email TEXT NOT NULL,
   first_at INTEGER NOT NULL,
   last_at INTEGER NOT NULL,
+  cred_iat INTEGER NOT NULL DEFAULT 0,
+  settled INTEGER NOT NULL DEFAULT 0,
+  shown TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (ws, sub, email)
 ) WITHOUT ROWID;
 -- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
@@ -2016,6 +2021,11 @@ export function addConvColumn(db: DatabaseSync): void {
 export function addProjectColumns(db: DatabaseSync): void {
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").get() && !has(db, "pins", "folder")) db.exec("ALTER TABLE pins ADD COLUMN folder TEXT");
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_creators'").get() && !has(db, "session_creators", "initial_folder")) db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_emails'").get()) {
+    for (const column of ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"]) {
+      if (!has(db, "account_emails", column.slice(0, column.indexOf(" ")))) db.exec(`ALTER TABLE account_emails ADD COLUMN ${column}`);
+    }
+  }
   const hasPresetProjectsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preset_projects'").get() !== undefined;
   if (hasPresetProjectsTbl && !has(db, "preset_projects", "meta")) db.exec("ALTER TABLE preset_projects ADD COLUMN meta TEXT");
   const hasRenameEventsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_rename_events'").get() !== undefined;

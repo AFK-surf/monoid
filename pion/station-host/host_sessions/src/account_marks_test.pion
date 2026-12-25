@@ -1,0 +1,195 @@
+import "base_codec"
+import "host_mesh"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The Node station's twin runs the same cases of `station/test/fixtures/account-marks.json`: station/test/account-marks.test.ts.
+
+let AM_MARKS : String = "SELECT 'reads '||viewer||' '||thread||' '||n||' '||at AS x FROM reads UNION ALL SELECT 'dismissed '||viewer||' '||thread||' '||n||' '||at FROM dismissed UNION ALL SELECT 'thread_mentions '||viewer||' '||thread||' '||n||' '||at FROM thread_mentions UNION ALL SELECT 'hidden_chats '||viewer||' '||thread FROM hidden_chats UNION ALL SELECT 'shown_chats '||viewer||' '||thread FROM shown_chats UNION ALL SELECT 'muted_chats '||viewer||' '||thread FROM muted_chats UNION ALL SELECT 'kept_chats '||viewer||' '||thread FROM kept_chats UNION ALL SELECT 'pins '||viewer||' '||session||' '||at||' '||COALESCE(folder,'NULL') FROM pins UNION ALL SELECT 'identities '||viewer||' '||slack_user||' '||at FROM identities"
+
+fn am_said(db : sql_db::Db, sql : String) -> String {
+  match db.all(sql, []) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(text_column(r, "x")) }
+      out.sort()
+      out.join("\n")
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+fn am_run(db : sql_db::Db, sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) } }
+
+fn am_viewer(ws : String, sub : String, email : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub, email, name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
+}
+
+fn am_strs(j : base_codec::Json, k : String) -> Option[Array[String]] {
+  match base_codec::json_get(j, k) {
+    Some(Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs { match x { Str(s) => out.push(s); _ => panic("fixture: " + k) } }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+fn am_str(j : base_codec::Json, k : String) -> String { str_of(j, k).unwrap_or("") }
+
+fn am_int(j : base_codec::Json, k : String) -> Int64 { station_store::json_i64(base_codec::json_get(j, k).unwrap_or(base_codec::json_null())).unwrap_or(0L) }
+
+test "each case of a person's marks as their email changes or goes to another account" (w : World) {
+  station_sys::set_world(w)
+  let root = match base_codec::json_parse(gc_read_repo_file("station/test/fixtures/account-marks.json")) { Ok(j) => j; Err(e) => panic(e) }
+  let cases = match base_codec::json_get(root, "cases") { Some(Arr(xs)) => xs; _ => panic("no cases") }
+  debug_assert(cases.length() >= 15, "the cases")
+  let wrong : Array[String] = []
+  for c in cases {
+    let db = su_open_db(":memory:")
+    for sql in am_strs(c, "setup").unwrap_or([]) { am_run(db, sql) }
+    let emails = AccountEmails::new()
+    let steps = match base_codec::json_get(c, "steps") { Some(Arr(xs)) => xs; _ => panic("no steps") }
+    for i in 0..<steps.length() {
+      let s = steps[i]
+      let what = "\n" + am_str(c, "name") + ", step " + (i + 1).to_string()
+      for sql in am_strs(s, "sql").unwrap_or([]) { am_run(db, sql) }
+      let told : Array[String] = []
+      for e in emails.came(db, "", am_viewer(am_str(s, "ws"), am_str(s, "sub"), am_str(s, "email")), am_int(s, "at"), iat=am_int(s, "iat"), home=fn() { "home" }) { if !told.contains(e) { told.push(e) } }
+      told.sort()
+      let hold = fn(name : String, got : String) -> Unit {
+        match am_strs(s, name) {
+          Some(should) => { should.sort(); if should.join("\n") != got { wrong.push(what + ", " + name + ":\n" + got + "\nnot\n" + should.join("\n")) } }
+          None => ()
+        }
+      }
+      hold("marks", am_said(db, AM_MARKS))
+      hold("emails", am_said(db, "SELECT ws||' '||sub||' '||email AS x FROM account_emails"))
+      hold("times", am_said(db, "SELECT sub||' '||email||' '||first_at||' '||last_at AS x FROM account_emails"))
+      hold("told", told.join("\n"))
+    }
+    db.close()
+  }
+  if wrong.length() > 0 { panic(wrong.join("\n")) }
+}
+
+test "the archive's own list of pinned and kept chats follows the marks brought" {
+  let db = su_open_db(":memory:")
+  let emails = AccountEmails::new()
+  let _ = emails.came(db, "", am_viewer("w1", "acct-lin", "lin@example.test"), 1L)
+  am_run(db, "INSERT INTO pins(viewer,session,at) VALUES('lin@example.test','s1',1);INSERT INTO kept_chats(viewer,thread) VALUES('lin@example.test',4)")
+  let _ = emails.came(db, "", am_viewer("w1", "acct-lin", "lin.new@example.test"), 2L)
+  let _ = emails.came(db, "", am_viewer("w1", "acct-mei", "lin@example.test"), 3L)
+  let rows = fn(t : String, of : String, by : String) -> String { am_said(db, "SELECT m.viewer||' '||m." + by + " AS x FROM " + t + " a JOIN " + of + " m ON m.rowid=a.position AND m." + by + "=a." + by) }
+  debug_assert(rows("archive_pin_rows", "pins", "session") == "lin.new@example.test s1", rows("archive_pin_rows", "pins", "session"))
+  debug_assert(rows("archive_keep_rows", "kept_chats", "thread") == "lin.new@example.test 4", rows("archive_keep_rows", "kept_chats", "thread"))
+  debug_assert(am_said(db, "SELECT count(*)||'' AS x FROM archive_pin_rows") == "1", "no row of the pin moved away")
+  db.close()
+}
+
+test "marks are found by who made them, never by reading every row" {
+  let db = su_open_db(":memory:")
+  for t in MARK_TABLES {
+    for sql in ["SELECT viewer FROM " + t.name + " WHERE viewer>'a' ORDER BY viewer LIMIT 1", t.copy.replace("{of}", " AND ?3=?3"), "DELETE FROM " + t.name + " WHERE viewer=?1"] {
+      let args : Array[base_codec::Json] = []
+      for n in ["?1", "?2", "?3"] { if sql.contains(n) { args.push(base_codec::json_str("a")) } }
+      match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+        Ok(rows) => {
+          for r in rows {
+            let step = text_column(r, "detail")
+            debug_assert(!step.starts_with("SCAN") || step == "SCAN CONSTANT ROW", sql + ": " + step)
+          }
+        }
+        Err(e) => panic(e.message)
+      }
+    }
+  }
+  db.close()
+}
+
+test "what a person refused stays refused with their new email, and one who takes the old one is not bound to who had it" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("account-marks")
+  let db = ai_open_db(dir)
+  let emails = AccountEmails::new()
+  let (old, new) = ("lin@example.test", "lin.new@example.test")
+  let _ = emails.came(db, dir, am_viewer("w1", "acct-lin", old), 1L)
+  am_run(db, "INSERT INTO identities(viewer,slack_user,at) VALUES('" + old + "','U1',1)")
+  debug_assert(identity_optout_add(dir, old, "U2").is_ok(), "refused")
+  debug_assert(!identity_refused(db, dir, old, "U1") && identity_refused(db, dir, old, "U2"), "before any change")
+  // Another account takes the email first: who it was bound to is put by, and never theirs, nor told as anyone's.
+  let _ = emails.came(db, dir, am_viewer("w1", "acct-mei", old), 9L)
+  debug_assert(readops_core::viewer_slack_users(db, old).unwrap_or(["?"]).length() == 0, "the next holder has none")
+  debug_assert(identity_refused(db, dir, old, "U1"), "the platform may still say the old email of U1")
+  debug_assert(!identity_refused(db, dir, old, "U9"), "one nobody had is theirs to have")
+  let _ = emails.came(db, dir, am_viewer("w1", "acct-lin", new), 10L)
+  debug_assert(readops_core::viewer_slack_users(db, new).unwrap_or([]) == ["U1"], "the account has its own back")
+  debug_assert(identity_refused(db, dir, new, "U2"), "refused with the email of before")
+  debug_assert(am_said(db, "SELECT viewer||' '||slack_user AS x FROM identities") == new + " U1", am_said(db, "SELECT viewer||' '||slack_user AS x FROM identities"))
+  db.close()
+}
+
+test "a platform user refused with an account's new email is not bound there as another takes the old one" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("account-marks-refused")
+  let db = ai_open_db(dir)
+  let emails = AccountEmails::new()
+  let (old, new) = ("lin@example.test", "lin.new@example.test")
+  let _ = emails.came(db, dir, am_viewer("w1", "acct-lin", old), 1L)
+  am_run(db, "INSERT INTO identities(viewer,slack_user,at) VALUES('" + old + "','U1',1),('" + old + "','U3',1)")
+  let _ = emails.came(db, dir, am_viewer("w1", "acct-lin", new), 2L)
+  // They let go of U1 with the new email; the old email's own row stays till another takes it.
+  am_run(db, "DELETE FROM identities WHERE viewer='" + new + "' AND slack_user='U1'")
+  debug_assert(identity_optout_add(dir, new, "U1").is_ok(), "refused")
+  let told = emails.came(db, dir, am_viewer("w1", "acct-mei", old), 9L)
+  let left = am_said(db, "SELECT viewer||' '||slack_user AS x FROM identities")
+  debug_assert(left == new + " U3", "U1 stays let go: " + left)
+  debug_assert(!told.contains(new), "nothing of theirs changed: " + told.join(","))
+  db.close()
+}
+
+test "a platform user bound to an email in another case stays bound where the refusals cannot be read" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("account-marks-case")
+  let db = ai_open_db(dir)
+  am_run(db, "INSERT INTO identities(viewer,slack_user,at) VALUES('lin@example.test','U1',1)")
+  debug_assert(station_sys::write_file_atomic(dir + "/identities-optout.json", "{not-json".to_bytes(), mode=384), "corrupt refusals")
+  let _ = AccountEmails::new().came(db, dir, am_viewer("w1", "acct-lin", "Lin@Example.test"), 1L)
+  let left = am_said(db, "SELECT viewer||' '||slack_user AS x FROM identities")
+  debug_assert(left == "Lin@Example.test U1", "U1 stays bound: " + left)
+  db.close()
+}
+
+test "the names an email is kept by are looked for once a table, however many rows two accounts share" {
+  let db = su_open_db(":memory:")
+  let hour = 3600000L
+  am_run(db, "INSERT INTO account_emails(ws,sub,email,first_at,last_at) VALUES('w1','acct-lin','lin@example.test'," + hour.to_string() + "," + (2L * hour).to_string() + "),('w1','acct-mei','lin@example.test'," + (10L * hour).to_string() + "," + (11L * hour).to_string() + ")")
+  for i in 0..<40 { am_run(db, "INSERT INTO reads(viewer,thread,n,at) VALUES('lin@example.test'," + i.to_string() + ",1," + (hour + i.to_int64()).to_string() + ")") }
+  let looks = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit { if sql.starts_with("WITH RECURSIVE v") { looks[0] += 1 } }))
+  let _ = AccountEmails::new().came(db, "", am_viewer("w1", "acct-mei", "lin@example.test"), 12L * hour)
+  db.set_query_observer(None)
+  debug_assert(am_said(db, "SELECT count(*)||'' AS x FROM reads WHERE viewer='account:acct-lin'") == "40", "each put by for who made it")
+  debug_assert(looks[0] > 0 && looks[0] <= 27, looks[0].to_string() + " looks for the names")
+  db.close()
+}
+
+test "everyone's devices read the shared list again whole as who rows are by changes" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("account-marks-everyone")
+  let db = quiet_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let before = ev.log.at()
+  for who in ["lin.new@example.test", "*"] { tell_chats_changed(ev, who) }
+  debug_assert(told_since(ev, before, "chat-changed") == 2, "both are told")
+  debug_assert(ev.shared.pending_whole, "the shared list is read whole")
+  db.close()
+}
+
+test "an email, or a name marks are put by under, is no platform's user" {
+  for no in ["lin@example.test", "account:acct-lin", "unclaimed:lin"] { debug_assert(valid_platform_user_id(no) == "", no) }
+  debug_assert(valid_platform_user_id("ou_lin") == "ou_lin", "a Feishu user")
+}

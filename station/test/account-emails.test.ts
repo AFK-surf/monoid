@@ -51,7 +51,7 @@ test("a member's request keeps the email their account came with, and a changed 
 test("one who names no account is not kept", (t) => {
   const { store, rows } = world(t);
   const emails = new AccountEmails(store.db);
-  for (const who of [{ sub: "" }, { email: " " }, { workspace: "" }, { sub: "lin@example.com" }]) emails.came({ ...lin, ...who }, 1);
+  for (const who of [{ sub: "" }, { email: " " }, { workspace: "" }, { sub: "lin@example.com" }, { workspace: "00000000000000000000000000" }]) emails.came({ ...lin, ...who }, 1);
   assert.deepEqual(rows(), []);
 });
 
@@ -84,6 +84,11 @@ test("an email kept with its time keeps it as the mesh names it with none", (t) 
   ]));
   const seen = new SeenDevices(file);
   new AccountEmails(store.db, () => seen.accounts()).takeSeen();
+  assert.deepEqual(rows(), ["w1 acct-lin lin.new@example.com 40000000 40000000", "w1 acct-lin lin@example.com 36000000 36000000"]);
+  // A device is seen by a credential from before a change too: it is no later use of an email kept already.
+  writeFileSync(file, JSON.stringify([{ workspace: "w1", sub: "acct-lin", email: "lin@example.com", device: "d1", base: null, kind: null, label: null, first_seen: 5, last_seen: 90_000, emails_before: [] }]));
+  const later = new SeenDevices(file);
+  new AccountEmails(store.db, () => later.accounts()).takeSeen();
   assert.deepEqual(rows(), ["w1 acct-lin lin.new@example.com 40000000 40000000", "w1 acct-lin lin@example.com 36000000 36000000"]);
 });
 

@@ -316,6 +316,10 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   if (call.method == "PUT" || call.method == "DELETE") && n == 3 && parts[0] == "me" && parts[1] == "slack" {
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let user = seg(parts[2])
+    // (an email, or a name marks are put by under, is no platform's user: bound, it would be told as the viewer's)
+    if call.method == "PUT" && (user.contains("@") || user.starts_with(PARKED) || user.starts_with(readops_core::UNCLAIMED)) {
+      return Some(said_error(400,"not a platform user: " + user))
+    }
     let res = if call.method == "PUT" {
       db.run("INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",[base_codec::json_str(viewer.email),base_codec::json_str(user),sql_db::int64_to_json(clock_now_ms(w))])
     } else {

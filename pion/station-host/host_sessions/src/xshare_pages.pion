@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "station_common"
+import "readops_core"
 import "station_store"
 import "http"
 import "sql_db"
@@ -18,6 +19,7 @@ pub enum XPage {
 }
 
 pub struct XViewer {
+  pub sub : String
   pub email : String
   pub role : String
   pub workspace : String
@@ -80,12 +82,27 @@ fn xs_slack_bare_user(raw : String) -> Option[String] {
   }
 }
 
-fn XShares::is_starter(self : XShares, created_by : Option[String], viewer_email : String) -> Bool {
-  let creator = match created_by {
+// `chat`'s starter: by the account that began it, where its email has changed or gone to another since (readops_core
+// `accounts.pion`).
+fn XShares::is_starter(self : XShares, chat : station_store::ShareChat, viewer : XViewer) -> Bool {
+  let raw = match chat.created_by {
     Some(s) if s != "" => s
     _ => return false
   }
+  let accounts = match readops_core::accounts_of(self.db) { Ok(a) => a; Err(_) => return false }
+  let viewer_email = accounts.viewer(base_codec::json_obj([("sub", base_codec::json_str(viewer.sub)), ("email", base_codec::json_str(viewer.email))]))
   if viewer_email == "" { return false }
+  // (an email is its account's alone: what `identities` says is of platform users)
+  if raw.contains("@") {
+    let at = match self.db.first("SELECT created_at FROM threads WHERE id=?1", [sql_db::int64_to_json(chat.id)]) { Ok(Some(r)) => readops_core::num(sql_db::row_val(r, "created_at")); _ => 0.0 }
+    let sub = match chat.home {
+      Some(h) => match readops_core::session_account(self.db, base_codec::json_str(h)) { Ok(s) => s; Err(_) => return false }
+      None => ""
+    }
+    let creator = accounts.name(raw, at, sub~)
+    return !creator.starts_with(readops_core::UNCLAIMED) && station_common::ascii_lower(creator) == station_common::ascii_lower(viewer_email)
+  }
+  let creator = raw
   if station_common::ascii_lower(creator) == station_common::ascii_lower(viewer_email) {
     return true
   }
@@ -141,7 +158,7 @@ fn XShares::share_page(self : XShares, viewer : XViewer, key : String, body : St
   if !stopping && (match kept { Some(k) => k.id != chat.id; None => true }) && live.is_some() {
     return Err((409, "another chat of this agent is shared: stop sharing that one first"))
   }
-  if !self.is_starter(chat.created_by, viewer.email) && !xs_manager(viewer) { return Err((403, "only the chat's starter or a workspace owner or admin may share it")) }
+  if !self.is_starter(chat, viewer) && !xs_manager(viewer) { return Err((403, "only the chat's starter or a workspace owner or admin may share it")) }
   // One workspace more (`add`): with whom else and whether to write as the station keeps this chat's share.
   match prop(i, "add") {
     Obj(_) => {
@@ -581,7 +598,7 @@ fn xshare_page_of(viewer : host_mesh::Viewer, method : String, path : String, bo
   if method != "PUT" { return None }
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
-  let who = XViewer::{ email: viewer.email, role: viewer.role, workspace: viewer.workspace, home: viewer.home }
+  let who = XViewer::{ sub: viewer.sub, email: viewer.email, role: viewer.role, workspace: viewer.workspace, home: viewer.home }
   if parts.length() >= 3 && parts[0] == "sessions" && parts[2] == "xshare" { return Some(XShareChat(who, http::url_decode(parts[1].replace("+", "%2B")), body)) }
   if parts.length() >= 2 && parts[0] == "xshare" && parts[1] == "hosts" { return Some(XTrustHost(who, body)) }
   None

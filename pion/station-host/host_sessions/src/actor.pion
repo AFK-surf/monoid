@@ -1359,7 +1359,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
-              account_emails.came(db, data, ask.viewer, owner.wall_ms(w))
+              let moved = account_emails.came(db, data, ask.viewer, owner.wall_ms(w), iat=host_mesh::credential_issued(ask.viewer), home=fn() { home_workspace(w, data).unwrap_or("") })
+              if moved.length() > 0 {
+                publish()
+                for email in moved { tell_chats_changed(remoting.events, email) }
+              }
               if ask.viewer.workspace != "" && ask.viewer.email != "" {
                 let vk = ask.viewer.workspace + "\u{0}" + station_common::ascii_lower(ask.viewer.email.trim())
                 if !identity_checked_viewers.contains(vk) {
