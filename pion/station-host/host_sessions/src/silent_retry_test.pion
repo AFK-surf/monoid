@@ -260,9 +260,16 @@ test "silent retry handover: preserves silentRetries and netWaiting=false across
   debug_assert(silent_retries_of(owner4, "s_ns") == 1 && is_silent_wait(owner4, "s_ns"), "s_ns restored as silent wait")
   debug_assert(!net_model_waited_on(owner4, "agy") && net_failures_of(owner4, "s_ns") == 0, "s_ns handover does not re-populate NET_PROBES")
 
-  // context_cleared(keep_waiting=false) clears SILENT_RETRIES and SILENT_WAITING.
+  // abandon_waiting must not clear NET_STARTS / silent retry budgets (pending_turns calls it on redelivery).
+  let ns_sk = owner4.slot_key("s_ns")
+  NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(ns_sk, 2) })
+  abandon_waiting(owner4, "s_ns")
+  debug_assert(net_count_of(NET_STARTS, owner4, "s_ns") == 2, "abandon_waiting preserves NET_STARTS")
+  debug_assert(silent_retries_of(owner4, "s_ns") == 1 && is_silent_wait(owner4, "s_ns"), "abandon_waiting preserves silent retry state")
+
+  // context_cleared(keep_waiting=false) clears SILENT_RETRIES, SILENT_WAITING, and NET_STARTS via net_forget.
   context_cleared(db, owner4, "s_ns", false, keep_waiting=false)
-  debug_assert(silent_retries_of(owner4, "s_ns") == 0 && !is_silent_wait(owner4, "s_ns"), "context_cleared clears silent retry state")
+  debug_assert(silent_retries_of(owner4, "s_ns") == 0 && !is_silent_wait(owner4, "s_ns") && net_count_of(NET_STARTS, owner4, "s_ns") == 0, "context_cleared clears silent retry state and NET_STARTS")
 
   engine4.close()
   engine3.close()

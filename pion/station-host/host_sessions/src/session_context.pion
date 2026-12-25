@@ -601,6 +601,7 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
   cancel_model_switch(owner,key)
   if !keep_waiting {
     abandon_waiting(owner,key)
+    net_forget(owner,key)
     let _ = owner.failover.overloaded_retries.remove(key)
     let _ = stop_wait_in_db(db,key)
   }

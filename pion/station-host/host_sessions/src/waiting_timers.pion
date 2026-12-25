@@ -330,7 +330,6 @@ fn cancel_waiting(owner : TurnOwner, key : String) -> Unit {
 fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
   disarm_waiting(owner, key)
   borrow_abandon(owner, key)
-  net_forget(owner, key)
 }
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
