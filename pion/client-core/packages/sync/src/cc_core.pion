@@ -451,6 +451,7 @@ pub struct ClientCore {
   /// (`station_activity.pion`).
   mut runtime_topics : Option[(String) -> Bool]
   mut on_station_shown : Option[(Option[String]) -> Unit]
+  mut on_dht_followed : Option[() -> Unit]
   /// Whether a host drains `outbox` frames via `station_tally_refresh` (`core_runtime` / `core_gate`):
   /// when true, station row/overview hooks skip standalone direct pushes and let the frame drain run once.
   mut frame_driven : Option[() -> Bool]
@@ -956,6 +957,7 @@ pub fn ClientCore::new(
     uploaded_here_order: [],
     runtime_topics: None,
     on_station_shown: None,
+    on_dht_followed: None,
     frame_driven: None,
     lock_pairing_prompts: [],
     pair: PairState::new(),

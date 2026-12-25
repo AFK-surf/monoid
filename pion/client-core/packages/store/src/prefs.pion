@@ -1050,7 +1050,7 @@ pub fn apply_prefs_patch(
     None => ()
   }
   match prefs.get("dht") {
-    Some(base_codec::Json::Str("off")) => ()
+    Some(base_codec::Json::Str("on")) | Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:dht")
     None => ()
   }
@@ -1416,15 +1416,9 @@ pub fn dismiss_station_update(db : sql::Sql, station : String, version : String)
   update_device_prefs(db, fn(cur) { Ok(dismiss_station_update_in(cur, station, version)) })
 }
 
-/// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`, 1:1 with `prefs.ts` `dhtOn`).
-pub fn prefs_dht_on(db : sql::Sql) -> Bool {
-  match get_device_prefs(db) {
-    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "dht") {
-      Some(base_codec::Json::Str("off")) => false
-      _ => true
-    }
-    sql::SqlResult::Err(_) => true
-  }
+/// Whether the person turned Mainline DHT lookup on for this device (`prefs.dht == "on"`; off unless they did).
+pub fn prefs_dht_on_in(p : base_codec::Json) -> Bool {
+  base_codec::json_get(p, "dht") is Some(base_codec::Json::Str("on"))
 }
 
 /// Canonical DSCP value (1..63) configured on this device (`prefs.meshDscp`), or `None` when off (`prefs.ts` `meshDscpOf`).

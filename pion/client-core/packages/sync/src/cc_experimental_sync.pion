@@ -192,6 +192,7 @@ fn ClientCore::owns_experimental_push(self : ClientCore) -> Bool {
 }
 
 fn ClientCore::on_experimental_effective_changed(self : ClientCore) -> Unit {
+  self.follow_account_dht()
   self.inbox_memo.shown.clear()
   self.refresh_prefs_topic()
   self.device_touch("workspaceMarks")
@@ -396,6 +397,15 @@ fn ClientCore::apply_local_experimental_patch(
       }
     }
     _ => return
+  }
+  self.put_account_switches(entries, fill)
+}
+
+/// Put switches chosen here over the account's (pending till the cloud took them; with `fill`, only those unsaid) and
+/// push them. Only the slot that owns the push, signed in, writes any.
+fn ClientCore::put_account_switches(self : ClientCore, entries : Array[(String, Bool)], fill : Bool) -> Unit {
+  if !self.owns_experimental_push() || self.membership.effective_sub().length() == 0 {
+    return
   }
   let doc = self.load_experimental_sync_doc()
   let eff = store::experimental_sync_effective_map(doc)
@@ -620,6 +630,7 @@ fn ClientCore::apply_cloud_experimental_from_me(self : ClientCore, sub : String,
     None => ()
   }
   self.experimental_sync.me_seen = true
+  self.follow_account_dht()
   let cur = self.load_experimental_sync_doc()
   let before_eff = exp_effective_key(cur)
   if self.promote_legacy_seed_if_ready(cur) {

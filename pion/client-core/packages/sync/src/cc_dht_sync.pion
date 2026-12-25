@@ -1,0 +1,45 @@
+// The DHT switch (`prefs.dht`, 设置 › 网络与同步) of every device of an account: one choice, said on any of them. It is
+// carried as the switch `dht` of `/v1/me/experimental` (`cc_experimental_sync.pion`), which keeps any key and says each
+// change on `/v1/events`. What the account says is written into the device's own prefs, which are all the mesh and the
+// pages read, so it stands offline and at the next start too. An account that never chose leaves the device's as it is.
+
+import "base_codec"
+import "store"
+
+let DHT_SWITCH : String = "dht"
+
+/// A validated `prefs.set` `dht` chosen here, made the account's: `on`, or off for anything else (none said too, so a
+/// device that had it on turns it off).
+fn ClientCore::apply_local_dht_choice(self : ClientCore, raw : base_codec::Json, fill : Bool) -> Unit {
+  self.put_account_switches([(DHT_SWITCH, raw is base_codec::Json::Str("on"))], fill)
+}
+
+/// The device's `prefs.dht` as the account now says it, where the two differ; the mesh told to bind anew by it
+/// (`on_dht_followed`). Prefs that cannot be read or written stay: asked again by the next `/v1/me`.
+fn ClientCore::follow_account_dht(self : ClientCore) -> Unit {
+  if !self.owns_experimental_push() || self.membership.effective_sub().length() == 0 {
+    return
+  }
+  let doc = self.load_experimental_sync_doc()
+  let on = match store::experimental_sync_effective_map(doc).get(DHT_SWITCH) {
+    Some(v) if !self.experimental_sync.db_unreadable => v
+    _ => return
+  }
+  if on == self.prefs_dht_on() {
+    return
+  }
+  let said = if on { base_codec::json_str("on") } else { base_codec::json_null() }
+  if self.patch_prefs_doc(base_codec::json_obj([("dht", said)]), false) is Err(_) {
+    return
+  }
+  self.refresh_prefs_topic()
+  match self.on_dht_followed {
+    Some(f) => f()
+    None => ()
+  }
+}
+
+/// Told once the account's choice moved this device's `prefs.dht` (its own `prefs.set` is not told here).
+pub fn ClientCore::set_on_dht_followed(self : ClientCore, f : Option[() -> Unit]) -> Unit {
+  self.on_dht_followed = f
+}

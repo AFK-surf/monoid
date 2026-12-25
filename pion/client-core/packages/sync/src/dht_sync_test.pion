@@ -1,0 +1,50 @@
+// The DHT switch kept the same on every device of an account (`cc_dht_sync.pion`).
+
+import "store"
+
+fn dhs_event(core : ClientCore, sub : String, rev : Int, switches : String) -> Unit {
+  core.on_cloud_event(sub, CloudEvent::Other("experimental", exs_parse("{\"experimental\":" + switches + ",\"rev\":" + rev.to_string() + "}")))
+}
+
+test "dht sync: a choice here is sent as an explicit boolean, and the account's is taken from another device" {
+  let (core, reqs) = exs_make_core("u-alice")
+  let told = [0]
+  core.set_on_dht_followed(Some(fn() -> Unit { told[0] += 1 }))
+  exs_must(!core.prefs_dht_on(), "off by default")
+
+  let _ = exs_prefs_set(core, 1L, "{\"dht\":\"on\"}")
+  exs_must(reqs.length() == 1 && exs_exp_str(reqs[0].body) == "{\"dht\":true}", "on sent")
+  // (another device's word come before the cloud took this one: the later choice here stands)
+  dhs_event(core, "u-alice", 1, "{\"dht\":false}")
+  exs_must(core.prefs_dht_on(), "a choice on its way stands")
+  (reqs[0].k)(Ok(exs_parse("{\"experimental\":{\"dht\":true},\"rev\":2}")))
+  exs_must(core.prefs_dht_on() && told[0] == 0, "on, its own choice told by no one")
+
+  // Turned off on another device.
+  dhs_event(core, "u-alice", 3, "{\"dht\":false}")
+  exs_must(!core.prefs_dht_on() && told[0] == 1, "turned off by the other device, the mesh told once")
+  exs_must(store::get_device_prefs(core.db) is Ok(p) && !store::prefs_dht_on_in(p), "off in what is kept")
+  dhs_event(core, "u-alice", 4, "{\"dht\":false,\"board\":true}")
+  exs_must(told[0] == 1, "nothing told where the DHT did not move")
+  exs_must(reqs.length() == 1, "what another device said is not sent back")
+
+  // Cleared here is an explicit off for the others.
+  dhs_event(core, "u-alice", 5, "{\"dht\":true}")
+  exs_must(core.prefs_dht_on() && told[0] == 2, "turned on by the other device")
+  let _ = exs_prefs_set(core, 2L, "{\"dht\":null}")
+  exs_must(!core.prefs_dht_on(), "off here at once")
+  exs_must(reqs.length() == 2 && exs_exp_str(reqs[1].body) == "{\"dht\":false}", "off sent")
+}
+
+test "dht sync: an account that never chose leaves the device's as it is, and another account's word is not taken" {
+  let (core, reqs) = exs_make_core("u-alice")
+  let _ = store::put_account_doc(core.db, "prefs", "{\"dht\":\"on\"}")
+  dhs_event(core, "u-alice", 1, "{\"board\":true}")
+  exs_must(core.prefs_dht_on(), "the account said nothing of it")
+  dhs_event(core, "u-bob", 2, "{\"dht\":false}")
+  exs_must(core.prefs_dht_on(), "another account's")
+  // Offline while it was turned off elsewhere: taken with the next `/v1/me`.
+  let me = exs_me("u-alice", "{\"user\":{\"sub\":\"u-alice\",\"email\":\"u-alice@example.com\"},\"sub\":\"u-alice\",\"workspaces\":[],\"user_experimental\":{\"experimental\":{\"dht\":false},\"rev\":2}}")
+  exs_must(core.accept_account_me(me, "", req_seq=1L, now_ms=100L) is Ok(_), "me")
+  exs_must(!core.prefs_dht_on() && reqs.length() == 0, "off as the account says")
+}

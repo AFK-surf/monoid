@@ -1091,6 +1091,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None
   self.on_station_shown = None
+  self.on_dht_followed = None
   self.frame_driven = None
   // (nothing waits behind the workspace in view once the session stops)
   self.in_view_waits_let_go()

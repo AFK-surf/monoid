@@ -95,14 +95,12 @@ fn ClientCore::prefs_device_word(self : ClientCore, key : String) -> Option[Stri
   }
 }
 
-/// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`), reading `current_prefs_doc()`.
+/// Whether Mainline DHT lookup is enabled on this device (`store::prefs_dht_on_in`), reading `current_prefs_doc()`.
+/// Off where the prefs cannot be read: a company's network may flag the DHT, so only a choice read contacts it.
 pub fn ClientCore::prefs_dht_on(self : ClientCore) -> Bool {
   match self.current_prefs_doc() {
-    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "dht") {
-      Some(base_codec::Json::Str("off")) => false
-      _ => true
-    }
-    sql::SqlResult::Err(_) => true
+    sql::SqlResult::Ok(p) => store::prefs_dht_on_in(p)
+    sql::SqlResult::Err(_) => false
   }
 }
 

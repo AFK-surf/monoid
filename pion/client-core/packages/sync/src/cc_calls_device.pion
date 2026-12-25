@@ -334,6 +334,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Some(exp_raw) => self.apply_local_experimental_patch(exp_raw, fill_flag)
         None => ()
       }
+      match base_codec::json_get(params, "dht") {
+        Some(raw) => self.apply_local_dht_choice(raw, fill_flag)
+        None => ()
+      }
       if base_codec::json_get(params, "reports").is_some() {
         self.reports_choice_kept(prefs_reports_off(committed))
       }

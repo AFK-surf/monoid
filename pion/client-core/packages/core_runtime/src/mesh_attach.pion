@@ -190,6 +190,7 @@ fn take_station_mesh(sess : RuntimeSession) -> Option[sync::StationMesh] {
   for s in all_slots(sess) {
     s.core.set_runtime_topics(None)
     s.core.set_on_station_shown(None)
+    s.core.set_on_dht_followed(None)
   }
   let departing = sess.slots.station_mesh
   sess.slots.station_mesh = None

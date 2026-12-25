@@ -1,7 +1,7 @@
 // 1:1 parity suite for:
 // - `client/core-ts/test/stale-build.test.ts` (all 4 cases)
 // - `client/core-ts/test/cpu-dial-prefs.test.ts` (busy-only `cpuDial` & `invalid_params`)
-// - `client/core-ts/test/dht-pref.test.ts` (`dht: "off"` & `invalid_params` on `"on"`/`false`)
+// - `client/core-ts/test/dht-pref.test.ts` (`dht`: `"on"` / `"off"` kept, `invalid_params` on anything else)
 // - `client/core-ts/test/features.test.ts` ([5],[6] scrubbing legacy `chatPage` and graduated `experimental` on `prefs.set`)
 // - `client/core-ts/test/progress-seq-profile-rev.test.ts` (all 3 cases: `progress.set` no-op/monotonic `seq`, same-rev `at` tie-break `progressSeq`, and `profile.flow.edit` + `profileFlow.rev`)
 
@@ -127,14 +127,20 @@ test "b6e3 cpu-dial-prefs & dht-pref & features [5],[6]: prefs.set validates cpu
   let p_cleared = b6e3_sb_wire(core, "{\"id\":8,\"call\":\"prefs.get\",\"params\":{}}")
   b6e3_sb_must(!p_cleared.contains("\"cpuDial\""), "cpuDial cleared")
 
-  // dht: "off" -> kept; "on" or false -> invalid_params; null -> cleared
+  // dht: off unless "on"; "on" and "off" -> kept; any other word or false -> invalid_params; null -> cleared
+  b6e3_sb_must(!core.prefs_dht_on(), "dht off by default")
   let ok_dht = b6e3_sb_wire(core, "{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"dht\":\"off\"}}")
   b6e3_sb_must(ok_dht.contains("\"ok\""), "dht off ok")
   b6e3_sb_must(b6e3_sb_wire(core, "{\"id\":10,\"call\":\"prefs.get\",\"params\":{}}").contains("\"dht\":\"off\""), "dht off persisted")
-  b6e3_sb_must(b6e3_sb_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"dht\":\"on\"}}").contains("\"code\":\"invalid_params\""), "dht on rejected")
+  b6e3_sb_must(!core.prefs_dht_on(), "dht off as said")
+  b6e3_sb_must(b6e3_sb_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"dht\":\"yes\"}}").contains("\"code\":\"invalid_params\""), "dht yes rejected")
   b6e3_sb_must(b6e3_sb_wire(core, "{\"id\":12,\"call\":\"prefs.set\",\"params\":{\"dht\":false}}").contains("\"code\":\"invalid_params\""), "dht false rejected")
+  b6e3_sb_must(!core.prefs_dht_on(), "a rejected write turns nothing on")
+  b6e3_sb_must(b6e3_sb_wire(core, "{\"id\":15,\"call\":\"prefs.set\",\"params\":{\"dht\":\"on\"}}").contains("\"ok\""), "dht on ok")
+  b6e3_sb_must(b6e3_sb_wire(core, "{\"id\":16,\"call\":\"prefs.get\",\"params\":{}}").contains("\"dht\":\"on\"") && core.prefs_dht_on(), "dht on persisted")
   let _ = b6e3_sb_wire(core, "{\"id\":13,\"call\":\"prefs.set\",\"params\":{\"dht\":null}}")
   b6e3_sb_must(!b6e3_sb_wire(core, "{\"id\":14,\"call\":\"prefs.get\",\"params\":{}}").contains("\"dht\""), "dht null cleared")
+  b6e3_sb_must(!core.prefs_dht_on(), "dht cleared is off")
 
   // features.test.ts [5] & [6]: legacy `chatPage: "nodes"` and graduated `experimental.projects` scrubbed on next `prefs.set`
   let _ = store::put_account_doc(

@@ -1,8 +1,10 @@
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 
-// 网络与同步's DSCP row: shown on macOS (0), Android (2), Linux (5); hidden on iOS (1), Windows (3), Web (4);
+// 网络与同步's DHT switch: on every platform (the account's choice), off till a person turns it on.
+// Its DSCP row: shown on macOS (0), Android (2), Linux (5); hidden on iOS (1), Windows (3), Web (4);
 // derives the 43 preset label from sf::product(); stays steady when picking and clearing at 320x700 @ 1.3x.
 
 ///|
@@ -51,5 +53,26 @@ test "网络与同步: picking and clearing DSCP at 320x700 @ 1.3x stays steady 
   t.run_for(ui::move_most_ms)
   if !(t.find("关闭") is Some(_)) {
     panic("cleared value should show off")
+  }
+}
+
+///|
+test "网络与同步: the DHT switch is on every platform, off till turned on, and says on or nothing" {
+  for platform in [0, 1, 2, 3, 4, 5] {
+    let asked : Array[String] = []
+    let t = setting_tester(.Network, 390.0, platform=platform, h=900.0, over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "prefs.set" { asked.push(settings::text(Some(params), "dht")) }
+        (base.call)(name, params, done)
+      } }
+    })
+    t.wheel(195.0, 450.0, 3000.0)
+    t.tap_text("通过 DHT 查找 Station")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("通过 DHT 查找 Station")
+    t.run_for(ui::move_most_ms)
+    if asked.length() != 2 || asked[0] != "on" || asked[1] != "" {
+      panic("the DHT switch on platform " + platform.to_string() + " wrote: " + asked.join(","))
+    }
   }
 }
