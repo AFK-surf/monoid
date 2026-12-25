@@ -81,6 +81,9 @@ test "plugin view api: OP_UI_INIT tells the view the API both speak and what thi
   let (v, _) = pva_load("ws-api-init", fx::view_counter_manifest)
   let said = proto::json_text(proto::obj(pv_init_fields(v)))
   pvt_must(said.contains("\"hostApi\":\"v1alpha1\"") && said.contains("\"capabilities\":[\"ui.tree\",\"ui.patch_state\"]") && said.contains("\"state\":"), said)
+  sf::set_language(Some("ja"))
+  pvt_must(proto::json_text(proto::obj(pv_init_fields(v))).contains("\"locale\":\"ja\""), "the app's language")
+  sf::set_language(Option::None)
   match proto::parse_manifest(fx::view_counter_manifest) {
     Ok(m) => pvt_must(plugin_view_api(m, "ws1") == Ok("v1alpha1"), "v1alpha1 both speak")
     Err(_) => panic("manifest")
@@ -99,10 +102,10 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "table: align columns columns[].align columns[].label columns[].title headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value sm",
     "flow|steps|pipeline: nodes nodes[].badge nodes[].body nodes[].label nodes[].note nodes[].sub nodes[].subtitle nodes[].title nodes[].tone",
     "progress: label max title tone value value_text",
-    "tabs: active bind height id items items[].id items[].label items[].title key min_height options state_key",
+    "tabs: active beside bind height id items items[].id items[].label items[].title key min_height options state_key",
     "details|collapse|accordion: bind id key label note open state_key subtitle title",
     "switch|toggle|check|checkbox: bind checked disabled key label note state_key subtitle title value",
-    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
+    "button|action|btn: action args bind busy by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
     "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
     "spark|sparkline: color height tone values width", "svg: height shapes svg texts viewBox width xml", "divider|sep|hr: ",
     "slider: bind disabled key label max min state_key step unit value",

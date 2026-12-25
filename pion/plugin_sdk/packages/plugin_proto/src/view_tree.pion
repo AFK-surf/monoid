@@ -1,0 +1,84 @@
+// A view's tree (`UiSetTree`) may leave its lists to the view's state: `{"type":"state","key":"files"}` in any list of it
+// stands for what state value `files` holds, `from` and `to` (its first and the one after its last, counted from 0) for a
+// part of it. A page of long lists then says them once, as they are read, and a press after that says only what changed,
+// not the page whole again. What a list of the state holds is taken as it is: nothing in it stands for more.
+
+/// The most of these read in one tree: each may hold the whole of the state.
+pub let TREE_STATE_READS_MOST : Int = 16
+
+struct TreeOver {
+  state : Json
+  mut reads : Int
+}
+
+/// `tree` with the lists it leaves to `state` in their places; one the state has not, or over TREE_STATE_READS_MOST, is
+/// nothing there.
+pub fn tree_over_state(tree : Json, state : Json) -> Json {
+  tree_over(tree, TreeOver::{ state, reads: 0 })
+}
+
+/// Whether `tree` leaves any of itself to the state.
+pub fn tree_reads_state(tree : Json) -> Bool {
+  match tree {
+    Json::Arr(xs) => {
+      for x in xs {
+        if tree_state_key(x) is Some(_) || tree_reads_state(x) {
+          return true
+        }
+      }
+      false
+    }
+    Json::Obj(fs) => {
+      for f in fs {
+        if tree_reads_state(f.1) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn tree_state_key(x : Json) -> Option[String] {
+  if jstr(x, "type") == Some("state") { jstr(x, "key") } else { None }
+}
+
+fn tree_over(t : Json, over : TreeOver) -> Json {
+  match t {
+    Json::Arr(xs) => {
+      let out : Array[Json] = []
+      for x in xs {
+        match tree_state_key(x) {
+          Some(key) => tree_state_put(x, key, over, out)
+          None => out.push(tree_over(x, over))
+        }
+      }
+      Json::Arr(out)
+    }
+    Json::Obj(fs) => {
+      let out : Array[(String, Json)] = []
+      for f in fs {
+        out.push((f.0, tree_over(f.1, over)))
+      }
+      Json::Obj(out)
+    }
+    other => other
+  }
+}
+
+fn tree_state_put(x : Json, key : String, over : TreeOver, out : Array[Json]) -> Unit {
+  over.reads += 1
+  if over.reads > TREE_STATE_READS_MOST {
+    return
+  }
+  let xs = jarr(over.state, key)
+  let n = xs.length().to_int64()
+  let within = fn(at : Int64) { if at < 0L { 0L } else if at > n { n } else { at } }
+  let mut i = within(jint_or(x, "from", 0L)).to_int()
+  let to = within(jint_or(x, "to", n)).to_int()
+  while i < to {
+    out.push(xs[i])
+    i += 1
+  }
+}

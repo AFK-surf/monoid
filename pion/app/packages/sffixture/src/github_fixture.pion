@@ -1,0 +1,237 @@
+import "codec"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+
+// GitHub as the made-up core answers `pion/plugin_sdk/examples/view_github_pr` (plugin-view-github, or a mode naming it):
+// lin's pull requests, every repository, person and check of them made up, its clock standing at 2026-12-25 10:06 UTC.
+// `STILLFAIL_FILM_GITHUB` is how it goes, read as it is asked: signed in to a list (none); `out` signed out, a code
+// confirmed after a while; `lapsed`, `expired`, `refused` and `web` a sign-in that is over, ran out, was refused, or is
+// not to be had; `none` no pull request; `offline` no answer at all; `stale` none but the first; `slow` a file's changes
+// that take a while; `bare` a pull request with no checks; `denied` one its organisation keeps from the app; `stays` a
+// sign-out that fails.
+
+///|
+let fix_github_plugin : String = "monoid.github-pr"
+
+///|
+let fix_github_granted : String = "[{\"key\":\"net.http\",\"params\":[\"https://api.github.com/*\"]},{\"key\":\"secret.signin\",\"params\":[\"github\",\"GitHub\",\"github.com\",\"api.github.com\"]},{\"key\":\"ui.view\",\"params\":[\"main_page\",\"GitHub PR\"]}]"
+
+///|
+/// Whether fixture `mode` has it: plugin-view-github (its page as its rail's place, on a wide frame), or one naming it.
+fn fix_github_view(mode : String) -> Bool {
+  mode.starts_with("plugin-view-github") || mode.contains(fix_github_plugin)
+}
+
+///|
+fn fix_github_how() -> String {
+  ui::env("STILLFAIL_FILM_GITHUB")
+}
+
+///|
+/// Said after `ms` of the app's clock.
+fn fix_github_later(ms : Double, done : () -> Unit) -> Unit {
+  ui::later_between_frames(ms, "github fixture", done)
+}
+
+///|
+fn fix_github_said(on : Bool) -> codec::Json {
+  settings::obj([("signedIn", if on { codec::Json::True } else { codec::Json::False }), ("kept", settings::str(if on { "device" } else { "" }))])
+}
+
+///|
+fn fix_github_refused(code : String) -> codec::Json {
+  settings::obj([("code", settings::str(code)), ("message", settings::str(code))])
+}
+
+///|
+/// Its sign-in's calls. Whether `name` is one.
+fn fix_github_signin(name : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
+  let how = fix_github_how()
+  match name {
+    "plugin.view.signin.status" => {
+      sfbase::plugin_view_clock.v = fn() { 1_798_193_160_000L }
+      done(if how == "web" { Err(fix_github_refused("unsupported")) } else { Ok(fix_github_said(!["out", "expired", "refused"].contains(how))) })
+    }
+    "plugin.view.signin.begin" =>
+    done(Ok(settings::obj([("flow", settings::str("flow-1")), ("userCode", settings::str("WDJB-MJHT")), ("verificationUri", settings::str("https://github.com/login/device")), ("site", settings::str("github.com")), ("expiresAt", fix_num(1798194060))])))
+    "plugin.view.signin.wait" =>
+    fix_github_later(2600.0, fn() {
+      done(match how {
+        "expired" => Err(fix_github_refused("signin_expired"))
+        "refused" => Err(fix_github_refused("signin_denied"))
+        _ => Ok(fix_github_said(true))
+      })
+    })
+    "plugin.view.signin.out" => done(if how == "stays" { Err(fix_github_refused("secure_store")) } else { Ok(fix_github_said(false)) })
+    "plugin.view.signin.cancel" => done(Ok(codec::Json::Null))
+    _ => return false
+  }
+  true
+}
+
+///|
+let fix_github_lists : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// One request of it answered (`plugin.view.http`).
+fn fix_github_http(params : codec::Json, done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit {
+  let how = fix_github_how()
+  let url = settings::text(Some(params), "url")
+  let body = params.stringify()
+  let say = fn(ms : Double, status : Int, body : String) {
+    fix_github_later(ms, fn() { done(Ok((settings::obj([("status", fix_num(status)), ("headers", codec::Json::Array([]))]), body.to_bytes()))) })
+  }
+  let list = url.ends_with("/graphql") && body.contains("viewer")
+  if list {
+    fix_github_lists.v += 1
+  }
+  if how == "offline" || (how == "stale" && list && fix_github_lists.v > 1) {
+    fix_github_later(400.0, fn() { done(Err(fix_github_refused("network"))) })
+  } else if how == "lapsed" {
+    say(400.0, 401, "{}")
+  } else if list {
+    say(500.0, 200, if how == "none" { "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":0,\"n\":[]}}}}" } else { fix_github_list() })
+  } else if url.ends_with("/graphql") && how == "denied" {
+    say(500.0, 200, "{\"data\":{\"r\":null},\"errors\":[{\"type\":\"FORBIDDEN\"}]}")
+  } else if url.ends_with("/graphql") {
+    say(500.0, 200, if body.contains("CheckRun") { fix_github_checks(how != "bare") } else { fix_github_pull(how != "bare") })
+  } else if url.contains("/user/installations") {
+    say(200.0, 200, "{\"installations\":[{\"account\":{\"login\":\"paperkite\"},\"repository_selection\":\"selected\"}]}")
+  } else {
+    let page = match utf16::find(url, "&page=") {
+      Some(i) => utf16::substr(url, start=i + 6, end=utf16::len(url))
+      None => "1"
+    }
+    say(if how == "slow" { 600000.0 } else { 350.0 }, 200, fix_github_file(page))
+  }
+}
+
+///|
+fn fix_github_w(zh : String, en : String) -> String {
+  if sf::language() == "en" { en } else { zh }
+}
+
+///|
+fn fix_github_node(repo : String, n : Int, title : String, state : String, draft : Bool, at : String, added : Int, removed : Int, rollup : String, more : String) -> String {
+  "{\"i\":" + n.to_string() + ",\"t\":" + settings::str(title).stringify() + ",\"f\":" + draft.to_string() + ",\"s\":\"" + state + "\",\"u\":\"" + at + "\",\"a\":" + added.to_string() + ",\"d\":" + removed.to_string() + ",\"r\":{\"n\":\"" + repo + "\"},\"c\":{\"n\":[{\"c\":{\"r\":" + rollup + "}}]}" + more + "}"
+}
+
+///|
+fn fix_github_counted(state : String, failed : Int) -> String {
+  "{\"s\":\"" + state + "\",\"x\":{\"a\":[{\"s\":\"FAILURE\",\"n\":" + failed.to_string() + "},{\"s\":\"SUCCESS\",\"n\":9}],\"b\":[]}}"
+}
+
+///|
+fn fix_github_list() -> String {
+  let w = fix_github_w
+  let ok = fix_github_counted("SUCCESS", 0)
+  let xs = [
+    fix_github_node("paperkite/kite-web", 482, fix_github_title(), "OPEN", false, "2026-12-25T10:00:00Z", 128, 34, fix_github_counted("FAILURE", 1), ""),
+    fix_github_node("paperkite/kite-server", 1207, w("导出文件支持选择时区", "Choose a time zone for exports"), "OPEN", false, "2026-12-25T09:24:00Z", 86, 12, fix_github_counted("PENDING", 0), ""),
+    fix_github_node("paperkite/kite-web", 479, w("升级图片压缩库，修复部分照片发灰、方向不对，以及从旧版相册导入时偶尔缺一张的问题", "New image library: no more grey or sideways photos, nor one missing now and then from an old album"), "OPEN", true, "2026-12-25T07:02:00Z", 311, 290, ok, ""),
+    fix_github_node("lin/a-notebook-with-quite-a-long-repository-name", 7, w("每周笔记自动归档", "File the weekly notes by themselves"), "OPEN", false, "2026-12-24T20:10:00Z", 42, 0, "null", ""),
+    fix_github_node("paperkite/kite-web", 475, w("补上登录页的键盘操作", "Keyboard for the sign-in page"), "MERGED", false, "2026-12-24T09:30:00Z", 54, 8, ok, ""),
+    fix_github_node("paperkite/kite-docs", 91, w("改写安装说明", "Rewrite the install guide"), "MERGED", false, "2026-12-22T11:00:00Z", 203, 176, ok, ""),
+    fix_github_node("paperkite/kite-server", 1188, w("试试换一种缓存", "Try another cache"), "CLOSED", false, "2026-12-18T15:40:00Z", 19, 3, ok, ""),
+  ]
+  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":7,\"n\":[" + xs.join(",") + "]}}}}"
+}
+
+///|
+fn fix_github_title() -> String {
+  fix_github_w("列表滚动到底时不再重复请求", "Stop asking twice at the end of the list")
+}
+
+///|
+fn fix_github_run(name : String, status : String, conclusion : String, from : String, to : String) -> String {
+  let q = fn(s : String) { if s == "" { "null" } else { "\"" + s + "\"" } }
+  "{\"t\":\"" + name + "\",\"s\":\"" + status + "\",\"c\":" + q(conclusion) + ",\"b\":" + q(from) + ",\"e\":" + q(to) + ",\"u\":\"https://ci.example.com/" + name.length().to_string() + "\"}"
+}
+
+///|
+fn fix_github_checks(checked : Bool) -> String {
+  let from = "2026-12-25T09:58:00Z"
+  let runs = [
+    fix_github_run("lint", "COMPLETED", "SUCCESS", from, "2026-12-25T09:58:41Z"),
+    fix_github_run("unit (ubuntu-24.04, node 24)", "COMPLETED", "FAILURE", from, "2026-12-25T10:01:12Z"),
+    fix_github_run("build", "COMPLETED", "SUCCESS", from, "2026-12-25T10:00:05Z"),
+    fix_github_run("e2e (chromium, a shard with quite a long name)", "IN_PROGRESS", "", "2026-12-25T10:01:00Z", ""),
+    fix_github_run("deploy preview", "COMPLETED", "SKIPPED", from, from),
+  ]
+  "{\"data\":{\"r\":{\"p\":{\"c\":{\"n\":[{\"c\":{\"r\":" + (if checked { "{\"x\":{\"c\":5,\"n\":[" + runs.join(",") + "]}}" } else { "null" }) + "}}]}}}}}"
+}
+
+///|
+fn fix_github_pull(checked : Bool) -> String {
+  let file = fn(path : String, a : Int, d : Int, kind : String) { "{\"p\":\"" + path + "\",\"a\":" + a.to_string() + ",\"d\":" + d.to_string() + ",\"k\":\"" + kind + "\"}" }
+  let files = [
+    file("src/list/scroll.ts", 9, 4, "MODIFIED"),
+    file("src/list/scroll.test.ts", 96, 0, "ADDED"),
+    file("src/components/virtualized/internal/measurement-cache-for-variable-height-rows.ts", 23, 30, "MODIFIED"),
+    file("docs/list-end.png", 0, 0, "ADDED"),
+    file("src/list/end.ts", 0, 0, "RENAMED"),
+  ]
+  let rollup = if checked { fix_github_counted("FAILURE", 1) } else { "null" }
+  let more = ",\"m\":5,\"l\":{\"n\":[" + files.join(",") + "]}"
+  "{\"data\":{\"r\":{\"p\":" + fix_github_node("paperkite/kite-web", 482, fix_github_title(), "OPEN", false, "2026-12-25T10:00:00Z", 128, 34, rollup, more) + "}}}"
+}
+
+///|
+let fix_github_patch : String =
+#|@@ -18,14 +18,19 @@ export class ListScroll {
+#|   private page = 0;
+#|-  private loading = false;
+#|+  private asked: Promise<void> | null = null;
+#| 
+#|   onScroll(el: HTMLElement) {
+#|     const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+#|-    if (left < 200 && !this.loading) {
+#|-      this.loading = true;
+#|-      this.more();
+#|+    // One request at a time, however often the browser says it scrolled.
+#|+    if (left < 200 && !this.asked) {
+#|+      this.asked = this.more().finally(() => {
+#|+        this.asked = null;
+#|+      });
+#|     }
+#|   }
+#| 
+#|@@ -52,6 +57,8 @@ export class ListScroll {
+#|   async more() {
+#|     const next = await this.fetch(`/items?page=${this.page + 1}`);
+#|+    if (next.items.length === 0) return;
+#|+    this.page += 1;
+#|     this.items.push(...next.items);
+#|   }
+
+///|
+/// Changes of more than a view has fuel to read.
+fn fix_github_long() -> String {
+  let lines : Array[String] = []
+  for i in 0..<9000 {
+    lines.push("+  \"row \{i}\": \"height\",")
+  }
+  lines.join("\n")
+}
+
+///|
+/// GitHub's list of the pull request's files, page `page` of one a page.
+fn fix_github_file(page : String) -> String {
+  let (name, patch) = match page {
+    "1" => ("src/list/scroll.ts", fix_github_patch)
+    "2" => ("src/list/scroll.test.ts", "@@ -0,0 +1,4 @@\n+import { ListScroll } from \"./scroll\";\n+\n+test(\"asks once at the end\", async () => {\n+});")
+    "3" => ("src/components/virtualized/internal/measurement-cache-for-variable-height-rows.ts", fix_github_long())
+    "4" => ("docs/list-end.png", "")
+    _ => ("src/list/end.ts", "")
+  }
+  settings::obj([("filename", settings::str(name)), ("patch", if patch == "" { codec::Json::Null } else { settings::str(patch) })]) |> fix_github_one
+}
+
+///|
+fn fix_github_one(f : codec::Json) -> String {
+  codec::Json::Array([f]).stringify()
+}

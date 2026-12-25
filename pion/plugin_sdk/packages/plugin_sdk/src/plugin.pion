@@ -22,7 +22,8 @@ pub fn Ctx::of(req : proto::Json, config : proto::Json) -> Ctx {
   Ctx::{ now_ms: proto::jint_or(req, "nowMs", 0L), config, request: req }
 }
 
-/// The view's state as it is now, as a view's `resume` is told it (`{}` where the host says none).
+/// The view's state as it is now, as a view's `resume` is told it (`{}` where the host says none). A long list right
+/// under it is text yet, as in an event's `state` (`proto::Json::Kept`): `proto::jarr` reads it.
 pub fn Ctx::view(self : Ctx) -> proto::Json {
   proto::jget(self.request, "view").unwrap_or(proto::obj([]))
 }
@@ -586,6 +587,11 @@ pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
   let text = if req_text.length() == 0 { "{}" } else { req_text }
   let parsed = if proto::op_class(op) is proto::OpClass::Sched {
     proto::parse_json_memo(text, SCHED_MEMO)
+  } else if proto::op_class(op) is proto::OpClass::Ui || (proto::op_class(op) is proto::OpClass::Async && self.ui is Some(_)) {
+    // (a view's lists are read as it asks for them: proto::jarr, proto::json_items. No other surface's request is read
+    // so. A resumed step does not say whose it is before it is read, but nothing of another surface's is kept in it: its
+    // own `state` is a string, and a `view` is told by a view's host alone)
+    proto::parse_json_kept(text)
   } else {
     proto::parse_json(text)
   }

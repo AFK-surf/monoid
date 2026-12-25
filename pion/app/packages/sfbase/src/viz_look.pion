@@ -261,3 +261,14 @@ let viz_mark_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, ta
 ///|
 /// A grid narrower than this is one column (stillfail-viz.md's).
 let viz_grid_narrow : Double = 480.0
+
+///|
+/// A tabs said `beside` shows all it holds at once from this width on: its first, then the others in columns so wide.
+let viz_beside_least : Double = 760.0
+
+///|
+/// What stands between two such columns, and the words over each.
+let viz_beside_gap : Double = 32.0
+
+///|
+let viz_beside_head : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg)

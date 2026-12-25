@@ -21,6 +21,9 @@
   the app's and the approved manifest's alone, nothing the plugin wrote beside it (not its errors either); a manifest
   changed loads the view anew. The plugin is told only how it ended, never the code. A sign-in begins only from
   a press. An answer that comes after the view stopped, was loaded again or lost its account reaches nothing.
+  One its module runs out of fuel on is told it once more as `http_too_large`, never failing the view.
+- A view's tree may leave a list to its state (`plugin_proto`'s `tree_over_state`): it is drawn anew as the state changes
+  with no tree said, which brings no page of its own.
 - A view has two pages at most (its root a `pages`; `plugin_view_pages.pion`), and which is shown is the app's: a page
   comes over the first only out of the last press's own chain (its event and the answers it asked for: `PvChain.press`),
   a press voided by every way back and by the view loaded anew, and the way back (the top's button, the system's, a

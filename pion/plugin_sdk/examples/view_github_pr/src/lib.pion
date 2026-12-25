@@ -1,0 +1,431 @@
+// The person's own recent pull requests on GitHub, whichever repository they are in and whoever wrote them, the latest
+// first; one opened shows its changes, file by file, and its checks. A page (`contributes.views`, slot `main_page`,
+// `v1alpha2`) of two pages, like view_list_demo's. Each person signs in with their own account (`signin` secret `github`,
+// as view_signin_demo's) on their own device, and it only reads.
+//
+// `state.pion` is what it keeps, `github.pion` what it asks and reads, `page.pion` what it shows. Every answer is told
+// apart by the turn it was asked in: one that comes after the person moved on changes nothing they see.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+/// The manifest's `signin` secret.
+let ACCOUNT : String = "github"
+
+fn keep(fx : sdk::Effects, st : St, more : Array[(String, proto::Json)]) -> Unit {
+  let all = st_patch(st)
+  for x in more {
+    all.push(x)
+  }
+  fx.ui_patch(proto::obj(all))
+}
+
+/// The state kept and the page drawn from it, its buttons at rest but the one `more` begins with.
+fn show(fx : sdk::Effects, st : St, now : Int64, shown : Shown, more : Array[(String, proto::Json)]) -> Unit {
+  let all : Array[(String, proto::Json)] = []
+  for key in [LIST_READING, PR_READING] {
+    if !(more.length() > 0 && more[0].0 == key) {
+      all.push(reading(key, false))
+    }
+  }
+  for x in more {
+    all.push(x)
+  }
+  keep(fx, st, all)
+  fx.ui_tree(tree(st, now, shown))
+}
+
+fn shown(st : St, now : Int64) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  show(fx, st, now, Shown::Coming, [])
+  fx.finish()
+}
+
+fn nothing() -> proto::InvokeResult {
+  sdk::done(proto::obj([]))
+}
+
+/// Whether the button whose `busy` is state value `key` is at work.
+fn reading(key : String, on : Bool) -> (String, proto::Json) {
+  (key, proto::Json::Bool(on))
+}
+
+/// The list asked for; what is shown stays till it comes.
+fn read_list(st : St, now : Int64) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  st.list_turn = st_next(st)
+  if st.at == 0L || st.why == "stays" {
+    if st.at == 0L {
+      st.err = ""
+    }
+    st.why = ""
+    show(fx, st, now, Shown::Coming, [reading(LIST_READING, true)])
+  } else {
+    keep(fx, st, [reading(LIST_READING, true)])
+  }
+  fx.post_json(API + "/graphql", list_ask(), ACCOUNT) |> ignore
+  fx.then("list/" + st.list_turn.to_string())
+}
+
+/// The pull request open asked for: first it and its files (`read_on` says what then).
+fn read_pr(fx : sdk::Effects, st : St, p : Pr) -> proto::InvokeResult {
+  fx.post_json(API + "/graphql", pr_ask(p, PR_QUERY, ""), ACCOUNT) |> ignore
+  fx.then("pr/" + st.open_turn.to_string())
+}
+
+/// What is read after a page of its files: the next one, else its checks.
+fn read_on(fx : sdk::Effects, st : St, p : Pr) -> proto::InvokeResult {
+  let more = p.next != ""
+  fx.post_json(API + "/graphql", pr_ask(p, if more { FILES_QUERY } else { CHECKS_QUERY }, p.next), ACCOUNT) |> ignore
+  fx.then((if more { "files/" } else { "checks/" }) + st.open_turn.to_string())
+}
+
+/// Its files are all read: the one open is still in its place (its changes are read again too, last: till then the ones
+/// shown stand, so it is not seen folding), or folds. Whether the page is to be drawn for it.
+fn folds(p : Pr) -> Bool {
+  if !p.stale || p.next != "" || (p.place < p.files.n && path_of(p.files.row(p.place)) == p.file) {
+    return false
+  }
+  p.file = ""
+  p.stale = false
+  true
+}
+
+/// The changes of the file open asked for: its place in the list is its page. (`st.file_turn` told apart already kept.)
+fn read_patch(fx : sdk::Effects, st : St, p : Pr) -> proto::InvokeResult {
+  fx.get(patch_url(p), ACCOUNT) |> ignore
+  fx.then("file/" + st.file_turn.to_string())
+}
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  let st = st_of(proto::jget(ctx.request, "state").unwrap_or(proto::obj([])))
+  let lang = proto::jstr_or(ctx.request, "locale", if st.lang == "" { "en" } else { st.lang })
+  if lang != st.lang {
+    // (its rows are in the words of the language before)
+    st.at = 0L
+    st.list(no_rows())
+  }
+  st.lang = lang
+  // (opened on the list; what was read before stands till it is read again, once the person is known to be signed in)
+  st.opens(None)
+  st.list(retimed(st, ctx.now_ms))
+  st.why = if st.why == "lost" { "lost" } else { "" }
+  let fx = sdk::effects()
+  show(fx, st, ctx.now_ms, Shown::Coming, [])
+  fx.signin_status(ACCOUNT) |> ignore
+  fx.then("status")
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  let id = proto::jstr_or(ev, "id", "")
+  let st = st_of(proto::jget(ev, "state").unwrap_or(proto::obj([])))
+  let now = ctx.now_ms
+  let fx = sdk::effects()
+  match id {
+    // (told as the page's own parts move, its tabs too: they keep that themselves)
+    "" => return nothing()
+    "signin" => {
+      fx.signin_begin(ACCOUNT) |> ignore
+      return fx.then("begin")
+    }
+    "signout" => {
+      fx.signin_out(ACCOUNT) |> ignore
+      return fx.then("out")
+    }
+    "refresh" => return read_list(st, now)
+    "back" => {
+      st.opens(None)
+      return shown(st, now)
+    }
+    _ => ()
+  }
+  if id.starts_with("pr/") {
+    for kept in proto::json_items(st.prs.text) {
+      let row = proto::json_read(kept)
+      if proto::jstr_or(row, "id", "") == id {
+        let p = pr_new(row)
+        st.opens(Some(p))
+        st.open_turn = st_next(st)
+        show(fx, st, now, Shown::Coming, [("tab", s("files"))])
+        return read_pr(fx, st, p)
+      }
+    }
+    return nothing()
+  }
+  let p = match st.open {
+    Some(p) => p
+    // (a press on a page already left)
+    None => return if id == "reload" || id == "again" || id.starts_with("file/") { nothing() } else { sdk::fail("unknown_event", "no event `" + id + "`") }
+  }
+  if id == "reload" {
+    st.open_turn = st_next(st)
+    keep(fx, st, [reading(PR_READING, true)])
+    return read_pr(fx, st, p)
+  }
+  if id == "again" {
+    if p.file == "" {
+      return nothing()
+    }
+  } else if id.starts_with("file/") {
+    let place = place_of(id)
+    if place < 0 || place >= p.files.n {
+      return nothing()
+    }
+    let path = path_of(p.files.row(place))
+    if path == p.file {
+      // (what was asked for it is told apart by its turn)
+      st.file_turn = st_next(st)
+      p.file = ""
+      p.stale = false
+      return shown(st, now)
+    }
+    p.file = path
+    p.place = place
+  } else {
+    return sdk::fail("unknown_event", "no event `" + id + "`")
+  }
+  p.stale = false
+  st.file_turn = st_next(st)
+  show(fx, st, now, Shown::Coming, [])
+  read_patch(fx, st, p)
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this view asks its station nothing")
+}
+
+/// What the one request of a step answered: its body, or why there is none.
+fn answered(results : Array[proto::AsyncResult]) -> Result[String, String] {
+  match sdk::http_result(results, 1L) {
+    Some((200, body)) => Ok(body)
+    Some((401, _)) => Err("signin_required")
+    Some((429, _)) => Err("rate")
+    // (as many of GitHub's refusals are of who may read: one of how often says so)
+    Some((403, body)) => Err(if body.contains("rate limit") { "rate" } else { "denied" })
+    Some((404, _)) => Err("gone")
+    Some(_) => Err("odd")
+    None =>
+    match sdk::failure(results, 1L) {
+      Some((code, _)) if code == "signin_required" || code == "network" || code == "http_too_large" => Err(code)
+      Some(("concurrency", _)) => Err("rate")
+      _ => Err("odd")
+    }
+  }
+}
+
+/// GitHub takes the person's token no more: it is let go of here too, and the page says so.
+fn lost(st : St, now : Int64) -> proto::InvokeResult {
+  st_forget(st, "lost")
+  let fx = sdk::effects()
+  show(fx, st, now, Shown::Coming, [])
+  fx.signin_out(ACCOUNT) |> ignore
+  fx.then("done")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  let now = ctx.now_ms
+  let st = st_of(ctx.view())
+  let why = match sdk::failure(results, 1L) {
+    Some((code, _)) => code
+    None => ""
+  }
+  match state {
+    "done" => return nothing()
+    "out" => {
+      if why != "" {
+        st.why = "stays"
+        return shown(st, now)
+      }
+      st_forget(st, "left")
+      return shown(st, now)
+    }
+    "status" | "begin" => {
+      match sdk::signin_result(results, 1L) {
+        Some((true, _)) => {
+          st.sign = SIGN_IN
+          st.why = ""
+          return read_list(st, now)
+        }
+        Some((false, can)) => {
+          // (signed out elsewhere, or never in: what was shown was theirs alone)
+          st_forget(st, st.why)
+          if !can {
+            st.sign = SIGN_NOWHERE
+          }
+        }
+        None => {
+          st_forget(st, if state == "begin" { why } else { st.why })
+          if why == "signin_unavailable" {
+            st.sign = SIGN_NOWHERE
+          }
+        }
+      }
+      return shown(st, now)
+    }
+    _ => ()
+  }
+  if st.sign != SIGN_IN {
+    return nothing()
+  }
+  if state == "list/" + st.list_turn.to_string() {
+    let r = match answered(results) {
+      Ok(body) => list_read(st, body, now)
+      Err(e) => Err(e)
+    }
+    match r {
+      Err("signin_required") => return lost(st, now)
+      Err(e) => {
+        st.err = e
+        st.list(retimed(st, now))
+      }
+      Ok(_) => {
+        st.err = ""
+        st.at = now
+        if st.prs.n == 0 {
+          let fx = sdk::effects()
+          keep(fx, st, [])
+          fx.get(API + "/user/installations?per_page=30", ACCOUNT) |> ignore
+          return fx.then("scopes/" + st.list_turn.to_string())
+        }
+      }
+    }
+    return list_shown(st, now)
+  }
+  if state == "scopes/" + st.list_turn.to_string() {
+    // (not told: only the person's own account is said, as not allowed)
+    if answered(results) is Ok(body) && scopes_read(body) is Some(xs) {
+      st.scopes = xs
+    }
+    return list_shown(st, now)
+  }
+  let p = match st.open {
+    Some(p) => p
+    None => return nothing()
+  }
+  if state == "pr/" + st.open_turn.to_string() {
+    let r = match answered(results) {
+      Ok(body) => pr_read(st, p, body)
+      Err(e) => Err(e)
+    }
+    let head = match r {
+      Err("signin_required") => return lost(st, now)
+      Err(e) => {
+        p.err = e
+        p.file = ""
+        return shown(st, now)
+      }
+      Ok(h) => h
+    }
+    let tabs = [
+      ("filesTab", s(st.say(p.files_total.to_string() + " 个文件", many(p.files_total, "file", "files")))),
+      ("checksTab", s(checks_said(st, head.checks, head.failed))),
+    ]
+    if p.checks_n == 0 {
+      p.checks_foot = checks_coming(st)
+      st.new_checks = true
+    }
+    let fx = sdk::effects()
+    p.stale = p.file != ""
+    if folds(p) || p.file == "" {
+      show(fx, st, now, Shown::Coming, tabs)
+      // (the way out of what is being read is the same press: it stays busy till the checks are here)
+      fx.ui_patch(proto::obj([reading(PR_READING, true)]))
+    } else {
+      keep(fx, st, tabs)
+    }
+    return read_on(fx, st, p)
+  }
+  if state == "files/" + st.open_turn.to_string() {
+    let r = match answered(results) {
+      Ok(body) => more_files_read(st, p, body)
+      Err(e) => Err(e)
+    }
+    if r is Err(e) {
+      if e == "signin_required" {
+        return lost(st, now)
+      }
+      // (those of the first page stand, the rest said to be on GitHub)
+      p.files_foot = files_foot(st, p)
+      st.new_files = true
+    }
+    let fx = sdk::effects()
+    if folds(p) {
+      show(fx, st, now, Shown::Coming, [reading(PR_READING, true)])
+    } else {
+      keep(fx, st, [])
+    }
+    return read_on(fx, st, p)
+  }
+  let more = state == "more/" + st.open_turn.to_string()
+  if more || state == "checks/" + st.open_turn.to_string() {
+    let r = match answered(results) {
+      Ok(body) => checks_read(st, p, body, more, now)
+      Err(e) => Err(e)
+    }
+    if r is Err(e) {
+      if e == "signin_required" {
+        return lost(st, now)
+      }
+      p.checks_foot = checks_not(st, e)
+      st.new_checks = true
+    }
+    let fx = sdk::effects()
+    if p.next != "" {
+      keep(fx, st, [])
+      fx.post_json(API + "/graphql", pr_ask(p, CHECKS_QUERY, p.next), ACCOUNT) |> ignore
+      return fx.then("more/" + st.open_turn.to_string())
+    }
+    let stale = p.stale
+    if stale {
+      p.stale = false
+      st.file_turn = st_next(st)
+    }
+    keep(fx, st, [reading(PR_READING, false)])
+    return if stale { read_patch(fx, st, p) } else { fx.finish() }
+  }
+  if state == "file/" + st.file_turn.to_string() && p.file != "" {
+    let r = match answered(results) {
+      Ok(body) => patch_read(body, p.file)
+      Err(e) => Err(e)
+    }
+    let said = match r {
+      Err("signin_required") => return lost(st, now)
+      Err(e) => Shown::Not(e)
+      Ok(patch) => Shown::Patch(patch)
+    }
+    let fx = sdk::effects()
+    keep(fx, st, [])
+    fx.ui_tree(tree(st, now, said))
+    return fx.finish()
+  }
+  nothing()
+}
+
+/// The list as it is now, drawn: under a pull request open it is kept alone, and drawn on the way back, so what is open
+/// there (a file's changes) is not made again.
+fn list_shown(st : St, now : Int64) -> proto::InvokeResult {
+  if st.open is None {
+    return shown(st, now)
+  }
+  let fx = sdk::effects()
+  keep(fx, st, [])
+  fx.finish()
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

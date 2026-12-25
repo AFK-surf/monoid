@@ -386,3 +386,77 @@ test "viz genui regression: echo queue, 16 KiB/128-key limits, first-read merge,
   genui_must(saw_r8, "range_bar reactively updated to 0–8")
   viz_widget_states_clear()
 }
+
+test "widgets: a tabs said `beside` shows all it holds at once where there is room, and one at a time elsewhere" {
+  let w = match viz_widget_parse(
+    "beside.mbui",
+    "{\"state\":{\"tab\":\"b\"},\"root\":{\"type\":\"tabs\",\"bind\":\"tab\",\"beside\":true,\"items\":[" +
+    "{\"id\":\"a\",\"label\":\"Files\",\"children\":[{\"type\":\"text\",\"text\":\"in files\"}]}," +
+    "{\"id\":\"b\",\"label\":\"Checks\",\"children\":[{\"type\":\"text\",\"text\":\"in checks\"}]}]}}",
+  ) {
+    Some(w) => w
+    Option::None => panic("parse")
+  }
+  let hears : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  for wide in [true, false] {
+    let st = viz_store_of("test:genui:beside:" + wide.to_string(), w, codec::Json::Null)
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=if wide { 1000.0 } else { 390.0 }, h=600.0, platform=0, loc="src/sfbase/viz_genui_test.pion:6@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      viz_render_node(root, st, hears, w.root, "beside", 0)
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_map(t.drawn(), fn(d) { d.words })
+    genui_must(said.contains("Files") && said.contains("Checks") && said.contains("in checks"), "its heads and the one picked: " + said.join("|"))
+    genui_must(said.contains("in files") == wide, "the other only where there is room: " + said.join("|"))
+    genui_must(t.audit() == [], "audit")
+  }
+}
+
+test "widgets: a button at work by its `busy` keeps its words and its width, and is not pressed again" {
+  let w = match viz_widget_parse(
+    "busy.mbui",
+    "{\"state\":{\"reading\":false,\"n\":0},\"root\":{\"type\":\"row\",\"children\":[" +
+    "{\"type\":\"button\",\"label\":\"Refresh\",\"icon\":\"refresh\",\"busy\":\"reading\",\"inc\":\"n\"}," +
+    "{\"type\":\"button\",\"label\":\"Open\",\"id\":\"open\"}]}}",
+  ) {
+    Some(w) => w
+    Option::None => panic("parse")
+  }
+  let hears : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  let st = viz_store_of("test:genui:busy", w, codec::Json::Null)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=600.0, platform=2, loc="src/sfbase/viz_genui_test.pion:7@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viz_render_node(root, st, hears, w.root, "busy", 0)
+  })
+  let at = fn() { (t.find("Refresh").unwrap_or((-1.0, -1.0)), t.find("Open").unwrap_or((-1.0, -1.0))) }
+  let say = fn(on : Bool) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("reading", if on { codec::Json::True } else { codec::Json::False })])
+    viz_state_apply(st, m, fn(_ : String) { false }) |> ignore
+  }
+  let n = fn() { viz_json_val_str(viz_state_get(st, "n")) }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let rest = at()
+  genui_must(rest.1.0 > rest.0.0 && rest.0.0 > 0.0, "both drawn")
+  t.tap_text("Refresh")
+  t.run_for(ui::move_most_ms)
+  genui_must(n() == "1", "pressed at rest: " + n())
+  say(true)
+  for _ in 0..<12 {
+    t.run_for(40.0)
+    genui_must(at() == rest, "nothing moves as it begins")
+  }
+  t.tap_text("Refresh")
+  t.run_for(ui::move_most_ms)
+  genui_must(n() == "1", "not pressed at work: " + n())
+  say(false)
+  for _ in 0..<12 {
+    t.run_for(40.0)
+    genui_must(at() == rest, "nor as it ends")
+  }
+  genui_must(t.audit() == [], "audit")
+  viz_widget_states_clear()
+}

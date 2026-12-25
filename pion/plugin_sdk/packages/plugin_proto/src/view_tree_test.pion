@@ -1,0 +1,41 @@
+fn vt_json(text : String) -> Json {
+  match parse_json(text) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+}
+
+fn vt_is(tree : String, state : String, want : String) -> Unit {
+  let got = json_text(tree_over_state(vt_json(tree), vt_json(state)))
+  if got != want {
+    panic(got + " is not " + want)
+  }
+}
+
+test "view tree: a list left to the state is what the state holds there, whole or in part" {
+  let state = "{\"xs\":[1,{\"t\":\"{a}\"},3],\"s\":\"text\",\"o\":{\"type\":\"state\",\"key\":\"xs\"},\"in\":[{\"type\":\"state\",\"key\":\"xs\"}]}"
+  vt_is("{\"type\":\"rows\",\"items\":[{\"type\":\"state\",\"key\":\"xs\"}]}", state, "{\"type\":\"rows\",\"items\":[1,{\"t\":\"{a}\"},3]}")
+  vt_is("[0,{\"type\":\"state\",\"key\":\"xs\",\"to\":1},[9],{\"type\":\"state\",\"key\":\"xs\",\"from\":2}]", state, "[0,1,[9],3]")
+  // (out of its bounds, the wrong way round, none there, no list)
+  vt_is("[{\"type\":\"state\",\"key\":\"xs\",\"from\":-5,\"to\":99}]", state, "[1,{\"t\":\"{a}\"},3]")
+  vt_is("[{\"type\":\"state\",\"key\":\"xs\",\"from\":2,\"to\":1},{\"type\":\"state\",\"key\":\"none\"},{\"type\":\"state\",\"key\":\"s\"}]", state, "[]")
+  // (what the state holds stands for nothing more)
+  vt_is("[{\"type\":\"state\",\"key\":\"in\"}]", state, "[{\"type\":\"state\",\"key\":\"xs\"}]")
+  // (one that names no key, or is in no list, is a node like any other)
+  vt_is("[{\"type\":\"state\"}]", state, "[{\"type\":\"state\"}]")
+  vt_is("{\"x\":{\"type\":\"state\",\"key\":\"xs\"}}", state, "{\"x\":{\"type\":\"state\",\"key\":\"xs\"}}")
+}
+
+test "view tree: whether a tree reads the state, and how often it may" {
+  if tree_reads_state(vt_json("{\"type\":\"col\",\"children\":[{\"type\":\"text\",\"text\":\"state\"}]}")) || !tree_reads_state(vt_json("{\"a\":[{\"b\":[{\"type\":\"state\",\"key\":\"k\"}]}]}")) {
+    panic("reads")
+  }
+  let many : Array[Json] = []
+  for _ in 0..<100 {
+    many.push(obj([("type", js("state")), ("key", js("xs"))]))
+  }
+  match tree_over_state(Json::Arr(many), vt_json("{\"xs\":[1,2]}")) {
+    Json::Arr(xs) if xs.length() == TREE_STATE_READS_MOST * 2 => ()
+    _ => panic("read over and over")
+  }
+}

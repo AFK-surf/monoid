@@ -89,7 +89,12 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   another private one, never `fc00::/18` by itself (no different from a real private network's), never on a station.
 - A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
   view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`
-  (`event.state`), and may begin its instance again between them.
+  (`event.state`), and may begin its instance again between them. A long list belongs in the state alone, the tree
+  naming it (`{"type":"state","key":…}`, `view_tree.pion`): a press then says only what it changed.
+- `pion/wasm_vm` charges fuel as a function is entered and as a loop goes round, for all of its body, branches not taken
+  too. In what runs once a byte or a value (`json.pion`), keep a loop's body small and what is rare in a function of its
+  own. A view's long lists are text until it reads them (`parse_json_kept`): `jarr` reads one whole, `json_item` and
+  `json_items` the few it needs, and one only handed on is never read. Measure a change with a view's largest state.
 
 ## Verification
 

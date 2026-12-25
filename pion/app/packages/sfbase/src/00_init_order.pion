@@ -3965,6 +3965,9 @@ let viz_zero_len : ui::Len = viz_fixed_len(0.0)
 // origin: viz_widget_node.mbt:195:1:29:29
 let viz_dot_len : ui::Len = viz_fixed_len(8.0)
 
+/// How wide each column beside the first is (a tabs said `beside`).
+let viz_beside_len : ui::Len = viz_fixed_len(260.0)
+
 // origin: viz_widget_node.mbt:199:1:32:32
 fn viz_root_col() -> ui::Style {
   css_kept("w=Full gap=S3")

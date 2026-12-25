@@ -3039,8 +3039,14 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             } else {
               viz_col_s2()
             }
-            parent.box(fn(col) {
-              sf::style_node(col, fn() { viz_col_s2_5() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            let held = fn(panel : view::View, tab_idx : Int) {
+              let tab_body = bodies[tab_idx]
+              panel.each(at_once=true, fn() { collections::arr_mapi(tab_body, fn(j, c) { (j, c) }) }, fn(p) { p.0 }, fn(slot, p) {
+                let (j, child) = p.untracked()
+                viz_render_node(slot, store, hears, child, path + "/tb\{tab_idx}_\{j}", depth + 1, chat?=chat, in_card=in_card)
+              }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            }
+            let switched = fn(col : view::View) {
               sf::seg_node(col, fn() { collections::arr_map(labels, fn(l) { viz_interp(store, l) }) }, active_idx, fn(picked) {
                 guard picked >= 0 && picked < ids.length() && picked != active_idx() else { return }
                 viz_state_set(store, hears, chat, state_key, codec::Json::String(ids[picked]))
@@ -3049,13 +3055,37 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
               col.pick(active_idx, fn(panel, tab_idx) {
                 sf::style_node(panel, fn() { tb_style }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                 if tab_idx >= 0 && tab_idx < bodies.length() {
-                  let tab_body = bodies[tab_idx]
-                  panel.each(at_once=true, fn() { collections::arr_mapi(tab_body, fn(j, c) { (j, c) }) }, fn(p) { p.0 }, fn(slot, p) {
-                    let (j, child) = p.untracked()
-                    viz_render_node(slot, store, hears, child, path + "/tb\{tab_idx}_\{j}", depth + 1, chat?=chat, in_card=in_card)
-                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  held(panel, tab_idx)
                 }
               }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            }
+            if viz_json_bool(obj, "beside", false) && ids.length() > 1 {
+              parent.by_room(loc="src/sfbase/viz_widget_node.pion@stillfail", fn(room, given) {
+                sf::style_node(room, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                room.pick(fn() { given.width() >= viz_beside_least }, fn(col, wide) {
+                  if !wide {
+                    sf::style_node(col, fn() { viz_col_s2_5() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    switched(col)
+                    return
+                  }
+                  // (all of them at once, none to pick: the first as wide as is left, each other a column at its side)
+                  sf::style_node(col, fn() { ui::style(row=true, w=.Full, gap=sf::room_of(viz_beside_gap), align=.AStart) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  for k in 0..<ids.length() {
+                    col.box(fn(panel) {
+                      sf::style_node(panel, fn() { if k == 0 { tb_style.then(ui::style(w=sf::grow, min_w=viz_zero_len)) } else { tb_style.then(ui::style(w=viz_beside_len)) } }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      sf::read_words_node(panel, fn() { viz_interp(store, labels[k]) }, fn() { viz_beside_head }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                      held(panel, k)
+                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    |> ignore
+                  }
+                }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+              })
+              |> ignore
+              return
+            }
+            parent.box(fn(col) {
+              sf::style_node(col, fn() { viz_col_s2_5() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+              switched(col)
             }, loc="src/sfbase/viz_widget_node.pion@stillfail")
             |> ignore
           }
@@ -3161,7 +3191,9 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let label_said = fn() { if label_given { label } else { sf::t("web-pages.viz.buttonLabel") } }
           let tone = viz_btn_tone(viz_json_str(obj, "variant", viz_json_str(obj, "tone", "secondary")))
           let icon = viz_json_str(obj, "icon", "")
-          sf::button_node(parent, fn() { viz_interp(store, label_said()) }, fn() { viz_run_action(store, hears, obj, chat?=chat) }, tone=tone, icon=icon, loc="src/sfbase/viz_widget_node.pion@stillfail")
+          // (a state value, as `show`'s `cond`: at work, its icon's place turns and its words stay)
+          let at_work = collections::ordered_map_get_mapkey(obj, "busy")
+          sf::button_node(parent, fn() { viz_interp(store, label_said()) }, fn() { viz_run_action(store, hears, obj, chat?=chat) }, tone=tone, icon=icon, busy=fn() { at_work is Some(_) && viz_eval_cond(store, at_work) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           |> ignore
         }
         "chart" => {

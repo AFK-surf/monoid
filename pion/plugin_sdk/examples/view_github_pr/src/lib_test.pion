@@ -1,0 +1,386 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.github-pr",
+#|  "version": "0.1.0",
+#|  "name": "GitHub PR",
+#|  "summary": "Your own recent pull requests on GitHub, with their changes and checks. Reads only.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.main_page": "v1alpha2" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "main_page", "id": "pulls", "title": "GitHub PR", "icon": "list" }]
+#|  },
+#|  "capabilities": {
+#|    "http": { "outbound": ["https://api.github.com/*"] },
+#|    "secrets": [
+#|      {
+#|        "key": "github",
+#|        "label": "GitHub",
+#|        "mode": "signin",
+#|        "signin": { "flow": "device", "site": "github.com", "clientId": "Iv23liCezFUFK6GeqroJ", "codeUrl": "https://github.com/login/device/code", "tokenUrl": "https://github.com/login/oauth/access_token" },
+#|        "inject": { "hosts": ["api.github.com"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 8, "maxConcurrentOps": 2 }
+#|}
+
+let TOKEN : String = "ghu_lin-token-1"
+let GRAPH : String = "https://api.github.com/graphql"
+let SCOPES : String = "https://api.github.com/user/installations?per_page=30"
+
+/// What GitHub says with a 403: of asking too often, and of a company's single sign-on.
+let SECONDARY : String = "{\"message\":\"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\"}"
+let SAML_SAID : String = "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization."
+let SAML : String = "{\"message\":\"" + SAML_SAID + "\",\"status\":\"403\"}"
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn again(s : String, n : Int) -> String {
+  let out : Array[String] = []
+  for _ in 0..<n {
+    out.push(s)
+  }
+  out.join("")
+}
+
+fn pr_node(repo : String, n : Int, title : String, state : String, draft : Bool, rollup : String, more : String) -> String {
+  "{\"i\":" + n.to_string() + ",\"t\":" + proto::json_text(proto::js(title)) + ",\"f\":" + draft.to_string() + ",\"s\":\"" + state + "\",\"u\":\"2026-12-25T10:00:00Z\",\"a\":12,\"d\":3,\"r\":{\"n\":\"" + repo + "\"},\"c\":{\"n\":[{\"c\":{\"r\":" + rollup + "}}]}" + more + "}"
+}
+
+fn list_body(nodes : Array[String], total : Int) -> String {
+  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":" + total.to_string() + ",\"n\":[" + nodes.join(",") + "]}}}}"
+}
+
+let BAD : String = "{\"s\":\"FAILURE\",\"x\":{\"a\":[{\"s\":\"FAILURE\",\"n\":2},{\"s\":\"SUCCESS\",\"n\":5}],\"b\":[]}}"
+
+fn two() -> String {
+  list_body([pr_node("paperkite/kite-web", 482, "Stop {asking} twice", "OPEN", false, BAD, ""), pr_node("lin/notes", 7, "Weekly notes", "OPEN", true, "null", "")], 2)
+}
+
+let ONE_BAD : String = "{\"s\":\"FAILURE\",\"x\":{\"a\":[{\"s\":\"SUCCESS\",\"n\":1}],\"b\":[{\"s\":\"ERROR\",\"n\":1}]}}"
+
+let CHECKS : String = "{\"t\":\"unit\",\"s\":\"COMPLETED\",\"c\":\"SUCCESS\",\"b\":\"2026-12-25T09:00:00Z\",\"e\":\"2026-12-25T09:01:05Z\",\"u\":\"https://ci.example.com/1\"},{\"t\":\"lint\",\"s\":\"IN_PROGRESS\",\"c\":null,\"b\":\"2026-12-25T09:59:00Z\",\"e\":null,\"u\":\"http://ci.example.com/2\"},{\"t\":\"deploy\",\"k\":\"ERROR\",\"u\":\"https://ci.example.com/3\"}"
+
+fn pr_body(node : String) -> String {
+  "{\"data\":{\"r\":{\"p\":" + node + "}}}"
+}
+
+fn checks_body(checks : String, all : Int) -> String {
+  pr_body("{\"c\":{\"n\":[{\"c\":{\"r\":{\"x\":{\"c\":" + all.to_string() + ",\"n\":[" + checks + "]}}}}]}}")
+}
+
+let LIST_TS : String = "{\"p\":\"src/list.ts\",\"a\":10,\"d\":3,\"k\":\"MODIFIED\"}"
+let LOGO : String = "{\"p\":\"logo.png\",\"a\":0,\"d\":0,\"k\":\"ADDED\"}"
+
+/// Pull request 482 as it is read, its `files`.
+fn one_of(files : Array[String], all : Int) -> String {
+  pr_body(pr_node("paperkite/kite-web", 482, "Stop {asking} twice", "OPEN", false, ONE_BAD, ",\"m\":" + all.to_string() + ",\"l\":{\"n\":[" + files.join(",") + "]}"))
+}
+
+fn one() -> String {
+  one_of([LIST_TS, LOGO], 3)
+}
+
+fn file_url(place : Int) -> String {
+  "https://api.github.com/repos/paperkite/kite-web/pulls/482/files?per_page=1&page=" + place.to_string()
+}
+
+fn h() -> harness::Harness {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  // 2026-12-25T10:06:00Z
+  hh.set_now(1798193160000L)
+  hh.route("POST", GRAPH, 200, two())
+  hh.route("GET", file_url(1), 200, "[{\"filename\":\"src/list.ts\",\"patch\":\"@@ -1 +1 @@\\n-{old}\\n+{new}\"}]")
+  hh.route("GET", file_url(2), 200, "[{\"filename\":\"logo.png\"}]")
+  hh
+}
+
+fn begin(hh : harness::Harness, locale : String) -> harness::Outcome {
+  hh.call(proto::OP_UI_INIT, proto::obj([("state", hh.view_state()), ("locale", proto::js(locale))]))
+}
+
+fn press(hh : harness::Harness, id : String) -> harness::Outcome {
+  hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js(id)), ("state", hh.view_state())]))]))
+}
+
+/// What is drawn now, as text.
+fn drawn(hh : harness::Harness) -> String {
+  match hh.view_tree() {
+    Some(t) => proto::json_text(t)
+    None => ""
+  }
+}
+
+/// Whether the button of state value `key` says it is at work.
+fn at_work(hh : harness::Harness, key : String) -> Bool {
+  proto::jbool(hh.view_state(), key).unwrap_or(true)
+}
+
+fn pages(hh : harness::Harness) -> Int {
+  if hh.ui_trees.length() == 0 { 0 } else { proto::jarr(hh.ui_trees[hh.ui_trees.length() - 1], "items").length() }
+}
+
+fn has(hh : harness::Harness, words : Array[String], what : String) -> Unit {
+  let d = drawn(hh)
+  for w in words {
+    ck(d.contains(w), what + ": no `" + w + "` in " + d)
+  }
+}
+
+fn hasnt(hh : harness::Harness, words : Array[String], what : String) -> Unit {
+  let d = drawn(hh)
+  for w in words {
+    ck(!d.contains(w), what + ": `" + w + "` in " + d)
+  }
+}
+
+fn clean(hh : harness::Harness) -> Unit {
+  ck(hh.violations.length() == 0, "within the rules: " + hh.violations.join("; "))
+  ck(hh.assert_no_secret_leak().is_ok(), "the token is never seen")
+}
+
+/// Signed in, on the list.
+fn signed(locale : String) -> harness::Harness {
+  let hh = h()
+  ck(begin(hh, locale).is_done(), "init")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  let r = press(hh, "signin")
+  ck(r.is_done(), "signed in: " + r.error_code())
+  hh
+}
+
+test "view_github_pr: signed out it says what it is for, and signed in lists the person's own" {
+  let hh = h()
+  ck(begin(hh, "zh-CN").is_done(), "init")
+  ck(hh.sent.length() == 0, "nothing asked signed out")
+  has(hh, ["登录 GitHub", "只能看，不能改代码、评论或合并", "示例"], "signed out")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  ck(press(hh, "signin").is_done(), "signin")
+  ck(pages(hh) == 1 && hh.sent.length() == 1 && hh.sent_header(0, "Authorization") == Some("Bearer " + TOKEN), "asked once, the host adding the token")
+  has(hh, ["Stop {asking} twice", "paperkite/kite-web #482", "2 项检查没过", "6 分钟前", "草稿", "看不到私有仓库？"], "the list")
+  hasnt(hh, ["只列了最近"], "all are here")
+  // (opened again: still signed in, read again)
+  ck(begin(hh, "en").is_done() && hh.sent.length() == 2, "again")
+  has(hh, ["2 checks failed", "6m ago", "Draft"], "in the language told")
+  clean(hh)
+}
+
+/// GitHub answers for pull request 482, its files and its checks.
+fn answers_one(hh : harness::Harness) -> Unit {
+  hh.route_asked("POST", GRAPH, "l:files", 200, one())
+  hh.route_asked("POST", GRAPH, "CheckRun", 200, checks_body(CHECKS, 3))
+}
+
+test "view_github_pr: one opened shows its files and checks, and a file its changes" {
+  let hh = signed("en")
+  answers_one(hh)
+  ck(press(hh, "pr/paperkite/kite-web#482").is_done() && pages(hh) == 2, "opened")
+  has(hh, ["\"title\":\"kite-web #482\"", "\"busy\":\"readingPr\""], "a short name for the bar, its own title under it")
+  has(hh, ["list.ts", "1 more file on GitHub", "Passed in 1m 5s", "Running for 7m", "https://ci.example.com/3"], "read")
+  hasnt(hh, ["http://ci.example.com/2", "/user/installations"], "no way to a plain http address")
+  let tab = fn(k : String) { proto::jstr_or(hh.view_state(), k, "") }
+  ck(tab("filesTab") == "3 files" && tab("checksTab") == "1 check failed" && tab("title") == "Stop {asking} twice" && !at_work(hh, "readingPr"), "the tabs, somebody's words as they are, the button at rest")
+  let was = (hh.sent.length(), hh.ui_trees.length())
+  ck(press(hh, "").is_done() && (hh.sent.length(), hh.ui_trees.length()) == was, "the other tab is nothing to do")
+  let d = drawn(hh)
+  let at = fn(w : String) { d.split(w)[0].length() }
+  ck(at("deploy") < at("lint") && at("lint") < at("\"unit\""), "what failed first, then what runs")
+  ck(press(hh, "file/0").is_done(), "a file")
+  has(hh, ["\"type\":\"patch\"", "+{new}", "logo.png"], "its changes, as they are, the others beside")
+  ck(drawn(hh).split("list.ts").length() == 2, "its row once")
+  ck(press(hh, "file/1").is_done(), "another")
+  has(hh, ["GitHub gives no changes for this file"], "none to show")
+  hasnt(hh, ["+{new}"], "one file at a time")
+  ck(press(hh, "file/1").is_done(), "folded")
+  hasnt(hh, ["GitHub gives no changes for this file"], "folded")
+  ck(press(hh, "back").is_done() && pages(hh) == 1, "back on the list")
+  ck(proto::jarr(hh.view_state(), "files").length() == 0 && proto::jarr(hh.view_state(), "checksOk").length() == 0, "nothing of it kept")
+  let sent = hh.sent.length()
+  ck(press(hh, "file/0").is_done() && press(hh, "again").is_done() && pages(hh) == 1 && hh.sent.length() == sent, "a press on the page left asks nothing")
+  clean(hh)
+}
+
+test "view_github_pr: read again, the file open stays open with what it has now, or folds where it is no more in its place" {
+  let hh = signed("en")
+  answers_one(hh)
+  ck(press(hh, "pr/paperkite/kite-web#482").is_done() && press(hh, "file/0").is_done(), "open")
+  hh.route("GET", file_url(1), 200, "[{\"filename\":\"src/list.ts\",\"patch\":\"@@ -1 +1 @@\\n+newer\"}]")
+  let trees = hh.ui_trees.length()
+  ck(press(hh, "reload").is_done(), "reload")
+  has(hh, ["+newer", "Passed in 1m 5s"], "read again")
+  hasnt(hh, ["+{new}"], "read again")
+  ck(hh.ui_trees.length() == trees + 1, "drawn once, never seen folding")
+  hh.route_asked("POST", GRAPH, "l:files", 200, one_of([LOGO, LIST_TS], 2))
+  ck(press(hh, "reload").is_done(), "reload")
+  has(hh, ["list.ts", "logo.png"], "both there")
+  hasnt(hh, ["\"type\":\"patch\"", "more file"], "folded")
+  clean(hh)
+}
+
+test "view_github_pr: checks not read leave the files there" {
+  let hh = signed("en")
+  answers_one(hh)
+  hh.route_asked("POST", GRAPH, "CheckRun", 502, "")
+  ck(press(hh, "pr/paperkite/kite-web#482").is_done(), "opened")
+  has(hh, ["list.ts", "GitHub's answer made no sense"], "said in their place")
+  hh.route_asked("POST", GRAPH, "CheckRun", 200, checks_body("", 0))
+  ck(press(hh, "reload").is_done(), "reload")
+  has(hh, ["list.ts", "This pull request has no checks."], "none")
+  clean(hh)
+}
+
+test "view_github_pr: what cannot be read is said, what was read stays" {
+  let hh = signed("en")
+  for x in [(502, "", "GitHub's answer made no sense"), (429, "", "GitHub asked us to slow down"), (403, SECONDARY, "GitHub asked us to slow down"), (403, SAML, "GitHub did not let monoid read your pull requests")] {
+    hh.route("POST", GRAPH, x.0, x.1)
+    ck(press(hh, "refresh").is_done(), "refresh")
+    ck(!at_work(hh, "reading"), "the button at rest")
+    has(hh, [x.2, "Below is what was here", "Stop {asking} twice"], "kept")
+  }
+  hh.route("POST", GRAPH, 200, "{\"errors\":[{\"type\":\"RATE_LIMITED\"}]}")
+  ck(press(hh, "refresh").is_done(), "refresh")
+  has(hh, ["GitHub asked us to slow down"], "told in the answer")
+  hh.route("POST", GRAPH, 200, "{\"data\":{\"r\":{\"p\":null}}}")
+  ck(press(hh, "pr/lin/notes#7").is_done() && pages(hh) == 2, "gone")
+  has(hh, ["This pull request can't be seen now"], "gone")
+  answers_one(hh)
+  ck(press(hh, "back").is_done() && press(hh, "pr/paperkite/kite-web#482").is_done(), "another")
+  hh.route("GET", file_url(1), 200, "[{\"filename\":\"src/other.ts\",\"patch\":\"@@ -1 +1 @@\"}]")
+  ck(press(hh, "file/0").is_done(), "moved")
+  has(hh, ["This pull request just changed"], "another file's changes are never shown as this one's")
+  hh.route("GET", file_url(1), 500, "")
+  ck(press(hh, "again").is_done(), "odd")
+  has(hh, ["\"id\":\"again\""], "and again")
+  clean(hh)
+}
+
+test "view_github_pr: a repository not to be read is said so, wherever it is refused, with the way to allow it" {
+  let install = "https://github.com/apps/monoid-gh/installations/new"
+  let no = "No permission to read this repository"
+  let hh = signed("en")
+  // (GraphQL says it in an answer that is no failure)
+  hh.route_asked("POST", GRAPH, "l:files", 200, "{\"data\":{\"r\":null},\"errors\":[{\"type\":\"FORBIDDEN\",\"message\":" + proto::json_text(proto::js(SAML_SAID)) + "}]}")
+  ck(press(hh, "pr/paperkite/kite-web#482").is_done() && pages(hh) == 2, "opened")
+  let over = fn() { proto::json_text(proto::jarr(hh.ui_trees[hh.ui_trees.length() - 1], "items")[1]) }
+  ck(over().contains(no) && over().contains(install) && !over().contains("slow down"), "the pull request: " + over())
+  hh.route_asked("POST", GRAPH, "l:files", 200, one())
+  hh.route_asked("POST", GRAPH, "CheckRun", 403, SAML)
+  ck(press(hh, "reload").is_done(), "its checks")
+  let foot = fn() { proto::json_text(proto::Json::Arr(proto::jarr(hh.view_state(), "checksFoot"))) }
+  has(hh, ["list.ts"], "its files stand")
+  ck(foot().contains(no) && foot().contains(install), "its checks: " + foot())
+  hh.route("GET", file_url(1), 403, SAML)
+  ck(press(hh, "file/0").is_done(), "a file")
+  ck(over().contains(no) && over().contains(install) && !over().contains("\"id\":\"again\""), "a file, not to be tried again and again: " + over())
+  hh.route("GET", file_url(1), 403, SECONDARY)
+  ck(press(hh, "file/0").is_done() && press(hh, "file/0").is_done(), "a file")
+  ck(over().contains("slow down") && over().contains("\"id\":\"again\""), "asked too often: " + over())
+  // (the first list of all)
+  let first = h()
+  first.route("POST", GRAPH, 403, SAML)
+  ck(begin(first, "en").is_done(), "init")
+  first.answer_signin_with("github", Ok(TOKEN))
+  ck(press(first, "signin").is_done(), "signin")
+  has(first, ["GitHub did not let monoid read your pull requests", install, "\"id\":\"refresh\"", "\"id\":\"signout\""], "the list")
+  clean(hh)
+  clean(first)
+}
+
+test "view_github_pr: a sign-out that did not work says so, and the next may" {
+  let hh = signed("en")
+  hh.signout_fails = "storage"
+  for _ in 0..<2 {
+    ck(press(hh, "signout").is_done(), "out")
+    has(hh, ["Not signed out, you are still signed in", "\"id\":\"signout\"", "Stop {asking} twice"], "said, all else as it was")
+  }
+  ck(press(hh, "refresh").is_done(), "refresh")
+  hasnt(hh, ["Not signed out"], "said once, till the next press")
+  ck(press(hh, "signout").is_done(), "out")
+  hh.signout_fails = ""
+  ck(press(hh, "signout").is_done(), "out")
+  has(hh, ["Signed out, and forgotten on this device"], "out")
+  hasnt(hh, ["Not signed out"], "out")
+  clean(hh)
+}
+
+test "view_github_pr: a token GitHub takes no more ends the sign-in and leaves nothing of the person" {
+  let hh = signed("en")
+  hh.route("POST", GRAPH, 401, "")
+  ck(press(hh, "refresh").is_done(), "refresh")
+  has(hh, ["Your GitHub sign-in ended", "Sign in to GitHub"], "said")
+  hasnt(hh, ["Stop {asking} twice", "lin/notes"], "not a word of theirs")
+  ck(!proto::json_text(hh.view_state()).contains("Stop {asking}"), "nor kept: " + proto::json_text(hh.view_state()))
+  let sent = hh.sent.length()
+  ck(begin(hh, "en").is_done() && hh.sent.length() == sent, "signed out here too")
+  has(hh, ["Your GitHub sign-in ended"], "still said as it opens again")
+}
+
+test "view_github_pr: signing out, a sign-in refused, and a browser" {
+  let hh = signed("en")
+  ck(press(hh, "signout").is_done(), "out")
+  has(hh, ["Signed out, and forgotten on this device", "Manage access"], "out")
+  ck(!proto::json_text(hh.view_state()).contains("Stop {asking}"), "nothing kept")
+  for x in [("signin_denied", "You refused this sign-in"), ("signin_expired", "The code ran out"), ("network", "can't reach GitHub")] {
+    hh.answer_signin_with("github", Err(x.0))
+    ck(press(hh, "signin").is_done(), x.0)
+    has(hh, [x.1, "Sign in to GitHub"], x.0)
+  }
+  hh.signin_available = false
+  ck(begin(hh, "en").is_done(), "a browser")
+  has(hh, ["Open this page in monoid's desktop or phone app"], "a browser")
+  hasnt(hh, ["\"id\":\"signin\""], "no button that does nothing")
+  clean(hh)
+}
+
+test "view_github_pr: with none it says what may be seen" {
+  let hh = h()
+  hh.route("POST", GRAPH, 200, list_body([], 0))
+  hh.route("GET", SCOPES, 200, "{\"installations\":[{\"account\":{\"login\":\"paperkite\"},\"repository_selection\":\"selected\"}]}")
+  ck(begin(hh, "en").is_done(), "init")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  ck(press(hh, "signin").is_done(), "signin")
+  has(hh, ["No pull requests on this account yet", "paperkite's private repositories", "Chosen ones", "lin's private repositories", "Not allowed yet"], "none")
+  clean(hh)
+}
+
+test "view_github_pr: what is kept stays within the app's 64 KiB, and what is left out is said" {
+  let hh = h()
+  let long = again("长标题", 80)
+  let nodes : Array[String] = []
+  for i in 0..<30 {
+    nodes.push(pr_node("paperkite/kite-web", 100 + i, long, "OPEN", false, BAD, ""))
+  }
+  hh.route("POST", GRAPH, 200, list_body(nodes, 412))
+  ck(begin(hh, "zh").is_done(), "init")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  ck(press(hh, "signin").is_done(), "signin")
+  has(hh, ["去 GitHub 看全部"], "more there")
+  let files : Array[String] = []
+  let checks : Array[String] = []
+  for i in 0..<100 {
+    files.push("{\"p\":\"packages/" + again("deep/", 40) + i.to_string() + ".ts\",\"a\":1,\"d\":1,\"k\":\"MODIFIED\"}")
+    checks.push("{\"t\":\"" + again("\\\"检查", 20) + i.to_string() + "\",\"k\":\"SUCCESS\",\"u\":\"https://ci.example.com/" + again("job/", 40) + "\"}")
+  }
+  hh.route_asked("POST", GRAPH, "l:files", 200, pr_body(pr_node("paperkite/kite-web", 100, long, "OPEN", false, BAD, ",\"m\":240,\"l\":{\"n\":[" + files.join(",") + "]}")))
+  hh.route_asked("POST", GRAPH, "CheckRun", 200, checks_body(checks.join(","), 140))
+  ck(press(hh, "pr/paperkite/kite-web#100").is_done() && pages(hh) == 2, "opened")
+  has(hh, ["个文件，去 GitHub 看", "项检查，去 GitHub 看"], "what is left out")
+  let kept = proto::json_text(hh.view_state()).length()
+  ck(kept < 65536, "kept: " + kept.to_string())
+  clean(hh)
+}
+
+test "view_github_pr: a time of GitHub's is read, anything else is none" {
+  ck(time_of("1970-01-01T00:00:00Z") == 0L && time_of("2026-12-25T10:06:00Z") == 1798193160000L && time_of("2024-02-29T23:59:59Z") == 1709251199000L, "times")
+  ck(time_of("") == 0L && time_of("yesterday, or thereabouts") == 0L, "none")
+}

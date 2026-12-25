@@ -27,7 +27,8 @@ import "wasm_vm"
 // `maxAsyncSteps`). Each call runs on the manifest's fuel and memory (at most viz_wasm_max_pages), all of one press (its
 // instance begun again, its continuations, what its host calls cost: pv_charge) on plugin_view_fuel_most together, as it
 // runs on the app's own thread; a step resumed by an answer that came later runs on as much again, one frame's work
-// at most either way. What a press sets is staged (PvStage) and shown only once all of it was taken, up to its end or
+// at most either way. One that runs out on an HTTP answer is resumed once more, told it was too large
+// (`http_too_large`), as the core tells it of one over its own bound. What a press sets is staged (PvStage) and shown only once all of it was taken, up to its end or
 // the step that waits for an answer: a trap,
 // fuel run out, a malformed or refused answer or a state over plugin_view_state_most fails it open, the view saying so
 // in place, its tree and state as they were, its instance let go of (begun again at the next press), and no other view
@@ -124,6 +125,8 @@ pub struct PluginView {
   mut signing : Option[PvSignin]
   /// The sign-in under way as the app shows it, in the tree's place.
   pub signin : signals::Signal[PluginSigninShown]
+  /// The tree last set, where it leaves lists of it to the state (proto::tree_over_state).
+  mut tree : Option[proto::Json]
   /// The fuel left of what the press under way may burn (plugin_view_fuel_most).
   mut fuel_left : Int64
   /// What it draws: a widget's store of its own (no mini-program in it), its presses told to `plugin_view_event`.
@@ -189,6 +192,7 @@ fn plugin_views_let_go(goes : (PluginView) -> Bool, why : String, last : (Plugin
 /// showed: signed out, or the workspace another account's.
 fn plugin_views_owner_left(owner : String, ws : String) -> Unit {
   plugin_views_let_go(fn(v) { (owner == "" || v.owner == owner) && (ws == "" || v.ws == ws) }, "", fn(v) {
+    v.tree = Option::None
     v.store.root_sig.set(codec::Json::Null)
     v.store.signals.clear()
   })
@@ -264,6 +268,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     chains: [],
     signing: Option::None,
     signin: signals::signal(PluginSigninShown::None),
+    tree: Option::None,
     fuel_left: 0L,
     store,
     state: signals::signal(PluginViewState::Loading),
@@ -454,7 +459,8 @@ pub fn plugin_view_api_with(m : proto::Manifest, supported : Array[proto::Surfac
 /// What `OP_UI_INIT` hands the view: its state, the newest API of its major this app speaks and what this app's
 /// renderer does.
 fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
-  let fields = [("state", pv_state_proto(v))]
+  // (the language its page is in: what it says itself is said in it)
+  let fields = [("state", pv_state_proto(v)), ("locale", proto::js(signals::untracked(fn() { sf::language() })))]
   match v.manifest {
     Some(m) =>
     match plugin_view_api_for(m, v.slot, v.ws) {
@@ -796,7 +802,7 @@ fn pv_state_proto(v : PluginView) -> proto::Json {
 /// What a press sets, held till all of it was taken (pv_shown), and what its last step asks and waits for: each its
 /// place among the step's results and the effect.
 struct PvStage {
-  mut root : Option[codec::Json]
+  mut root : Option[proto::Json]
   mut embed : Option[PluginViewEmbed]
   patch : collections::OrderedMap[String, codec::Json]
   asks : Array[(Int, proto::Effect)]
@@ -832,6 +838,11 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
       pv_send(v, c, stage.asks)
       Ok(())
     }
+    // (an answer it ran out of fuel on is told it as too large: how large that is only its own work on it says)
+    Err(e) if op == proto::OP_ASYNC_COMPLETE && e == viz_trap_text(pv_no_fuel()) && pv_too_large(c) => {
+      plugin_view_drop(v)
+      pv_go(v, c, op, pv_resumed(v, Option::None, c.state, c.results))
+    }
     Err(e) => {
       // (its instance let go of, begun again at the next press; the tree as it was)
       plugin_view_drop(v)
@@ -839,6 +850,19 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
       Err(e)
     }
   }
+}
+
+///|
+/// Every HTTP answer `c` waits with made a failure, `http_too_large`. False: it has none.
+fn pv_too_large(c : PvChain) -> Bool {
+  let mut any = false
+  for i in 0..<c.results.length() {
+    if c.results[i] is proto::AsyncResult::HttpResponse(id, _, _, _) {
+      c.results[i] = proto::AsyncResult::Failed(id, "http_too_large", "the answer takes more fuel than there is")
+      any = true
+    }
+  }
+  any
 }
 
 ///|
@@ -926,8 +950,8 @@ fn pv_take(v : PluginView, op : Int, m : proto::Manifest, stage : PvStage, effec
     }
     match e {
       proto::Effect::UiSetTree(t) =>
-      match pv_codec(t) {
-        codec::Json::Object(o) => stage.root = Some(codec::Json::Object(o))
+      match t {
+        proto::Json::Obj(_) => stage.root = Some(t)
         _ => return Err("ui_set is a widget's root")
       }
       proto::Effect::UiPatchState(p) =>
@@ -1004,15 +1028,24 @@ fn pv_shown(v : PluginView, stage : PvStage, press : Int) -> Unit {
   // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
   // key: a key let go of after one added would make the one between too large)
   viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
-  match stage.root {
-    Some(root) if v.store.root_sig.untracked() != root => {
+  if stage.root is Some(root) {
+    v.tree = if proto::tree_reads_state(root) { Some(root) } else { Option::None }
+  }
+  // (a tree that leaves lists to the state is drawn anew with the state alone too, which brings no page: nobody asked
+  // for one)
+  let said = match (stage.root, v.tree) {
+    (_, Some(t)) if !stage.patch.is_empty() || stage.root is Some(_) => Some(proto::tree_over_state(t, pv_state_proto(v)))
+    (root, _) => root
+  }
+  if said is Some(tree) {
+    let root = pv_codec(tree)
+    if v.store.root_sig.untracked() != root {
       v.store.root_sig.set(root)
       v.store.tree_ver.set(v.store.tree_ver.untracked() + 1)
+      plugin_pages_said(v, root, if stage.root is Some(_) { press } else { 0 })
+    } else if stage.root is Some(_) {
+      plugin_pages_said(v, root, press)
     }
-    _ => ()
-  }
-  if stage.root is Some(root) {
-    plugin_pages_said(v, root, press)
   }
   match stage.embed {
     Some(emb) =>

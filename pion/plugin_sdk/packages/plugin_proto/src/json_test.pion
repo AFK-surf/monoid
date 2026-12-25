@@ -166,3 +166,95 @@ fn scribble(v : Json, round : Int) -> Unit {
     _ => ()
   }
 }
+
+test "json: text is read and written whole whatever stands where in it" {
+  // (the scan looks at eight bytes at once: each byte that matters at each place of each length, alone and beside another)
+  let odd = ["\"", "\\", "\n", "\t", "\r", "\u{1}", "\u{1f}", "\u{7f}", " ", "!", "#", "[", "]", "~", "é", "中", "\u{ed95}", "\u{10ffff}"]
+  for n in 0..=18 {
+    for at in 0..=n {
+      for a in odd {
+        for b in ["", "\"", "\u{1}", "中"] {
+          let s = "abcdefghijklmnopqr".slice(0, at) + a + b + "ABCDEFGHIJKLMNOPQR".slice(0, n - at)
+          let text = json_quote(s)
+          if json_len(Json::Str(s)) != text.length() {
+            panic("the length of " + text)
+          }
+          match parse_json(text) {
+            Ok(Json::Str(back)) if back == s => ()
+            _ => panic("not read back: " + text)
+          }
+        }
+      }
+    }
+  }
+  let v = "{\"a\":[1,-20,true,false,null,1.5,[],{}],\"b\\\"\":{\"c\":\"d\"}}"
+  match parse_json(v) {
+    Ok(j) if json_text(j) == v && json_len(j) == v.length() => ()
+    _ => panic("the length of a document")
+  }
+}
+
+test "json: what is no text is refused wherever it stands" {
+  for n in 0..=17 {
+    for at in 0..=n {
+      for bad in [[0xFF], [0x80], [0xC0, 0x80], [0xE0, 0x80, 0x80], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xE4, 0xB8], [0x01], [0x0A]] {
+        let sb = StringBuilder::new()
+        sb.write_string("[\"")
+        sb.write_string("abcdefghijklmnopq".slice(0, at))
+        for b in bad {
+          sb.write_byte(b as Byte)
+        }
+        sb.write_string("abcdefghijklmnopq".slice(0, n - at))
+        sb.write_string("\"]")
+        match parse_json(sb.to_string()) {
+          Ok(_) => panic("taken: byte " + bad[0].to_string() + " at " + at.to_string() + " of " + n.to_string())
+          Err(_) => ()
+        }
+      }
+    }
+  }
+}
+
+test "a view's long lists stay text wherever the request has its state, and are read item by item" {
+  let long : Array[String] = []
+  for i in 0..<40 {
+    long.push("{\"id\":\"row-" + i.to_string() + "\",\"n\":" + i.to_string() + "}")
+  }
+  let list = "[" + long.join(", ") + "]"
+  let state = "{\"s\":{\"state\":1,\"view\":[2]},\"state\":\"x\",\"list\":" + list + ",\"few\":[1,2]}"
+  // (`view` at the top, as a resumed step is told it, and `state` in an event)
+  for x in [("{\"results\":[" + list + "],\"view\":" + state + "}", ["view"]), ("{\"event\":{\"id\":\"a\",\"state\":" + state + "}}", ["event", "state"])] {
+    let mut v = parse_json_kept(x.0).unwrap_or(Json::Null)
+    for k in x.1 {
+      v = jget(v, k).unwrap_or(Json::Null)
+    }
+    ck(jget(v, "list") is Some(Json::Kept(_)) && jget(v, "few") is Some(Json::Arr(_)), "the long one alone: " + x.0.slice(0, 20))
+    ck(jarr(v, "list").length() == 40 && jint_or(json_read(json_items(jget(v, "list").unwrap_or(Json::Null))[39]), "n", 0L) == 39L, "read as it is asked for")
+    ck(json_text(v) == state, "written as it came")
+  }
+  for x in [("{\"config\":{\"state\":" + state + "}}", ["config", "state"]), ("{\"event\":{\"state\":{},\"view\":" + state + "}}", ["event", "view"]), ("{\"event\":{},\"args\":{\"state\":" + state + "}}", ["args", "state"])] {
+    let mut v = parse_json_kept(x.0).unwrap_or(Json::Null)
+    for k in x.1 {
+      v = jget(v, k).unwrap_or(Json::Null)
+    }
+    ck(jget(v, "list") is Some(Json::Arr(_)), "no view's state, read as any list is: " + x.0.slice(0, 20))
+  }
+  let kept = Json::Kept(list)
+  ck(json_text(json_item(kept, 7).unwrap_or(Json::Null)) == "{\"id\":\"row-7\",\"n\":7}", "one of them")
+  ck(json_item(kept, 40) is None && json_item(kept, -1) is None && json_item(Json::Kept("[1,"), 1) is None && json_item(Json::Kept("{}"), 0) is None, "none there")
+  ck(json_item(Json::Arr([Json::Int(4L)]), 0) is Some(Json::Int(4L)) && json_items(Json::Kept("[1 2]")).length() == 0, "of a list read; none of what is no list")
+}
+
+test "an object's fields are read with what is long in them left as text" {
+  let words : Array[String] = []
+  for i in 0..<200 {
+    words.push("w" + i.to_string() + "\\n\\\"")
+  }
+  let long = "\"" + words.join(" ") + "\""
+  let fs = json_fields(Json::Kept("{\"a\":\"short\", \"b\":" + long + ",\"c\":{\"d\":[1]},\"e\":null}"))
+  ck(fs.length() == 4 && fs[0].1 is Json::Str("short") && fs[3].1 is Json::Null, "short ones read")
+  ck(json_text(fs[1].1) == long && json_text(fs[2].1) == "{\"d\":[1]}", "long ones as they came")
+  for bad in ["{\"a\" 1}", "{\"a\":\"never ended", "[1]", "{\"a\":1 \"b\":2}"] {
+    ck(json_fields(Json::Kept(bad)).length() == 0, bad)
+  }
+}

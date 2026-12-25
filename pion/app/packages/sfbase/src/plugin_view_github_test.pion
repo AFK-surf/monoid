@@ -1,0 +1,207 @@
+// `pion/plugin_sdk`'s view_github_pr as its real module (sfplugin_fixture) in the app's own host, a core answering as the
+// test says: that the largest answers it takes are drawn within a press's fuel and the state's bytes, that one larger is
+// said to be, and what an answer reaches that comes after its person moved on.
+
+import "codec"
+import "crypto"
+import "plugin_proto" as proto
+import "settings"
+import "sfplugin_fixture" as fx
+
+fn ghv_text(s : String) -> String {
+  codec::Json::String(s).stringify()
+}
+
+fn ghv_again(s : String, n : Int) -> String {
+  let out : Array[String] = []
+  for _ in 0..<n {
+    out.push(s)
+  }
+  out.join("")
+}
+
+/// The view opened over `calls` at 2026-12-25 10:06 UTC, its person signed in, its list asked for.
+fn ghv_view(calls : Array[PvnCall]) -> PluginView {
+  plugin_views_clear()
+  plugins_feature.set(true)
+  plugin_view_clock.v = fn() { 1_798_193_160_000L }
+  let b = match viz_base64_decode(fx::view_github_wasm_b64) {
+    Some(b) => b
+    None => panic("the fixture's base64")
+  }
+  let granted = match proto::parse_manifest(fx::view_github_manifest) {
+    Ok(m) => proto::full_grants(m)
+    Err(_) => panic("the fixture's manifest")
+  }
+  let v = plugin_view_of("ws-a", "st1", "monoid.github-pr", "pulls")
+  v.src = Some(pvn_source(calls))
+  match plugin_view_load(v, crypto::sha256_hex(b), fx::view_github_manifest, granted, b) {
+    Ok(_) => ()
+    Err(e) => panic("loaded: " + e)
+  }
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(true, "device"))
+  v
+}
+
+fn ghv_node(n : Int, title : String, more : String) -> String {
+  "{\"i\":" + n.to_string() + ",\"t\":" + ghv_text(title) + ",\"f\":false,\"s\":\"OPEN\",\"u\":\"2026-12-25T10:00:00Z\",\"a\":1234,\"d\":567,\"r\":{\"n\":\"paperkite/a-repository-of-quite-a-long-name\"},\"c\":{\"n\":[{\"c\":{\"r\":{\"s\":\"FAILURE\",\"x\":{\"a\":[{\"s\":\"FAILURE\",\"n\":2},{\"s\":\"SUCCESS\",\"n\":88}],\"b\":[]}}}}]}" + more + "}"
+}
+
+fn ghv_list(titles : Array[String]) -> String {
+  let nodes : Array[String] = []
+  for i in 0..<titles.length() {
+    nodes.push(ghv_node(i + 1, titles[i], ""))
+  }
+  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":999,\"n\":[" + nodes.join(",") + "]}}}}"
+}
+
+let ghv_repo : String = "paperkite/a-repository-of-quite-a-long-name"
+
+fn ghv_file(i : Int) -> String {
+  "packages/some/way/down/the/tree/of/this/repository/src/file_number_" + i.to_string() + ".ts"
+}
+
+fn ghv_page(from : Int, to : Int, all : Int, each : (Int) -> String) -> String {
+  let out : Array[String] = []
+  for i in from..<to {
+    out.push(each(i))
+  }
+  "{\"c\":" + all.to_string() + ",\"e\":{\"c\":\"at-" + to.to_string() + "\",\"m\":" + (to < all).to_string() + "},\"n\":[" + out.join(",") + "]}"
+}
+
+fn ghv_pull(node : String) -> String {
+  "{\"data\":{\"r\":{\"p\":" + node + "}}}"
+}
+
+fn ghv_files(from : Int, to : Int, all : Int) -> String {
+  "\"l\":" + ghv_page(from, to, all, fn(i) { "{\"p\":" + ghv_text(ghv_file(i)) + ",\"a\":10,\"d\":3,\"k\":\"MODIFIED\"}" })
+}
+
+fn ghv_checks(from : Int, to : Int, all : Int) -> String {
+  ghv_pull("{\"c\":{\"n\":[{\"c\":{\"r\":{\"x\":" + ghv_page(from, to, all, fn(i) {
+    "{\"t\":\"build and test (ubuntu-24.04, shard " + i.to_string() + ")\",\"s\":\"COMPLETED\",\"c\":\"" + (if i == all - 1 { "FAILURE" } else { "SUCCESS" }) + "\",\"b\":\"2026-12-25T09:00:00Z\",\"e\":\"2026-12-25T09:01:05Z\",\"u\":\"https://github.com/" + ghv_repo + "/actions/runs/1234567890/job/98765" + i.to_string() + "\"}"
+  }) + "}}}]}}")
+}
+
+fn ghv_patch(path : String, lines : Int) -> String {
+  "[{\"filename\":" + ghv_text(path) + ",\"patch\":" + ghv_text("@@ -1," + lines.to_string() + " +1," + lines.to_string() + " @@" + ghv_again("\n+  let \"value\" = a.call(of, some, length); // \t说明", lines)) + "}]"
+}
+
+fn ghv_shows(v : PluginView) -> String {
+  plugin_view_tree(v).stringify()
+}
+
+/// The answer to what it waits for, drawn within what a press may burn; what it asked as the core was told it.
+fn ghv_say(calls : Array[PvnCall], v : PluginView, body : String, what : String) -> String {
+  let asked = pvn_next(calls, "plugin.view.http").params.stringify()
+  pvn_http(calls, 200, body)
+  pvn_live(v, what)
+  asked
+}
+
+/// Pull request 1 of `n` files and as many checks read, two pages of each.
+fn ghv_read(calls : Array[PvnCall], v : PluginView, n : Int, what : String) -> Unit {
+  let half = n / 2
+  ghv_say(calls, v, ghv_pull(ghv_node(1, "one {opened}", ",\"m\":" + n.to_string() + "," + ghv_files(0, half, n))), what + ", files") |> ignore
+  pvn_must(ghv_say(calls, v, ghv_pull("{" + ghv_files(half, n, n) + "}"), what + ", more files").contains("at-" + half.to_string()), what + ": the page after")
+  ghv_say(calls, v, ghv_checks(0, half, n), what + ", checks") |> ignore
+  pvn_must(ghv_say(calls, v, ghv_checks(half, n, n), what + ", more checks").contains("at-" + half.to_string()), what + ": the page after")
+}
+
+test "plugin view github: the largest it reads is drawn within a press's fuel and the state's bytes, and read again" {
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  let titles : Array[String] = []
+  for i in 1..=30 {
+    titles.push(ghv_again("一个很长的标题 {x} ", 12) + i.to_string())
+  }
+  ghv_say(calls, v, ghv_list(titles), "the list") |> ignore
+  // (as many of them as the state has room for, and a way to the rest)
+  pvn_must(ghv_shows(v).contains("{x} 20\"") && ghv_shows(v).contains("https://github.com/pulls"), "the list: " + ghv_shows(v))
+  plugin_view_press(v, "pr/" + ghv_repo + "#1")
+  pvn_live(v, "opened")
+  ghv_read(calls, v, 100, "read")
+  let all = ghv_shows(v)
+  pvn_must(all.contains("file_number_0.ts") && all.contains("file_number_99.ts"), "every file: " + all)
+  // (as many checks as there is room for, a way to the rest)
+  pvn_must(all.contains("shard 50)") && all.contains("/pull/1/checks\""), "the checks: " + all)
+  pvn_must(all.split("shard 99)")[0].length() < all.split("shard 0)")[0].length(), "the one that failed first, though it came last")
+  plugin_view_press(v, "file/3")
+  ghv_say(calls, v, ghv_patch(ghv_file(3), 600), "its changes") |> ignore
+  pvn_must(ghv_shows(v).contains("a.call(of, some, length)"), "its changes shown")
+  // (read again with the file open, everything there already kept)
+  plugin_view_press(v, "reload")
+  ghv_read(calls, v, 100, "again")
+  ghv_say(calls, v, ghv_patch(ghv_file(3), 5), "its changes again") |> ignore
+  pvn_must(ghv_shows(v).contains("a.call(of, some, length)") && calls.length() == 12, "shown again: " + calls.length().to_string())
+  plugin_view_press(v, "back")
+  pvn_live(v, "back")
+  pvn_must(!ghv_shows(v).contains("file_number_") && ghv_shows(v).contains("{x} 20\""), "the list as it was")
+}
+
+test "plugin view github: what it has no fuel to read is said to be too large, the page going on" {
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  ghv_say(calls, v, ghv_list(["a title"]), "the list") |> ignore
+  plugin_view_press(v, "pr/" + ghv_repo + "#1")
+  ghv_read(calls, v, 4, "read")
+  plugin_view_press(v, "file/1")
+  ghv_say(calls, v, ghv_patch(ghv_file(1), 4000), "too much") |> ignore
+  let said = ghv_shows(v)
+  pvn_must(!said.contains("a.call(of") && said.contains("/files\""), "said, with a way to it: " + said)
+  plugin_view_press(v, "file/2")
+  ghv_say(calls, v, ghv_patch(ghv_file(2), 3), "another") |> ignore
+  pvn_must(ghv_shows(v).contains("a.call(of"), "another file's changes")
+}
+
+test "plugin view github: an answer that comes after its person moved on changes nothing they see" {
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  ghv_say(calls, v, ghv_list(["one", "two"]), "the list") |> ignore
+  plugin_view_press(v, "pr/" + ghv_repo + "#1")
+  plugin_view_press(v, "back")
+  plugin_view_press(v, "pr/" + ghv_repo + "#2")
+  let before = ghv_shows(v)
+  // (the first's, once the second is open)
+  ghv_say(calls, v, ghv_pull(ghv_node(1, "late", ",\"m\":1," + ghv_files(0, 1, 1))), "late") |> ignore
+  pvn_must(ghv_shows(v) == before && pvn_waits(calls, "plugin.view.http") == 1, "nothing of it, nor its checks asked for")
+  ghv_say(calls, v, ghv_pull(ghv_node(2, "two", ",\"m\":3," + ghv_files(0, 3, 3))), "the second's") |> ignore
+  // (a file asked for, then another: the first's changes come last)
+  plugin_view_press(v, "file/0")
+  plugin_view_press(v, "file/1")
+  let c = pvn_next(calls, "plugin.view.http")
+  pvn_must(c.params.stringify().contains("CheckRun"), "its checks are asked for first")
+  ghv_say(calls, v, ghv_checks(0, 2, 2), "its checks") |> ignore
+  let waiting = ghv_shows(v)
+  pvn_must(waiting.contains("shard 0)"), "its checks beside the file still read: " + waiting)
+  if pvn_waits(calls, "plugin.view.http") > 1 {
+    ghv_say(calls, v, ghv_patch(ghv_file(0), 2), "the first file's") |> ignore
+    pvn_must(ghv_shows(v) == waiting, "not the file open")
+  }
+  ghv_say(calls, v, ghv_patch(ghv_file(1), 2), "the file's") |> ignore
+  pvn_must(ghv_shows(v).contains("a.call(of"), "the file open")
+}
+
+test "plugin view: a tree that leaves its lists to the state is drawn anew as the state alone changes" {
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  let stage = fn(tree : String, state : String) {
+    let st = pv_stage()
+    if tree != "" {
+      st.root = Some(proto::parse_json(tree).unwrap_or(proto::Json::Null))
+    }
+    match codec::parse_json(state) {
+      Ok(codec::Json::Object(o)) => pv_put_all(st.patch, o)
+      _ => panic("the state")
+    }
+    pv_shown(v, st, 0)
+    ghv_shows(v)
+  }
+  let row = fn(t : String) { "{\"title\":\"" + t + "\"}" }
+  let first = stage("{\"type\":\"rows\",\"items\":[{\"type\":\"state\",\"key\":\"a\",\"to\":1}," + row("mid") + ",{\"type\":\"state\",\"key\":\"a\",\"from\":1}]}", "{\"a\":[" + row("one") + "," + row("two") + "]}")
+  pvn_must(!first.contains("\"state\"") && first.contains("one") && first.split("mid")[1].contains("two"), "in their places: " + first)
+  let then = stage("", "{\"a\":[" + row("one") + "]}")
+  pvn_must(!then.contains("two") && then.contains("mid"), "the state alone: " + then)
+  let last = stage("{\"type\":\"rows\",\"items\":[]}", "{}")
+  pvn_must(stage("", "{\"a\":[" + row("three") + "]}") == last, "a tree that leaves nothing to it stands")
+}
