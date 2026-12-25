@@ -21,7 +21,7 @@ static const char station_uninstall_ps[] =
     "  if ((Split-Path -Leaf $full) -eq '.monoid') { $product = 'monoid'; $productName = 'monoid' }\n"
     "  $apart = $full -ne (Join-Path $env:USERPROFILE \".$product\")\n"
     "  $kept = $null\n"
-    "  try { $kept = Get-Content -Raw (Join-Path $full 'windows.json') | ConvertFrom-Json } catch {}\n"
+    "  try { $kept = Get-Content -Raw -Encoding UTF8 (Join-Path $full 'windows.json') | ConvertFrom-Json } catch {}\n"
     "  $task = if ($kept.task) { $kept.task } else { \"$productName station\" }\n"
     "  $bin = if ($kept.bin) { $kept.bin } else { Join-Path $env:USERPROFILE '.local\\bin' }\n"
     "  $app = Join-Path $full 'app'\n"
