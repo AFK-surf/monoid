@@ -435,7 +435,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 // 2. Always scans SQLite for any remaining unarchived, non-running, non-handed-over session whose latest turn ended
 //    in `declared = 'waiting'` with eligible `outcome` (even when `handover.json` was present, for waits not in the
 //    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped.
-fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
+fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   restore_cap_waits(db, owner, handed_waiting, now_mono_ms)
   for key in handed_waiting.keys() {
     if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
@@ -449,7 +449,8 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
       Ok(Some(r)) => r
       _ => continue
     }
-    if matches_null(sql_db::row_val(last, "ended_at")) { continue }
+    // (over, its end yet to be written, owed_ends.pion: its wait stands)
+    if matches_null(sql_db::row_val(last, "ended_at")) && !owes_end(owed, key) { continue }
     if secs > 0L && text_column(last, "kind") == "job" && text_column(last, "declared") == "need_help" {
       owner.failover.turn_ends.kept_waits.set(key, text_column(last, "id"))
     }
@@ -692,10 +693,15 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some(r)) => r
       _ => { borrow_abandon(owner, key); continue }
     }
-    if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+    if overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
+    if can_give(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
-      if overload_input(db, owner, key) { clear_failed_input(owner, key) }
       untaken.push(key)
+      continue
+    }
+    // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
+    if e.owed.by.contains(key) {
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ORPHAN_RETRY_MS, seconds: timer.seconds })
       continue
     }
     // (an open turn nothing runs would hide the turn that waits)
@@ -732,7 +738,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     Ok(None) => { let _ = owner.failover.cap_queue.remove(key); owner.release_slot(key); abandon_waiting(owner, key); return }
     Err(_) => return
   }
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) { return }
+  if can_give(db, owner, key) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }

@@ -33,6 +33,8 @@ struct CreditStrike {
 
 struct FailoverState {
   turn_ends : TurnEnds
+  // The engine's own (owed_ends.pion), for an end written with no engine at hand: a suspended turn's.
+  mut owed : OwedEnds
   // profile_id -> transient 402 strike state
   credit_strikes : Map[String, CreditStrike]
   // account_key (or profile_id fallback), or that and "\0" + a model group (`spent_key`: Antigravity's "gemini" / "3p",
@@ -75,6 +77,8 @@ struct FailoverState {
   strays : Map[String, Array[String]]
   // session_key -> a notice came since and was held for that alone
   held_late : Map[String, Bool]
+  // session_key -> what was said (`InputBatch::newest_said`) of which a turn given up on may have read some (held_said.pion)
+  held_said : Map[String, String]
   // session_key -> its last turn whose agent went with its words unanswered (unread_words.pion)
   words_out : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
@@ -198,6 +202,7 @@ struct FailoverState {
 fn FailoverState::new() -> FailoverState {
   FailoverState::{
     turn_ends: TurnEnds::new(),
+    owed: OwedEnds::new(),
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_until: Map::new(),
@@ -217,6 +222,7 @@ fn FailoverState::new() -> FailoverState {
     given_up: Map::new(),
     strays: Map::new(),
     held_late: Map::new(),
+    held_said: Map::new(),
     words_out: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,

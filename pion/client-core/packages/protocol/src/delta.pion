@@ -153,17 +153,6 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "newChat" {
     return Some(spec_fields([("stations", spec_items("station"))]))
   }
-  if topic_name == "stationMove" {
-    let mod_spec = KeyedSpec::{
-      key: ["id"],
-      item: Some(spec_fields([("items", spec_items("id"))])),
-      fields: [],
-    }
-    return Some(spec_fields([
-      ("targets", spec_items("station")),
-      ("modules", mod_spec),
-    ]))
-  }
   if topic_name == "profiles" {
     return Some(spec_fields([("items", spec_items("key"))]))
   }

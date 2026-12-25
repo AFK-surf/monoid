@@ -81,7 +81,7 @@ test "B1b stationMove: read as its page shows it, its modules in the page's orde
   let _ = rt.run_ready()
   let v = bt_told(core, 1)
   ch_must(v.index_of("\"id\":\"accounts\"") >= 0 && v.index_of("\"id\":\"accounts\"") < v.index_of("\"id\":\"chats\"") && !v.contains("\"id\":\"empty\""), "in the page's order, none empty: " + v)
-  ch_must(v.contains("\"toName\":\"Elm\"") && v.contains("\"canMove\":true") && v.contains("\"allMove\":{\"n\":4"), "toward Elm, 4 to move: " + v)
+  ch_must(v.contains("\"toName\":\"Elm\"") && v.contains("\"canMove\":true") && v.contains("\"allMove\":\"") && v.contains("\"count\":\"1 / 5\""), "toward Elm, 4 to move: " + v)
   ch_must(v.index_of("\"name\":\"Elm\"") < v.index_of("\"name\":\"Oak\"") && v.contains("\"free\":\"空闲 2.0 KB\"") && v.contains("\"needs\":[\"vault\"]"), "Elm first with its room: " + v)
   // the station says it moved on: read again
   core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
@@ -90,7 +90,7 @@ test "B1b stationMove: read as its page shows it, its modules in the page's orde
   st1.answer("GET", "/move?to=st2", 200, "{\"modules\":[{\"id\":\"chats\",\"done\":3,\"total\":3}],\"moving\":{\"module\":\"chats\",\"id\":\"c9\",\"label\":\"Fix\",\"progress\":{\"done\":1,\"total\":2}}}")
   let _ = rt.run_ready()
   let v2 = bt_told(core, 1)
-  ch_must(v2.contains("\"line\":\"聊天 · Fix · 1 / 2\"") && v2.contains("\"active\":true") && !v2.contains("\"allMove\""), "moving now: " + v2)
+  ch_must(v2.contains("\"line\":\"聊天 · Fix · 1 / 2\"") && v2.contains("\"active\":true") && v2.contains("\"allMove\":null"), "moving now: " + v2)
   // a failure where nothing is held is said; over what is held, nothing
   let _ = ch_topic(core, 2, bt_move("st3", ""))
   let _ = rt.run_ready()
@@ -153,7 +153,7 @@ test "B1b stationMove targetsOnly with a chat: what moving it takes beside its t
   st1.answer("GET", "/move/size?item=c2", 404, "{\"error\":\"no such route\"}")
   let _ = rt.run_ready()
   let none = bt_told(core, 2)
-  ch_must(none.contains("\"name\":\"Elm\"") && !none.contains("\"measuring\"") && !none.contains("\"error\""), "no size: " + none)
+  ch_must(none.contains("\"name\":\"Elm\"") && none.contains("\"size\":null") && !none.contains("\"error\""), "no size: " + none)
 }
 
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
@@ -167,7 +167,7 @@ test "B1b stationMove: a module's items read a page at a time from the last's mo
   st1.answer("GET", "/move?to=st2&module=chats&limit=50&after=a", 200, "{\"modules\":[{\"id\":\"chats\",\"done\":0,\"total\":70,\"items\":[{\"id\":\"b\",\"state\":\"stopped\",\"waitsFor\":\"accounts p1\"}],\"more\":\"\"}]}")
   let _ = rt.run_ready()
   let v = bt_told(core, 1)
-  ch_must(v.contains("\"label\":\"A\"") && v.contains("\"stateText\":\"已停 · 等「账号」\"") && v.contains("\"more\":false") && v.contains("\"mark\":\"stopped\""), "both pages: " + v)
+  ch_must(v.contains("\"label\":\"A\"") && v.contains("\"stateText\":\"已停 · 等「账号」\"") && v.contains("\"more\":false") && v.contains("\"opens\":true"), "both pages: " + v)
 }
 
 test "B1b slackApp: read as shown where none is kept, kept in the account's slack_app, its permissions' sections beside; a 4xx where none is kept said" {

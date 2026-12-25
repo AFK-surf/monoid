@@ -437,11 +437,11 @@ fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
 fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, outcome : String, detail : String, now_ms : Int64) -> Unit {
   owner.release_slot(key)
   let _ = owner.nudging.remove(key)
-  let _ = db.run_outflow_session(
+  if db.run_outflow_session(
     "UPDATE turns SET ended_at=?1, outcome=?2, detail=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",
     [sql_db::int64_to_json(now_ms), base_codec::json_str(outcome), base_codec::json_str(detail), base_codec::json_str(turn), base_codec::json_str(key)],
     key,
-  )
+  ) is Err(_) { owner.failover.owed.owe_quiet(key, turn, outcome, base_codec::json_str(detail), now_ms) }
   let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)", [base_codec::json_str(key)])
   told_rows(owner, [comma_session_row(key)])
   surface_asked(db, owner, key)
@@ -535,7 +535,7 @@ fn finish_suspended_auth_turn_no_deliver(
   match finish_with(
     Some(w), engine, db, wt.key, wt.run.turn, Some(wt.error_msg), owner.wall_ms(w), ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
+    data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
   ) {
     Err(e) => io_eprintln(w, e)
     _ => ()
@@ -653,7 +653,7 @@ fn fire_due_auth_recheck_timeouts_with(
           let _ = finish_with(
             w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,
             comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-            data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
+            data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
           )
           surface_asked(db, owner, wt.key)
           wake_turn_waiters(owner, wt.key)

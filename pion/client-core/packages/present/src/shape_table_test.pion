@@ -35,9 +35,25 @@ fn st_resolves(ty : SchTy, at : String) -> Unit {
   }
 }
 
+/// The names `SH_TABLE`'s lines begin with, read off its text alone: a line's head says after its name what the shape is
+/// (`S<n>`, `W<n>` or `T`), which no word a shape holds does.
+fn st_table_names() -> Array[String] {
+  let kinds = ["S0", "S1", "W0", "W1", "W2", "W3", "T"]
+  let names : Array[String] = []
+  for s in SH_TABLE {
+    let parts = s.split(" ")
+    if parts.length() > 1 && kinds.contains(parts[1]) { names.push(parts[0]) }
+  }
+  names
+}
+
 test "shape table: every shape is found by its name and by its id, and every type it names resolves" {
   let ix = SH_INDEX
-  st_must(ix.ids.length() == SHAPES_COUNT && ix.names.length() == SHAPES_COUNT && ix.shapes.length() == SHAPES_COUNT, "count")
+  // (the index holds every line of the table, and nothing else)
+  let lines = st_table_names()
+  st_must(lines.length() > 300, "lines read: " + lines.length().to_string())
+  for name in lines { st_must(shape_of(name) is Some(_), "a line of the table not held: " + name) }
+  st_must(ix.ids.length() == lines.length() && ix.names.length() == lines.length() && ix.shapes.length() == lines.length(), "as many shapes as lines")
   for i in 0..<ix.ids.length() {
     let name = ix.names[i]
     st_must(i == 0 || ix.ids[i - 1] < ix.ids[i], "ids ascending at " + name)

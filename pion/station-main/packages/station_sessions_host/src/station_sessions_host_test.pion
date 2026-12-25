@@ -339,7 +339,7 @@ test "Handover: <data>/run/handover.json roundtrip" {
     ("runtime", base_codec::json_str("claude")),
     ("agent", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runnerId", base_codec::json_str("r-1"))])),
   ])
-  let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [], account_leases: [] })
+  let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [], account_leases: [], owed_ends: [] })
   match decode_handover_json(encoded_ho) {
     Ok(hf) => expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
     Err(e) => panic("decode_handover_json failed: " + e)

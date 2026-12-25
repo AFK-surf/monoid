@@ -33,29 +33,16 @@ test "the changelog's typed tabs and news match JSON for repeated keys, odd rows
   guard changelog_news_of(Some(tt_codec(texts[2]))) is Some(e) && e.build == Some("") && changelog_news_of(Some(tt_codec(texts[4]))) is Some(f) && f.build is None else { panic("builds") }
 }
 
-test "a connect's typed candidates match JSON, none where the value is no object" {
-  let texts = [
-    "{\"candidates\":[{\"key\":\"a\",\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true,\"at\":1},7,{\"titleText\":3,\"current\":\"yes\"}],\"x\":1}",
-    "{\"candidates\":null}", "{}",
-  ]
-  for text in texts {
-    let snap = core_bus::typed_connect_candidates_from_base(tt_base(text))
-    let head = tt_codec("{\"x\":1}")
-    let was = chats_typed_lookup.v
-    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ConnectCandidates(snap)) } else { Option::None } }
-    let typed = connect_candidates_of(Some(head))
-    let plain = connect_candidates_of(Some(tt_codec(text)))
-    chats_typed_lookup.v = was
-    if !(typed is Some(t) && physical_equal(t, snap.candidates)) || typed != plain { panic("typed and JSON differ: " + text) }
-  }
-  guard connect_candidates_of(Some(tt_codec(texts[0]))) is Some(c) else { panic("candidates") }
-  if c.length() != 3 || c[0] != core_bus::TypedConnectCandidate::{ key: "b", title_text: "B", description: "d", current: true } || c[2].title_text != "" || c[2].current { panic("fields") }
-  // (no such connect: the core says null, typed or not)
-  let null = tt_codec("null")
-  let snap = core_bus::typed_connect_candidates_from_base(tt_base("null"))
+test "a connect's candidates are those it came with, or read of its JSON" {
+  let text = "{\"candidates\":[{\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
+  guard core_bus::view_read("connectCandidates", text) is Some(view) && view is core_bus::TypedView::ConnectCandidates(snap) else { panic("made-up candidates") }
+  let mark = codec::Json::String("mark")
   let was = chats_typed_lookup.v
-  chats_typed_lookup.v = fn(_) { Some(core_bus::TypedView::ConnectCandidates(snap)) }
-  let typed_null = connect_candidates_of(Some(null))
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { Option::None } }
+  let typed = connect_candidates_of(Some(mark))
+  let plain = connect_candidates_of(Some(tt_codec(text)))
   chats_typed_lookup.v = was
-  if typed_null is Some(_) || connect_candidates_of(Some(null)) is Some(_) || connect_candidates_of(Option::None) is Some(_) || connect_candidates_of(Some(tt_codec("[]"))) is Some(_) { panic("no object") }
+  if !physical_equal(typed, snap.candidates.items) || typed != plain || plain.length() != 1 { panic("typed and JSON differ") }
+  // (not answered, no such connect as an older recording says it, the Hub's models)
+  for v in [Option::None, Some(tt_codec("null")), Some(tt_codec("{\"hubModels\":[]}"))] { if connect_candidates_of(v).length() != 0 { panic("none") } }
 }

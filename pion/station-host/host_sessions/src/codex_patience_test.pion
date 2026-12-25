@@ -832,6 +832,76 @@ test "patience: a notice is held only while the turn given up on may be at work,
   }
 }
 
+// Given into the turn, which did not say whether it read it: given again by itself it might be done twice.
+test "patience: what the turn given up on may have read waits for a person, a notice after it going alone" (w : World) {
+  station_sys::set_world(w)
+  let key = "chat:held"
+  for how in ["accepted", "unanswered"] {
+    for before in [true, false] {
+      let name = how + (if before { "-before" } else { "-after" })
+      let dir = fo_temp("patience-read-" + name)
+      let db = hr_open_db(dir)
+      let owner = wt_test_owner(dir)
+      let engine = r2_test_engine(dir, owner.events)
+      dreg_seed_base(db, key, "t1")
+      dreg_insert_incoming(db, key, false, 100, "add this too", 2000L)
+      let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
+      let given = PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }
+      let run = Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), opening: false, queue: steer_queue("codex") }
+      // (Codex took it and did not say it read it, or did not answer whether it took it)
+      if how == "accepted" { run.queue.written.push(WrittenInput::{ seq: 1, pending: given, text: "" }) } else { run.pending = Some(given) }
+      owner.active.set(key, run)
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some("Codex did not confirm"), dir, 2200L, 2200L, fail_kind=TurnFailKind::Unanswered)
+      let started : Array[String] = []
+      let deliver = fn(at : Int64) -> Unit { debug_assert(pt_deliver(db, owner, key, [], started, at).is_ok(), name + ": looked at") }
+      let tell = fn(words : String) -> Unit { debug_assert(owner.notices.push(db, key, words, 2350L) is Ok(true), "told") }
+      deliver(2300L)
+      if before { tell("the late job ended"); deliver(2310L) }
+      debug_assert(started.length() == 0, name + ": held, it may be at work")
+      debug_assert(turn_gone(owner, key, "t1") == before, name + ": a notice waited for that alone")
+      if !before { deliver(2320L); debug_assert(started.length() == 0, name + ": its end alone starts nothing"); tell("the late job ended") }
+      deliver(2400L)
+      debug_assert(started.length() == 1 && started[0].contains("the late job ended") && !started[0].contains("add this too"), name + ": the notice alone: " + started.join("|"))
+      let next = match owner.active.get(key) { Some(r) => r; None => panic("no turn") }
+      debug_assert(handle_turn_written(db, owner, key, next.turn, 2450L).is_ok(), "its prompt written")
+      deliver(2460L)
+      debug_assert(next.input.try_recv() is Err(_) && next.pending.is_none(), name + ": nor in that turn")
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, key, next.turn, None, dir, 2500L, 2500L)
+      let _ = owner.active.remove(key)
+      deliver(2550L)
+      debug_assert(started.length() == 1 && held_unanswered(owner, key), name + ": nor as that turn ends")
+      dreg_insert_incoming(db, key, false, 130, "go on then", 2600L)
+      deliver(2700L)
+      debug_assert(started.length() == 2, name + ": a person says more")
+      for text in ["add this too", "go on then"] { debug_assert(started[1].split(text).length() == 2, name + ": " + text + " once: " + started[1]) }
+      engine.close()
+      db.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    }
+  }
+}
+
+test "patience: 重试 of a notice's own turn has what the turn before it may have read given again, once" (w : World) {
+  bpr_run(w, "read-retry", ["s1"], fn(s, engine, db, owner, told) {
+    debug_assert(db.exec("UPDATE turns SET detail='other: it broke'; INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','lin@example.com','add this too',2); INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')").is_ok(), "said meanwhile")
+    // (the turn it was said into is over, and the notice's own turn, its last, began and failed since)
+    let said : Array[String] = []
+    debug_assert(pending_newest_for(db, owner, "s1", said~) is Ok(Some(_)), "it waits")
+    owner.failover.held_said.set("s1", said[0])
+    let started : Array[String] = []
+    debug_assert(pt_deliver(db, owner, "s1", [], started, 2900L).is_ok() && started.length() == 0, "it waits still")
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    debug_assert(bpr_launched(told).length() == 1, "taken up again")
+    let run = match owner.active.get("s1") { Some(r) => r; None => panic("no turn") }
+    debug_assert(handle_turn_written(db, owner, "s1", run.turn, 3100L) is Ok(true), "what was held is handed now")
+    debug_assert(pt_deliver(db, owner, "s1", [], started, 3200L).is_ok() && started.length() == 0, "in the turn under way")
+    match run.input.try_recv() { Ok(Some(line)) => debug_assert(line.split("add this too").length() == 2, line); _ => panic("not handed") }
+    debug_assert(handle_turn_written(db, owner, "s1", run.turn, 3300L).is_ok() && handle_turn_read(db, owner, "s1", run.turn, at_ms=3400L).is_ok(), "read")
+    debug_assert(pt_deliver(db, owner, "s1", [], started, 3500L).is_ok() && started.length() == 0 && run.input.try_recv() is Err(_), "once")
+  })
+}
+
 // The hold is this process's alone: after a restart nothing says any more whether that turn is at work, so what was held
 // is handed as anything that waits is, once.
 test "patience: what is held is handed once by the next station after a restart" (w : World) {

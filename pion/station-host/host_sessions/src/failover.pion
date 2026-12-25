@@ -851,8 +851,7 @@ fn schedule_overloaded_wait(
   secs : Int64,
   detail_tag : String,
 ) -> Bool {
-  engine.app.gen().counters.now = now_ms.to_double()
-  if engine.end_turn(turn, "failed", base_codec::json_str(detail_tag), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) }
+  engine.end_or_owe(key, turn, "failed", base_codec::json_str(detail_tag), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
   owner.borrow.sync_local_active(owner)
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + secs * 1000L, seconds: secs })
   true

@@ -756,7 +756,8 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
   let f = owner.failover
   let queue = f.cap_queue
   let live : Map[String, InputBatch] = Map::new()
-  for b in batches { live.set(text_column(b.session, "key"), b) }
+  // (one with nothing to give takes no automatic wake's place: `past_held_said` would start nothing for it)
+  for b in batches { let key = text_column(b.session, "key"); if !only_held(owner, key, b) { live.set(key, b) } }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
       if !live.contains(k) && !owner.waiting.contains(k) && !queue.is_queued(k) && !has_suspended_turn(owner, k) && !f.login_starts.contains(k) {
@@ -813,7 +814,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
   }
   for row in rows {
     let key = text_column(row, "key")
-    if owner.active.contains(key) || has_suspended_turn(owner, key) || has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || can_give(db, owner, key) { continue }
     let prev = match db.first("SELECT * FROM turns WHERE session_key=?1 AND kind!='title' AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => r
       _ => continue

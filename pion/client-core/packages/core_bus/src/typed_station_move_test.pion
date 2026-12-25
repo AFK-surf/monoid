@@ -1,51 +1,27 @@
 fn tsm_text() -> String {
-  "{\"to\":\"willow\",\"moving\":{\"line\":\"L\"},\"targets\":[],\"targets\":[" +
-  "{\"station\":\"old\",\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"2 GB\",\"why\":\"\",\"mark\":\"hidden\"}," +
-  "7,{\"name\":\"N\",\"name\":false,\"why\":\"busy\"}]," +
-  "\"modules\":[{\"id\":\"chats\",\"needs\":[\"accounts\",\"\",3,null,\"connects\"],\"count\":\"1 / 2\",\"opens\":true,\"action\":\"move\",\"more\":\"yes\",\"done\":1,\"total\":2," +
-  "\"items\":[{\"id\":\"a\",\"label\":\"A\",\"state\":\"moving\",\"stateText\":\"S\",\"note\":\"n\",\"action\":\"\",\"progress\":{\"done\":1,\"total\":4,\"text\":\"P\"},\"markText\":\"mt\",\"paused\":false}," +
-  "{\"id\":\"b\",\"progress\":null},null,{\"id\":\"c\",\"progress\":{\"text\":\"x\"},\"progress\":7,\"state\":\"s\",\"state\":1}]}," +
-  "[],{\"id\":\"jobs\",\"opens\":1,\"more\":true,\"needs\":\"x\",\"items\":{}}]}"
+  "{\"to\":\"willow\",\"toName\":\"Willow\",\"targets\":[{\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"2 GB\",\"why\":\"\"}],\"canMove\":true," +
+  "\"moving\":{\"module\":\"chats\",\"line\":\"L\",\"paused\":false,\"held\":true,\"stopping\":false},\"active\":true,\"title\":\"T\",\"count\":\"1 / 2\",\"note\":\"\"," +
+  "\"allThere\":false,\"allMove\":\"1 item\",\"allBack\":null,\"modules\":[{\"id\":\"chats\",\"needs\":[\"accounts\"],\"count\":\"1 / 2\",\"opens\":true,\"action\":\"\"," +
+  "\"items\":[{\"id\":\"a\",\"label\":\"A\",\"state\":\"moving\",\"stateText\":\"S\",\"note\":\"\",\"progress\":{\"done\":1.0,\"total\":4.0,\"text\":\"P\"},\"action\":\"\"}],\"more\":false}]," +
+  "\"nothing\":\"\",\"size\":null}"
 }
 
-test "a station's move compares the head and every field the page reads" {
-  let read = fn(t : String) { typed_station_move_from_base(vi_base(t)) }
+test "a station's move is read of the text it is written as, whole" {
   let text = tsm_text()
-  let a = read(text)
-  if !bus_json_equal(a.head, from_base(vi_base("{\"to\":\"willow\",\"moving\":{\"line\":\"L\"}}"))) { panic("head") }
-  if a.targets.length() != 3 || a.targets[0] != TypedMoveTarget::{ station: "willow", name: "Willow", free: "2 GB", why: "" } { panic("target") }
-  if a.targets[1] != TypedMoveTarget::{ station: "", name: "", free: "", why: "" } || a.targets[2].name != "" || a.targets[2].why != "busy" { panic("odd targets") }
-  if a.modules.length() != 3 { panic("modules") }
-  let m = a.modules[0]
-  if m.id != "chats" || m.needs.length() != 3 || m.needs[1] != "" || m.needs[2] != "connects" || m.count != "1 / 2" || !m.opens || m.action != "move" || m.more { panic("module") }
-  let x = m.items[0]
-  if x.id != "a" || x.label != "A" || x.state != "moving" || x.state_text != "S" || x.note != "n" || x.progress_text != "P" || x.progress_done != 1.0 || x.progress_total != 4.0 { panic("item") }
-  if m.items.length() != 4 || m.items[1].progress_text != "" || m.items[1].progress_total != 0.0 || m.items[2].id != "" { panic("null progress or row") }
-  if m.items[3].state != "" || m.items[3].progress_text != "" || m.items[3].progress_done != 0.0 { panic("replaced fields") }
-  if a.modules[1].id != "" || a.modules[1].items.length() != 0 { panic("non-object module") }
-  let j = a.modules[2]
-  if j.id != "jobs" || j.opens || !j.more || j.needs.length() != 0 || j.items.length() != 0 { panic("odd module") }
-  for h in [("\"done\":1,\"total\":2", "\"done\":2,\"total\":9"), ("\"markText\":\"mt\"", "\"markText\":\"other\""), ("\"paused\":false", "\"paused\":true"), ("\"mark\":\"hidden\"", "\"mark\":\"seen\"")] {
-    let changed = text.replace(h.0, h.1)
-    if changed == text || !typed_station_move_same(a, read(changed)) { panic("hidden " + h.0) }
+  guard view_read("stationMove", text) is Some(v) else { panic("unread") }
+  if view_text(v) != ("stationMove", text) { panic("written: " + view_text(v).1) }
+  guard v is TypedView::StationMove(a) else { panic("another view") }
+  let x = a.modules.items[0].items.items[0]
+  if x.state_text != "S" || !(x.progress is Some(p) && p.total == 4.0) || !(a.moving is Some(m) && m.held) { panic("fields") }
+}
+
+test "a station's move cut inside is not read, one of an older recording without what may be missing is" {
+  for cut in ["\"canMove\":true,", ",\"why\":\"\"", "\"stateText\":\"S\",", "\"modules\":[", "\"line\":\"L\","] {
+    let short = tsm_text().replace(cut, "")
+    if short == tsm_text() || view_read("stationMove", short) is Some(_) { panic("read without " + cut) }
   }
-  for v in [
-    ("\"free\":\"2 GB\"", "\"free\":\"1 GB\""),
-    ("\"why\":\"busy\"", "\"why\":\"\""),
-    ("\"count\":\"1 / 2\"", "\"count\":\"2 / 2\""),
-    ("\"opens\":true", "\"opens\":false"),
-    ("\"more\":true", "\"more\":false"),
-    ("\"connects\"", "\"jobs\""),
-    ("\"action\":\"move\"", "\"action\":\"back\""),
-    ("\"stateText\":\"S\"", "\"stateText\":\"T\""),
-    ("\"label\":\"A\"", "\"label\":\"B\""),
-    ("\"note\":\"n\"", "\"note\":\"m\""),
-    ("\"text\":\"P\"", "\"text\":\"Q\""),
-    ("\"done\":1,\"total\":4", "\"done\":2,\"total\":4"),
-    ("\"line\":\"L\"", "\"line\":\"M\""),
-    ("\"to\":\"willow\"", "\"to\":\"oak\""),
-  ] {
-    let changed = text.replace(v.0, v.1)
-    if changed == text || typed_station_move_same(a, read(changed)) { panic("visible " + v.0) }
+  for cut in [",\"size\":null", "\"allBack\":null,", "\"paused\":false,\"held\":true,"] {
+    let short = tsm_text().replace(cut, "")
+    if short == tsm_text() || view_read("stationMove", short) is None { panic("unread without " + cut) }
   }
 }

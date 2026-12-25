@@ -340,7 +340,7 @@ fn start_tools_resume_turn(
   match res {
     Ok(_) => true
     Err(err) => {
-      let _ = finish_with(w_opt, engine, db, key, turn, Some(err), now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=s_opt, opener=owner.opener)
+      let _ = finish_with(w_opt, engine, db, key, turn, Some(err), now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=s_opt, opener=owner.opener, owe=true)
       false
     }
   }
