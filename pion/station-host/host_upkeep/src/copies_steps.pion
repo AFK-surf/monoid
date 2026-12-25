@@ -4,13 +4,13 @@ import "host_mesh"
 // end, and what may wait or grows with what the station holds is a step of its own within it: a stop that is slow there
 // always says at which.
 
-let COPIES_STEPS : host_mesh::ThreadSteps = host_mesh::ThreadSteps::new("copies")
-let COPIES_S3_STEPS : host_mesh::ThreadSteps = host_mesh::ThreadSteps::new("copies_s3")
+let COPIES_STEPS : host_mesh::ThreadSteps = host_mesh::ThreadSteps::new("copies", tracker=Some(host_mesh::loose_threads()))
+let COPIES_S3_STEPS : host_mesh::ThreadSteps = host_mesh::ThreadSteps::new("copies_s3", tracker=Some(host_mesh::loose_threads()))
 
-/// `f` as step `name` of the copies' thread, said so in what a stop waits for (`owner:copies:stamps`). `name` is one of
+/// `f` as step `name` of the copies' thread, said so in what a stop waits for (`loose:copies:stamps`). `name` is one of
 /// a fixed few, never a workspace, a station or a path.
 fn copies_step[T](name : String, f : () -> T) -> T { COPIES_STEPS.during(name, f) }
 
-/// `copies_step`, of the S3 copies' thread (`owner:copies_s3:request`). Only from what runs on that thread alone: the
+/// `copies_step`, of the S3 copies' thread (`loose:copies_s3:request`). Only from what runs on that thread alone: the
 /// catalog and the clients are the cloud archive's too, so they are named by the functions this thread gives them.
 fn s3_step[T](name : String, f : () -> T) -> T { COPIES_S3_STEPS.during(name, f) }

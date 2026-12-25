@@ -96,7 +96,7 @@ test "copies stop: a kept copy's handover asks no further keeper, and the next p
   let asked : Map[String, Bool] = Map::new()
   let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     asked.set(p2, true)
-    debug_assert(host_mesh::owner_threads().still_running().join(",").contains("copies:handover"), "named")
+    debug_assert(host_mesh::loose_threads().still_running().join(",").contains("copies:handover"), "named")
     // (as `ask_place` answers once the station stops)
     if cp.stop.load() != 0 { return Err(stopping_failed()) }
     let got = mesh(w2, p2, r, b)
@@ -197,12 +197,12 @@ test "copies stop: what a level asks of a station is within a step named so, and
   c.heads.set("w1", test_head(1L, [S3_BATCH], Map::new()))
   let seen : Array[String] = []
   let ask = fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-    seen.push(host_mesh::owner_threads().still_running().join(","))
+    seen.push(host_mesh::loose_threads().still_running().join(","))
     Err(Failed::{ refused: false, why: "gone", unreached: true })
   }
   c.level_on("w1", OTHER, true, true, ask, fn(_ : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) }, fn() -> Int64 { 1000L },
     fn(_ : String) -> Unit { () }, fn(_ : String, _ : String) -> String { "" }, fn() -> Option[Array[String]] { None },
-    fn(_ : String, _ : String, _ : Failed, _ : Bool) -> (String, Bool) { seen.push(host_mesh::owner_threads().still_running().join(",")); ("offline", false) })
+    fn(_ : String, _ : String, _ : Failed, _ : Bool) -> (String, Bool) { seen.push(host_mesh::loose_threads().still_running().join(",")); ("offline", false) })
   debug_assert(seen.length() == 2 && seen[0].contains("copies:level") && !seen[1].contains("copies:level"), "a level's: " + seen.join(" | "))
   let _ = remove_tree_under_root(parent, data)
 }

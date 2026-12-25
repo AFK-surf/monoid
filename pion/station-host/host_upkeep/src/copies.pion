@@ -231,7 +231,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let s3 = S3Backup::start(w,s,data,exports,history,refresh,plane=Some(plane),traces=Some(traces),overview=Some(overview_bus))
   let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces,overview_state:overview_bus}
   let kept = kept_root(real_data(data))
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("copies_looks", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("copies_looks", fn() -> Unit {
     while h.overview_state.look_wake.recv().is_some() {
       while true {
         if h.stop.load() != 0 { return }
@@ -242,7 +242,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
       }
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("copies_peers", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("copies_peers", fn() -> Unit {
     let mut trimmed_idle = true
     while true {
       let got = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[host_mesh::PeerRequest] { h.peers.recv() }, fn(ms : Int64) -> Result[Option[host_mesh::PeerRequest], Unit] { h.peers.recv_timeout(ms) })
@@ -251,8 +251,8 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
       host_runtime::trim_thread_if_due()
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("copies_chat_reads", fn() -> Unit { h.chats.serve(w,data) }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("copies_answers", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("copies_chat_reads", fn() -> Unit { h.chats.serve(w,data) }) })
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("copies_answers", fn() -> Unit {
     let mut trimmed_idle = true
     while true {
       let got = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[host_mesh::PeerReply] { h.answers.recv() }, fn(ms : Int64) -> Result[Option[host_mesh::PeerReply], Unit] { h.answers.recv_timeout(ms) })
@@ -263,14 +263,14 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
       }
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("copies_rosters", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("copies_rosters", fn() -> Unit {
     while h.roster_latch.wait() {
       if h.stop.load() != 0 { break }
       h.roster_dirty.store(1)
       h.ring()
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("copies", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("copies", fn() -> Unit {
     let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
     c.load_not_lan(c.now_ms(w))
     c.run(w)

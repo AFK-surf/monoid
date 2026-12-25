@@ -312,7 +312,7 @@ fn Updates::missing_runtime(self : Updates, w : World, s : Scope, kind : String)
   let logins = self.logins
   let works = self.works
   let door = self.door
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_runtime_read", fn() -> Unit {
+  spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_runtime_read", fn() -> Unit {
     let seen = read_runtime(w, stop, logins, data, app, kind)
     works.put(door, Work::RuntimeRead(kind, gen, seen))
   }) })

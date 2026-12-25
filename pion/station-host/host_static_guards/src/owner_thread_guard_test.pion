@@ -8,9 +8,8 @@
 // What may be given the `owners` scope.
 let OWNERS_GIVEN_TO : Array[String] = [
   "admin_pool.start(", "admin_pool.run_worker(", "host_upkeep::ShareHandle::start(", "host_mesh::MeshDirHandle::start(",
-  "host_upkeep::CopiesHandle::start(", "host_connects::DriveService::start(", "host_upkeep::ProcessWatchHandle::start(",
-  "wire_process_watch_backfills(", "host_upkeep::GardenChatSync::start(", "host_upkeep::ManagedMcp::start(",
-  "host_upkeep::MemoryHandle::start(", "host_plugins::PluginsHandle::start(", "host_sessions::MoveHandle::start(",
+  "host_upkeep::ProcessWatchHandle::start(", "wire_process_watch_backfills(", "host_upkeep::ManagedMcp::start(",
+  "host_sessions::MoveHandle::start(", "start_stuck_part(",
   "start_updates(", "host_sessions::XshareHandle::start(", "host_sessions::MoveItems::start(", "spawn_rig_host_bridge(",
   "host_sessions::ReadIndexBuilder::start_with_gate(", "upkeep.start_patrol(", "host_upkeep::start_patrol(",
   "host_devices::DevicesService::start(",
@@ -26,6 +25,7 @@ let OWNERS_ELSEWHERE : Array[(String, Int, String)] = [
   ("host_main/devices_connects.pion", 7, "a stream's or a dispatcher's own scope, joined by the named thread"),
   ("host_main/lifecycle.pion", 5, "the supervisor's own scope"),
   ("host_main/local_door.pion", 1, "the HTTP door's workers"),
+  ("host_main/loose.pion", 1, "the wait for the parts a stop may leave, beside the station's"),
   ("host_main/main.pion", 5, "the version's, the checkpoint's and the doors' scopes"),
   ("host_main/member_screen_stream.pion", 1, "a stream's own scope"),
   ("host_main/peer_http.pion", 2, "a stream's own scope"),
@@ -75,7 +75,7 @@ test "owners' scope: no thread is started in it with no name, and it is given on
       if known { given += 1 } else { found.push(name + ":" + (at + 1).to_string() + " given to a start not listed") }
     }
   }
-  debug_assert(given > 20, "the sources read: " + given.to_string())
+  debug_assert(given > 15, "the sources read: " + given.to_string())
   debug_assert(found.length() == 0, "name it (`host_mesh::owner_thread`), or list the start and name its threads: " + found.join("; "))
 }
 

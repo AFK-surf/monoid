@@ -82,7 +82,7 @@ fn peer_ids(store : station_cloud::CloudStore, ws : String) -> Array[String] {
 pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> PluginsHandle {
   let box = SyncBox::new()
   let h = PluginsHandle::{ tools: PluginTools::new(data, box), peers: host_mesh::PeerQueue::new(), box, latch: host_mesh::RosterLatch::new(), authority: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("plugins_peers", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("plugins_peers", fn() -> Unit {
     let cache = BlobCache::new()
     while true {
       match h.peers.recv() {
@@ -91,19 +91,19 @@ pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_me
       }
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("plugins_rosters", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("plugins_rosters", fn() -> Unit {
     while h.latch.wait() {
       h.box.rosters()
     }
   }) })
   for _ in 0..<WORKERS {
-    spawn(s, fn() -> Unit { host_mesh::owner_thread("plugins_sync", fn() -> Unit { run_sync(w, data, plane, h.box, h.tools.signals, h.stop) }) })
+    spawn(s, fn() -> Unit { host_mesh::loose_thread("plugins_sync", fn() -> Unit { run_sync(w, data, plane, h.box, h.tools.signals, h.stop) }) })
   }
   let _ = plane.serve(["plugin."], base_codec::json_obj([("plugins", base_codec::json_int(1))]), h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.latch)
   // (a lock changed, a member taken off it or made read-only, safe mode on or off: the plane says so apart from the
   // rosters, and what a plugin or a claimed user may do is judged again at once, on the mesh or off it)
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("plugins_authority", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::loose_thread("plugins_authority", fn() -> Unit {
     while h.authority.wait() {
       settle_all_gates(w, data, h.tools.signals)
     }

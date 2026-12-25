@@ -12,14 +12,13 @@ import "station_sys"
 // one at a time, what its workers came to applied as it comes, its timers (the next reading, an update followed, a
 // retry due, how an update went shown a while) the wait between.
 
-/// Starts the updates in `s` (a release out, as the plane tells it, read at once).
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once); what is given back is closed as the
-/// station stops.
-fn start_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> host_mesh::PlaneSaidLatch {
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates", fn() -> Unit { run_updates(w, s, data, app, door, stop, logins, station_only=station_only) }) })
+/// station stops. What only reads runs in `loose`, which a stop may leave.
+fn start_updates(w : World, s : Scope, loose : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> host_mesh::PlaneSaidLatch {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates", fn() -> Unit { run_updates(w, s, loose, data, app, door, stop, logins, station_only=station_only) }) })
   let latch = host_mesh::PlaneSaidLatch::new()
   let _ = plane.watch_said(latch)
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_releases", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("updates_releases", fn() -> Unit {
     while true {
       match latch.next() { Some(said) => if said.release { door.release_out() }; None => break }
     }
@@ -49,6 +48,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
+    loose: None,
     node_install_lock: Mutex::new(0),
     runtime_gen: Map::new(),
     runtime_cancels: Map::new(),
@@ -82,8 +82,9 @@ fn station_common_channel(cfg : base_codec::Json) -> Option[String] {
   match base_codec::json_get(cfg, "updateChannel") { Some(Str(c)) if c == "stable" || c == "beta" => Some(c); _ => None }
 }
 
-fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Unit {
+fn run_updates(w : World, s : Scope, loose : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Unit {
   let u = Updates::new(w, data, app, door, stop, logins, station_only=station_only)
+  u.loose = Some(loose)
   u.last_setting = u.setting(w)
   u.changed(w)
   let _ = u.reconcile_override_wait(w)
@@ -253,7 +254,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   let kinds : Array[(String, Int)] = []
   if runtimes { for k in self.kinds { if k != "station" { kinds.push((k, self.runtime_gen.get(k).unwrap_or(0))) } } }
   let stop = self.stop
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_check", fn() -> Unit {
+  spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_check", fn() -> Unit {
     let kinds_here = move kinds
     scope(w, fn(inner : Scope) -> Unit {
       if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
@@ -339,7 +340,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         let works = self.works
         let wants = match self.auto_when(w) { Some(x) => needs_included(x.wait); None => false }
         let stop = self.stop
-        spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_station_read", fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants)) }) })
+        spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_station_read", fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants)) }) })
         return
       }
       self.apply_station_read(w, seen)

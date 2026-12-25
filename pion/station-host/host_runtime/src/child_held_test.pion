@@ -1,0 +1,43 @@
+// The children a process ending with threads still running ends with it (child.pion `end_children`).
+import "proc"
+
+fn held_count(h : HeldChildren) -> Int { h.state.with_lock(fn(s) { s.trees.length() }) }
+
+test "held children: each is let go as it is reaped, before its id can be another's" (w : World) {
+  let h = HeldChildren::new()
+  match h.start(w, ["sh", "-c", "exit 3"], proc::spawn_options()) {
+    Err(e) => panic(e)
+    Ok((child, held)) => {
+      debug_assert(held_count(h) == 1, "held while it runs")
+      let mut code = -1
+      while code < 0 {
+        match held.try_wait(w, child) { Ok(Some(Exited(c))) => code = c; Ok(None) => sleep_ms(w, 1); _ => panic("wait") }
+      }
+      proc::child_close(w, child)
+      debug_assert(code == 3 && held_count(h) == 0, "reaped, and let go in the same step")
+    }
+  }
+}
+
+test "held children: ended with what they started, by a thread that is not theirs, and none started after" (w : World) {
+  let h = HeldChildren::new()
+  match h.start(w, ["sh", "-c", "sleep 600 & echo up; wait"], proc::spawn_options()) {
+    Err(e) => panic(e)
+    Ok((child, held)) => {
+      let _ = proc::child_read_stdout_timeout(w, child, 64, 10000)
+      let group = proc::child_pid(child)
+      scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { h.end() }) })
+      debug_assert(h.start(w, ["true"], proc::spawn_options()) is Err(_), "refused once ended")
+      debug_assert(held_count(h) == 1, "none added")
+      let until = clock_monotonic_us() + 10000000L
+      let mut killed = false
+      while !killed && clock_monotonic_us() < until {
+        match held.try_wait(w, child) { Ok(Some(Signaled(_))) => killed = true; Ok(None) => sleep_ms(w, 1); _ => panic("not by a signal") }
+      }
+      if !killed { let _ = proc::child_kill_tree(w, child) }
+      debug_assert(killed, "killed")
+      proc::child_close(w, child)
+      debug_assert(group > 1 && held_count(h) == 0, "let go")
+    }
+  }
+}

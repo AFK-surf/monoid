@@ -1,0 +1,122 @@
+// Which threads the station's stop may leave behind (host_main loose.pion): those listed here, every other one is joined.
+// A thread is put in the list only once what it does was read and ending the process under it was found to lose nothing:
+// it only reads or passes on what it hears, or the next process goes on from what it kept on the disk. A new thread
+// belongs to `owners` until then.
+
+// Each name, and why ending the process under it loses nothing.
+let MAY_BE_LEFT : Array[(String, String)] = [
+  ("copies", "a copy's old files are renamed before they are removed, the next look goes on"),
+  ("copies_answers", "passes on"), ("copies_looks", "reads"), ("copies_rosters", "passes on"),
+  ("copies_chat_reads", "reads, by a program ended with the process"),
+  ("copies_peers", "a batch is told kept only once it is under its name"),
+  ("copies_s3", "a head is put last, what is put without one is put again"),
+  ("copies_traces", "passes on"), ("copies_changes", "passes on"), ("copies_restarts", "passes on"),
+  ("drive_peers", "reads"), ("drive_transfers", "how far each came is on the disk"),
+  ("plugins_authority", "reads"), ("plugins_peers", "reads"), ("plugins_rosters", "passes on"),
+  ("plugins_sync", "the registry is written last"),
+  ("memory", "each file is replaced whole, what was brought level is noted last"),
+  ("memory_answers", "passes on"), ("memory_hub", "passes on"), ("memory_peers", "passes on"),
+  ("memory_rosters", "passes on"), ("memory_watch", "reads"),
+  ("cloud_back", "how far it came is in the store"), ("cloud_deletes", "noted before it is deleted"),
+  ("garden_chat_sync", "how far it came is in the store"),
+  ("move_retire", "reads: what would change anything is refused"),
+  ("move_rosters", "passes on"), ("move_sizes", "a size not kept is measured again"),
+  ("move_sizes_asked", "a size not kept is measured again"),
+  ("read_index_builder", "how far it came is in the store"), ("remote_runs_backfill", "how far it came is in the store"),
+  ("usage_maintenance", "how far it came is in the store"),
+  ("updates_check", "reads"), ("updates_old_codex_read", "reads"), ("updates_releases", "passes on"),
+  ("updates_runtime_read", "reads"), ("updates_station_read", "reads"),
+  ("follow_egress", "reads"), ("follow_shared_skills", "passes on"),
+  ("test_stuck_loose", "a test's"),
+]
+
+// The names `text` runs threads under by `call` (`owner_thread(`, ...), in the order they come; one not a literal is "".
+fn names_by(text : String, call : String) -> Array[String] {
+  let out : Array[String] = []
+  for line in text.split("\n") {
+    if line.trim().starts_with("//") || line.contains("fn " + call) { continue }
+    let parts = line.split(call)
+    for i in 1..<parts.length() {
+      if !parts[i].starts_with("\"") { out.push(""); continue }
+      out.push(parts[i].split("\"")[1])
+    }
+  }
+  out
+}
+
+test "a thread the stop may leave is listed with why, and is started in no other scope" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let left : Map[String, String] = Map::new()
+  let joined : Map[String, String] = Map::new()
+  let wrong : Array[String] = []
+  for package in ["host_main", "host_upkeep", "host_mesh", "host_plugins", "host_connects", "host_sessions"] {
+    for name in match guard_read_dir(w, root + "/pion/station-host/" + package + "/src") { Some(ns) => ns; None => panic("read_dir") } {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let file = package + "/" + name
+      let text = guard_station_source(w, root, package, name)
+      for n in names_by(text, "loose_thread(") { left.set(n, file) }
+      for n in names_by(text, "leavable.enter(") {
+        // (the two workers of the cloud's deletes, `cloud_deletes:<n>`)
+        left.set(if n == "" && text.contains("let name = \"cloud_deletes:\"") { "cloud_deletes" } else { n }, file)
+      }
+      for call in ["owner_thread(", " tracker.enter("] { for n in names_by(text, call) { if n != "" { joined.set(n, file) } } }
+      // (the leavable scope is given a thread only under one of those names)
+      let lines = text.split("\n")
+      for at in 0..<lines.length() {
+        if !lines[at].contains("spawn(loose") && !lines[at].contains("spawn(self.reads_in(") { continue }
+        let next = if at + 1 < lines.length() { lines[at + 1] } else { "" }
+        if !lines[at].contains("loose_thread(") && !lines[at].contains("leavable.enter(") && !next.contains("leavable.enter(") {
+          wrong.push(file + ":" + (at + 1).to_string() + " started there under no `loose_thread` name")
+        }
+      }
+    }
+  }
+  let listed : Map[String, String] = Map::new()
+  for x in MAY_BE_LEFT {
+    let (n, why) = x
+    if listed.contains(n) || why == "" { wrong.push(n + " listed twice, or with no reason") }
+    listed.set(n, why)
+    if !left.contains(n) { wrong.push(n + " listed, but no thread a stop may leave has that name") }
+  }
+  for n in left.keys() {
+    let file = left.get(n).unwrap_or("")
+    if !listed.contains(n) { wrong.push(file + ": \"" + n + "\" may be left by a stop and is not listed") }
+    if joined.contains(n) { wrong.push(file + ": \"" + n + "\" is joined in " + joined.get(n).unwrap_or("")) }
+  }
+  debug_assert(joined.length() > 50, "the threads joined, read: " + joined.length().to_string())
+  debug_assert(wrong.length() == 0, "start it in `owners` (`host_mesh::owner_thread`), or read what ending the process under it loses and list it: " + wrong.join("; "))
+}
+
+test "the starts that take the leavable scope start nothing in it that must be joined" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  // (what the station's main gives that scope to, and the file whose every thread is then one of those)
+  let given = [
+    ("host_upkeep::CopiesHandle::start(", "host_upkeep", ["copies.pion", "copies_s3.pion"]),
+    ("host_upkeep::GardenChatSync::start(", "host_upkeep", ["garden_chat_sync.pion"]),
+    ("host_upkeep::MemoryHandle::start(", "host_upkeep", ["memory_actor.pion"]),
+    ("host_connects::DriveService::start(", "host_connects", ["drive_peer.pion"]),
+    ("host_plugins::PluginsHandle::start(", "host_plugins", ["plugins.pion"]),
+    ("host_sessions::ReadIndexBuilder::start_with_gate(", "host_sessions", ["read_index_builder.pion"]),
+  ]
+  // (given both scopes, or a part of their own: the test above reads which thread each starts where)
+  let both = ["host_sessions::MoveHandle::start(", "start_updates(", "start_stuck_part(", "serve_station(", "serve_doors(", "with_loose("]
+  let wrong : Array[String] = []
+  let mut seen = 0
+  for line in guard_station_source(w, root, "host_main", "main.pion").split("\n") {
+    if line.trim().starts_with("//") || !line.contains("loose") || line.contains("loose_threads()") || line.contains("spawn(loose.parts") { continue }
+    let mut known = line.trim() == "loose.told()" || line.contains("say_loose_left(")
+    for x in both { if line.contains(x) { known = true } }
+    for x in given {
+      if !line.contains(x.0) { continue }
+      known = true
+      seen += 1
+      for name in x.2 {
+        let bad = names_by(guard_station_source(w, root, x.1, name), "owner_thread(")
+        if bad.length() > 0 { wrong.push(x.1 + "/" + name + ": " + bad.join(", ") + " by `owner_thread`") }
+      }
+    }
+    if !known { wrong.push("main.pion: " + line.trim()) }
+  }
+  debug_assert(seen == given.length(), "each found: " + seen.to_string())
+  debug_assert(wrong.length() == 0, "the scope a stop may leave: " + wrong.join("; "))
+}
