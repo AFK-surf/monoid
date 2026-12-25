@@ -137,7 +137,7 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     trace=dev.core.client_mesh_trace(),
     backup_timing=sync::channel_backup_timing(),
     // (an account whose slot is not open yet may have it off)
-    dht=Some(fn() -> Bool { all_accounts_mounted(dev) && slot_dev(dev).core.prefs_dht_on() }),
+    dht=Some(fn() -> Bool { dht_accounts_here(slot_dev(dev)) && slot_dev(dev).core.prefs_dht_on() }),
     dscp=if pion_core_dscp_supported() != 0 {
       Some(fn() -> Option[Int] { slot_dev(dev).core.prefs_mesh_dscp() })
     } else {

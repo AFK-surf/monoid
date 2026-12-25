@@ -527,8 +527,14 @@ test "runtime station mesh: the DHT turned on or off on another device of the ac
   said(4, true)
   rsm_must(rsm_station_binds(h).length() == 4, "on again")
   sess.accounts.push(AccountInfo::{ ..sess.accounts[0], sub: "u-later" })
-  slots_changed(sess)
+  slots_accounts_moved(sess)
   pr_answer_store_and_binds(h)
   let later = rsm_station_binds(h)
   rsm_must(later.length() == 5 && later[4].contains("\"dht\":false"), "bound without the DHT till every account here says it: " + later.length().to_string())
+  // Signed out before its slot ever opened: the account left has it on.
+  let _ = sess.accounts.pop()
+  slots_accounts_moved(sess)
+  pr_answer_store_and_binds(h)
+  let left = rsm_station_binds(h)
+  rsm_must(left.length() == 6 && !left[5].contains("\"dht\""), "bound with the DHT for the account left: " + left.length().to_string())
 }

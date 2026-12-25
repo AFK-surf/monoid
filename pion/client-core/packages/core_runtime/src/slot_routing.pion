@@ -672,6 +672,16 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
   if !is_device_call(name) {
     return
   }
+  if name == "prefs.set" {
+    match base_codec::json_get(params, "dht") {
+      Some(on) => {
+        for a in dev.accounts {
+          if a.sub != LOCAL_SUB && slot_of(dev, a.sub).is_none() { dev.slots.dht_owed.set(a.sub, on) }
+        }
+      }
+      None => ()
+    }
+  }
   for s in others {
     match req {
       protocol::CoreRequest::Call(_, n, p, b) => {
@@ -1075,6 +1085,7 @@ fn slots_accounts_moved(sess : RuntimeSession) -> Unit {
     return
   }
   slots_shape_said(dev)
+  follow_mesh_lookup(dev)
   // (what was held under an account no slot runs now, the primary moved off it, is the primary's: said so, never
   // taken for the slot that account opens in next)
   for id in dev.slots.held.keys() {

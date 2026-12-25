@@ -417,7 +417,8 @@ fn ClientCore::apply_local_experimental_patch(
 /// Put switches chosen here over the account's (pending till the cloud took them; with `fill`, only those unsaid) and
 /// push them. Only the slot that owns the push, signed in, writes any but the DHT switch, which is each account's own.
 fn ClientCore::put_account_switches(self : ClientCore, entries : Array[(String, Bool)], fill : Bool) -> Unit {
-  if self.membership.effective_sub().length() == 0 {
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
     return
   }
   let owns = self.owns_experimental_push()
@@ -427,7 +428,7 @@ fn ClientCore::put_account_switches(self : ClientCore, entries : Array[(String, 
   let mut changed = false
   for i in 0..<entries.length() {
     let (k, v) = entries[i]
-    if (fill && eff.contains(k)) || (!owns && k != DHT_SWITCH) {
+    if (fill && eff.contains(k)) || (!owns && k != DHT_SWITCH) || (sub == LOCAL_SUB && k == DHT_SWITCH) {
       continue
     }
     doc.legacy_seed.remove(k)

@@ -7,6 +7,10 @@ import "base_codec"
 
 let DHT_SWITCH : String = "dht"
 
+/// The account that is this device's own space (`core_runtime`'s `local_space.pion`): no cloud and no mesh, so it has
+/// no say in the lookup and no switch of its own.
+pub let LOCAL_SUB : String = "local"
+
 /// A `prefs.set` `dht` as the choice it is: `on`, or off for `off`, "" or null. None for anything else.
 fn dht_choice_of(raw : base_codec::Json) -> Option[Bool] {
   match raw {
@@ -25,15 +29,18 @@ fn ClientCore::account_dht_on(self : ClientCore) -> Bool {
 }
 
 /// Whether this device looks stations up in the Mainline DHT: only where every account signed in here turned it on. They
-/// share one endpoint, so an account that did not would be looked up too.
+/// share one endpoint, so an account that did not would be looked up too. Off while one of them has no core here
+/// (`set_dht_waits`): it may have it off.
 pub fn ClientCore::prefs_dht_on(self : ClientCore) -> Bool {
+  if self.dht_waits { return false }
   let cores = match self.slot_peers {
     Some(p) => (p.cores)()
     None => [self]
   }
   let mut on = false
   for c in cores {
-    if c.membership.effective_sub().length() > 0 {
+    let sub = c.membership.effective_sub()
+    if sub.length() > 0 && sub != LOCAL_SUB {
       if !c.account_dht_on() { return false }
       on = true
     }
@@ -78,4 +85,12 @@ fn ClientCore::dht_moved(self : ClientCore) -> Unit {
 /// Told as the account's switches moved: its mesh is bound anew where the lookup is another now.
 pub fn ClientCore::set_on_dht_moved(self : ClientCore, f : Option[() -> Unit]) -> Unit {
   self.on_dht_moved = f
+}
+
+/// Told whether an account signed in here has no core yet, or could not be given one.
+pub fn ClientCore::set_dht_waits(self : ClientCore, waits : Bool) -> Unit {
+  if self.dht_waits != waits {
+    self.dht_waits = waits
+    self.refresh_prefs_topic()
+  }
 }

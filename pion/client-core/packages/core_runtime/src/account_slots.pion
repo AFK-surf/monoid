@@ -82,6 +82,9 @@ struct SlotSet {
   /// The device calls said last (`TOLD_CALLS`, by name and window), told again to a slot opened after them
   /// (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
+  /// The DHT switch as it was last pressed while an account had no slot to take it, by account: told to its slot as it
+  /// opens (`replay_device_calls`).
+  dht_owed : Map[String, base_codec::Json]
   held : Map[Int64, HeldSub]
   /// The `chat` subscriptions made ahead of their page (`"ahead": true`), till it shows (`CoreRequest::Shown`).
   ahead : Map[Int64, Bool]
@@ -136,6 +139,7 @@ fn SlotSet::new() -> SlotSet {
     deferred_first: None,
     deferred_next: false,
     opening_waiters: Map::new(),
+    dht_owed: Map::new(),
     failed: Map::new(),
     told: Map::new(),
     leaving: [],
@@ -572,8 +576,25 @@ fn wire_slot_mesh(slot : RuntimeSession) -> Unit {
   slot.core.set_on_dht_moved(Some(fn() -> Unit { follow_mesh_lookup(slot) }))
 }
 
-/// The one mesh told that what its DHT lookup or DSCP marking goes by may have moved (`StationMesh::follow_lookup`).
+/// Whether every account signed in here has its slot mounted, so each says whether it has the DHT lookup on (this
+/// device's own space has no say).
+fn dht_accounts_here(dev : RuntimeSession) -> Bool {
+  for a in dev.accounts {
+    if a.sub != LOCAL_SUB {
+      match slot_of(dev, a.sub) {
+        Some(s) => if s.core.db_account_sub.is_none() { return false }
+        None => return false
+      }
+    }
+  }
+  true
+}
+
+/// What the DHT lookup or DSCP marking goes by may have moved: the primary's core told whether an account is still
+/// without a slot, and the one mesh bound anew where either is another now (`StationMesh::follow_lookup`).
 fn follow_mesh_lookup(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  dev.core.set_dht_waits(!dht_accounts_here(dev))
   match sess.slots.station_mesh {
     Some(m) => m.follow_lookup()
     None => ()
@@ -769,6 +790,16 @@ fn replay_device_calls(slot : RuntimeSession) -> Unit {
   let dev = slot_dev(slot)
   if !dev.prefs_unread[0] {
     let _ = sync_device_prefs_into_account_db(slot.db, dev.prefs, core_opt=Some(slot.core), preserve_unmentioned_ws=true)
+  }
+  match slot.core.db_account_sub {
+    Some(sub) => match dev.slots.dht_owed.get(sub) {
+      Some(on) => {
+        dev.slots.dht_owed.remove(sub)
+        dispatch_to_core(slot, protocol::CoreRequest::Call(TOLD_ID, "prefs.set", base_codec::json_obj([("dht", on)]), None), quiet=true)
+      }
+      None => ()
+    }
+    None => ()
   }
   for name in TOLD_CALLS {
     for key in dev.slots.told.keys() {
@@ -1057,6 +1088,7 @@ fn open_startup_slots(sess : RuntimeSession, known_primary : Bool) -> Unit {
       sess.slots.deferred.push(a.sub)
     }
   }
+  follow_mesh_lookup(sess)
   if !known_primary {
     open_deferred_slots(sess)
   }

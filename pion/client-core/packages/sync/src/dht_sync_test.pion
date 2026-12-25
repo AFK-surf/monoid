@@ -89,3 +89,21 @@ test "dht sync: of several accounts here every one must have it on, and each tak
   a.set_slot_peers(None)
   b.set_slot_peers(None)
 }
+
+test "dht sync: this device's own space neither keeps the switch nor holds it off, and an account not here yet does" {
+  let (a, a_reqs) = exs_make_core("u-alice")
+  let (local, local_reqs) = exs_make_core(LOCAL_SUB, open_id=2)
+  dhs_slots([a, local])
+  let _ = exs_prefs_set(a, 1L, "{\"dht\":\"on\"}")
+  let _ = exs_prefs_set(local, 1L, "{\"dht\":\"on\"}")
+  exs_must(a.prefs_dht_on() && a_reqs.length() == 1, "on for the account")
+  exs_must(local_reqs.length() == 0 && !local.account_dht_on(), "nothing kept or sent of the device's own space")
+  a.set_dht_waits(true)
+  exs_must(!a.prefs_dht_on() && !dhs_said(a), "off, and said so, while an account has no core here")
+  a.set_dht_waits(false)
+  exs_must(a.prefs_dht_on() && dhs_said(a), "on again")
+  dhs_slots([local])
+  exs_must(!local.prefs_dht_on(), "off with nobody signed in")
+  a.set_slot_peers(None)
+  local.set_slot_peers(None)
+}
