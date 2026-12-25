@@ -62,8 +62,8 @@ test "网络与同步: the DHT switch is on every platform, off till turned on, 
     let asked : Array[String] = []
     let t = setting_tester(.Network, 390.0, platform=platform, h=900.0, over=fn(base) {
       sfbase::Source::{ ..base, call: fn(name, params, done) {
-        if name == "prefs.set" { asked.push(settings::text(Some(params), "dht")) }
-        (base.call)(name, params, done)
+        // (left on its way: the choice shows till the core answers)
+        if name == "prefs.set" { asked.push(settings::text(Some(params), "dht")) } else { (base.call)(name, params, done) }
       } }
     })
     t.wheel(195.0, 450.0, 3000.0)
@@ -74,5 +74,28 @@ test "网络与同步: the DHT switch is on every platform, off till turned on, 
     if asked.length() != 2 || asked[0] != "on" || asked[1] != "" {
       panic("the DHT switch on platform " + platform.to_string() + " wrote: " + asked.join(","))
     }
+  }
+}
+
+///|
+test "网络与同步: the DHT switch goes back to off where the core took the press but another account here has it off" {
+  let asked : Array[String] = []
+  let t = setting_tester(.Network, 390.0, platform=0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "prefs.set" {
+        asked.push(settings::text(Some(params), "dht"))
+        done(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  t.wheel(195.0, 450.0, 3000.0)
+  t.click(.Switch, label="通过 DHT 查找 Station")
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="通过 DHT 查找 Station")
+  t.run_for(ui::move_most_ms)
+  if asked.join(",") != "on,on" {
+    panic("the DHT switch stayed on: " + asked.join(","))
   }
 }

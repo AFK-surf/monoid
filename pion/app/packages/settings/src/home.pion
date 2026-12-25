@@ -47,10 +47,14 @@ pub fn pref_from(prefs : Option[codec::Json], name : String) -> String {
       chosen_settled_rev.get() |> ignore
       // the core has it now and no earlier prefs.set of it is still on its way back over it (light, dark, light:
       // the dark one's answer would show dark again): what it keeps from here on (another device may change it)
-      if v == kept && collections::ordered_map_get_mapkey(chosen_pending, name).unwrap_or(0) == 0 {
+      // (`dht` is said of every account signed in here, so the core may go on saying another than was chosen: its word
+      // stands once it answered)
+      if (v == kept || name == "dht") && collections::ordered_map_get_mapkey(chosen_pending, name).unwrap_or(0) == 0 {
         chosen.remove(name, loc="src/sfapp/settings/home.pion@stillfail")
+        kept
+      } else {
+        v
       }
-      v
     }
     Option::None => kept
   }
