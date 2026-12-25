@@ -334,7 +334,8 @@ export function bootProgress(
     // The verified Wasm is already local. Keep its full weight as the compiler reads it.
     channels[channel] = { ...prev, source };
   } else if (deltaReady || !prev?.completedDelta) {
-    if (!deltaReady && prev?.source === source && loaded === prev.loaded && effectiveTotal === prev.total) return;
+    // A stream reports each new chunk. A retry's first chunk can match the previous attempt's byte count.
+    if (source === "delta" && !deltaReady && prev?.source === source && loaded === prev.loaded && effectiveTotal === prev.total) return;
     channels[channel] = {
       loaded,
       ...(effectiveTotal !== undefined ? { total: effectiveTotal } : {}),
