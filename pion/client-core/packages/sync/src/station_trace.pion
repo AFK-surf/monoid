@@ -210,6 +210,10 @@ fn note_station_span_path(reports : ClientReports, span : ClientSpan, way : Opti
     }
     None => ()
   }
+  match reports.span_ways.get(span.span_id) {
+    Some(ways) => ways.put_on(span)
+    None => ()
+  }
   match reports.span_paths.get(span.span_id) {
     Some(Some(actual)) => {
       if actual != "" {
