@@ -517,10 +517,12 @@ fn read_job_log_tail_ro(log_path : String, lines : Int) -> Result[String, String
   read_job_log_tail_ro_with(jobs_sys_fs(), log_path, lines)
 }
 
-fn job_named(job : station_jobs::JobRecord) -> String {
-  match job.port {
-    Some(p) => "Service \"" + job.name + "\" (" + job.id + ", port " + p.to_string() + ")"
-    None => "Job \"" + job.name + "\" (" + job.id + ")"
+fn job_named(job : station_jobs::JobRecord) -> String { job_named_of(job.name, job.id, job.port) }
+
+fn job_named_of(name : String, id : String, port : Option[Int]) -> String {
+  match port {
+    Some(p) => "Service \"" + name + "\" (" + id + ", port " + p.to_string() + ")"
+    None => "Job \"" + name + "\" (" + id + ")"
   }
 }
 

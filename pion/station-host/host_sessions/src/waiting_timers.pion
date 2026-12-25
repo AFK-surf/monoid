@@ -757,6 +757,8 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     Err(_) => return
   }
   if can_give(db, owner, key) { return }
+  // (in no workspace of its chat now: nothing starts, unbound.pion)
+  if !session_member(w, owner.data, optional(text_column(row, "ws"))) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }

@@ -8,9 +8,8 @@ import "station_rules_bridge"
 import "station_vault"
 import "vault"
 
-// secret_save / secret_describe / secret_delete request creation for both
-// plain library and security-mode encrypted vaults (aligned with
-// station/src/vault/secrets.ts and client/core-ts/src/views/vault.ts).
+// secret_save / secret_describe / secret_delete request creation for both plain library and security-mode encrypted
+// vaults (aligned with station/src/vault/secrets.ts and client/core-ts/src/views/vault.ts).
 
 pub struct MutationCard {
   pub request_id : String
@@ -51,28 +50,6 @@ fn normalize_secret_kind(raw : String) -> Option[String] {
   }
 }
 
-fn default_modes_for_kind(kind : String) -> Array[String] {
-  match kind {
-    "token" => ["env", "proxy"]
-    "login" => ["env", "proxy"]
-    "ssh_key" => ["ssh"]
-    "file" => ["file"]
-    "browser" => ["browser"]
-    _ => ["env"]
-  }
-}
-
-fn valid_mode_for_kind(kind : String, mode : String) -> Bool {
-  match kind {
-    "token" => mode == "env" || mode == "proxy"
-    "login" => mode == "env" || mode == "proxy" || mode == "browser"
-    "ssh_key" => mode == "ssh"
-    "file" => mode == "file"
-    "browser" => mode == "browser"
-    _ => false
-  }
-}
-
 fn build_staged_fields(kind : String, args : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   let raw_val = field(args, "value")
@@ -93,9 +70,10 @@ fn build_staged_fields(kind : String, args : base_codec::Json) -> base_codec::Js
       if pk != "" && field(args, "public_key") != "" { out.push(("public_key", text(field(args, "public_key")))) }
     }
     "file" => {
-      let fnm = field(args, "filename")
+      let fnm = field(args, "filename").trim()
       if fnm != "" { out.push(("filename", text(fnm))) }
-      let content = if field(args, "content") != "" { field(args, "content") } else { chosen }
+      // (its bytes in base64: `content` those a command printed, else the text given)
+      let content = if field(args, "content") != "" { field(args, "content") } else if chosen != "" { base_codec::base64_encode(chosen.to_bytes()) } else { "" }
       if content != "" { out.push(("content", text(content))) }
     }
     "browser" => {
@@ -288,8 +266,8 @@ fn resolve_encrypted_vault_id(
 }
 
 // Seals staged plaintext fields to all eligible & lock-verified device box certs of the owner
-// (secrets.ts `#certsOf` + `#sealTo` + `saveContext`). In security mode (`genesis` set) it fails closed with none;
-// outside it, none yet is none: the app turns their vault on and it is sealed as a certificate comes (`boxed_in_db`).
+// (secrets.ts `#certsOf` + `#sealTo` + `saveContext`): to none where their vault is not turned on yet. Such a save
+// waits in memory alone, its card offering to turn it on, and is sealed as a certificate comes (`boxed_in_db`).
 fn seal_save_for_devices(
   tx : sql_db::Db,
   ws : String,
@@ -300,16 +278,15 @@ fn seal_save_for_devices(
   allowed_devices : Array[String],
   allowed_pairs : Option[Map[String, Bool]] = None,
 ) -> Result[Array[base_codec::Json], GrantError] {
-  let strict = lock_state.genesis != ""
-  if allowed_devices.length() == 0 {
-    if !strict { return Ok([]) }
-    return Err(Refused(409, "no app device is registered for this owner in the workspace lock"))
-  }
-  let rows = match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
-    Ok(rs) => rs
-    Err(_) => {
-      if !strict { return Ok([]) }
-      return Err(Refused(409, "no device encryption key is set up for this workspace in security mode"))
+  if allowed_devices.length() == 0 || !tx.has_schema("table", "vault_box_signers").unwrap_or(false) { return Ok([]) }
+  // (their devices' alone, in order: never a look over every other person's)
+  let devs = allowed_devices.copy()
+  devs.sort()
+  let rows : Array[Map[String, base_codec::Json]] = []
+  for d in devs {
+    match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? AND device=? ORDER BY signer", [text(ws), text(d)]) {
+      Ok(rs) => { for r in rs { rows.push(r) } }
+      Err(_) => return Err(Storage)
     }
   }
   let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
@@ -318,7 +295,6 @@ fn seal_save_for_devices(
   let seen_pairs : Array[String] = []
   for r in rows {
     let dev = row_text(r, "device")
-    if !allowed_devices.contains(dev) { continue }
     let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
     if field(body, "ws") != ws || field(body, "device") != dev { continue }
     let form_body = station_rules_bridge::base_to_form(body)
@@ -352,9 +328,6 @@ fn seal_save_for_devices(
       ("secret", text(ct)),
     ]))
   }
-  if sealed.length() == 0 && strict {
-    return Err(Refused(409, "no lock-verified device encryption key is registered for this owner in security mode; set up a device box key or call secret_save without a value so they can type it in"))
-  }
   Ok(sealed)
 }
 
@@ -374,57 +347,12 @@ pub fn request_save_in_db(
   said~ : Option[(String, Array[(String, String)]) -> String] = None,
   handover : Option[VaultHandover] = None,
 ) -> Result[MutationCard, GrantError] {
-  let kind = match normalize_secret_kind(field(args, "kind")) {
-    Some(k) => k
-    None => return Err(Refused(400, "kind must be token, login, ssh_key, file, or browser"))
-  }
-  let name = field(args, "name").trim()
-  let about = field(args, "about").trim()
-  let reason = field(args, "reason").trim()
-  if name == "" { return Err(Refused(400, "name is required")) }
-  if about == "" { return Err(Refused(400, "about is required")) }
-  if reason == "" { return Err(Refused(400, "reason is required")) }
-  let raw_modes = arr(args, "modes")
-  let modes : Array[String] = []
-  if raw_modes.length() == 0 {
-    // (secrets.ts `save`: an SSH key by ssh, a file as a file, a sign-in into the browser, else the proxy to the hosts
-    // given, else the environment)
-    let given_hosts = arr(args, "hosts").length() > 0 || field(args, "oauth") != ""
-    if (kind == "token" || kind == "login") && given_hosts { modes.push("proxy") }
-    else if kind == "token" || kind == "login" { modes.push("env") }
-    else { for m in default_modes_for_kind(kind) { modes.push(m) } }
-  } else {
-    for m in raw_modes {
-      let lm = jscase::lower(m.trim())
-      if !valid_mode_for_kind(kind, lm) {
-        return Err(Refused(400, "delivery mode " + m + " is not valid for " + kind))
-      }
-      if !modes.contains(lm) { modes.push(lm) }
-    }
-  }
-  // `oauth`: a token the person signs in for on the card (secrets.ts `OAUTH`), given through the proxy to its hosts alone.
-  let oauth = field(args, "oauth")
-  let oauth_hosts : Option[Array[String]] = match oauth { "" => None; "slack" => Some(["slack.com"]); _ => return Err(Refused(400, "oauth is one of slack")) }
-  if oauth != "" {
-    let given = field(args, "value") != "" || field(args, "command") != "" || field(args, "path") != "" || field(args, "station") != ""
-    if kind != "token" || given { return Err(Refused(400, "oauth is a token the person signs in for on the card: kind token, and no value, command, path or station")) }
-    for m in raw_modes { if m != "proxy" { return Err(Refused(400, "oauth's token is given through the proxy to slack.com alone")) } }
-    modes.clear()
-    modes.push("proxy")
-  }
-  let hosts : Array[String] = []
-  let given_hosts : Array[String] = match oauth_hosts { Some(hs) => { for h in hs { hosts.push(h) }; [] }; None => arr(args, "hosts") }
-  for h in given_hosts {
-    let lh = jscase::lower(h.trim())
-    if lh == "" { continue }
-    if !station_vault::is_valid_vault_host_pattern(lh) {
-      return Err(Refused(400, "invalid host pattern: " + h))
-    }
-    hosts.push(lh)
-  }
-  let env_name = field(args, "env").trim()
-  let username = field(args, "username").trim()
-  let filename = field(args, "filename").trim()
+  let asked = save_asked(args)?
+  let (kind, name, about, reason) = (asked.kind, asked.name, asked.about, asked.reason)
+  let (modes, hosts, oauth) = (asked.modes, asked.hosts, asked.oauth)
+  let (env_name, username, filename) = (asked.env, asked.username, asked.filename)
+  // (what printed it: said on its card, and kept with the request)
+  let command = field(args, "command").trim()
   let staged_fields = build_staged_fields(kind, args)
   let is_typed = !has_staged_value(kind, staged_fields)
   let req_id = "r_" + ulid(now_ms)
@@ -440,11 +368,11 @@ pub fn request_save_in_db(
     req_box_priv = Some(priv)
     "x25519:" + crypto::bytes_to_hex(pub_b)
   }
-  let run_save_tx = fn() -> Result[String, GrantError] {
-    db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
+  let run_save_tx = fn() -> Result[(String, String), GrantError] {
+    db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String), GrantError] {
       let session = authenticate(tx, caller, home)?
       let starter = listing_owner(tx, session, field(args,"person"))?
-      if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"the chat's owner changed")) }
+      if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"This chat's owner or workspace changed; nothing was kept.")) }
       if starter == "" {
         return Err(Refused(403, "No one started this chat who could keep a credential."))
       }
@@ -527,6 +455,7 @@ pub fn request_save_in_db(
         ("at", base_codec::json_int64(now)),
         ("status", text("pending")),
       ]
+      if command != "" { body_pairs.push(("command", text(command))) }
       match base_codec::json_get(args, "runOn") {
         Some(Obj(rfs)) => {
           let rid = field(base_codec::json_obj(rfs), "id")
@@ -543,12 +472,12 @@ pub fn request_save_in_db(
       }
       let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
       match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(base_codec::json_obj(body_pairs)))]) {
-        Ok(1) => Ok(starter)
+        Ok(1) => Ok((starter, vault_id))
         _ => Err(Storage)
       }
     }, storage)
   }
-  let owner = match held {
+  let (owner, vault_id) = match held {
     Some(mu) => {
       // Hold `held` across freeze check, DB INSERT, `Pending` box registration, and `unsaved_put`
       // so every pre-snapshot save is guaranteed inside `carried_json()` and every post-snapshot
@@ -562,7 +491,7 @@ pub fn request_save_in_db(
           Err(Refused(503, "station handover in progress"))
         } else {
           match run_save_tx() {
-            Ok(starter) => {
+            Ok((starter, vault)) => {
               match req_box_priv {
                 Some(priv) => entries.set(held_key(caller.workspace, req_id), Held::Pending(priv.to_string(), now + 86400L))
                 None => ()
@@ -570,7 +499,7 @@ pub fn request_save_in_db(
               if !is_typed {
                 unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
               }
-              Ok(starter)
+              Ok((starter, vault))
             }
             Err(e) => Err(e)
           }
@@ -582,11 +511,11 @@ pub fn request_save_in_db(
         Some(f) if f.load() != 0 => return Err(Refused(503, "station handover in progress"))
         _ => ()
       }
-      let starter = run_save_tx()?
+      let (starter, vault) = run_save_tx()?
       if !is_typed {
         unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
       }
-      starter
+      (starter, vault)
     }
   }
   let primary_mode = if modes.length() > 0 { modes[0] } else { "env" }
@@ -604,6 +533,7 @@ pub fn request_save_in_db(
     ("hosts", strings(card_hosts)),
     ("save", base_codec::json_obj(card_save_pairs)),
   ]
+  if command != "" { card_vault_pairs.push(("command", text(command))) }
   if about != "" { card_vault_pairs.push(("about", text(about))) }
   match base_codec::json_get(args, "runOn") {
     Some(Obj(rfs)) => {
@@ -634,8 +564,13 @@ pub fn request_save_in_db(
     card_json: base_codec::json_stringify(card),
     reply_text: if oauth != "" {
       "Asked " + owner + " to sign in to Slack for 「" + name + "」 (request " + req_id + "): its card has them sign in on Slack's own page in the still.fail app, and their own token goes into their vault as they do, never to you."
+    } else if is_typed {
+      // non-ui: told to the agent
+      "Asked " + owner + " to type 「" + name + "」 in (request " + req_id + "): its card has a field for it, and what they type goes into their vault as they approve it in the still.fail app (turning their vault on first where it is not), never to you." // brand: told to the agent
     } else {
-      "Asked " + owner + " to save 「" + name + "」 (request " + req_id + "); the card is in your chat for approval in the still.fail app."
+      // non-ui: told to the agent
+      "Asked to keep 「" + name + "」 (request " + req_id + "); the card is in your chat for " + owner + ", who approves it in the still.fail app." // brand: told to the agent
+      + (if vault_id != "" { "" } else { " Their vault is not turned on yet: the card lets them turn it on in the still.fail app, and then keep it." }) // brand: told to the agent
     },
   })
 }
@@ -822,6 +757,15 @@ pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : Stri
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
 
+// Whom a secret of `person` (else the chat's starter) would be kept for, checked before a command printing it is run:
+// one there is no vault for in security mode is refused, as the save itself would be.
+pub fn VaultDoor::may_keep(self : VaultDoor, w : World, caller : Caller, home : String, person : String) -> Result[String, String] {
+  let owner = self.owner_for_save(caller, home, person)?
+  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
+  if is_plain { return Ok(owner) }
+  match save_lock_owner(lock_opt, caller.workspace, owner) { Ok(_) => Ok(owner); Err(e) => Err(grant_error(e)) }
+}
+
 pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
   let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
   let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
@@ -832,7 +776,7 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
   match listed {
     Ok(owner) if owner != "" && !is_platform_starter(owner) => Ok(owner)
     Ok(owner) if is_platform_starter(owner) => Err(PLATFORM_STARTER_UNKNOWN)
-    Ok(_) => Err("No one started this chat who could keep a sign-in.")
+    Ok(_) => Err("No one started this chat: there is no one to keep a secret for; name the person it is for (person).")
     Err(why) => Err(grant_error(why))
   }
 }

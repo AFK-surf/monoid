@@ -165,7 +165,7 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
   debug_assert(bor_jobs1.length() == 1, "borrower submitted AskHost with restricted")
   let tok1 = bor_jobs1[0].ask
   match bor_jobs1[0].work {
-    AskHost(pid, _, _, _, _, r_str) => debug_assert(pid == "sh-diana" && r_str == FB68_RESTRICTED_REASON, "AskHost carries restricted reason")
+    AskHost(pid, _, _, _, _, r_str, _) => debug_assert(pid == "sh-diana" && r_str == FB68_RESTRICTED_REASON, "AskHost carries restricted reason")
     _ => panic("expected AskHost")
   }
   debug_assert(bor_door.apply_restricted_host_said(None, bor_db, tok1, "sh-diana", host_reply_json, "", 7100L), "apply upgraded host reply")
@@ -242,7 +242,7 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   let r_jobs = ajq_drain_pool_jobs(pool)
   debug_assert(r_jobs.length() == 1, "only borrow_failed a0 asked")
   match r_jobs[0].work {
-    AskHost(pid, true, _, _, false, "") => debug_assert(pid == "a0", "asked a0")
+    AskHost(pid, true, _, _, false, "", _) => debug_assert(pid == "a0", "asked a0")
     _ => panic("expected AskHost(a0)")
   }
   // Complete a0 with ok -> clears borrow_failed & rechecking_borrowed.
@@ -256,7 +256,7 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   debug_assert(rec_jobs.length() == 2, "only host-a profiles (a0, a1) rechecked")
   let asked_ids : Array[String] = []
   for j in rec_jobs {
-    match j.work { AskHost(pid, _, _, _, _, _) => asked_ids.push(pid); _ => () }
+    match j.work { AskHost(pid, _, _, _, _, _, _) => asked_ids.push(pid); _ => () }
   }
   debug_assert(asked_ids.contains("a0") && asked_ids.contains("a1") && !asked_ids.contains("b0"), "scoped to host-a")
   store.close()
@@ -334,7 +334,7 @@ test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool clean
   debug_assert(door_d.recheck_borrowed(None, Some("host-a")) == 5, "5 asked, 1 queued")
   let first = ajq_drain_pool_jobs(pool_d)
   debug_assert(first.length() == 4, "4 at once")
-  while door_d.submit(AskHost("x", true, 0L, 0L, false, ""), None) { () }
+  while door_d.submit(AskHost("x", true, 0L, 0L, false, "", LentRead::Host), None) { () }
   let _ = door_d.apply_host_said_core(db_d, first[0].ask, "a0", true, br_ok_status_json("a0", 9000L), "", false, "", 9000L)
   while ajq_drain_pool_jobs(pool_d).length() > 0 { () }
   pool_d.held.store(0)

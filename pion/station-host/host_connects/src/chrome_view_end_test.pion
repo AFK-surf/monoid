@@ -299,7 +299,7 @@ test "user/agent verdicts, ScreenViews end_gone, ChromeTargetCrashed parity, acc
   station_sys::set_world(w)
   let dir = make_temp_dir("chrome-end-host")
   let views = ScreenViews::new()
-  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
   let stopping = host_runtime::CancelToken::new()
   let read_stop = host_runtime::CancelToken::new()
   let host = ChromeHost::new(dir, users, stopping, views=views)
@@ -418,7 +418,7 @@ test "P2/P3/P6: reject_browser_cmd, full mailbox timeout, late TargetsOk epoch r
   // P2: actor tab_probe_present rejects retired binding / deleted popup / closed agent / cancelled stopping;
   // lock-wait cancellation or deadline expiry aborts without mutating strikes or popup state.
   let dir = make_temp_dir("chrome-end-race")
-  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
   let stopping = host_runtime::CancelToken::new()
   let host = ChromeHost::new(dir, users, stopping)
   host.process = Some(cve_fake_process("ws://127.0.0.1:1/ws", host_runtime::CancelToken::new()))
@@ -466,7 +466,7 @@ test "P2/P3/P6: reject_browser_cmd, full mailbox timeout, late TargetsOk epoch r
       // R3 P1 (live PID so running() returns Some(live_proc)): view opens -> leaves -> ChromeTargetCrashed / Destroyed ->
       // late tab_owner never reallocates binding; returns OwnerGone with 0 strikes and empty tab_bindings.
       let r3_dir = make_temp_dir("chrome-end-r3-live")
-      let r3_users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+      let r3_users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
       let r3_mgr = BrowserManager::new(r3_dir, "", None, users=Some(r3_users), views=ScreenViews::new())
       r3_mgr.chrome.process = Some(live_proc)
       r3_mgr.chrome.contexts.set("s1", "ctx-1")
@@ -493,7 +493,7 @@ test "P2/P3/P6: reject_browser_cmd, full mailbox timeout, late TargetsOk epoch r
 
       // R2 P1-1: mid-lock cancel/timeout aborts tab_probe_present & tab_missing with zero strike / zero popup removal.
       let ldir = make_temp_dir("chrome-end-lock")
-      let lusers = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+      let lusers = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
       let lhost = ChromeHost::new(ldir, lusers, cstop)
       lhost.process = Some(live_proc)
       lusers.put(UserBrowserTab::{ id: TEST_USER_ID, url: "https://example.com", title: "U", target: TEST_CHROME_TID, popup: false })

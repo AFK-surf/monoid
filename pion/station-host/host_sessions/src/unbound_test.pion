@@ -1,0 +1,86 @@
+// What the plane's look tells the sessions actor as the station goes out of its workspaces and comes back, and the
+// resume kept meanwhile (unbound.pion). The whole of it, through the actor: tests/hub_rig hub-workspace-leave-rejoin-live.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "out of every workspace is told once, kept while the mailbox is full, and the last word stands" (_ : World) {
+  let within = FullMembershipView::{ bound: true, home: "w1", joined: ["w2"] }
+  let out = FullMembershipView::{ bound: false, home: "", joined: [] }
+  debug_assert(binding_change(within, within, None).is_none() && binding_change(out, out, None).is_none(), "nothing changed")
+  let left = binding_change(within, out, None)
+  debug_assert(left == Some(false), "out")
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::PublishOverview), "full")
+  let kept = flush_binding_change(left, Some(box))
+  debug_assert(kept == Some(false), "kept while it cannot be told")
+  debug_assert(binding_change(out, out, kept) == Some(false), "and by a look that found nothing new")
+  let back = binding_change(out, within, kept)
+  debug_assert(back == Some(true), "back before it was told: only that is")
+  let _ = box.try_recv()
+  debug_assert(flush_binding_change(back, Some(box)).is_none(), "told")
+  match box.try_recv() { Ok(Some(Request::WorkspaceBinding(true))) => (); _ => panic("not told it is back") }
+}
+
+test "a turn to resume waits while the station is in no workspace, and this machine's own chats do not" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("unbound", "{}")
+  rpf_insert_session(db, dir, "theirs", 1L, "cc", 0)
+  rpf_insert_session(db, dir, "own", 2L, "cc", 0)
+  debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='own'", [base_codec::json_str(host_mesh::LOCAL_WORKSPACE)]).is_ok(), "own")
+  let owner = wt_test_owner(dir)
+  let cloud = fn(raw : String) -> Unit {
+    debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", raw.to_bytes(), 384), "cloud.json")
+  }
+  cloud("{\"workspace\":\"W1\",\"station\":\"st\",\"removed_at\":1790000000}")
+  debug_assert(resume_waits_for_workspace(w, db, owner, "theirs", "t1", 1L), "waits")
+  debug_assert(owner.failover.unbound_resumes.get("theirs") == Some(("t1", 1L)), "kept")
+  debug_assert(!resume_waits_for_workspace(w, db, owner, "own", "t2", 2L), "a chat of this machine goes on")
+  debug_assert(out_of_workspace_why(w, dir) == "the station was removed from its workspace", "why")
+  cloud("{\"workspace\":\"\",\"station\":\"st\"}")
+  debug_assert(out_of_workspace_why(w, dir) == "the station is in no workspace", "why, never in one")
+  cloud("{\"workspace\":\"W1\",\"station\":\"st\"}")
+  debug_assert(!resume_waits_for_workspace(w, db, owner, "theirs", "t1", 1L), "in it: goes on")
+  engine.close()
+}
+
+test "out of its workspace a station stops its chats' jobs, and those of this machine's own chats go on" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (dir, engine, db) = rpf_station("unbound-jobs", "{}")
+  rpf_insert_session(db, dir, "theirs", 1L, "cc", 0)
+  rpf_insert_session(db, dir, "own", 2L, "cc", 0)
+  debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='own'", [base_codec::json_str(host_mesh::LOCAL_WORKSPACE)]).is_ok(), "own")
+  let out = "{\"workspace\":\"W1\",\"station\":\"st\",\"removed_at\":1790000000}"
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", out.to_bytes(), 384), "cloud.json")
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let begun = fn(session : String) -> station_jobs::JobRecord {
+    let j = match jobs.start(station_jobs::JobStartRequest::{ session, name: "long", command: "sleep 60", cwd: dir, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) { Ok(j) => j; Err(e) => panic(e) }
+    debug_assert(station_store::insert_job(db, saved_job(j)).is_ok(), "job kept")
+    j
+  }
+  let theirs = begun("theirs")
+  let own = begun("own")
+  handle_out_of_workspace(w, db, jobs, wt_test_owner(dir))
+  let state = fn(id : String) -> String { match station_store::get_job(db, id) { Ok(Some(r)) => r.state; _ => "" } }
+  let (theirs_is, own_is) = (state(theirs.id), state(own.id))
+  // (nothing left running, whatever was found)
+  let _ = stop_all_live_jobs(db, jobs, "over")
+  debug_assert(theirs_is == "stopped", "its chat's job: " + theirs_is)
+  debug_assert(own_is == "running", "this machine's own chat's job: " + own_is)
+  engine.close()
+}

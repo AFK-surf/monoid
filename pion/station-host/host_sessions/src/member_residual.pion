@@ -196,7 +196,27 @@ fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
     _ => false
   }
   if !visible { return said(404, "no such job") }
-  admin_stop_job(w, db, jobs, id)
+  let stopped = admin_stop_job(w, db, jobs, id)
+  if stopped.status == 200 { tell_stopped_from_page(db, jobs, id, ask.viewer.email, clock_now_ms(w)) }
+  stopped
+}
+
+// How lately an agent was at work to be told of a job a person stopped (jobs.ts `AWAKE_MS`).
+let JOB_AGENT_AWAKE_MS : Int64 = 300000L
+
+// The agent of a job someone stopped on the pages is told who did, as it did not ask for it (jobs.ts `stopFor`): one in
+// a turn, or in one within `JOB_AGENT_AWAKE_MS`; an idle one is not woken for it.
+fn tell_stopped_from_page(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, who : String, now : Int64) -> Unit {
+  match db.first(
+    "SELECT j.session_key, j.name, j.port FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 AND (s.running<>0 OR ?2 - s.last_active_at < ?3)",
+    [base_codec::json_str(id), sql_db::int64_to_json(now), sql_db::int64_to_json(JOB_AGENT_AWAKE_MS)],
+  ) {
+    Ok(Some(row)) => {
+      let port = match sql_db::row_val(row, "port") { Num(v, _) => Some(v.to_int()); _ => None }
+      (jobs.on_notify)(text_column(row, "session_key"), job_named_of(text_column(row, "name"), id, port) + " was stopped by " + who + " from still.fail's page.") // brand: told to the agent, as Node says it
+    }
+    _ => ()
+  }
 }
 
 // A member's pause, resume or run now of a schedule of their workspace (routes/hub.ts' `jobs/:id/(pause|resume|trigger)`).

@@ -275,6 +275,8 @@ fn select_profile_with_config(
   // (a session moved off its account: only to one with room for it, the sessions there counted, `pool.ts` `roomToMove`
   // as accounts.ts `runOn`, `spend` and `takeAcross` ask it; none has: none, and it waits for its own refill)
   exclude_key~ : String = "", moving~ : Bool = false,
+  // (off a key billed per use, back to a subscription: accounts.ts `takeAcross`'s `returningFromBilled`)
+  returning~ : Bool = false,
   // (a new chat's admission: the sessions given messages here but not yet started, by profile
   // (connect_account_sched.pion `connect_pending_starts`), counted with those under way)
   pending_active~ : Option[Map[String, Int]] = None,
@@ -416,6 +418,10 @@ fn select_profile_with_config(
       if quota_is_blocked_for(health, eff_model) { pass(id, "allowance blocked"); continue }
       if station_drivers::quota_unavailable(health) { pass(id, "allowance unavailable"); continue }
       if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { pass(id, "used up"); continue }
+      if returning && !station_drivers::billed_per_use(prof_raw) {
+        let crowded = eff_cap.is_some() && station_drivers::urgency(eff_quota, now_ms).crowded
+        if crowded || !station_drivers::can_return_to_paid(eff_quota, now_ms) { pass(id, "too little left to go back to"); continue }
+      }
       let load = moving_loads.get(account_of(runtime, acc_key)).unwrap_or(0)
       if moving && !station_drivers::billed_per_use(prof_raw) && !station_drivers::room_to_move(eff_quota, load, now_ms) {
         pass(id, "no room: " + station_drivers::quota_used_max(eff_quota, now_ms).to_string() + "% used, " + load.to_string() + " sessions")
@@ -711,7 +717,19 @@ fn maybe_failover_before_turn_with_config(
   if pinned && in_among { return (rt, prof_id) }
   if !pinned && !owner.failover.cap_queue.is_queued(key) {
     match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
-      Some(back_id) => { owner.claim_profile(key, back_id); return (rt, back_id) }
+      Some(back_id) => {
+        owner.claim_profile(key, back_id)
+        post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), rt, back_id, profile_label_in_cfg(cfg, back_id), now_ms)
+        return (rt, back_id)
+      }
+      None => ()
+    }
+    match maybe_return_across(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
+      Some((back_rt, back_id)) => {
+        owner.claim_profile(key, back_id)
+        post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), back_rt, back_id, profile_label_in_cfg(cfg, back_id), now_ms)
+        return (back_rt, back_id)
+      }
       None => ()
     }
   }
@@ -753,6 +771,21 @@ fn maybe_failover_before_turn_with_config(
   }
 }
 
+// The runtimes config.json's profiles run, in its order, but `own` and a member's own ACP programs.
+fn other_runtimes(cfg : base_codec::Json, own : String) -> Array[String] {
+  let out : Array[String] = []
+  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return out }
+  for entry in raw {
+    let mut rts = string_items(prop(entry, "runtimes"))
+    if rts.length() == 0 {
+      let rt = field(entry, "runtime")
+      if rt != "" { rts = [rt] } else { rts = resolved_profile_runtimes(entry) }
+    }
+    for rt in rts { if rt != "" && rt != "acp" && rt != own && !has_name(out, rt) { out.push(rt) } }
+  }
+  out
+}
+
 fn select_cross_runtime_profile(
   w : Option[World],
   db : sql_db::Db,
@@ -769,21 +802,7 @@ fn select_cross_runtime_profile(
 ) -> Option[(String, station_drivers::Profile)] {
   if model == "" || own_runtime == "acp" { return None }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
-  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return None }
-  let seen_rts : Array[String] = []
-  for entry in raw {
-    let mut rts = string_items(prop(entry, "runtimes"))
-    if rts.length() == 0 {
-      let rt = field(entry, "runtime")
-      if rt != "" { rts = [rt] } else { rts = resolved_profile_runtimes(entry) }
-    }
-    for rt in rts {
-      if rt != "" && rt != "acp" && rt != own_runtime && !has_name(seen_rts, rt) {
-        seen_rts.push(rt)
-      }
-    }
-  }
-  for rt in seen_rts {
+  for rt in other_runtimes(cfg, own_runtime) {
     if !speed_allows_runtime(rt, speed.trim(), false) { continue }
     match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, exclude_key~, moving~, only_paid~, speed~) {
       Ok(p) => {

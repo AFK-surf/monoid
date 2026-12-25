@@ -1,0 +1,38 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// The machine's Claude Code login renewed where it was read, the Keychain (station/test/accounts-quota.test.ts "the
+// machine's login renews in the keychain and never uses the stale file"): `security` stood in for by a script that
+// keeps what it is handed, never the real one.
+
+fn cks_security(dir : String, name : String, body : String) -> String {
+  let at = dir + "/" + name
+  debug_assert(station_sys::write_file_atomic(at, ("#!/bin/sh\n" + body + "\n").to_bytes(), mode=448), "the stand-in command")
+  at
+}
+
+fn cks_read(path : String) -> String { match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" } }
+
+test "parity(accounts-quota): the machine's renewed login goes whole to the Keychain's command, off its arguments, and no file is touched" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("claude-keychain")
+  let stale = "stale file must not be read or replaced"
+  debug_assert(station_sys::write_file_atomic(dir + "/.credentials.json", stale.to_bytes(), mode=384), "an older file")
+  let text = "{\"otherCredential\":{\"keep\":true},\"claudeAiOauth\":{\"accessToken\":\"new\",\"refreshToken\":\"refresh-new\"}}"
+  let stop = host_runtime::CancelToken::new()
+  let kept = cks_security(dir, "security", "echo \"$@\" > '" + dir + "/args'; /bin/cat > '" + dir + "/given'")
+  let saved = claude_creds_save(w, stop, dir, true, text, security=kept)
+  debug_assert(saved is Ok(_), "saved")
+  let given = cks_read(dir + "/given")
+  debug_assert(given.starts_with("add-generic-password -U -a \"") && given.contains("-s \"Claude Code-credentials\"") && given.ends_with("-X \"" + base_codec::hex_encode(text.to_bytes()) + "\"\n"), "the whole login, as JSON: " + given)
+  debug_assert(cks_read(dir + "/args").trim() == "-i", "no secret on its arguments")
+  debug_assert(cks_read(dir + "/.credentials.json") == stale, "the older file as it was")
+  // (one that refuses, a locked Keychain's, is said, and no file takes the login in its place)
+  match claude_creds_save(w, stop, dir, true, text, security=cks_security(dir, "refuses", "/bin/cat > /dev/null; exit 36")) {
+    Err(e) => debug_assert(e == "the renewed Claude login could not be saved in the Keychain", e)
+    Ok(_) => panic("a Keychain that refuses is no save")
+  }
+  debug_assert(cks_read(dir + "/.credentials.json") == stale, "nor written where the Keychain refused")
+}

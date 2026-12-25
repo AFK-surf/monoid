@@ -305,6 +305,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
 // start (maintenance.pion), a hold let go of, and a resume kept while its login was read or lent
 // (claude_handed.pion `replay_parked`), which comes back here as it was asked.
 fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  if resume_waits_for_workspace(w, db, owner, key, turn, tid) { return }
   // A local read completes by profile, a loan by profile and workspace. Keep the same
   // stop-aware hold for both, and read the session again after the reply.
   auto_resume_turn_with(
@@ -320,7 +321,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
       let ws = text_column(row, "ws")
       // (a Kimi sign-in due is made current on the wait pool here too: a resume that went on at once would be refused
       // for its token as it is, where a parked one comes back to this entry as `KimiHanded` answers)
-      owner.borrow.waits(w, owner, profile, runtime, ws) || kimi_waiting(w, owner, row)
+      owner.borrow.waits(w, owner, profile, runtime, ws) || kimi_waiting(w, owner, row) || launch_dir_waiting(owner, row)
     },
     fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending, restart_turn=turn)

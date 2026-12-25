@@ -6,6 +6,14 @@ import "codecgen_rt"
 pub fn QuotaWindow::to_json_value(self : QuotaWindow) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("label", base_codec::json_str(self.label)))
+  match self.kind {
+    Some(_v) => _fields.push(("kind", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.group {
+    Some(_v) => _fields.push(("group", base_codec::json_str(_v)))
+    None => ()
+  }
   _fields.push(("minutes", base_codec::json_int(self.minutes)))
   match self.resets_at {
     Some(_v) => _fields.push(("resetsAt", base_codec::json_int64(_v)))
@@ -29,6 +37,24 @@ fn QuotaWindow::_from_json_at(v : base_codec::Json, path : String) -> Result[Quo
     Some(_raw) =>
     match codecgen_rt::as_str(_raw, path + "." + "label") {
       Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
+  }
+  let f_kind = match base_codec::json_obj_get(_fs, "kind") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "kind") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_group = match base_codec::json_obj_get(_fs, "group") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "group") {
+      Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }
   }
@@ -59,6 +85,8 @@ fn QuotaWindow::_from_json_at(v : base_codec::Json, path : String) -> Result[Quo
   }
   Ok(QuotaWindow::{
     label: f_label,
+    kind: f_kind,
+    group: f_group,
     minutes: f_minutes,
     resets_at: f_resets_at,
     used_percent: f_used_percent,

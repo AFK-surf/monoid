@@ -14,6 +14,15 @@ pub struct DesktopPicture {
   pub jpeg : Bytes
 }
 
+/// How a helper's connection says it ended, with nothing said of why.
+let HELPER_CLOSED : String = "the desktop helper closed before sending a picture"
+
+/// A view that outlives its process (Windows): once `ready` (its info had), one that ended by itself is started again.
+struct DesktopLasting {
+  again : () -> Result[Unit,String]
+  mut ready : Bool
+}
+
 enum DesktopWire { Helper; Simulator(SimulatorInput); LinuxNative; LinuxPortal; WinNative(WinInputState) }
 
 pub struct DesktopFrames {
@@ -52,6 +61,7 @@ pub struct DesktopFrames {
   source_fd : Int
   nonblock_read : Bool
   made : ScreenMade
+  lasting : Option[DesktopLasting]
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -126,7 +136,7 @@ fn DesktopFrames::next_ask_wait_ms(self : DesktopFrames, now_us : Int64) -> Opti
 }
 
 fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64, nonblock : Bool = false) -> Result[Bool,String] {
-  if self.closed { return Err("the desktop helper closed before sending a picture") }
+  if self.closed { return Err(HELPER_CLOSED) }
   while self.filled < data.length() {
     if self.at == self.buffer.length() {
       let remaining = (until-clock_monotonic_us()+999L)/1000L
@@ -137,7 +147,7 @@ fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64, nonblo
         Err(e) => { self.closed = true; return Err(e) }
       }
       self.at = 0
-      if self.buffer.length() == 0 { self.closed = true; return Err("the desktop helper closed before sending a picture") }
+      if self.buffer.length() == 0 { self.closed = true; return Err(HELPER_CLOSED) }
     }
     let have = self.buffer.length() - self.at
     let left = data.length()-self.filled
@@ -244,10 +254,19 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
     }
     if let Some(audio) = self.audio { audio.request(self.write) }
   }
-  let until = clock_monotonic_us()+if first { if self.wire is Simulator(_) { 30000000L } else { 10000000L } } else { 1000L }
+  let mut until = clock_monotonic_us()+if first { if self.wire is Simulator(_) { 30000000L } else { 10000000L } } else { 1000L }
   let nonblock = !first && self.nonblock_read
   while !host_runtime::cancelled(self.stop) {
-    let (kind,data) = match self.record(until,nonblock=nonblock)? { Some(frame) => frame; None => return Ok(None) }
+    let (kind,data) = match self.record(until,nonblock=nonblock) {
+      Ok(Some(frame)) => frame
+      Ok(None) => return Ok(None)
+      Err(e) => {
+        self.go_on(e)?
+        if first { until = clock_monotonic_us()+10000000L }
+        continue
+      }
+    }
+    if kind == 1 { if let Some(lasting) = self.lasting { lasting.ready = true } }
     match self.wire {
       LinuxPortal => {
         if kind == 1 { self.metadata(data)? }
@@ -285,6 +304,24 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
     }
   }
   Err("station stopping")
+}
+
+/// The view's process ended by itself: the view goes on with the next one from a key frame, or ends as `said`.
+fn DesktopFrames::go_on(self : DesktopFrames, said : String) -> Result[Unit,String] {
+  let lasting = match self.lasting { Some(l) if self.closed && l.ready => l; _ => return Err(said) }
+  let again = lasting.again
+  again()?
+  lasting.ready = false
+  self.closed = false
+  self.buffer = Bytes::new(0)
+  self.at = 0
+  self.pending = None
+  self.filled = 0
+  if let Some(audio) = self.audio { audio.asked = false; audio.refused = false; audio.enabled = false }
+  self.write(screen_packet(2,""))?
+  self.write(screen_packet(1,""))?
+  self.asked = true
+  Ok(())
 }
 
 fn DesktopFrames::pointer_event(self : DesktopFrames, kind : Int, data : Bytes) -> Unit {
@@ -420,7 +457,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) }}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {

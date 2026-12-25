@@ -1,0 +1,133 @@
+import "base_codec"
+import "jscase"
+import "station_vault"
+
+// What secret_save asks to keep, checked before anything is run or made (station/src/vault/secrets.ts `save`): what is
+// not secret refused first, so that a command printing the secret runs only for a request that can be kept.
+
+struct SaveAsked {
+  kind : String
+  name : String
+  about : String
+  reason : String
+  modes : Array[String]
+  hosts : Array[String]
+  env : String
+  username : String
+  public_key : String
+  filename : String
+  oauth : String
+}
+
+let SAVE_NAME_MOST : Int = 200
+
+fn given(args : base_codec::Json, key : String) -> Bool { field(args, key) != "" }
+
+fn refused_save(why : String) -> GrantError { Refused(400, why) }
+
+fn save_asked(args : base_codec::Json) -> Result[SaveAsked, GrantError] {
+  let kind = match normalize_secret_kind(field(args, "kind")) {
+    Some(k) => k
+    None => return Err(refused_save("kind is token, login, ssh_key, file or browser"))
+  }
+  let name = field(args, "name").trim()
+  let about = field(args, "about").trim()
+  let reason = field(args, "reason").trim()
+  if name == "" || js_length(name) > SAVE_NAME_MOST {
+    return Err(refused_save("name is required (at most " + SAVE_NAME_MOST.to_string() + " characters): what the person and agents will know it by"))
+  }
+  if about == "" { return Err(refused_save("about is required: what it is for and how it is used, for whoever uses it next")) }
+  if reason == "" { return Err(refused_save("reason is required: why it is worth keeping, for the person deciding")) }
+  if js_length(about) > ABOUT_MOST { return Err(refused_save("about is at most " + ABOUT_MOST.to_string() + " characters")) }
+  let wanted : Array[String] = []
+  for m in arr(args, "modes") {
+    let mode = jscase::lower(m.trim())
+    if !wanted.contains(mode) { wanted.push(mode) }
+  }
+  // `oauth`: a token the person signs in for on the card (`OAUTH`), given through the proxy to its hosts alone.
+  let oauth = field(args, "oauth")
+  let asked_hosts : Array[String] = match oauth {
+    "" => arr(args, "hosts")
+    "slack" => {
+      if kind != "token" || given(args, "value") || given(args, "command") || given(args, "path") || given(args, "station") {
+        return Err(refused_save("oauth is a token the person signs in for on the card: kind token, and no value, command, path or station"))
+      }
+      for m in wanted { if m != "proxy" { return Err(refused_save("oauth's token is given through the proxy to slack.com alone")) } }
+      ["slack.com"]
+    }
+    _ => return Err(refused_save("oauth is one of slack"))
+  }
+  let hosts : Array[String] = []
+  for h in asked_hosts {
+    let host = jscase::lower(h.trim())
+    if host == "" || hosts.contains(host) { continue }
+    if !station_vault::is_valid_vault_host_pattern(host) { return Err(refused_save("invalid host pattern: " + h)) }
+    hosts.push(host)
+  }
+  // (an SSH key by ssh, a file as a file, a sign-in into the browser, else the proxy to the hosts given, else the
+  // environment)
+  let kept_modes = if wanted.length() > 0 { wanted } else {
+    match kind {
+      "ssh_key" => ["ssh"]
+      "file" => ["file"]
+      "browser" => ["browser"]
+      _ => if hosts.length() > 0 { ["proxy"] } else { ["env"] }
+    }
+  }
+  for m in kept_modes { if !modes().contains(m) { return Err(refused_save("modes are proxy, ssh, env, file or browser")) } }
+  if kept_modes.contains("ssh") != (kind == "ssh_key") { return Err(refused_save("an SSH key is given by ssh (or env), and only an SSH key is")) }
+  if kind == "file" && (kept_modes.length() != 1 || kept_modes[0] != "file") { return Err(refused_save("a file is given as a file (modes: [\"file\"])")) }
+  let asked = SaveAsked::{
+    kind, name, about, reason, modes: kept_modes, hosts, env: field(args, "env").trim(), username: field(args, "username").trim(),
+    public_key: field(args, "public_key"), filename: if kind == "file" { field(args, "filename").trim() } else { "" }, oauth,
+  }
+  match plain_ok(None, asked.draft(), "draft") { Some(why) => Err(refused_save(why)); None => Ok(asked) }
+}
+
+// The item it would be, its secret one that says nothing, as the rules for an item read it (`draft`).
+fn SaveAsked::draft(self : SaveAsked) -> base_codec::Json {
+  let shown : Array[(String, base_codec::Json)] = [("name", text(self.name)), ("kind", text(self.kind)), ("modes", strings(self.modes)), ("hosts", strings(self.hosts)), ("about", text(self.about))]
+  if self.env != "" { shown.push(("env", text(self.env))) }
+  let fields : Array[(String, base_codec::Json)] = match self.kind {
+    "token" => [("value", text("eA=="))]
+    "login" => [("username", text(self.username)), ("password", text("eA=="))]
+    "ssh_key" => [("private_key", text("eA==")), ("public_key", text(self.public_key))]
+    "browser" => [("cookies", text("eA=="))]
+    _ => if self.filename != "" { [("content", text("eA==")), ("filename", text(self.filename))] } else { [("content", text("eA=="))] }
+  }
+  base_codec::json_obj([
+    ("id", text("i_00000000000000000000000000")), ("owner", text("draft")), ("at", base_codec::json_int(0)), ("kind", text(self.kind)), ("name", text(self.name)),
+    ("notes", text(self.about)), ("fields", base_codec::json_obj(fields)), ("listing", base_codec::json_obj(shown)),
+  ])
+}
+
+fn quoted(path : String) -> String { "'" + path.replace("'", "'\\''") + "'" }
+
+// A secret_save of anything but a sign-in as it goes on: a file given by its path read as a command printing it would
+// (here or on the station named, ~/ its home there), refused as `save` refuses one before its command is run.
+pub fn save_source(args : base_codec::Json) -> Result[base_codec::Json, String] {
+  let kind = normalize_secret_kind(field(args, "kind")).unwrap_or("")
+  let path = field(args, "path")
+  if path != "" && kind != "file" { return Err("path is a file's: give kind file") }
+  if path != "" && (given(args, "command") || given(args, "value")) { return Err("Give a file as path, command or value, one of them.") }
+  let fields : Array[(String, base_codec::Json)] = []
+  match args { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => return Err("invalid save request") }
+  if path != "" {
+    let from = if path.starts_with("~/") { "\"$HOME\"/" + quoted(path.slice(2, path.length())) } else { quoted(path) }
+    base_codec::json_obj_set(fields, "command", text("cat -- " + from))
+    if field(args, "filename").trim() == "" {
+      let parts = path.split("/")
+      let mut last = ""
+      for p in parts { if p != "" { last = p } }
+      base_codec::json_obj_set(fields, "filename", text(last))
+    }
+  }
+  let source = base_codec::json_obj(fields)
+  if field(source, "station").trim() != "" && field(source, "command").trim() == "" { return Err("station says where command runs: give command (or path)") }
+  if given(source, "value") && given(source, "command") {
+    return Err("Give the secret as value or as a command that prints it (command), not both; neither, and the card asks the person to type it in.")
+  }
+  match save_asked(source) { Err(e) => return Err(grant_error(e)); Ok(_) => () }
+  if kind == "file" && field(source, "value").to_bytes().length() > FILE_MOST { return Err("The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept.") }
+  Ok(source)
+}

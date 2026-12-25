@@ -38,7 +38,7 @@ test "peer-work: calls and posts through another station's connect are all out a
   let plane = host_mesh::PlaneInbox::new()
   let call = fn(file_path : String, done : Channel[host_http::Reply]) -> Job {
     Job::ConnectApi(ConnectApiJob::{
-      stop: host_runtime::CancelToken::new(), plane: Some(plane), remote_station: "st-b", data: dir, session: "s1", workspace_dir: dir,
+      stop: host_runtime::CancelToken::new(), box: None, plane: Some(plane), remote_station: "st-b", data: dir, session: "s1", workspace_dir: dir,
       connect_id: "c-pwt", want_ws: "ws1", home_ws: "ws1", is_slack: false, save_files: false,
       method_arg: if file_path == "" { "GET /open-apis/im/v1/chats" } else { "POST /open-apis/im/v1/files" }, params_raw: "{}", file_path, file_field: "", file_name: "", mime: "",
       slack_channel: "", slack_thread_ts: "", identity: "", rid: "1", done: host_http::Pending::waiting(done),

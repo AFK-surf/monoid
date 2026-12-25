@@ -277,6 +277,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   stopped_box.stop()
   let late_ch : Channel[host_http::Reply] = Channel::new(1)
   let late_job = StateWriteRetryJob::{
+    run_as: None,
     stop: host_runtime::CancelToken::new(),
     data: dir,
     session: key,

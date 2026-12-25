@@ -42,24 +42,24 @@ fn resolve_post_thread_id(db : sql_db::Db, session : String, to : String) -> Opt
   }
 }
 
-fn held_post_notice(db : sql_db::Db, run : Running, tid : Int64, address : String, id : String) -> PostGuard {
-  let times : Array[String] = []
-  for mark in run.unread_threads[tid] {
-    if !mark.letter {
-      match vibe_entry_ts(db, mark.thread, mark.n) {
-        Str(ts) => times.push(ts)
-        _ => ()
-      }
-    }
-  }
-  let when = if times.length() == 0 { "" } else { " (ts " + times.join(", ") + ")" }
-  let reason = "Not posted: unread messages arrived in " + address + when + ", and no state was recorded."
-  let next = if id == "" {
-    " Read them before posting. The draft limit was reached."
+// (what waits for the next turn, this one given nothing more, is told as that: conversations.ts `chatPost`)
+fn held_post_notice(owner : TurnOwner, session : String, unseen : Unseen, address : String, id : String) -> PostGuard {
+  let again = "call chat_post with "
+  let changed = changed_under_turn(owner, session).is_some()
+  let given_more = !changed && match owner.active.get(session) { Some(run) => run.steerable; None => true }
+  let words = if unseen.pending.length() > 0 && !given_more {
+    "Not posted: no state was recorded. Held as " + id + ". This turn cannot receive the pending messages in " + address + " (ts " + unseen.pending.join(", ") + ")" + (if changed { " during handover." } else { "." }) +
+    (if unseen.unread.length() == 0 { "" } else { " Read the messages already delivered (ts " + unseen.unread.join(", ") + ") in this turn." }) +
+    " Do not wait or retry here. Save your work safely and end this turn normally without claiming unfinished work is done." +
+    " In the next turn, reassess only after receiving and reading the new messages." +
+    " If the post still fits as written, " + again + "only to, send=\"" + id + "\" and any state for that turn. If the ID is gone or the post no longer fits, write a new post."
   } else {
-    " Held as " + id + ". After reading them, if the post still stands, call chat_post with to, send=\"" + id + "\" and any state for this turn, without rewriting the post. Otherwise post what fits now."
+    let times = unseen.all()
+    let when = if times.length() == 0 { "" } else { " (ts " + times.join(", ") + ")" }
+    "Not posted: unread messages arrived in " + address + when + ", and no state was recorded." +
+    " Held as " + id + ". After reading them, if the post still stands, " + again + "to, send=\"" + id + "\" and any state for this turn, without rewriting the post. Otherwise post what fits now."
   }
-  PostGuard::Immediate(text_result(reason + next, false))
+  PostGuard::Immediate(text_result(words, false))
 }
 
 fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, pre_staged : Option[PreStagedPost] = None) -> PostGuard {
@@ -70,25 +70,14 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
   match owner.active.get(session) {
     Some(run) => {
       let target_tid = resolve_post_thread_id(db, session, field(args, "to").trim())
-      let should_hold = match target_tid {
-        Some(tid) => run.has_unread_in(tid)
-        None => false
-      }
-      if should_hold {
+      let unseen = match target_tid { Some(tid) => unseen_in(db, owner, session, tid, ANY_ENTRY); None => Unseen::none() }
+      if unseen.any() {
         // (a held post sent again before the message is read is held again under its own id: conversations.ts
         // `held.id ?? hold`; state fields are stripped on hold so releasing without `kind` never declares a state)
         let eff_send = match pre_staged { Some(ps) if ps.send_id != "" => ps.send_id; _ => send }
-        if eff_send != "" {
-          if !run.held.contains(eff_send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
-          return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), eff_send)
-        }
-        if run.held.length() >= 8 {
-          return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), "")
-        }
-        run.next_held = run.next_held + 1
-        let id = "held-" + run.next_held.to_string()
-        run.held.set(id, strip_post_state_fields(args))
-        return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), id)
+        if eff_send != "" && !run.held.contains(eff_send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
+        let id = if eff_send != "" { eff_send } else { run.hold_post(args) }
+        return held_post_notice(owner, session, unseen, field(args, "to").trim(), id)
       }
       if let Some(ps) = pre_staged {
         if ps.send_id != "" {
@@ -144,7 +133,7 @@ fn clear_held_post_for_turn(owner : TurnOwner, session : String, turn_id : Strin
   if held_id == "" { return }
   match owner.active.get(session) {
     Some(run) if turn_id == "" || run.turn == turn_id => { let _ = run.held.remove(held_id) }
-    _ => ()
+    _ => drop_kept_held(owner, session, held_id)
   }
 }
 
@@ -239,6 +228,7 @@ fn dispatch_chat_post(
         on_rows=owner_rows_sink(owner),
         held_id=held_id.unwrap_or(""),
         active_turn_id=active_turn_id,
+        run_as=posts_as(owner, session),
       ) {
         Some(Some(res)) => {
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }

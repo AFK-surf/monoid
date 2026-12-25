@@ -573,7 +573,7 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
         Err(e) => { db.close(); return Err(e) }
       }
       let posted = ask_move_all_card(data, lang, session, eff_ws, tid, tname, item_count, fn(s : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
-        post_mcp_card(w, db, s, text, card)
+        post_mcp_card(w, db, s, text, card, box~)
       }, wait_busy=wait_busy)
       db.close()
       return match posted { Ok(v) => Ok(base_codec::json_stringify(v)); Err(e) => Err(e) }

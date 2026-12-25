@@ -647,6 +647,12 @@ fn quota_has_headroom(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
   quota_used_max(quota, now_ms) < NEAR_EXHAUSTED_PERCENT
 }
 
+/// Whether a session on a key billed per use goes back to this subscription (`pool.ts` `canReturnToPaid`): never to one
+/// about to run out again, which would pull it off its warm process for a turn or two.
+pub fn can_return_to_paid(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+  quota_has_headroom(quota, now_ms) || quota_overage_credits(quota)
+}
+
 /// Base cooldown when a subscription without a quota API hits a rate limit (`accounts.ts` `SPENT_FOR_MS`).
 pub let UNSUPPORTED_QUOTA_SPENT_BASE_MS : Int64 = 3600000L
 /// Base cooldown when a subscription without a quota API reports a monthly allowance/limit exhaustion.

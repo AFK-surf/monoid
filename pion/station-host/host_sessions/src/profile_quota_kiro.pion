@@ -280,7 +280,7 @@ fn refresh_via_kiro_cli(
         if !logged && (says_signed_out || stdout.contains("\"account\":null") || stdout.contains("\"account\": null")) {
           return (false, true)
         }
-        if logged && email != "" { kiro_note_account(home, email, "") }
+        if logged { kiro_note_account(home, email, kiro_method_in(stdout)) }
         return (true, false)
       }
       if says_signed_out { (false, true) } else { (false, false) }

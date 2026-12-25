@@ -1,0 +1,128 @@
+// A relay's first post while the chat's old edits are prepared (station/test/relay.test.ts): what changed meanwhile
+// is looked at again before anything is asked of the platform.
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A thread relayed to, its opening waiting for its agent's first post, its old edits not prepared yet.
+fn rfp_station(name : String) -> (String, Int64) {
+  let dir = rc_test_dir(name)
+  let db = hhp_init_station(dir)
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok',1,1,'w1');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(7,'slack:T1','C1','1700.1',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(7,'s1','cl',1);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(7,1,'1700.1','message','station','station','Lin relayed a chat',1);" +
+    "INSERT INTO turns(id,session_key,kind,started_at) VALUES('q1','s1','message',1);" +
+    "DROP TRIGGER IF EXISTS legacy_edit_before_insert; DROP TRIGGER IF EXISTS legacy_edit_before_insert_conflict; DROP TRIGGER IF EXISTS legacy_edit_before_update; DROP TRIGGER IF EXISTS legacy_edit_before_delete;" +
+    "DROP TABLE IF EXISTS legacy_edit_meta; DROP TABLE IF EXISTS legacy_edit_build; DROP TABLE IF EXISTS legacy_edit_dirty; DROP TABLE IF EXISTS legacy_edit_targets;" +
+    "DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target;" +
+    "WITH RECURSIVE i(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM i WHERE n<151) INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) SELECT 7,n,'edit',n+10000,'person','p','other',n FROM i"
+  ).is_ok(), "a relayed thread")
+  debug_assert(station_store::install_legacy_edits(db, prefer_native=false).is_ok(), "old edits to prepare")
+  debug_assert(read_opening_message_if_ready(db, 7L, "1700.1") is OpeningRead::LegacyPending, "they are not prepared")
+  db.close()
+  register_relay_opening(7L, "s1", "1700.1", "Lin relayed a chat", "")
+  (dir, 7L)
+}
+
+fn rfp_job(dir : String, kind : String) -> ConnectPostJob {
+  ConnectPostJob::{ ..fpr_post_job(dir, "s1", "cl", "w1", 7L, "C1", Some("1700.1"), "C1/1700.1", "Context", turn_id="q1", kind=kind, state=kind), is_slack: true, can_fold_opening: true }
+}
+
+fn rfp_fold(w : World, job : ConnectPostJob) -> String {
+  let pending = match claim_relay_opening(7L, "s1") { Some(p) => p; None => panic("the opening is not there to claim") }
+  match fold_relay_opening(w, job, pending) { Some(Err(e)) => e; Some(Ok(c)) => "posted: " + c.text; None => "a reply" }
+}
+
+fn rfp_exec(dir : String, sql : String) -> Unit {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(sql).is_ok(), sql)
+  db.close()
+}
+
+test "parity(relay): a first post into a chat archived as its old edits are prepared is refused, and is still the first after" (w : World) {
+  station_sys::set_world(w)
+  let (dir, tid) = rfp_station("rfp-archived")
+  rfp_exec(dir, "UPDATE threads SET hidden_at=1, hidden_by='manual' WHERE id=7")
+  let said = rfp_fold(w, rfp_job(dir, ""))
+  debug_assert(said.contains("archived while preparing its first message"), said)
+  debug_assert(claim_relay_opening(tid, "s1").is_some(), "its first post still goes into the opening")
+  clear_relay_opening(tid, "s1", "1700.1")
+}
+
+test "parity(relay): a question whose turn ends as old edits are prepared is not posted" (w : World) {
+  station_sys::set_world(w)
+  let (dir, tid) = rfp_station("rfp-turn")
+  rfp_exec(dir, "UPDATE turns SET ended_at=2 WHERE id='q1'")
+  let said = rfp_fold(w, rfp_job(dir, "need_human"))
+  debug_assert(said.contains("the turn ended before the message was posted; no message was posted"), said)
+  debug_assert(claim_relay_opening(tid, "s1").is_none(), "the next is a reply")
+}
+
+test "parity(relay): a station handed over before old edits are prepared posts nothing" (w : World) {
+  station_sys::set_world(w)
+  let (dir, tid) = rfp_station("rfp-stop")
+  let job = rfp_job(dir, "")
+  host_runtime::cancel(job.stop)
+  let said = rfp_fold(w, job)
+  debug_assert(said.contains("station stopping"), said)
+  clear_relay_opening(tid, "s1", "1700.1")
+}
+
+test "parity(relay): a second post is a reply while the first waits, and one that failed does not take the opening back" {
+  register_relay_opening(8L, "s1", "1700.1", "opening", "")
+  let first = claim_relay_opening(8L, "s1")
+  debug_assert(first.is_some(), "the first takes the opening")
+  debug_assert(claim_relay_opening(8L, "s1").is_none(), "the second is a reply")
+  unclaim_relay_opening(8L, "s1", "1700.1")
+  debug_assert(claim_relay_opening(8L, "s1").is_none(), "the first failed: the opening is not its to take again")
+}
+
+fn rfp_connect(id : String, bind : String) -> base_codec::Json {
+  match base_codec::json_parse("{\"id\":\"" + id + "\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"w1\",\"slack\":{\"botToken\":\"xoxb-fixture\",\"appToken\":\"xapp-fixture\"},\"bind\":" + bind + "}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+}
+
+test "parity(relay): every bot is offered, the one running what the chat's agent runs preferred, its account's first" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("rfp-preferred")
+  let chat = fn(runtime : String) -> RelayChat {
+    RelayChat::{ thread: Map::new(), session: "s1", ws: "w1", runtime, profile: "cc", model: "", connect: "ember", here: "ember" }
+  }
+  let offered = fn(gpt_bind : String) -> Array[RelayVia] {
+    let cfg = base_codec::json_obj([("connects", base_codec::json_arr([rfp_connect("cl", "{\"runtime\":\"claude\"}"), rfp_connect("gpt", gpt_bind)]))])
+    relay_connects_with(cfg, base_codec::json_null(), dir, "st-here", "w1", "w1", host_connects::GroupBridge::new(), host_runtime::CancelToken::new(), rr_noop_rpc())
+  }
+  let vias = offered("{\"runtime\":\"codex\"}")
+  debug_assert(vias.length() == 2, "both bots offered")
+  debug_assert(relay_preferred(chat("claude"), vias) == "cl", "a Claude Code chat's")
+  debug_assert(relay_preferred(chat("codex"), vias) == "gpt", "a Codex chat's")
+  debug_assert(relay_preferred(chat("grok"), vias) == "", "none runs it")
+  debug_assert(relay_preferred(chat("claude"), offered("{\"runtime\":\"claude\",\"profile\":\"cc\"}")) == "gpt", "of two that run it, the one of its account")
+}
+
+test "parity(relay): with two agents of one bot in a thread, the one that left stays out as the bot is mentioned" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("rfp-two")
+  let db = match station_store::Store::open(":memory:") { Ok(s) => s.db; Err(e) => panic(e.message) }
+  debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "300.1", "300.1", "<@UBOT> hi", true)) == Ok(true), "the bot's own session")
+  let own = "cl:C1:300.1"
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) SELECT 'chat:relayed','ember',scope,runtime,profile,'/w/r','tok-r',1,1,ws FROM sessions WHERE key='" + own + "';" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT thread,'chat:relayed','cl',1 FROM thread_sessions WHERE session='" + own + "';" +
+    "UPDATE thread_sessions SET left_at=1900 WHERE session='" + own + "'"
+  ).is_ok(), "a relayed chat's agent there, the bot's own gone")
+  debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 3000L, mam_ev("cl", "300.1", "300.2", "<@UBOT> status?", true)) == Ok(true), "mentioned")
+  debug_assert(mam_deliveries_count(db, "chat:relayed") == 1L, "the one still there is given it")
+  match db.first("SELECT (SELECT COUNT(*) FROM sessions) AS s, (SELECT left_at FROM thread_sessions WHERE session='" + own + "') AS l", []) {
+    Ok(Some(r)) => debug_assert(station_store::json_i64(sql_db::row_val(r, "s")) == Some(2L) && station_store::json_i64(sql_db::row_val(r, "l")) == Some(1900L), "no session made, the one that left still out")
+    _ => panic("rows")
+  }
+  db.close()
+}

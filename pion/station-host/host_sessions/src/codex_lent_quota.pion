@@ -1,0 +1,175 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+
+// A borrowed Codex subscription's allowance, read with the login its host lent (quota.ts `lentCodexUsage`,
+// accounts/index.ts `askQuota`): the same account's as the host reads, asked now, where the host's own may be as old as
+// the last time anyone followed it. With no login here that still lasts, or one ChatGPT refused, its host is asked for
+// another, never falling back to the one kept: a revoked one may have days left. What it says of the login (over, or
+// good again) stands for this station's copy whatever its host's check says (`codexRevoked`). It also reads the expiry
+// of each reset, which a host from before gives only the count of.
+
+// How long the host is waited for to lend one.
+let CODEX_LENT_QUOTA_MS : Int64 = 25000L
+
+// Which ask of each copy's host came first, and which was kept last (accounts/index.ts `checkOrder`, `checkStale`,
+// `checkKept`): an answer to one asked before another already kept is older news. And when the resets' expiries a host
+// left out were last read here, for which count (`resetDetailsAsked`).
+struct HostAskOrders {
+  started : Map[String, Int64]
+  kept : Map[String, Int64]
+  // By the ask's request token, from when it goes to its host until it is answered.
+  asked : Map[Int64, Int64]
+  details : Map[String, (Int64, Int)]
+  // Asks of the login lent, by request id: its host changed its account, so it is lent again whatever is kept.
+  anew : Map[Int64, Bool]
+}
+
+// Whether an ask of a copy's host reads its allowance here first, and with which login.
+enum LentRead {
+  Host
+  Kept
+  Anew
+}
+
+fn HostAskOrders::new() -> HostAskOrders { HostAskOrders::{ started: Map::new(), kept: Map::new(), asked: Map::new(), details: Map::new(), anew: Map::new() } }
+
+fn HostAskOrders::start(self : HostAskOrders, id : String) -> Int64 {
+  let order = self.started.get(id).unwrap_or(0L) + 1L
+  self.started.set(id, order)
+  order
+}
+
+fn HostAskOrders::take(self : HostAskOrders, token : Int64) -> Option[Int64] {
+  let order = self.asked.get(token)
+  let _ = self.asked.remove(token)
+  order
+}
+
+fn HostAskOrders::stale(self : HostAskOrders, id : String, order : Option[Int64]) -> Bool {
+  match order { Some(o) => o < self.kept.get(id).unwrap_or(0L); None => false }
+}
+
+fn HostAskOrders::keep(self : HostAskOrders, id : String, order : Option[Int64]) -> Unit {
+  match order { Some(o) => self.kept.set(id, o); None => () }
+}
+
+fn quota_signed_out(q : base_codec::Json) -> Bool { prop(q, "signedOut") is Bool(true) }
+
+// Copy `profile`'s allowance as ChatGPT says it of the login lent here: read, or that login refused (`signedOut`).
+// None: nothing told here, its host is asked. One read with a login lent just now says `loginAnew`. `anew`: its host
+// changed its account (`sharedChanged`), so the login is asked for though the one kept lasts.
+fn lent_codex_quota(w : World, stop : host_runtime::CancelToken, data : String, share : Option[host_upkeep::ShareHandle], profile : base_codec::Json, words : host_upkeep::Words, anew~ : Bool = false) -> Option[base_codec::Json] {
+  let id = field(profile, "id")
+  let file = home_of_profile(data, profile) + "/auth.json"
+  let read = fn() -> Option[base_codec::Json] {
+    let auth = match disk_json(w, file) { Ok(j) => j; Err(_) => return None }
+    let now = clock_now_ms(w)
+    if host_upkeep::jwt_expiry_ms(field(prop(auth, "tokens"), "access_token")) <= now { return None }
+    Some(codex_usage_read(w, stop, data, file, words, now, profile_id=id))
+  }
+  let told = fn(q : base_codec::Json) -> Option[base_codec::Json] { if field(q, "state") == "ok" || quota_signed_out(q) { Some(q) } else { None } }
+  let login = fn() -> String {
+    match disk_json(w, file) { Ok(j) => field(prop(j, "tokens"), "access_token") + "\n" + field(prop(j, "tokens"), "account_id"); Err(_) => "" }
+  }
+  let before = login()
+  let own = if anew { None } else { read() }
+  match own { Some(q) if !quota_signed_out(q) => return told(q); _ => () }
+  let replies = host_mesh::ReplyQueue::new(1)
+  let lent = match share {
+    Some(sh) => sh.send(host_upkeep::ShareMsg::Lend(id, "", "force-refresh", host_mesh::Reply::{ queue: replies, token: 1L, wake: 0L })) &&
+    match replies.recv_until(stop, CODEX_LENT_QUOTA_MS) { Got(ans) => ans.result.is_ok(); _ => false }
+    None => false
+  }
+  if !lent { return own }
+  match read() {
+    Some(q) if before == login() => Some(q)
+    Some(q) if anew || field(q, "state") == "ok" => Some(with_key(q, "loginAnew", base_codec::json_bool(true)))
+    Some(q) if quota_signed_out(q) => Some(q)
+    _ => own
+  }
+}
+
+// An allowance read with a login lent just now: the app-server running on the copy still holds the one before
+// (codex.ts `loginChanged`).
+fn quota_login_anew(text : String) -> Bool {
+  match base_codec::json_parse(text) { Ok(q) => prop(q, "loginAnew") is Bool(true); Err(_) => false }
+}
+
+// What copy `prev`'s own refusal makes of its host's check: the host's login can work while the one lent here was
+// refused, and that stands until the provider takes one here, through the host going away and coming back.
+fn keep_codex_revoked(prev : Option[base_codec::Json], check : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  match (prev, check) {
+    (Some(p), Some(c)) if prop(p, "codexRevoked") is Bool(true) => {
+      let marked = with_key(c, "codexRevoked", base_codec::json_bool(true))
+      Some(if field(c, "state") == "failed" { marked } else { with_key(with_key(marked, "state", base_codec::json_str("login")), "detail", prop(p, "detail")) })
+    }
+    _ => check
+  }
+}
+
+// How many resets allowance `q` says there are without the expiry of each; None: it says all it counts.
+fn missing_reset_details(q : Option[base_codec::Json]) -> Option[Int] {
+  match q {
+    Some(v) => match prop(v, "resetCount") {
+      Num(n, _) if n.to_int() > 0 && n.to_int().to_double() == n => {
+        let known = match prop(v, "resetExpiries") { Arr(xs) => xs.length(); _ => 0 }
+        if known < n.to_int() { Some(n.to_int()) } else { None }
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+// Whether the reading `mine`, taken here within a round, says of each reset what its host's `theirs`, of the same
+// count, leaves out: kept over it.
+fn reset_details_kept(mine : Option[base_codec::Json], theirs : Option[base_codec::Json], now : Int64) -> Bool {
+  match (missing_reset_details(theirs), mine) {
+    (Some(count), Some(m)) => {
+      let at = json_checked_at_ms(mine)
+      missing_reset_details(mine) is None && prop(m, "resetCount") is Num(n, _) && n.to_int() == count && at <= now && now - at < QUOTA_EVERY_MS
+    }
+    _ => false
+  }
+}
+
+// The resets' expiries copy `id`'s host left out, read here with the lent login: once a round for each count.
+fn ProfileDoor::ask_missing_reset_details(self : ProfileDoor, db : sql_db::Db, id : String, now : Int64) -> Bool {
+  let count = match missing_reset_details(self.status_of_with_pending(db, id).1) { Some(c) => c; None => return false }
+  let details = self.tokens.borrowed.orders.details
+  match details.get(id) { Some((at, asked)) if asked == count && now - at < QUOTA_EVERY_MS => return false; _ => () }
+  details.set(id, (now, count))
+  self.submit_ask_host(id, false, None)
+}
+
+// A copy its host told of anew (accounts/index.ts `sharedChanged`): what the host lends now is what its sessions run on
+// from their next turn, another account signed in there included. A Codex login is fetched, and the app-server replaced
+// only if it is another; the others are lent one as their process opens, so those running end.
+fn ProfileDoor::shared_login_changed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String) -> Unit {
+  match config_profile(w, self.data, id) {
+    Some(p) if is_borrowed(p) && !(prop(p, "enabled") is Bool(false)) && field(prop(p, "access"), "kind") == "subscription" => {
+      match field(p, "runtime") {
+        "codex" => { let _ = self.ask_lent_anew(db, id) }
+        "agy" | "vibe" => profile_login_changed(db, owner, id)
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+fn codex_copy(data : String, id : String) -> Bool {
+  match profile_from_config(None, data, id) {
+    Some(p) => is_borrowed(p) && field(p, "runtime") == "codex" && field(prop(p, "access"), "kind") == "subscription" && !(prop(p, "enabled") is Bool(false))
+    None => false
+  }
+}
+
+fn ProfileDoor::ask_lent_anew(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
+  // (one its host says is restricted has nothing to lend)
+  if field(self.status_of_with_pending(db, id).1.unwrap_or(base_codec::json_null()), "state") == "blocked" { return false }
+  self.submit_ask_host_limited(id, false, None, lent_anew=true)
+}

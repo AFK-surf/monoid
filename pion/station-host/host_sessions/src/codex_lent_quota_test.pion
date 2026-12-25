@@ -1,0 +1,461 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// A copy of another station's subscription (accounts/index.ts `askQuota`, `#checkBorrowed`): a Codex one's allowance
+// read at ChatGPT with the login lent here, what that says of the login standing over its host's word, the expiries of
+// the resets its host leaves out, and its host's answers taken in the order asked.
+
+let CLQ_DAY_MS : Int64 = 86400000L
+
+fn clq_jwt(name : String, until : Int64) -> String {
+  let part = fn(raw : String) -> String { base_codec::base64url_encode(raw.to_bytes()) }
+  part("{}") + "." + part("{\"exp\":" + (until / 1000L).to_string() + ",\"name\":\"" + name + "\"}") + ".s"
+}
+
+fn clq_put(dir : String, name : String, text : String) -> Unit {
+  if !station_sys::write_file_atomic(dir + "/" + name, text.to_bytes(), mode=384) { panic("write " + name) }
+}
+
+fn clq_text(dir : String, name : String) -> String {
+  match station_sys::read_file_strict(dir + "/" + name) { Ok(text) => text.to_string(); Err(_) => "" }
+}
+
+// The login lent here, as the share actor writes it.
+fn clq_lend(dir : String, token : String) -> Unit {
+  clq_put(dir, "homes/bx/auth.json", "{\"tokens\":{\"access_token\":\"" + token + "\",\"account_id\":\"acct\"}}")
+}
+
+// ChatGPT: `usage.json` to the token in `good` ("": any), refused to another; `credits.json` its resets. Each call said
+// as its path and account.
+fn clq_serve(w : World, lfd : Int, stop : AtomicInt, dir : String, seen : Channel[String]) -> Unit {
+  while stop.load() == 0 {
+    let fd = tcp_accept(w, lfd)
+    if fd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, fd); break }
+    let mut head = ""
+    while !head.contains("\r\n\r\n") {
+      let got = tcp_read(w, fd, 8192)
+      if got == "" { break }
+      head = head + got
+    }
+    let lines = head.split("\r\n")
+    let path = lines[0].split(" ")[1]
+    let of = fn(name : String) -> String {
+      for line in lines { if http::ascii_lower(line).starts_with(name + ": ") { return line.slice(name.length() + 2, line.length()) } }
+      ""
+    }
+    let _ = seen.send(path + " " + of("chatgpt-account-id"))
+    let good = clq_text(dir, "good")
+    let (status, body) = if good != "" && of("authorization") != "Bearer " + good { ("401 No", "{\"error\":{\"code\":\"token_revoked\"}}") }
+    else if path.ends_with("/usage") { ("200 OK", clq_text(dir, "usage.json")) }
+    else {
+      let credits = clq_text(dir, "credits.json")
+      if credits == "" { ("503 No", "{}") } else { ("200 OK", credits) }
+    }
+    let _ = tcp_write(w, fd, "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+    tcp_close(w, fd)
+  }
+  tcp_close(w, lfd)
+}
+
+struct ClqRig {
+  dir : String
+  door : ProfileDoor
+  pool : WaitPool
+  db : sql_db::Db
+  owner : TurnOwner
+  // What ChatGPT, and the copy's host, were asked.
+  chatgpt : Channel[String]
+  host : Channel[String]
+}
+
+// `own`: more profiles; `hosted`: what the station shares of them.
+// Borrows Codex subscription `bx` of station `st-b`: it answers `host.json` to share.status, and lends the token in
+// `lend` (none: it refuses, as an unreachable one).
+fn clq_with(w : World, tag : String, act : (ClqRig) -> Unit, own~ : String = "", hosted~ : String = "") -> Unit {
+  station_sys::set_world(w)
+  let dir = csl_dir("codex-lent-" + tag)
+  if !station_sys::mkdir_p(dir + "/share") || !station_sys::mkdir_p(dir + "/homes/bx") { panic("mkdir") }
+  clq_put(dir, "cloud.json", "{\"token\":\"t\",\"origin\":\"https://still.fail\",\"station\":\"st-a\",\"workspace\":\"ws1\"}")
+  clq_put(dir, "config.json", "{\"language\":\"en\",\"profiles\":[{\"id\":\"bx\",\"runtime\":\"codex\",\"home\":\"homes/bx\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"st-b\",\"id\":\"sh-1\",\"workspaces\":[\"ws1\"]}}" + own + "]}")
+  clq_put(dir, "share/state.json", "{\"borrowed\":{\"sh-1\":{\"host\":\"st-b\",\"workspace\":\"ws1\"}},\"hosted\":{" + hosted + "}}")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  if lfd < 0 { panic("listen") }
+  let port = tcp_local_port(w, lfd)
+  let before = env_get(w, "STILLFAIL_CHATGPT_API")
+  let _ = setenv("STILLFAIL_CHATGPT_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let stop = AtomicInt::new(0)
+  let chatgpt : Channel[String] = Channel::new(64)
+  let host : Channel[String] = Channel::new(64)
+  let ready : Channel[Bool] = Channel::new(1)
+  let plane = host_mesh::PlaneInbox::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { clq_serve(w, lfd, stop, dir, chatgpt) })
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> host_mesh::PeerAnswer { host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None) }
+      let mut said = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(Ok(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\",\"workspaces\":[{\"workspace\":\"ws1\",\"stations\":[\"st-a\",\"st-b\"]}]}")))
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+            let token = clq_text(dir, "lend")
+            if raw.contains("\"share.status\"") {
+              let _ = host.send(if raw.contains("\"recheck\"") { "recheck" } else { "status" })
+              to.tell(Ok(ok(clq_text(dir, "host.json"))))
+            } else if raw.contains("\"share.lend\"") {
+              let _ = host.send("lend")
+              to.tell(if token == "" { Err("offline") } else { Ok(ok("{\"runtime\":\"codex\",\"tokens\":{\"access_token\":\"" + token + "\",\"account_id\":\"acct\"},\"expiresAt\":" + (clock_now_ms(w) + CLQ_DAY_MS).to_string() + "}")) })
+            } else { to.tell(Ok(ok("{\"ok\":true}"))) }
+            if raw.contains("\"share.version\"") && !said { said = true; let _ = ready.send(true) }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    if ready.recv_timeout(10000L) != Ok(Some(true)) { panic("the shares never began") }
+    let (door, pool) = br_make_door(dir)
+    act(ClqRig::{ dir, door: ProfileDoor::{ ..door, share: Some(share) }, pool, db: sched_db(), owner: wt_test_owner(dir), chatgpt, host })
+    share.stop()
+    plane.input.close()
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  match before {
+    Some(v) => { let _ = setenv("STILLFAIL_CHATGPT_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_CHATGPT_API".as_cstr()) }
+  }
+  rl_rm_tree(dir)
+}
+
+fn clq_said(from : Channel[String]) -> String {
+  let out : Array[String] = []
+  while true { match from.try_recv() { Ok(Some(v)) => out.push(v); _ => break } }
+  out.join(", ")
+}
+
+fn clq_overview(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+
+// Runs what the door asked, and what taking each answer in asks in turn.
+fn ClqRig::settle(self : ClqRig, w : World) -> Unit {
+  while true {
+    let jobs = ajq_drain_pool_jobs(self.pool)
+    if jobs.length() == 0 { return }
+    for job in jobs {
+      job.run(w)
+      while true {
+        match self.door.box.try_recv() {
+          Ok(Some(Request::Profiled(done))) => { let _ = self.door.done(w, self.db, self.owner, done, clq_overview) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    }
+  }
+}
+
+// A person asks the copy's check, or its allowance: what they are answered.
+fn ClqRig::ask(self : ClqRig, w : World, what : String) -> base_codec::Json {
+  let inbox = host_mesh::PlaneInbox::new()
+  if !self.door.submit_ask_host("bx", what == "check", Some(move_ask(inbox, 7L, "/profiles/bx/" + what))) { panic("not taken") }
+  self.settle(w)
+  match pas_told(inbox, 0L) {
+    Some((200, body)) => pjson(body)
+    Some((status, body)) => base_codec::json_obj([("refused", base_codec::json_int(status)), ("body", base_codec::json_str(body))])
+    None => panic(what + " not answered")
+  }
+}
+
+fn ClqRig::check(self : ClqRig) -> base_codec::Json { self.door.status_of_with_pending(self.db, "bx").0.unwrap_or(base_codec::json_null()) }
+
+fn ClqRig::quota(self : ClqRig) -> base_codec::Json { self.door.status_of_with_pending(self.db, "bx").1.unwrap_or(base_codec::json_null()) }
+
+fn clq_used(q : base_codec::Json) -> String {
+  match prop(q, "windows") { Arr(ws) if ws.length() > 0 => base_codec::json_stringify(prop(ws[0], "usedPercent")); _ => "none" }
+}
+
+fn clq_host(used : Int, at : Int64, more~ : String = "") -> String {
+  "{\"check\":{\"state\":\"ok\",\"detail\":\"host\",\"models\":[\"gpt-6-luna\"],\"plan\":\"pro\",\"checkedAt\":1},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":null}],\"detail\":null" + more + ",\"checkedAt\":" + at.to_string() + "}}"
+}
+
+fn clq_usage(used : Int, more~ : String = "") -> String {
+  "{\"rate_limit\":{\"primary_window\":{\"used_percent\":" + used.to_string() + ",\"limit_window_seconds\":604800,\"reset_at\":1900000000}}" + more + "}"
+}
+
+test "codex-lent-quota: a copy's allowance is read with the login its host lent while that lasts, else it is its host's" (w : World) {
+  clq_with(w, "read", fn(r) {
+    let now = clock_now_ms(w)
+    clq_put(r.dir, "usage.json", clq_usage(40))
+    clq_put(r.dir, "host.json", clq_host(96, 1L))
+    clq_lend(r.dir, clq_jwt("a", now + CLQ_DAY_MS))
+    let first = clq_used(r.ask(w, "quota"))
+    debug_assert(first == "40", "read here: " + first)
+    debug_assert(clq_said(r.host) == "", "its host is not asked")
+    let asked = clq_said(r.chatgpt)
+    debug_assert(asked == "/backend-api/wham/usage acct", "as the account lent: " + asked)
+    // Its host's check comes with what it read before: that does not go over the one read here.
+    let _ = r.ask(w, "check")
+    debug_assert(clq_said(r.host) == "status", "its host's check")
+    debug_assert(field(r.check(), "plan") == "pro" && clq_used(r.quota()) == "40", "the host's older allowance is not put back: " + clq_used(r.quota()))
+    // Run out, and none lent anew: its host's, once that is newer than the one read here.
+    clq_lend(r.dir, clq_jwt("a", now - 1000L))
+    let old = clq_used(r.ask(w, "quota"))
+    debug_assert(old == "40", "older than the one read here: " + old)
+    clq_put(r.dir, "host.json", clq_host(96, clock_now_ms(w) + CLQ_DAY_MS))
+    let newer = clq_used(r.ask(w, "quota"))
+    debug_assert(newer == "96", "its host's: " + newer)
+    debug_assert(clq_said(r.chatgpt) == "", "nothing is asked with a login run out")
+  })
+}
+
+test "codex-lent-quota: a copy's login ChatGPT refuses is lent anew, and stays signed out through its host's word until one works" (w : World) {
+  clq_with(w, "revoked", fn(r) {
+    let now = clock_now_ms(w)
+    let fresh = clq_jwt("fresh", now + CLQ_DAY_MS)
+    clq_put(r.dir, "good", fresh)
+    clq_put(r.dir, "usage.json", clq_usage(20))
+    clq_put(r.dir, "host.json", clq_host(0, now + CLQ_DAY_MS))
+    clq_lend(r.dir, clq_jwt("old", now + CLQ_DAY_MS))
+    let codex = fake_codex()
+    r.owner.accounts.set("bx", codex.account)
+    let refused = r.ask(w, "quota")
+    debug_assert(field(refused, "state") == "unavailable" && field(r.check(), "state") == "login", "said as signed out: " + base_codec::json_stringify(r.check()))
+    let _ = r.ask(w, "check")
+    debug_assert(field(r.check(), "state") == "login" && clq_used(r.quota()) == "none", "its host's login working says nothing of the one here")
+    // Its host away, then back.
+    let away = move_ask(host_mesh::PlaneInbox::new(), 9L, "/profiles/bx/check")
+    if !r.door.submit_ask_host("bx", true, Some(away)) { panic("not taken") }
+    for job in ajq_drain_pool_jobs(r.pool) { let _ = r.door.done(w, r.db, r.owner, HostSaid(job.ask, "bx", true, "", "offline", false), clq_overview) }
+    debug_assert(field(r.check(), "state") == "failed", "its host away: " + field(r.check(), "state"))
+    let _ = r.ask(w, "check")
+    debug_assert(field(r.check(), "state") == "login", "the refusal outlives its host going away and coming back")
+    debug_assert(r.owner.accounts.contains("bx"), "the app-server stays while no other login is here")
+    clq_put(r.dir, "lend", fresh)
+    let well = r.ask(w, "quota")
+    debug_assert(field(well, "state") == "ok" && clq_used(well) == "20", "read with the one lent anew: " + base_codec::json_stringify(well))
+    debug_assert(base_codec::json_get(well, "loginAnew").is_none(), "the station's own mark is not told")
+    debug_assert(field(r.check(), "state") == "ok" && !(prop(r.check(), "codexRevoked") is Bool(true)), "signed in again: " + base_codec::json_stringify(r.check()))
+    debug_assert(!r.owner.accounts.contains("bx"), "the app-server holding the refused login is replaced")
+  })
+}
+
+fn clq_expiries(q : base_codec::Json) -> Int { match prop(q, "resetExpiries") { Arr(xs) => xs.length(); _ => 0 } }
+
+test "codex-lent-quota: the expiries of the resets its host only counts are read with a login lent here, once a round" (w : World) {
+  clq_with(w, "resets", fn(r) {
+    let now = clock_now_ms(w)
+    let of = fn(count : Int) -> String { ",\"resetCount\":" + count.to_string() }
+    let put = fn(count : Int, known : Bool) -> Unit {
+      let n = count.to_string()
+      let credits : Array[String] = []
+      for i in 0..<count { credits.push("{\"status\":\"available\",\"expires_at\":\"2030-03-1" + (7 + i).to_string() + "T00:00:00Z\"}") }
+      clq_put(r.dir, "usage.json", clq_usage(40, more=",\"rate_limit_reset_credits\":{\"available_count\":" + n + "}"))
+      clq_put(r.dir, "credits.json", if known { "{\"available_count\":" + n + ",\"credits\":[" + credits.join(",") + "]}" } else { "" })
+      clq_put(r.dir, "host.json", clq_host(0, now + CLQ_DAY_MS, more=of(count)))
+    }
+    put(2, false)
+    clq_put(r.dir, "lend", clq_jwt("a", now + CLQ_DAY_MS))
+    let _ = r.ask(w, "check")
+    let said = clq_said(r.host)
+    debug_assert(said == "status, lend", "a login is lent where none is here yet: " + said)
+    debug_assert(clq_expiries(r.quota()) == 0, "none told yet")
+    let _ = clq_said(r.chatgpt)
+    let _ = r.ask(w, "check")
+    debug_assert(clq_said(r.chatgpt) == "", "not asked again at once")
+    // The next round reads them.
+    put(2, true)
+    debug_assert(r.door.submit_ask_host("bx", false, None), "the round")
+    r.settle(w)
+    debug_assert(clq_expiries(r.quota()) == 2, "both expiries: " + base_codec::json_stringify(r.quota()))
+    let _ = clq_said(r.chatgpt)
+    // Its host's count, however new it looks, does not go over them; another count has its own read.
+    let _ = r.ask(w, "check")
+    debug_assert(clq_expiries(r.quota()) == 2, "kept over the host's bare count: " + base_codec::json_stringify(r.quota()))
+    debug_assert(clq_said(r.chatgpt) == "", "nothing is missing")
+    put(1, true)
+    let _ = r.ask(w, "check")
+    debug_assert(clq_expiries(r.quota()) == 1, "the new count's own: " + base_codec::json_stringify(r.quota()))
+  })
+}
+
+fn clq_plan(plan : String, at : Int) -> String {
+  "{\"check\":{\"state\":\"ok\",\"detail\":\"" + plan + "\",\"modelsPlan\":\"" + plan + "\",\"models\":[\"" + plan + "-model\"],\"checkedAt\":" + at.to_string() + "},\"quota\":{\"state\":\"ok\",\"windows\":[],\"detail\":null,\"checkedAt\":" + at.to_string() + ",\"plan\":\"" + plan + "\"}}"
+}
+
+test "borrowed-order: its host's answers are kept as asked, and a host away for a moment in the background keeps nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("borrowed-order")
+  clq_put(dir, "config.json", "{\"profiles\":[" + base_codec::json_stringify(br_lent_profile("bx", "st-b")) + "]}")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let ask = fn(as_check : Bool) -> Int64 {
+    if !door.submit_ask_host("bx", as_check, None) { panic("not taken") }
+    ajq_drain_pool_jobs(pool)[0].ask
+  }
+  let said = fn(token : Int64, as_check : Bool, text : String, why : String) -> Unit { let _ = door.done(w, db, owner, HostSaid(token, "bx", as_check, text, why, false), clq_overview) }
+  let plans = fn() -> String { let (c, q) = door.status_of_with_pending(db, "bx"); field(c.unwrap_or(base_codec::json_null()), "modelsPlan") + "/" + field(q.unwrap_or(base_codec::json_null()), "plan") }
+  // The first asked answers last, Pro: older than the Free one kept.
+  let first = ask(true)
+  let second = ask(true)
+  said(second, true, clq_plan("free", 1), "")
+  said(first, true, clq_plan("pro", 2), "")
+  debug_assert(plans() == "free/free", "the one asked last stands: " + plans())
+  // Asked, then its host away when asked again in the background: the first answer still lands.
+  let late = ask(true)
+  let away = ask(false)
+  said(away, false, "", "host unreachable")
+  debug_assert(plans() == "free/free", "what stood stands through the moment: " + plans())
+  said(late, true, clq_plan("max", 3), "")
+  debug_assert(plans() == "max/max", "the answer asked before it lands: " + plans())
+  // One lost to its host lending nothing is older news too.
+  let before = ask(true)
+  door.mark_borrow_unavailable(db, "bx", "st-b", host_upkeep::config_lang(w, dir), clock_now_ms(w))
+  said(before, true, clq_plan("pro", 4), "")
+  debug_assert(field(status_of(db, "bx").0.unwrap_or(base_codec::json_null()), "state") == "failed", "asked before its host lent nothing")
+  rl_rm_tree(dir)
+}
+
+test "models-plan: a first list asked under one plan and answered after an allowance names another is said read under its own" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("plan-in-flight")
+  clq_put(dir, "config.json", "{\"profiles\":[" + base_codec::json_stringify(mr_profile("cx", false)) + "]}")
+  let (door, _) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let read = fn(plan : String) -> Unit {
+    let (t, _) = door.tokens.begin_quota("cx")
+    let _ = door.done(w, db, owner, QuotaChecked(0L, "cx", "{\"state\":\"ok\",\"windows\":[],\"detail\":null,\"checkedAt\":" + clock_now_ms(w).to_string() + ",\"plan\":\"" + plan + "\"}", t, door.tokens.login_generation_of("cx")), clq_overview)
+  }
+  let listed = fn(ticket : Int64) -> String {
+    let _ = door.done(w, db, owner, Checked(0L, "cx", base_codec::json_stringify(mr_ok(["gpt-6.2-astra"])), false, ticket, "", ""), clq_overview)
+    field(door.status_of_with_pending(db, "cx").0.unwrap_or(base_codec::json_null()), "modelsPlan")
+  }
+  read("pro")
+  let (held, _) = door.tokens.begin_check("cx")
+  read("free")
+  let under = listed(held)
+  debug_assert(under == "pro", "asked under Pro, so the next allowance has it read again: " + under)
+  let (again, _) = door.tokens.begin_check("cx")
+  let now = listed(again)
+  debug_assert(now == "free", "asked under Free: " + now)
+  rl_rm_tree(dir)
+}
+
+// Its host told of copy `bx` anew, as the share actor hands it on: what this station then does.
+fn ClqRig::told_anew(self : ClqRig, w : World, status : String) -> Unit {
+  self.owner.borrow.profile_door = Some(self.door)
+  if !self.owner.borrow.statuses.try_send(host_upkeep::PlacedStatus::ready("bx", status)) { panic("not queued") }
+  self.owner.borrow.drain_placed_statuses(w, self.db, owner=Some(self.owner))
+  self.settle(w)
+}
+
+test "shared-login: another account signed in on its host is fetched and loaded though the login lent before still works" (w : World) {
+  clq_with(w, "changed", fn(r) {
+    let now = clock_now_ms(w)
+    let old = clq_jwt("old", now + CLQ_DAY_MS)
+    let fresh = clq_jwt("fresh", now + CLQ_DAY_MS)
+    clq_put(r.dir, "usage.json", clq_usage(20))
+    clq_put(r.dir, "host.json", clq_host(0, 1L))
+    clq_lend(r.dir, old)
+    clq_put(r.dir, "lend", old)
+    let codex = fake_codex()
+    r.owner.accounts.set("bx", codex.account)
+    r.told_anew(w, clq_host(0, 1L))
+    debug_assert(clq_said(r.host) == "lend", "its login is asked for")
+    debug_assert(r.owner.accounts.contains("bx"), "the same login: the app-server goes on")
+    clq_put(r.dir, "lend", fresh)
+    // Said with its status, or with none: its host is asked that first.
+    r.told_anew(w, "")
+    debug_assert(clq_said(r.host) == "status, lend", "its status, then its login")
+    debug_assert(clq_text(r.dir, "homes/bx/auth.json").contains(fresh), "the one lent now is kept")
+    debug_assert(!r.owner.accounts.contains("bx"), "the app-server holding the login before is replaced")
+    debug_assert(clq_used(r.quota()) == "20", "the allowance is the new account's: " + clq_used(r.quota()))
+  })
+}
+
+test "shared-login: its host signed out is said here though there is no login to lend, and one restricted there is not asked for one" (w : World) {
+  clq_with(w, "signed-out", fn(r) {
+    clq_put(r.dir, "host.json", "{\"check\":{\"state\":\"login\",\"detail\":\"signed out\",\"models\":null,\"checkedAt\":1},\"quota\":null}")
+    r.told_anew(w, "")
+    debug_assert(field(r.check(), "state") == "login", "its host's word: " + base_codec::json_stringify(r.check()))
+    let _ = clq_said(r.host)
+    clq_put(r.dir, "host.json", "{\"check\":{\"state\":\"ok\",\"detail\":\"\",\"models\":null,\"checkedAt\":2},\"quota\":{\"state\":\"blocked\",\"restricted\":true,\"windows\":[],\"detail\":\"restricted\",\"checkedAt\":" + clock_now_ms(w).to_string() + "}}")
+    r.told_anew(w, "")
+    let asked = clq_said(r.host)
+    debug_assert(field(r.quota(), "state") == "blocked" && asked == "status", "restricted there: " + asked + " " + base_codec::json_stringify(r.quota()))
+  })
+}
+
+test "shared-login: an agent of Antigravity CLI running on what its host lent before ends, and starts again on what it lends now" (w : World) {
+  clq_with(w, "agy", fn(r) {
+    clq_put(r.dir, "config.json", clq_text(r.dir, "config.json").replace("\"runtime\":\"codex\"", "\"runtime\":\"agy\""))
+    let (store, db) = b5_open_db()
+    b5_insert_session(db, "s-idle", "agy", "bx", 0, "ws1")
+    b5_insert_session(db, "s-other", "agy", "own", 0, "ws1")
+    let (idle, idle_stop) = b5_make_warm(station_drivers::RuntimeKind::Agy, "s-idle", 1000L)
+    let (other, other_stop) = b5_make_warm(station_drivers::RuntimeKind::Agy, "s-other", 1000L)
+    r.owner.warm.set("s-idle", idle)
+    r.owner.warm.set("s-other", other)
+    ClqRig::{ ..r, db: db }.told_anew(w, clq_host(0, 1L))
+    debug_assert(host_runtime::cancelled(idle_stop), "its next turn opens anew")
+    debug_assert(!host_runtime::cancelled(other_stop), "one on another account goes on")
+    store.close()
+  })
+}
+
+test "shared-login: the machine's own login tells its copies as it is first read and as another account signs in, no reading the same" (w : World) {
+  clq_with(w, "machine", own=",{\"id\":\"mc\",\"runtime\":\"claude\",\"home\":\"homes/mc\",\"machine\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-m\",\"allow\":null}}", hosted="\"sh-m\":{\"version\":1,\"told\":{}}", fn(r) {
+    let ml = host_upkeep::MachineLogins::new()
+    let said : Map[String, String] = Map::new()
+    let read = fn(email : String) -> Int {
+      ml.known.with_lock(fn(k) {
+        k.set("at", clock_now_ms(w).to_string())
+        k.set("info:claude", "{\"runtime\":\"claude\",\"loggedIn\":true,\"email\":\"" + email + "\",\"plan\":\"pro\",\"usable\":true}")
+      })
+      let _ = r.door.machine_logins_read(w, r.db, ml, said)
+      // (the share actor answers in the order asked: what it was told before is done)
+      let reply : Channel[String] = Channel::new(1)
+      match r.door.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::StateJson(reply)) }; None => panic("no share") }
+      match prop(prop(prop(pjson(reply.recv().unwrap_or("{}")), "hosted"), "sh-m"), "version") { Num(n, _) => n.to_int(); _ => 0 }
+    }
+    let first = read("lin@example.com")
+    debug_assert(first > 1, "the first reading: " + first.to_string())
+    debug_assert(read("lin@example.com") == first, "the same account tells nobody")
+    debug_assert(read("kai@example.com") > first, "another account")
+  })
+}
+
+test "shared-login: an app-server still on a login refused since is replaced once the one signed in here beside it is read" (w : World) {
+  clq_with(w, "own", own=",{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}}", fn(r) {
+    if !station_sys::mkdir_p(r.dir + "/homes/cx") { panic("mkdir") }
+    let fresh = clq_jwt("fresh", clock_now_ms(w) + CLQ_DAY_MS)
+    clq_put(r.dir, "homes/cx/auth.json", "{\"tokens\":{\"access_token\":\"" + fresh + "\",\"account_id\":\"acct\"}}")
+    clq_put(r.dir, "good", fresh)
+    clq_put(r.dir, "usage.json", clq_usage(25))
+    let codex = fake_codex()
+    r.owner.accounts.set("cx", codex.account)
+    let asks : host_runtime::BoundedChan[CodexRateLimitsAsk] = host_runtime::BoundedChan::new(4)
+    codex_rate_limits_register(r.dir, "cx", 77, asks, AtomicInt::new(0))
+    let answers = fn(said : String) -> String {
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { match asks.recv_timeout(10000L) { Ok(Some(ask)) => { let _ = ask.reply.send(Err(said)) }; _ => () } })
+        if !r.door.submit_quota("cx", config_profile(w, r.dir, "cx").unwrap_or(base_codec::json_null()), None) { panic("not taken") }
+        r.settle(w)
+      })
+      clq_used(r.door.status_of_with_pending(r.db, "cx").1.unwrap_or(base_codec::json_null()))
+    }
+    debug_assert(answers("connection reset") == "25" && r.owner.accounts.contains("cx"), "one that failed otherwise goes on")
+    debug_assert(answers("unexpected status 401 Unauthorized: token_revoked") == "25", "read with the login kept now")
+    debug_assert(!r.owner.accounts.contains("cx"), "replaced")
+    codex_rate_limits_unregister(r.dir, "cx", 77)
+  })
+}

@@ -1,0 +1,44 @@
+// Whose device a rig is added by, where two people claim one (station/test/vault-personal-lock.test.ts R2).
+import "form"
+import "lock"
+
+fn atc_device(id : String, sub : String, sign_key : String) -> form::Json {
+  form::Json::Obj([("id", form::Json::Str(id)), ("sub", form::Json::Str(sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str(sub)), ("sign_key", form::Json::Str(sign_key))])
+}
+
+fn atc_member(sub : String, role : String) -> form::Json {
+  form::Json::Obj([("sub", form::Json::Str(sub)), ("email", form::Json::Str(sub + "@example.test")), ("role", form::Json::Str(role))])
+}
+
+test "a rig added by a member's own device is taken though another member claims that device first" {
+  let rc = default_rig_crypto()
+  let ws = "01RIGTWOCLAIMS"
+  let rig = make_key(90).pub_hex
+  let bob = make_key(91)
+  let alice = make_key(92)
+  let device = make_key(93).pub_hex
+  let genesis = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("bob")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+      ("members", form::Json::Arr([atc_member("bob", "owner"), atc_member("alice", "member")])),
+      ("devices", form::Json::Arr([atc_device(make_key(94).pub_hex, "bob", bob.id), atc_device(device, "alice", alice.id)])),
+      ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr([])), ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let lc = rc.lock_crypto
+  let st = match lock::genesis(sign_lock_entry(genesis, bob, lc), lc) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
+  let hers = match st.devices.get(device) { Some(d) => lock::Device::{ ..d, own: true }; None => panic("alice's device is on the lock") }
+  // Bob's log was brought first and says her device and her key are his: hers stands beside, among the extra ones.
+  st.devices.set(device, lock::Device::{ ..hers, sub: "bob" })
+  let no_person = fn(_g : String, _s : String, _k : String) -> Bool { false }
+  let add = sign_rig_stmt(Kind::Add, make_add_body("alice", ws, rig, 2000L, None), alice)
+  assert_true(add_refusal(add, ws, rig, "alice", st, no_person, 3000L, rc).unwrap_or("").contains("does not know as that member's own"), "with bob's claim alone the key is not hers")
+  st.extra_devices.push((hers, []))
+  assert_true(add_refusal(add, ws, rig, "alice", st, no_person, 3000L, rc) is None, "her own claim beside his is read too")
+  st.extra_devices[0] = (lock::Device::{ ..hers, exp: Some(2.0) }, [])
+  assert_true(add_refusal(add, ws, rig, "alice", st, no_person, 3000L, rc).unwrap_or("").contains("does not know as that member's own"), "one past its time counts no more")
+}

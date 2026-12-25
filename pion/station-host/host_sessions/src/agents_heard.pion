@@ -1,0 +1,35 @@
+// The other sessions of a thread hear what an agent posted there (hub.ts `shared`): the post's own transaction gave it to
+// them (station_store `insert_agent_message_in_tx`), and the actor wakes them as it is told of the entry.
+import "base_codec"
+import "station_store"
+import "sql_db"
+
+// The sessions the agents' posts among `rows` (the store's thread changes) still wait for.
+fn hearers_of(db : sql_db::Db, rows : Array[base_codec::Json]) -> Array[String] {
+  let keys : Array[String] = []
+  for c in rows {
+    let thread = entry_no(prop(c, "id"))
+    for e in (match prop(c, "entries") { Arr(xs) => xs; _ => [] }) {
+      if field(e, "authorKind") != "agent" || field(e, "kind") != "message" { continue }
+      for key in station_store::sessions_waiting_for(db, thread, entry_no(prop(e, "n"))) {
+        if !keys.contains(key) { keys.push(key) }
+      }
+    }
+  }
+  keys
+}
+
+// The same of the changes a writer off the actor handed it (`Request::SharesChanged`), most of which post nothing.
+fn hearers_of_raw(db : sql_db::Db, raw : String) -> Array[String] {
+  if !raw.contains("\"entries\"") { return [] }
+  hearers_of(db, match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] })
+}
+
+// Whether `author`, a platform's user, is the bot of one of this station's connects (`TurnOwner.connect_bots`).
+fn is_own_bot(bots : Map[String, (String, String)], author : String) -> Bool {
+  if author == "" { return false }
+  for id in bots.keys() {
+    match bots.get(id) { Some((_, uid)) if uid == author => return true; _ => () }
+  }
+  false
+}

@@ -105,6 +105,7 @@ fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) ->
   let _ = br.lent_gate.rechecking_borrowed.remove(req.id)
   let _ = br.recheck_prior.remove(req.req_id)
   let _ = br.lent_gate.allow_unrestrict.remove(req.req_id)
+  let _ = br.orders.anew.remove(req.req_id)
   if br.lent_gate.restricted_asks.contains(req.req_id) {
     let _ = br.lent_gate.restricted_asks.remove(req.req_id)
     let prof_opt = profile_from_config(None, self.data, req.id)
@@ -707,7 +708,7 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     Obj(fs) => {
       let clean : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" && kv.0 != "retryAfterMs" { clean.push(kv) }
+        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" && kv.0 != "loginAnew" && kv.0 != "retryAfterMs" { clean.push(kv) }
       }
       base_codec::json_obj(clean)
     }
@@ -784,16 +785,15 @@ fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db
   let now = clock_now_ms(w)
   let refresh : Array[String] = []
   for item in placed {
-    if !profiles.apply_placed_status(db, item.0, item.1, now) { refresh.push(item.0) }
+    let kept = profiles.apply_placed_status(db, item.0, item.1, now)
+    if !kept { refresh.push(item.0) }
+    let o = match owner { Some(o) => o; None => continue }
+    // (a Codex one whose host is asked first: once it answered)
+    if kept || !codex_copy(profiles.data, item.0) { profiles.shared_login_changed(w, db, o, item.0) }
     if item.2 {
-      match owner {
-        Some(o) => {
-          let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
-          o.failover.reset_allowance(db, item.0, account_key=acc_key)
-          let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
-        }
-        None => ()
-      }
+      let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
+      o.failover.reset_allowance(db, item.0, account_key=acc_key)
+      let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
     }
   }
   for id in refresh { let _ = profiles.shared_changed(db, id) }

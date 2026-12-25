@@ -1,0 +1,81 @@
+// secret_save of what a command here prints or a file here holds, and of one whose card cannot be posted
+// (station/test/vault-save.test.ts).
+import "base_codec"
+import "host_http"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_vault"
+import "station_store"
+import "station_sys"
+
+fn vsh_must(ok : Bool, why : String) -> Unit { if !ok { panic("vault_save_here_test: " + why) } }
+
+fn vsh_args(more : Array[(String, String)]) -> String {
+  let fs : Array[(String, base_codec::Json)] = [("name", base_codec::json_str("Token")), ("about", base_codec::json_str("what it opens")), ("kind", base_codec::json_str("token")), ("reason", base_codec::json_str("keep it"))]
+  for m in more { base_codec::json_obj_set(fs, m.0, base_codec::json_str(m.1)) }
+  base_codec::json_stringify(base_codec::json_obj(fs))
+}
+
+test "vault save here: a command's secret is kept unseen, a file's bytes in base64; one that fails or prints nothing keeps nothing, its words with the secret hidden" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("vault-save-here")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [2000000L], 0L, 1L)
+  let away : Mutex[Map[String, Away]] = Mutex::new(Map::new())
+  let stop = host_runtime::CancelToken::new()
+  let given : Array[base_codec::Json] = []
+  let save = fn(more : Array[(String, String)]) -> Result[host_vault::MutationCard, String] {
+    let asked = match base_codec::json_parse(vsh_args(more)) { Ok(j) => j; Err(_) => panic("args") }
+    let args = host_vault::save_source(asked)?
+    save_secret_non_browser(
+      away, AtomicInt::new(0), "s1", "ws1", field(args, "kind"), args,
+      fn(_ : String) -> Result[Option[(String, String)], String] { Ok(None) },
+      fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { Err("asked another station") },
+      fn(command : String) -> host_vault::Captured { host_vault::capture_command(w, command, root, [("PATH", "/usr/bin:/bin")], 10000L, stop) },
+      fn(j : base_codec::Json) -> Result[host_vault::MutationCard, String] {
+        given.push(j)
+        Ok(host_vault::MutationCard::{ request_id: "r_1", owner: "alice@example.com", text: "", card_json: "{}", reply_text: "ok" })
+      },
+    )
+  }
+  let said = fn(more : Array[(String, String)]) -> String { match save(more) { Err(e) => e; Ok(_) => "" } }
+  vsh_must(said([("command", "printf 'sk-%s\\n' 12345678")]) == "", "kept")
+  vsh_must(field(given[0], "value") == "sk-12345678" && field(given[0], "command") != "", "what it printed, less the line's end")
+  let _ = station_sys::write_file_atomic(root + "/key one.json", "{\"a\":1}\n".to_bytes())
+  vsh_must(said([("kind", "file"), ("path", "key one.json")]) == "", "a file")
+  vsh_must(field(given[1], "content") == "eyJhIjoxfQo=" && field(given[1], "filename") == "key one.json" && field(given[1], "value") == "", "its bytes under its name")
+  let failed = said([("command", "printf sk-12345678; echo 'bad sk-12345678' >&2; exit 3")])
+  vsh_must(failed.contains("exit code 3") && failed.contains("nothing was kept") && failed.contains("bad ") && !failed.contains("sk-12345678"), "failed: " + failed)
+  vsh_must(said([("command", "true")]).contains("The secret is empty"), "nothing printed")
+  vsh_must(said([("kind", "file"), ("path", "none.json")]).contains("The file could not be read (exit code 1)"), "no such file")
+  vsh_must(said([("command", "head -c 70000 /dev/zero")]).contains("The command printed more than 64 KB"), "too long")
+  vsh_must(given.length() == 2, "nothing else asked to be kept")
+  st.db.close()
+}
+
+test "vault save here: a request whose card cannot be posted is withdrawn, its secret and its box gone from memory" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("vault-save-uncarded")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [2000000L], 0L, 1L)
+  let _ = station_store::install_card_outbox(st.db)
+  let _ = dt_insert_session(st.db, st.data, "s1", ws=Some("ws1"))
+  vsh_must(st.db.run("UPDATE sessions SET token='tok1', created_by='alice@example.com' WHERE key='s1'", []).is_ok(), "its starter")
+  // (in no thread: there is no chat to post its card in)
+  let ran = host_vault::with_vault(w, st.data + "/stillfail.db", fn(actor) {
+    let runs = VaultRuns::{
+      door: host_vault::VaultDoor::{ actor, station: "station-A", data: st.data, stop: st.remoting.stop_tok }, plane: Some(st.plane), box: st.requests, rooms: RoomUses::new(),
+      away: Mutex::new(Map::new()), sent: Mutex::new(Map::new()), stops: VaultStopBook::new(), stopped: AtomicInt::new(0),
+    }
+    let caller = host_vault::Caller::{ token: "tok1", workspace: "ws1" }
+    let said = runs.mutate(w, "secret_save", "s1", caller, "ws1", vsh_args([("value", "sk-uncarded")]), None)
+    vsh_must(match said { Err(e) => e.contains("unknown chat"); Ok(_) => false }, "refused for want of a chat: " + (match said { Err(e) => e; Ok(s) => s }))
+    let row = match st.db.first("SELECT CAST(count(*) AS TEXT) AS n, CAST(sum(status='pending') AS TEXT) AS p FROM vault_requests", []) { Ok(Some(r)) => r; _ => panic("requests") }
+    vsh_must(text_column(row, "n") == "1" && text_column(row, "p") == "0", "none waits")
+    let carried = match actor.carried_json() { Some(j) => base_codec::json_stringify(j); None => "" }
+    vsh_must(!carried.contains("sk-uncarded") && !carried.contains("r_"), "nothing of it held: " + carried)
+  })
+  vsh_must(ran.is_ok(), "a vault")
+  st.db.close()
+}

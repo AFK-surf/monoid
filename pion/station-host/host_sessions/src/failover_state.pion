@@ -195,6 +195,11 @@ struct FailoverState {
   // goes on and fails on the token as it is, never a held start asking again every round).
   kimi_renewing : Map[String, Bool]
   kimi_asked : Map[String, Int64]
+  // session_key -> what is known of the directory its start waits for, and what looks at it goes by (launch_dir.pion).
+  launch_dirs : Map[String, LaunchDir]
+  // Turns to resume once the station is in their chat's workspace again (unbound.pion), by session.
+  unbound_resumes : Map[String, (String, Int64)]
+  mut launch_drive : Option[host_connects::DriveHttpState]
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
   opened_on : Map[String, String]
@@ -269,6 +274,9 @@ fn FailoverState::new() -> FailoverState {
     login_holds: Map::new(),
     kimi_renewing: Map::new(),
     kimi_asked: Map::new(),
+    launch_dirs: Map::new(),
+    unbound_resumes: Map::new(),
+    launch_drive: None,
     opened_on: Map::new(),
     auth_reopens: Map::new(),
     pending_model_handoff: Map::new(),

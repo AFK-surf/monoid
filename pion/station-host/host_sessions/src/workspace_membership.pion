@@ -66,7 +66,8 @@ fn full_membership_view(w : World, data : String) -> FullMembershipView {
 }
 
 // Compute pending `WorkspaceBack` / `WorkspaceLeft` deltas aligned with Node `agents.ts:1144-1155`:
-// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`.
+// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`:
+//   `WorkspaceBinding` tells of all of them at once (unbound.pion).
 // - When a previously joined workspace `W2` is promoted to the new home workspace (`curr.home == W2`),
 //   exclude `W2` from `left` so active turns in the new home are never suspended.
 fn reconcile_joined_workspace_queues(
@@ -266,6 +267,11 @@ fn suspend_workspace_actors_in_actor(
 ) -> Result[Array[String], String] {
   let candidates = collect_live_session_candidates(owner)
   let matched = filter_live_keys_in_workspaces(db, candidates, [ws], home_ws)?
+  suspend_sessions(owner, matched)
+  Ok(matched)
+}
+
+fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
   let matched_set : Map[String, Bool] = Map::new()
   for key in matched { matched_set.set(key, true) }
   for key in matched {
@@ -290,7 +296,6 @@ fn suspend_workspace_actors_in_actor(
       owner.left_drop(id)
     }
   }
-  Ok(matched)
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):

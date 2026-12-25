@@ -600,7 +600,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
   }
   if is_borrowed(existing) {
-    return Some(coded(409, "a shared copy cannot be deleted here", "station.refused.profile.borrowedDelete"))
+    return Some(coded(409, words.tr("station.share.borrowedEdit",[]), "station.refused.profile.borrowedDelete"))
   }
   // (the account its limits were marked by, read while its check and entry are still there)
   let gone_account = circuit_account(Some(w), db, owner, id, "")

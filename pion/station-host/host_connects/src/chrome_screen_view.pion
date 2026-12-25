@@ -768,7 +768,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   let result = if capture_source.frame_port == 0 { chrome_capture(w,words.product,capture_source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,capture_source,id,doc,fit,use,h264=h264,gone=Some(source.stop)) }
   if let Some(view) = viewer {
     views.leave(view.id)
-    if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }
+    if valid_user_screen(key) || valid_chrome_target(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }
   }
   browser_screen_finish(w,link,connects.browser,key,source,words,timing,result)
 }

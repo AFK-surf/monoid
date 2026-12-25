@@ -129,6 +129,8 @@ enum GrantJob {
   Ask(host_vault::Caller,String,String,String,String,host_http::Pending,Option[host_connects::BrowserVault])
   // secret_save / secret_describe / secret_delete persisted via host_vault + card posted in chat.
   Mutate(String,String,host_vault::Caller,String,String,String,host_http::Pending,Option[host_connects::BrowserVault])
+  // secret_save whose secret a command prints: as Mutate's, its workspace held while the command runs there (its directory).
+  Keep(String,host_vault::Caller,String,String,String,String,host_http::Pending,RoomUses)
   // secret_cancel persisted via host_vault.
   Cancel(host_vault::Caller,String,String,String,host_http::Pending)
   // secret_list { other_workspaces }: the caller, home workspace, arguments.
@@ -145,6 +147,7 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
     Run(ask,box,rooms,rid,done) => { release_room(box,rooms,ask.session,"secret_run"); answer(rid,Err(why),done) }
     Ask(_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Mutate(_,_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
+    Keep(session,_,_,_,_,rid,done,rooms) => { rooms.holds.let_go(session,"secret_save"); rooms.end(session); answer(rid,Err(why),done) }
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
     Browse(_,_,_,rid,done) => answer(rid,Err(why),done)
     Reask(_,_,_,rid,done) => answer(rid,Err(why),done)
@@ -158,6 +161,30 @@ fn VaultRuns::run_said(self : VaultRuns, ask : RunAsk, box : host_runtime::Mailb
   self.end_run_stop(ask.session, ask.stop_id)
   release_room(box,rooms,ask.session,"secret_run")
   answer(rid,ran,done)
+}
+
+// secret_save, secret_describe or secret_delete: its request made and its card posted. One whose card cannot be posted is
+// withdrawn: no one could decide it, and a secret to keep would stay here unseen.
+fn VaultRuns::mutate(self : VaultRuns, w : World, op : String, session : String, caller : host_vault::Caller, home : String, args : String, browser : Option[host_connects::BrowserVault], cwd : String = "") -> Result[String, String] {
+  let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let card = match op {
+    "secret_save" => self.save_secret(w, session, caller, home, parsed, browser, cwd=cwd)?
+    "secret_describe" => self.door.describe(w, caller, home, parsed, said=vault_card_said(w, self.door.data))?
+    "secret_delete" => self.door.delete(w, caller, home, parsed, said=vault_card_said(w, self.door.data))?
+    _ => return Err("unknown vault tool: " + op)
+  }
+  let posted = match attach_host_db(self.door.data + "/stillfail.db") {
+    Ok(db) => {
+      let posted = post_request_card(db, session, caller.workspace, card.request_id, card.text, card.card_json, box=Some(self.box), words=Some(host_upkeep::config_lang(w, self.door.data)))
+      db.close()
+      posted
+    }
+    Err(e) => Err(e.message)
+  }
+  match posted {
+    Ok(_) => Ok(card.reply_text)
+    Err(e) => { let _ = self.door.cancel_request(w, caller, home, card.request_id); Err(e) }
+  }
 }
 
 fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob, forwards : PeerForwards) -> Unit {
@@ -182,33 +209,20 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob, forwards : PeerFo
         Ok(_) => self.door.ask(w,caller,home,parsed,browser=available)
         Err(e) => Err(e)
       }
-      answer(rid,match asked { Ok(a) => self.use_card(w,caller,a); Err(e) => Err(e) },done)
-    }
-    Mutate(op,session,caller,home,args,rid,done,browser) => {
-      let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      let res = match op {
-        "secret_save" => self.save_secret(w, session, caller, home, parsed, browser)
-        "secret_describe" => self.door.describe(w, caller, home, parsed, said=vault_card_said(w, self.door.data))
-        "secret_delete" => self.door.delete(w, caller, home, parsed, said=vault_card_said(w, self.door.data))
-        _ => Err("unknown vault tool: " + op)
-      }
-      let out = match res {
-        Err(e) => Err(e)
-        Ok(card) => {
-          match attach_host_db(self.door.data + "/stillfail.db") {
-            Ok(db) => {
-              let posted = post_request_card(db, session, caller.workspace, card.request_id, card.text, card.card_json, box=Some(self.box), words=Some(host_upkeep::config_lang(w, self.door.data)))
-              db.close()
-              match posted {
-                Ok(_) => Ok(card.reply_text)
-                Err(e) => Err(e)
-              }
-            }
-            Err(e) => Err(e.message)
-          }
+      let said = match asked {
+        Ok(a) => match self.use_card(w,caller,a) {
+          Err(e) => { let _ = self.door.cancel_request(w,caller,home,a.request); Err(e) }
+          posted => posted
         }
+        Err(e) => Err(e)
       }
-      answer(rid, out, done)
+      answer(rid,said,done)
+    }
+    Mutate(op,session,caller,home,args,rid,done,browser) => answer(rid,self.mutate(w,op,session,caller,home,args,browser),done)
+    Keep(session,caller,home,args,cwd,rid,done,rooms) => {
+      let kept = self.mutate(w,"secret_save",session,caller,home,args,None,cwd=cwd)
+      release_room(self.box,rooms,session,"secret_save")
+      answer(rid,kept,done)
     }
     Cancel(caller,home,request_id,rid,done) => {
       // (secrets.ts `cancel`'s `#settle`: its card closed on the devices following the chat; nothing told the agent)
@@ -403,6 +417,15 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
     }
     return Ok(())
   }
+  if name == "secret_save" && (field(args,"command") != "" || field(args,"path") != "") {
+    let cwd = session_root(db,session)?
+    if !rooms.start(session,false,what="secret_save") { return Err("workspace maintenance in progress") }
+    if !pool.submit(Grant(Keep(session,caller,home,base_codec::json_stringify(args),cwd,rid,done,rooms))) {
+      release_room(box,rooms,session,"secret_save")
+      return Err("the station is busy with grant commands; ask again shortly")
+    }
+    return Ok(())
+  }
   if name == "secret_save" || name == "secret_describe" || name == "secret_delete" {
     if !waits.submit(Grant(Mutate(name,session,caller,home,base_codec::json_stringify(args),rid,done,browser))) {
       return Err("the station is busy with grant commands; ask again shortly")
@@ -427,11 +450,7 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
     if !waits.submit(Grant(List(caller,home,field(args,"person"),rid,done))) { return Err("the station is busy with grant commands; ask again shortly") }
     return Ok(())
   }
-  let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
-    Ok(Some(row)) => row
-    _ => return Err("session workspace unavailable")
-  }
-  let root = match station_sys::realpath(text_column(row,"workspace")) { Some(p) => p; None => return Err("session workspace unavailable") }
+  let root = session_root(db,session)?
   let under = field(args,"cwd")
   if under.contains("\x00") { return Err("invalid command directory") }
   let where = resolve_vault_cwd_for(station_sys::os_name() == "win32", root, under)
@@ -455,6 +474,15 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
     return Err("the station is busy with grant commands; ask again shortly")
   }
   Ok(())
+}
+
+// The directory of a chat that is not archived, as commands of its agent run in.
+fn session_root(db : sql_db::Db, session : String) -> Result[String,String] {
+  let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
+    Ok(Some(row)) => row
+    _ => return Err("session workspace unavailable")
+  }
+  match station_sys::realpath(text_column(row,"workspace")) { Some(p) => Ok(p); None => Err("session workspace unavailable") }
 }
 
 fn decides_request(rest : String) -> Bool {

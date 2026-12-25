@@ -1,0 +1,86 @@
+// Agents hear each other in a thread (agents_heard.pion, station_store agents_hear.pion): a post or card of one is given
+// to the thread's other sessions, never to itself, and the platform's copy of it is no message again.
+
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_store"
+
+// Puts more sessions in both threads of `app_fixture`: one that works along, one that left, one archived by hand.
+fn AgentPostFixture::with_others(self : AgentPostFixture) -> Unit {
+  let mut sql = ""
+  for key in ["along", "gone", "shelved"] {
+    sql = sql + "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('" + key + "','ember','" + key + "','claude','cc','" + self.dir + "/ws','tok_" + key + "',0,1000,1000,'ws1');"
+    for thread in ["1", "2"] {
+      sql = sql + "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + thread + ",'" + key + "','" + (if thread == "1" { "ember" } else { "sl1" }) + "',1001);"
+    }
+  }
+  sql = sql + "UPDATE thread_sessions SET left_at=1002 WHERE session='gone'; UPDATE sessions SET archived_at=1002, archived_by='manual' WHERE key='shelved';"
+  match self.db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+// Who the newest post of `thread` waits for, as "<author kind>:<text>><sessions>".
+fn AgentPostFixture::newest_waits(self : AgentPostFixture, thread : Int64) -> String {
+  match self.db.first("SELECT n,author_kind,text FROM entries WHERE thread=?1 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(thread)]) {
+    Ok(Some(r)) => {
+      let mut who = ""
+      for key in station_store::sessions_waiting_for(self.db, thread, entry_no(sql_db::row_val(r, "n"))) { who = who + key + ";" }
+      text_column(r, "author_kind") + ":" + text_column(r, "text") + ">" + who
+    }
+    _ => panic("nothing posted")
+  }
+}
+
+test "an agent's post in a chat reaches the other agent there, not itself, nor one that left or was archived by hand" (w : World) {
+  let f = app_fixture(w, "heard-chat")
+  f.with_others()
+  let out = post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"text\":\"The build is up\"}"), true, 2000L)
+  debug_assert(!(prop(out, "isError") is Bool(true)), base_codec::json_stringify(out))
+  debug_assert(f.newest_waits(1L) == "agent:The build is up>along;", f.newest_waits(1L))
+  debug_assert(f.owner.inbox_changed, "the actor is to give it in this pass")
+  // (its card too)
+  let _ = f.local_post("{\"type\":\"options\",\"options\":[{\"label\":\"Ship\"},{\"label\":\"Wait\"}],\"assignee\":\"lin@example.com\"}")
+  debug_assert(f.newest_waits(1L) == "agent:Which one?>along;", f.newest_waits(1L))
+  f.end()
+}
+
+test "an agent's post in a platform's thread reaches the other agent there" (w : World) {
+  let f = app_fixture(w, "heard-slack")
+  f.with_others()
+  let _ = f.answered_post(w, "{\"to\":\"C777/1700.1\",\"text\":\"Looking at it\"}", fn() {})
+  debug_assert(f.newest_waits(2L) == "agent:Looking at it>along;", f.newest_waits(2L))
+  f.end()
+}
+
+test "the actor wakes those an agent's post told by another writer still waits for, and nobody for a person's or once given" (w : World) {
+  let f = app_fixture(w, "heard-told")
+  f.with_others()
+  let _ = post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"text\":\"Done\"}"), true, 2000L)
+  let n = match f.db.first("SELECT MAX(n) AS n FROM entries WHERE thread=1", []) { Ok(Some(r)) => entry_no(sql_db::row_val(r, "n")); _ => panic("none") }
+  let told = fn(kind : String) -> String {
+    "[{\"id\":1,\"entries\":[{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"" + kind + "\"}]}]"
+  }
+  debug_assert(hearers_of_raw(f.db, told("agent")) == ["along"], "the other agent")
+  debug_assert(hearers_of_raw(f.db, told("person")).length() == 0, "a person's message is given as it comes")
+  debug_assert(hearers_of_raw(f.db, "[{\"id\":1}]").length() == 0, "a change with no entry")
+  debug_assert(f.db.run("UPDATE deliveries SET delivered_at=2001 WHERE thread=1", []).is_ok(), "given")
+  debug_assert(hearers_of_raw(f.db, told("agent")).length() == 0, "given once")
+  f.end()
+}
+
+test "what a bot of this station posted is no message again as another of its connects sees it" (w : World) {
+  let f = app_fixture(w, "heard-own-bot")
+  let bots : Map[String, (String, String)] = Map::new()
+  bots.set("sl1", ("ws1", "UOWN"))
+  let from = fn(author : String, ts : String) -> host_connects::ConnectInboundEvent {
+    host_connects::ConnectInboundEvent::{ ..slack_event("slack", "ws1", "sl2", ts, "Looking at it"), author, from_bot: author != "U1" }
+  }
+  let entries = fn() -> Int { cei_count(f.db, "SELECT COUNT(*) AS n FROM entries") }
+  let before = entries()
+  debug_assert(handle_connect_inbound_in_db(f.db, f.dir, Some("ws1"), 3000L, from("UOWN", "1700.002"), own_bots=bots) == Ok(false), "its own bot's: let be")
+  debug_assert(entries() == before, "nothing kept")
+  debug_assert(handle_connect_inbound_in_db(f.db, f.dir, Some("ws1"), 3001L, from("U1", "1700.003"), own_bots=bots) == Ok(true), "a person's")
+  debug_assert(entries() == before + 1, "kept")
+  debug_assert(!is_own_bot(bots, "") && !is_own_bot(bots, "UOTHER"), "another station's bot is heard")
+  f.end()
+}

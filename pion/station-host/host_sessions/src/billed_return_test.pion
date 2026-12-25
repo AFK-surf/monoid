@@ -1,0 +1,110 @@
+// A session on a key billed per use going back to a subscription, its own runtime's or another's, and when an account
+// picked for a session is said in its chat (hub.test.ts "a session another runtime's API provider took on…",
+// "cross-runtime return off a billed-per-use fallback…", "initial account fallback before any runtime process opens…").
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn brt_cfg(cap : String) -> base_codec::Json {
+  let raw = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"models\":[\"gemini-4-argon\"],\"access\":{\"kind\":\"subscription\"}" + cap + "}," +
+  "{\"id\":\"vx\",\"name\":\"Vertex\",\"runtime\":\"agy\",\"home\":\"homes/vx\",\"models\":[\"gemini-4-argon\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{}\"}}," +
+  "{\"id\":\"or\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"homes/or\",\"models\":[\"gemini-4-argon\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-test\"}}]}"
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => panic("cfg") }
+}
+
+fn brt_said(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  for r in ma_rows(db, "SELECT notice FROM entries WHERE author_kind='station' ORDER BY n") { out.push(text_column(r, "notice")) }
+  out
+}
+
+fn ma_rows(db : sql_db::Db, sql : String) -> Array[Map[String, base_codec::Json]] {
+  match db.all(sql, []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+}
+
+fn brt_seed(db : sql_db::Db, key : String, runtime : String, profile : String, rsid : String) -> Unit {
+  jno_must_run(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,runtime_session_id,workspace,token,created_at,last_active_at) VALUES(?1,'ember','thread',?2,?3,0,'gemini-4-argon',NULLIF(?4,''),'/w',?1,1,1)",
+    [base_codec::json_str(key), base_codec::json_str(runtime), base_codec::json_str(profile), base_codec::json_str(rsid)],
+  )
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.1',?1,1)", [base_codec::json_str(key)])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)", [base_codec::json_str(key)])
+}
+
+fn brt_quota(five : Int, week : Int, now : Int64) -> String {
+  "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + five.to_string() + ",\"resetsAt\":" + (now + 3600000L).to_string() + ",\"minutes\":300},{\"label\":\"week\",\"usedPercent\":" + week.to_string() + ",\"resetsAt\":" + (now + 259200000L).to_string() + ",\"minutes\":10080}]}"
+}
+
+test "a chat another runtime's key took on goes back to a subscription with something left, and is told" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("billed-return-across")
+  let st = jno_open_mem()
+  let db = st.db
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+  brt_seed(db, "s1", "agy", "vx", "agy-1")
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1','s1','message',1)", [])
+  let before = fn(cfg : base_codec::Json, five : Int, week : Int, pinned : Bool) -> String {
+    fo_set_status(db, "cc", "{\"state\":\"ok\",\"checkedAt\":100}", brt_quota(five, week, now))
+    let row = fb209_row(db, "s1")
+    let (rt, prof) = maybe_failover_before_turn_with_config(None, db, owner, cfg, None, now, row, "s1", text_column(row, "runtime"), text_column(row, "profile"), pinned)
+    rt + "/" + prof
+  }
+  debug_assert(before(brt_cfg(""), 10, 98, false) == "agy/vx", "98% of its week used: about to run out again")
+  debug_assert(before(brt_cfg(",\"maxConcurrentSessions\":2"), 95, 10, false) == "agy/vx", "one with a session cap, its five hours crowded")
+  debug_assert(before(brt_cfg(""), 10, 10, true) == "agy/vx", "one a person chose stays")
+  debug_assert(brt_said(db).length() == 0, "nothing said where it stays")
+  let went = before(brt_cfg(""), 10, 10, false)
+  debug_assert(went == "claude/cc", "back on the subscription: " + went)
+  let row = fb209_row(db, "s1")
+  debug_assert(text_column(row, "runtime") == "claude" && text_column(row, "profile") == "cc" && text_column(row, "model") == "gemini-4-argon", "written so, its model kept")
+  let said = brt_said(db)
+  debug_assert(said.length() == 1 && said[0].contains("station.notice.runChanged"), "its chat told once: " + said.join("|"))
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "a chat on a key goes back to its own runtime's subscription only with something left, and is told" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("billed-return-same")
+  let st = jno_open_mem()
+  let db = st.db
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+  brt_seed(db, "s1", "claude", "or", "cc-1")
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1','s1','message',1)", [])
+  let before = fn(week : Int) -> String {
+    fo_set_status(db, "cc", "{\"state\":\"ok\",\"checkedAt\":100}", brt_quota(10, week, now))
+    maybe_failover_before_turn_with_config(None, db, owner, brt_cfg(""), None, now, fb209_row(db, "s1"), "s1", "claude", "or", false).1
+  }
+  debug_assert(before(98) == "or", "98% used: it stays")
+  debug_assert(before(10) == "cc", "back")
+  let said = brt_said(db)
+  debug_assert(said.length() == 1 && said[0].contains("station.notice.runAccountChanged"), "told: " + said.join("|"))
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "another account before a chat's first process opens is not said; one in a conversation, or a person chose, is" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("first-pick-quiet")
+  let st = jno_open_mem()
+  let db = st.db
+  brt_seed(db, "s1", "claude", "cc", "")
+  let say = fn(asked : Bool) -> Int { post_account_switch_notice(None, db, dir, "s1", "first", "second", 100L, asked~); brt_said(db).length() }
+  debug_assert(say(false) == 0, "no process of it opened yet")
+  // (a process started ahead of the first message is no conversation either)
+  jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs' WHERE key='s1'", [])
+  debug_assert(say(false) == 0, "one started ahead")
+  debug_assert(say(true) == 1, "a person's choice is said")
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1','s1','message',1)", [])
+  debug_assert(say(false) == 2, "in a conversation it is said")
+  // Its process gone and its runtime session left, kept as one it ran in.
+  jno_must_run(db, "UPDATE sessions SET runtime_session_id=NULL WHERE key='s1'", [])
+  jno_must_run(db, "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','rs','cc',1,'claude')", [])
+  debug_assert(say(false) == 3, "one that ran before")
+  st.close()
+  jno_rm_dir(dir)
+}

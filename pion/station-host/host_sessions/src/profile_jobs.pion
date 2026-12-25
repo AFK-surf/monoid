@@ -38,7 +38,8 @@ enum ProfileWork {
   // (profile_id, home, machine, login_gen). Runs off-actor on WaitPool.
   VerifyOutsideRestricted(String,String,Bool,Int64)
   // Copy `id`'s check and allowance asked of its host (or local quota refresh); ticket, logical login generation, recheck flag, restricted reason.
-  AskHost(String,Bool,Int64,Int64,Bool,String)
+  // Last: whether a Codex one's allowance is read first with the login lent here (codex_lent_quota.pion).
+  AskHost(String,Bool,Int64,Int64,Bool,String,LentRead)
   // Profile `id` shared or not: the request's body, who asked.
   Share(String,String,String)
   // A skill of the agents' shared or not: its name, the request's body.
@@ -304,7 +305,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
       }
       self.told(OutsideRestrictedVerified(id,login_gen,kind,reason))
     }
-    AskHost(id,as_check,ticket,login_gen,recheck,restricted) => {
+    AskHost(id,as_check,ticket,login_gen,recheck,restricted,own) => {
       // If `id` is a local (non-borrowed) hosted profile (e.g. triggered by host `share.quotaReset`), refresh its local quota.
       if !as_check && restricted == "" {
         match config_profile(w,self.data,id) {
@@ -315,6 +316,10 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
             }
             self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,p)),ticket,login_gen))
             return
+          }
+          Some(p) if !(own is LentRead::Host) && field(p,"runtime") == "codex" && field(prop(p,"access"),"kind") == "subscription" => match lent_codex_quota(w,self.stop,self.data,self.share,p,host_upkeep::config_lang(w,self.data),anew=own is LentRead::Anew) {
+            Some(q) => { self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(q),ticket,login_gen)); return }
+            None => ()
           }
           _ => ()
         }

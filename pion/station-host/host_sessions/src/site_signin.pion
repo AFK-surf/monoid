@@ -404,7 +404,7 @@ fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::J
       thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(text),
       attachments:None,quotes:None,declared:None,client:None,card:Some(card_raw),options:None,proposal:None,at:now,
     }
-    let (n,_) = station_store::insert_message_in_tx(tx,message)?
+    let (n,_) = station_store::insert_agent_message_in_tx(tx,message)?
     let fields = match row { Obj(fields) => fields; _ => [] }
     base_codec::json_obj_set(fields,"thread",base_codec::json_int64(thread))
     let ts = station_store::format_message_ts(now,n)

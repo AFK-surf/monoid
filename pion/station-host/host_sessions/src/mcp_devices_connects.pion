@@ -519,6 +519,7 @@ fn call_devices_or_connects_tool(
         }
         let job = ConnectApiJob::{
           stop: stop,
+          box: Some(owner.box),
           plane: target.plane,
           remote_station: target.station,
           data: data,

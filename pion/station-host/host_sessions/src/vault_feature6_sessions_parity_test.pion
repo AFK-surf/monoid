@@ -33,13 +33,15 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     Ok(host_vault::MutationCard::{ request_id: "r_cap1", owner: "bob@example.test", text: "save", card_json: "{}", reply_text: "ok" })
   }
 
+  let not_here = fn(_ : String) -> host_vault::Captured { panic("run on the station named, not here") }
+
   // 1) Remote save without command MUST refuse with "give command" (vault-elsewhere.test.ts:170)
   let no_cmd = base_codec::json_obj([
     ("name", base_codec::json_str("V")), ("kind", base_codec::json_str("token")),
     ("reason", base_codec::json_str("x")), ("value", base_codec::json_str("v")),
     ("station", base_codec::json_str("orchard")),
   ])
-  match save_secret_non_browser(away, stopped, "s1", "ws1", "token", no_cmd, resolve_orchard, fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { Ok(base_codec::json_null()) }, fake_save) {
+  match save_secret_non_browser(away, stopped, "s1", "ws1", "token", no_cmd, resolve_orchard, fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { Ok(base_codec::json_null()) }, not_here, fake_save) {
     Err(e) => debug_assert(e.contains("give command"), "missing command refused: " + e)
     Ok(_) => panic("expected give command refusal")
   }
@@ -73,7 +75,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     ])
     a.done.tell(Ok(host_mesh::PeerAnswer::of(reply, None)))
     Ok(base_codec::json_obj([("started", base_codec::json_bool(true))]))
-  }, fake_save), "remote save_secret_non_browser succeeds")
+  }, not_here, fake_save), "remote save_secret_non_browser succeeds")
   debug_assert(card.request_id == "r_cap1", "returned mutation card")
   debug_assert(saved_args.length() == 1, "do_save called once")
   debug_assert(field(saved_args[0], "value") == token, "captured token injected into save args")

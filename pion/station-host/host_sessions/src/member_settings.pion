@@ -445,6 +445,7 @@ fn tools_access(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::R
 // What every runtime process starts with changed (hub.ts `everyChanged`): each idle one ends now, one under a turn
 // before its next (its settings no longer the ones it was started for).
 fn every_changed(owner : TurnOwner) -> Unit {
+  for key in owner.active.keys() { note_run_changed(owner, key, None) }
   for key in owner.warm.keys() {
     match owner.warm.get(key) {
       Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
