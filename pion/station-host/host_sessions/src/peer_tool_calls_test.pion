@@ -16,6 +16,12 @@ fn pt_open(w : World, tag : String) -> DsHarness {
   h
 }
 
+// What `pt_open` took: the shell too, or a later test of this process that wants it in its own directory is refused it.
+fn pt_close(h : DsHarness) -> Unit {
+  h.close()
+  host_native::release_shell()
+}
+
 fn pt_args(action : String, key : String, more : Array[(String, String)] = []) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("station", base_codec::json_str("station-B"))]
   if action != "" { fs.push(("action", base_codec::json_str(action))) }
@@ -71,7 +77,7 @@ test "peer tool calls: a stop answers each at once, never as an error, and a lat
   let sent = h.faults.methods_seen.length()
   let late = pt_restarting(pt_ask(h, "station_task", pt_args("run", "k2", more=[("name", "t"), ("command", "true")])), "a late run")
   ds_must(prop(late, "sent") is Bool(false) && field(late, "message").contains("was not sent") && h.faults.methods_seen.length() == sent, "not sent: " + base_codec::json_stringify(late))
-  h.close()
+  pt_close(h)
 }
 
 test "peer tool calls: the same key asked of the next process takes up the task that is there, run once" (w : World) {
@@ -93,7 +99,7 @@ test "peer tool calls: the same key asked of the next process takes up the task 
   let done = next.wait_task_done("s1", "k1")
   ds_must(field(prop(done, "job"), "state") == "exited", base_codec::json_stringify(done))
   ds_must(ds_read(ran) == Some("ran\n"), "run once: " + ds_read(ran).unwrap_or("never"))
-  next.close()
+  pt_close(next)
 }
 
 test "peer tool calls: a task whose station was being picked goes nowhere; one placed names its station" (w : World) {
@@ -118,7 +124,7 @@ test "peer tool calls: a task whose station was being picked goes nowhere; one p
   r.task_placed(placed(picking, other))
   h.drain()
   ds_must(unsent.length() == 1 && !(other.try_recv() is Ok(Some(_))) && pt_seen(h, "task.prepare") == 1, "sent nowhere")
-  h.close()
+  pt_close(h)
 }
 
 test "peer tool calls: what a closing door says, and which calls go to another station" {
