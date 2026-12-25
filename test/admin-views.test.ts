@@ -7,7 +7,7 @@ import { clientMetrics } from "../web/src/admin/views/admin-client-metrics.ts";
 import { ApiError } from "../web/src/admin/error.ts";
 import { catalog } from "../web/admin-build.ts";
 import { ERRORS } from "../cloud/src/client-metrics.ts";
-import { relays } from "../web/src/admin/views/admin-relays.ts";
+import { relays, ticks } from "../web/src/admin/views/admin-relays.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -211,6 +211,24 @@ test("the_relays_page_says_each_relays_load_now_and_over_the_range", () => {
   assert.equal(w.range, "week");
   assert.equal(w.relays[0]!.charts[0]!.series[0]!.values.length, 168);
   assert.ok(w.relays[0]!.ticks.every((tick: J) => /^\d+\/\d+$/.test(tick.label)));
+});
+
+test("weekly charts mark local midnight between hourly samples across the new year", () => {
+  const start = Date.UTC(2026, 11, 31) / 1000;
+  const week = ticks(start, 3600, 168, "week", 330);
+  assert.deepEqual(week.map((tick) => tick.label), ["1/1", "1/2", "1/3", "1/4", "1/5", "1/6", "1/7"]);
+  assert.equal(week[0]!.index, 18.5);
+  assert.equal(week.at(-1)!.index, 162.5);
+  // UTC−03:30: the next midnight is half an hour beyond the last sample.
+  assert.deepEqual(ticks(start, 3600, 28, "week", -210), [{ index: 3.5, label: "12/31" }]);
+});
+
+test("daily charts mark local six-hour boundaries between ten-minute samples", () => {
+  const start = Date.UTC(2026, 11, 31) / 1000;
+  assert.deepEqual(ticks(start, 600, 144, "day", 345), [
+    { index: 1.5, label: "06:00" }, { index: 37.5, label: "12:00" },
+    { index: 73.5, label: "18:00" }, { index: 109.5, label: "00:00" },
+  ]);
 });
 
 test("the_relays_page_has_a_card_of_the_directorys_own_load_its_calls_an_hour_and_the_sockets_still_on_it", () => {
