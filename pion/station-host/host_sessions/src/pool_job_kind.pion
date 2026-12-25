@@ -35,6 +35,7 @@ fn job_kind(job : Job) -> String {
     PeerConnectBots(_) => "PeerConnectBots"
     RigDelegate(_) => "RigDelegate"
     RigAdd(_) => "RigAdd"
+    RigRevokeCarry(_) => "RigRevokeCarry"
     RemoteMetaLookup(_) => "RemoteMetaLookup"
     Tool(call) => "Tool:" + (if TOOL_KINDS.contains(call.name) { call.name } else { "other" })
     StationVersion(_) => "StationVersion"

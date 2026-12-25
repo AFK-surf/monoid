@@ -307,7 +307,8 @@ fn rig_cloud_revoke_sync_known_workspaces(
   }
   state.known_rig_workspaces.clear()
   for ws in current.keys() { state.known_rig_workspaces.set(ws, true) }
-  if added && rev_seq > 0L { state.needs_full_sync = true }
+  let _ = rev_seq
+  if added { state.needs_full_sync = true }
   added
 }
 

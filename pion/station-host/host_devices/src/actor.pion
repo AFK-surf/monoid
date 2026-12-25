@@ -118,6 +118,9 @@ enum DeviceCommand {
   AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
+  LookupRigRevokeCarryHints(String, String, String, Channel[Result[(String, String, String), String]])
+  QueueRigRevokeCarry(String, String, String, Channel[Result[Unit, String]])
+  ApplyRigRevokeCarry(String, String, String, String, Option[String], Channel[Result[String, String]])
   ResolveDeviceTunnel(String, String, String, Channel[Result[Option[DeviceEndpoint], RigTunnelError]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
   OpenRigDeviceTunnel(String, String, String, String, String, host_runtime::CancelToken, Channel[Result[PreparedRigDevice, RigTunnelError]])
@@ -589,6 +592,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::LookupRigRevokeCarryHints(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::QueueRigRevokeCarry(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ApplyRigRevokeCarry(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ResolveDeviceTunnel(_, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::OpenRigDeviceTunnel(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }

@@ -522,12 +522,13 @@ fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs 
   }
 }
 
-/// A rig asking what only a chat's parent station asks for its child (rigs/module.ts `verifyDelegateParent`) is refused
-/// at the door as every other method a rig may not ask, in Node's words for it: it reaches no handler.
 let RIG_CANNOT_DELEGATE : String = "tasks-only stations cannot delegate rig requests"
+let RIG_CANNOT_CARRY_REVOKE : String = "tasks-only stations cannot carry rig revocations"
 
-fn rig_delegate_method(method : String) -> Bool {
-  method == "rig.child.info" || method == "rig.delegate.grant" || method == "rig.delegate.release"
+fn rig_station_only_refusal(method : String) -> Option[String] {
+  if method == "rig.child.info" || method == "rig.delegate.grant" || method == "rig.delegate.release" { Some(RIG_CANNOT_DELEGATE) }
+  else if method == "rig.revoke.carry" { Some(RIG_CANNOT_CARRY_REVOKE) }
+  else { None }
 }
 
 fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : Int64,secs : Int64) -> Unit {
@@ -541,7 +542,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   let mut req_ctrl_notify = false
   if peer_exchange_eligible(self.client.store,self.client.key.id,env.workspace,q.peer,secs,allow_off).is_none() {
     if eligible_rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
-      if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
+      match rig_station_only_refusal(method) { Some(msg) => { self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return }; None => () }
       if !restricted_method(self.client.store,env.workspace,secs,method) { self.reply(q,station_mesh::encode_peer_answer_err("method not allowed on rig: "+method,true),None); return }
       q.allow_rig=true
       if method=="rig.added" || method=="rig.proof" { q.bootstrap_peer=true }
@@ -549,7 +550,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     } else if bootstrap_waiting_peer(self.client.store,self.client.key.id,env.workspace,q.peer,secs) {
       if self.client.store.rig_in(env.workspace).is_some() {
         // (and, told nothing, the persons' logs and the bodies its lock is made of: peer.ts `answerLockBootstrap`)
-        if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
+        match rig_station_only_refusal(method) { Some(msg) => { self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return }; None => () }
         if method!="rig.added" && method!="rig.proof" && !(bootstrap_person_method(method) && !env.has_bytes) { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
         q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
       } else {
@@ -557,11 +558,11 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
         q.bootstrap_peer=true; req_bootstrap=true
       }
     } else if bootstrap_rig_pinning_peer(self.client.store,self.client.key.id,env.workspace,q.peer,secs) {
-      if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
+      match rig_station_only_refusal(method) { Some(msg) => { self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return }; None => () }
       if method!="rig.added" && method!="rig.proof" { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
-    } else if rig_delegate_method(method) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
-      self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return
+    } else if rig_station_only_refusal(method) is Some(msg) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+      self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return
     } else if inbound_controller_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       if !inbound_controller_method(method) {
         if method == "xshare.changed" || base_codec::string_in(OUTSIDE_SHARE_METHODS, method) {

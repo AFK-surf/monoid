@@ -256,6 +256,9 @@ test("Rig cloud mailbox syncs on open, revokes active grant & stops task on live
   };
   cloud.rigRevokeReceiver!.onOpen(send);
   assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+  // Complete initial cold-start full sync handshake (P2-1 keeps full sync active until batch arrives).
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+  await rig.cloudRevokeSettled();
 
   // 1. Live push seq=1 (cur=0 -> cur+1) revokes rq-1, stops s1, advances revSeq to 1.
   sent.length = 0;

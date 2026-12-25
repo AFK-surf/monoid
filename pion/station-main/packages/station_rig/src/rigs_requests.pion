@@ -395,6 +395,9 @@ pub fn RigRequests::adopt(
   }
   match self.get(id) {
     Some(existing) => {
+      if existing.ws == ws && existing.rig == rig.id && existing.session == "" && (existing.status is RequestStatus::Ended) {
+        return Err("the grant was already revoked")
+      }
       if existing.ws != ws || existing.session != session || existing.rig != rig.id {
         return Err("grant id belongs to another request")
       }
@@ -718,6 +721,65 @@ pub fn RigRequests::release_by_id(
 ///| Remove an in-memory record (used to roll back an unpersisted tombstone on SQLite write failure).
 pub fn RigRequests::remove_record(self : RigRequests, id : String) -> Unit {
   let _ = self.records.remove(id)
+}
+
+///| Apply a verified `rig.revoke.carry` from another full station in `ws`:
+///| ends any matching live local request without triggering `release_remote`,
+///| or records a revoked tombstone when no local record exists yet so a delayed
+///| `rig.delegate.grant` adoption for the same request id is permanently refused.
+///| Returns `(ended_existing, touched_record_opt)` where `touched_record_opt` is
+///| `Some(tombstone)` only when a brand-new tombstone was inserted (caller must persist).
+pub fn RigRequests::revoke_from_carry(
+  self : RigRequests,
+  ws : String,
+  rig : String,
+  id : String,
+) -> (Bool, Option[RigRequest]) {
+  if ws == "" || rig == "" || id == "" { return (false, None) }
+  match self.get(id) {
+    Some(existing) => {
+      let live = match existing.status {
+        RequestStatus::Pending | RequestStatus::Granted => true
+        _ => false
+      }
+      if existing.ws == ws && existing.rig == rig && live {
+        let _ = self.end_req(existing, rig_ended("revoked"), false, true, None)
+        return (true, None)
+      }
+      (false, None)
+    }
+    None => {
+      let r = RigRequest::{
+        id: id,
+        ws: ws,
+        session: "",
+        chat: "",
+        rig: rig,
+        rig_name: rig,
+        owner: "",
+        owner_email: "",
+        reason: "",
+        timeout: timeout_default(),
+        at: self.secs(),
+        status: RequestStatus::Ended,
+        why: Some(rig_ended("revoked")),
+        title: "",
+        by: "",
+        signed: None,
+        signed_json: None,
+        chain: None,
+        delivered: false,
+        until: None,
+        told_away: false,
+        device: None,
+        device_name: None,
+        card_session: None,
+        target_station: None,
+      }
+      self.records.set(id, r)
+      (false, Some(r))
+    }
+  }
 }
 
 ///| Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant`

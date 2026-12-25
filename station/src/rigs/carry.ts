@@ -152,6 +152,8 @@ CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);`;
 export function isTransientRigRefusal(message: string): boolean {
   return message === NOT_GIVEN
     || message === "workspace peer roster is not current; waiting for the control plane"
+    || message === "waiting for workspace lock"
+    || message === "waiting for owner's personal lock"
     || message === "station is starting"
     || message === "station busy"
     || message === "station stopping"
@@ -206,10 +208,26 @@ export class RigOutbox {
     if (set.size === 0) this.#peers.delete(rig);
   }
 
-  queue(ws: string, rig: string, kind: "revoke" | "release" | "delegate.release" | "settings" | "added" | "device", body: Json): void {
+  queue(ws: string, rig: string, kind: "revoke" | "revoke.carry" | "release" | "delegate.release" | "settings" | "added" | "device", body: Json): void {
     // The settings are whole each time: only the latest are brought.
     if (kind === "settings") this.#db.prepare("DELETE FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = 'settings'").run(ws, rig);
-    this.#db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?, ?, ?, ?)").run(ws, rig, kind, JSON.stringify(body));
+    const serialized = JSON.stringify(body);
+    if (kind === "revoke" || kind === "revoke.carry") {
+      const reqId = typeof body?.signed?.body?.request === "string" ? body.signed.body.request : "";
+      if (reqId !== "") {
+        const existing = this.#db
+          .prepare("SELECT n, body FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = ? AND json_extract(body, '$.signed.body.request') = ? LIMIT 1")
+          .get(ws, rig, kind, reqId) as { n: number; body: string } | undefined;
+        if (existing !== undefined) {
+          if (Array.isArray(body?.chain) && body.chain.length > 0 && existing.body !== serialized) {
+            this.#db.prepare("UPDATE rig_outbox SET body = ? WHERE n = ?").run(serialized, existing.n);
+          }
+          this.#markPeer(ws, rig);
+          return;
+        }
+      }
+    }
+    this.#db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?, ?, ?, ?)").run(ws, rig, kind, serialized);
     this.#markPeer(ws, rig);
   }
 

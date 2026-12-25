@@ -146,6 +146,15 @@ test "rig cloud mailbox syncs on open, revokes active grant on live push, resync
   let send = fn(f : String) -> Bool { sent.push(f); true }
   rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0, send)
   debug_assert(sent.length() == 1 && sent[0].contains("\"type\":\"rig_revoke.sync\"") && sent[0].contains("\"after\":0"), "sent initial sync: " + sent[0])
+  // Complete initial cold-start full sync handshake (P2-1 keeps full sync active until batch arrives).
+  let init_batch = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(0)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, init_batch, t0 + 5L, at, send)
 
   // 1. Live push seq=1 revokes rq-1 and advances rev_seq to 1.
   sent.clear()

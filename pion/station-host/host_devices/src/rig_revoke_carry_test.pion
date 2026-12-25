@@ -1,0 +1,175 @@
+// Zero-sleep tests for Pion `rig.revoke.carry` sender/receiver outbox, dedupe, `rig_unsent`,
+// revoked tombstones, hints lookup, and `#16282` P2-1 cold-start full-sync flag.
+import "base_codec"
+import "form"
+import "host_runtime"
+import "station_rig"
+import "station_sys"
+
+let G1A_RIG : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let G1A_PARENT : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let G1A_CHILD : String = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+fn g1a_tmp_db(tag : String) -> String {
+  station_sys::tmpdir() + "/sf-g1a-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+}
+
+fn g1a_rm_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn g1a_revoke_json(ws : String, rig_id : String, req_id : String) -> String {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 31.to_byte() }
+  let key = "ed25519:1111111111111111111111111111111111111111111111111111111111111111"
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("pat")),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("request", form::Json::Str(req_id)),
+    ("at", form::Json::Num(1700000000.0)),
+  ])
+  let signed = form::Json::Obj([
+    ("body", body),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(key)),
+      ("sig", form::Json::Str("abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab")),
+    ])),
+  ])
+  form::json_stringify(signed)
+}
+
+test "parent delegated revoke queues revoke on rig (with rig_unsent) AND revoke.carry on child (without rig_unsent), dedupes, and flushes" (w : World) {
+  station_sys::set_world(w)
+  let db_path = g1a_tmp_db("sender")
+  let store1 = match DevicesStore::open(db_path, "ws-g1a", station_id=G1A_PARENT) { Ok(v) => v; Err(e) => panic(e) }
+  let state1 = build_host_rig_requests(store1, fn() -> Int64 { 1700000000000L }, [0L])
+  let r = station_rig::RigRequest::{
+    id: "rq-g1a-1", ws: "ws-g1a", session: "child-s", chat: "CHAT/child-s", rig: G1A_RIG, rig_name: "Rig",
+    owner: "pat", owner_email: "pat@example.com", reason: "build", timeout: station_rig::timeout_default(),
+    at: 1700000000L, status: station_rig::RequestStatus::Granted, why: None, title: "Child", by: "lee@example.com",
+    signed: None, signed_json: None, chain: None, delivered: true, until: Some(1700003600L), told_away: false,
+    device: None, device_name: None, card_session: Some("parent-s"), target_station: Some(G1A_CHILD),
+  }
+  state1.reqs.restore(r)
+  let _ = persist_rig_req_host_sql(store1, r, None)
+
+  let rev_str = g1a_revoke_json("ws-g1a", G1A_RIG, "rq-g1a-1")
+  let rev_form = match form::parse_json(rev_str) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(state1.reqs.revoke("pat", "rq-g1a-1", "ws-g1a", Some(rev_form), None) is None, "parent revoke succeeds")
+
+  let rows_rig = rig_outbox_rows(store1.db, "ws-g1a", G1A_RIG)
+  let rows_child = rig_outbox_rows(store1.db, "ws-g1a", G1A_CHILD)
+  debug_assert(rows_rig.length() == 1 && rows_rig[0].1 == "revoke", "rig outbox has revoke row")
+  debug_assert(rows_child.length() == 1 && rows_child[0].1 == "revoke.carry", "child outbox has revoke.carry row")
+  debug_assert(rows_child[0].2.contains("\"rig\":\"" + G1A_RIG + "\""), "revoke.carry body names rig")
+  debug_assert(store1.rig_unsent.waits("ws-g1a", G1A_RIG), "rig_unsent marked for rig")
+  debug_assert(!store1.rig_unsent.waits("ws-g1a", G1A_CHILD), "rig_unsent NOT marked for child station")
+
+  // Dedupe: queuing the same revoke.carry again with chain upgrades in place without adding a 2nd row.
+  let carry_with_chain = "{\"rig\":\"" + G1A_RIG + "\",\"signed\":" + rev_str + ",\"chain\":[{\"seq\":0}]}"
+  debug_assert(rig_change_queue(store1, "ws-g1a", G1A_CHILD, "revoke.carry", carry_with_chain), "dedupe queue ok")
+  let rows_child2 = rig_outbox_rows(store1.db, "ws-g1a", G1A_CHILD)
+  debug_assert(rows_child2.length() == 1 && rows_child2[0].2.contains("\"chain\""), "deduped and upgraded with chain")
+  debug_assert(is_transient_rig_rpc_err("waiting for workspace lock"), "workspace lock wait is transient")
+  debug_assert(is_transient_rig_rpc_err("waiting for owner's personal lock"), "personal lock wait is transient")
+
+  store1.close()
+  g1a_rm_db(db_path)
+}
+
+test "receiver apply_rig_revoke_carry ends live grant, arms rig_unsent, tombstones early carry, and blocks delayed adopt" (w : World) {
+  station_sys::set_world(w)
+  let db_path = g1a_tmp_db("receiver")
+  let store1 = match DevicesStore::open(db_path, "ws-g1a", station_id=G1A_CHILD) { Ok(v) => v; Err(e) => panic(e) }
+  let state1 = build_host_rig_requests(store1, fn() -> Int64 { 1700000000000L }, [0L])
+  let bridge : Channel[RigHostOp] = Channel::new(4)
+  store1.rig_host_bridge = Some(bridge)
+
+  // Live local grant on child station.
+  let r = station_rig::RigRequest::{
+    id: "rq-live-1", ws: "ws-g1a", session: "child-s", chat: "CHAT/child-s", rig: G1A_RIG, rig_name: "Rig",
+    owner: "pat", owner_email: "pat@example.com", reason: "build", timeout: station_rig::timeout_default(),
+    at: 1700000000L, status: station_rig::RequestStatus::Granted, why: None, title: "Child", by: "lee@example.com",
+    signed: None, signed_json: None, chain: None, delivered: true, until: Some(1700003600L), told_away: false,
+    device: None, device_name: None, card_session: None, target_station: None,
+  }
+  state1.reqs.restore(r)
+  let _ = persist_rig_req_host_sql(store1, r, None)
+
+  // Also test heard hints lookup.
+  record_rig_heard(
+    state1.outbox,
+    "ws-g1a",
+    G1A_RIG,
+    true,
+    "{\"rig\":{\"owner\":\"pat\",\"person\":\"genesis-abc\",\"grants\":[{\"request\":\"rq-live-1\",\"station\":\"" + G1A_CHILD + "\"}]}}",
+    1700000001000L,
+  )
+  let hint_ch : Channel[Result[(String, String, String), String]] = Channel::new(1)
+  handle_lookup_rig_revoke_carry_hints(state1, "ws-g1a", G1A_RIG, "rq-live-1", hint_ch)
+  match hint_ch.recv() {
+    Some(Ok((holder, person, _))) => debug_assert(holder == G1A_CHILD && person == "genesis-abc", "hints lookup returns holder & person")
+    _ => panic("expected hints lookup ok")
+  }
+
+  let dispatched : Array[(String, String)] = []
+  let dispatch = fn(ws : String, rig_id : String, _rows : ImmArray[(Int64, String, String)], _grants : ImmArray[RigPendingGrant], _b : Channel[RigHostOp]) -> Unit {
+    dispatched.push((ws, rig_id))
+  }
+
+  // Apply carried revoke for live grant.
+  let rev1 = g1a_revoke_json("ws-g1a", G1A_RIG, "rq-live-1")
+  let ch1 : Channel[Result[String, String]] = Channel::new(1)
+  handle_apply_rig_revoke_carry_with(store1, state1, "ws-g1a", G1A_RIG, "rq-live-1", rev1, None, 1700000002000L, ch1, dispatch)
+  match ch1.recv() {
+    Some(Ok(body)) => debug_assert(body.contains("\"ended\":true") && body.contains("\"queued\":true"), "live grant ended & queued: " + body)
+    _ => panic("expected apply ok")
+  }
+  match state1.reqs.get("rq-live-1") {
+    Some(rq) => debug_assert(rq.status is station_rig::RequestStatus::Ended, "live grant status ended")
+    None => panic("expected rq-live-1 present")
+  }
+  debug_assert(store1.rig_unsent.waits("ws-g1a", G1A_RIG), "rig_unsent armed immediately on receiver")
+  debug_assert(dispatched.length() == 1 && dispatched[0].1 == G1A_RIG, "async flush kicked for rig")
+
+  // Early carried revoke before adopt -> writes durable tombstone.
+  let rev2 = g1a_revoke_json("ws-g1a", G1A_RIG, "rq-early-2")
+  let ch2 : Channel[Result[String, String]] = Channel::new(1)
+  handle_apply_rig_revoke_carry_with(store1, state1, "ws-g1a", G1A_RIG, "rq-early-2", rev2, None, 1700000003000L, ch2, dispatch)
+  match ch2.recv() {
+    Some(Ok(body)) => debug_assert(body.contains("\"tombstone\":true"), "early carry writes tombstone: " + body)
+    _ => panic("expected early carry ok")
+  }
+  store1.close()
+
+  // Reopen DB -> tombstone survives restart and permanently refuses delayed adopt.
+  let store2 = match DevicesStore::open(db_path, "ws-g1a", station_id=G1A_CHILD) { Ok(v) => v; Err(e) => panic(e) }
+  let state2 = build_host_rig_requests(store2, fn() -> Int64 { 1700000010000L }, [0L])
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 29.to_byte() }
+  let (signed_grant, _) = sign_test_rig_grant(seed, "ed25519:5f2c4e249897c9ff5b62b6fb8b09986d16552f594695296fb60844e065a0b58a", "ws-g1a", G1A_RIG, G1A_CHILD, "rq-early-2", "idle", 3600L, 1700000000L, 1700003600L)
+  let raw = "{\"request\":{\"id\":\"rq-early-2\",\"ws\":\"ws-g1a\",\"session\":\"sess-r4\",\"chat\":\"CHAT/r4\",\"rig\":\"" + G1A_RIG + "\",\"rig_name\":\"Rig\",\"owner\":\"user-lin\",\"owner_email\":\"lin@example.com\",\"reason\":\"build\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"at\":1700000000,\"title\":\"R4 test\",\"by\":\"lin@example.com\"},\"signed\":" + base_codec::json_stringify(signed_grant) + "}"
+  let adopt_ch : Channel[Result[String, String]] = Channel::new(1)
+  handle_adopt_delegated_rig_grant(store2, state2, "ws-g1a", raw, adopt_ch)
+  match adopt_ch.recv() {
+    Some(Err(e)) => {
+      debug_assert(e == "the grant was already revoked", "expected revoked tombstone refusal, got: " + e)
+      debug_assert(!is_transient_rig_rpc_err(e), "revoked tombstone refusal must be permanent")
+    }
+    _ => panic("expected delayed adopt refusal")
+  }
+  store2.close()
+  g1a_rm_db(db_path)
+}
+
+test "P2-1: rig_cloud_revoke_sync_known_workspaces sets needs_full_sync even on cold start rev_seq == 0" {
+  let rigs : Map[String, RigState] = Map::new()
+  rigs.set(rig_map_key("ws-cold", G1A_RIG), RigState::new(G1A_RIG, "ws-cold", "pat", "person-1", rig_proto::StationMode::Tasks, false))
+  let st = RigCloudRevokeState::new()
+  debug_assert(rig_cloud_revoke_sync_known_workspaces(rigs, 0L, st), "new rig workspace detected")
+  debug_assert(st.needs_full_sync, "cold-start rev_seq == 0 must set needs_full_sync = true")
+}
