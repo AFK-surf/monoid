@@ -238,6 +238,19 @@ fn st_bare_starts(w : World) -> Array[String] {
   out
 }
 
+test "what a running turn tells the sessions actor goes through tell_in_order: sent straight to it, it would pass the turn's live steps" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    for told in ["LiveEvent", "Written", "Compacted", "Answer", "Ended", "FollowedEnded", "TurnGone", "RuntimeId", "WordsOut", "Read", "SteerReceipt", "SteerRejected", "ToolsLost", "WarmClosed"] {
+      debug_assert(!text.contains("send(Request::" + told + "("), name + " sends " + told + " itself")
+    }
+  }
+}
+
 test "every turn of this package begins through SessionEngine::start_turn_for" (w : World) {
   let bare = st_bare_starts(w)
   debug_assert(bare.length() == 0, "startTurnFor asked of the store elsewhere: " + bare.join(", "))

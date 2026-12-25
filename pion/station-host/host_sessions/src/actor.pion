@@ -1486,7 +1486,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 lengths.note(db, key, n, owner.mono_ms(), w=Some(w))
                 note_timeline_end_taken(owner.data)
               }
-              Some(LiveEvent(session, payload)) => {
+              Some(live) if is_live_step(live) => take_live_steps(box, live, fn(session : String, payload : String) -> Unit {
                 let now_wall = owner.wall_ms(w)
                 let now_m = owner.mono_ms()
                 if !lengths.note_live_payload(db, session, payload, now_m, w=Some(w)) {
@@ -1497,7 +1497,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 note_live_said(owner, session, payload)
                 working_step(db, owner, session, payload, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
-              }
+              })
               Some(PlatformIdentityResolved(ev)) => {
                 let _ = auto_bind_platform_identity(w, db, data, remoting.events, ev.ws, ev.user, ev.email, owner.wall_ms(w), publish)
               }
@@ -2470,7 +2470,9 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
     None => ()
   }
   let req = followed_taken(owner, box.receive())
-  if req.is_some() && box.waiting() { again() }
+  // (a live step's own handling asks again, after those behind it: `take_live_steps`)
+  let live = match req { Some(r) => is_live_step(r); None => false }
+  if req.is_some() && !live && box.waiting() { again() }
   maybe_redeliver_taken(data, req, deliver)
   req
 }

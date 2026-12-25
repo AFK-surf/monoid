@@ -300,6 +300,8 @@ pub enum Request {
   TimelineEnd(String, Int64)
   SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
+  // Pieces of one text of a live step put together while they waited (live_line.pion).
+  LiveText(String, LiveText)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)
   // Ephemeral live SSE event (no replay log entry, no id; e.g., billed-fallback).
