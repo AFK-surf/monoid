@@ -584,7 +584,7 @@ describe("allowances and renewing", { concurrency: true }, () => {
     // when `/usage` answers as ever (accounts/index.ts `agyStillClosed`).
     const notice = "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.";
     const closedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: notice }, undefined, URLS, "en");
-    assert.deepEqual([closedQ.state, closedQ.unanswered], ["blocked", undefined]);
+    assert.deepEqual([closedQ.state, closedQ.restricted, closedQ.unanswered], ["blocked", true, undefined]);
     assert.match(closedQ.detail ?? "", /violation of Terms of Service/);
     assert.equal(await agyClosed(home, { PATH: fakePath, FAKE_AGY_CLOSED: "1" }, URLS), `⚠ ${notice} Submit Appeal: https://antigravity.google.com/appeal`);
     assert.equal(await agyClosed(home, { PATH: fakePath }, URLS), null);

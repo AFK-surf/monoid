@@ -418,7 +418,11 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
       }
       // (Google closing the account for its terms, where `/usage` says so: a turn always does)
       match parse_acp::agy_closed_notice(said) {
-        Some(notice) => return base_codec::json_obj(make_quota("blocked", [], Some(words.tr("station.quota.accountRestrictedSaying", [("said", notice)])), now))
+        Some(notice) => {
+          let fs = make_quota("blocked", [], Some(words.tr("station.quota.accountRestrictedSaying", [("said", notice)])), now)
+          fs.push(("restricted", base_codec::json_bool(true)))
+          return base_codec::json_obj(fs)
+        }
         None => ()
       }
       if agy_location_ineligible(said) {

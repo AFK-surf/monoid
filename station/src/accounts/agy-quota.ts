@@ -493,7 +493,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   }
   // Google closing the account for its terms, where `/usage` says so (a turn always does: accounts/index.ts).
   const closed = agyClosedNotice(said);
-  if (closed !== null) return { state: "blocked", windows: [], detail: tr(lang, "station.quota.accountRestrictedSaying", { said: closed }), checkedAt: 0 };
+  if (closed !== null) return { state: "blocked", windows: [], detail: tr(lang, "station.quota.accountRestrictedSaying", { said: closed }), checkedAt: 0, restricted: true };
   const location = /not currently available in your location|unsupported_location/i.test(said);
   if (direct && agyLocationIneligible(said)) {
     const read = await agyDirectQuota(home, urls, lang, location);

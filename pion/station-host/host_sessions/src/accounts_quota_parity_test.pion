@@ -323,7 +323,7 @@ test "parity(accounts-quota): Claude OAuth RefreshLock inode takeover safety, Ki
 
   // Google closing the account for its terms, where `/usage` says so: blocked saying it (agy-quota.ts).
   let agy_closed_s = base_codec::json_stringify(agy_quota_of_output("", "This service has been disabled in this account for violation of Terms of Service.", words_en, now))
-  debug_assert(agy_closed_s.contains("\"state\":\"blocked\"") && agy_closed_s.contains("violation of Terms of Service"), "agy closed blocked: " + agy_closed_s)
+  debug_assert(agy_closed_s.contains("\"state\":\"blocked\"") && agy_closed_s.contains("\"restricted\":true") && agy_closed_s.contains("violation of Terms of Service"), "agy closed blocked: " + agy_closed_s)
   // A restricted Antigravity profile asked by hand is marked for its worker's short turn; a check that turn said Google
   // still closes says so (`_restricted`, which the door blocks it with).
   let agy_p = base_codec::json_obj([("id", base_codec::json_str("ag")), ("runtime", base_codec::json_str("agy")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
