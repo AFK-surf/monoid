@@ -187,6 +187,55 @@ test("cloud_inputs selects only cloud-consumed i18n files", () => {
   assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/web-pages.json"), false);
 });
 
+test("a commit's check keeps its steps' git from the repository committed to", () => {
+  const unset = check.match(/^unset GIT_DIR .*$/m)![0];
+  const step = check.match(/^step\(\) \{\n[\s\S]*?^\}\n/m)![0];
+  const prep = check.match(/^prep\(\) \{\n[\s\S]*?^\}\n/m)![0];
+  const timersAt = check.indexOf('    case "$mode" in\n      commit) git diff --cached -U0 "$against" --');
+  const timers = check.slice(timersAt, check.indexOf("\n  fi", timersAt));
+  assert.ok(timersAt > 0 && timers.includes("scripts/timers.ts"));
+  const dir = mkdtempSync(join(tmpdir(), "check-hook-"));
+  try {
+    const main = join(dir, "main"), wt = join(dir, "wt"), tmp = join(dir, "tmp");
+    const git = (cwd: string, ...a: string[]) =>
+      execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    mkdirSync(join(main, "station/src"), { recursive: true });
+    mkdirSync(join(main, "scripts"));
+    mkdirSync(tmp);
+    git(main, "init", "-q", "-b", "main");
+    writeFileSync(join(main, "station/src/a.ts"), "1\n");
+    writeFileSync(join(main, "scripts/timers.ts"), `console.log(require("node:child_process").execFileSync("git", ["show", ":station/src/a.ts"], { encoding: "utf8" }));`);
+    git(main, "add", "-A");
+    git(main, "commit", "-qm", "1");
+    git(main, "worktree", "add", "-q", "-b", "topic", wt);
+    // What a test does with a repository of its own.
+    const own = `sh -c 'mkdir "$0" && cd "$0" && git init -q && echo x > x && git add x && git -c user.name=t -c user.email=t@example.com commit -qm own'`;
+    writeFileSync(join(main, ".git/hooks/pre-commit"), `#!/bin/sh
+set -eu
+${unset}
+mode=commit against=HEAD n=0 light="" tmp='${tmp}'
+record_root_tests() { :; }
+ready() { :; }
+parsed() { step "$@"; }
+${step}${prep}
+prep one ${own} '${join(dir, "prep")}'
+step two ${own} '${join(dir, "step")}'
+${timers}
+wait
+`, { mode: 0o755 });
+    // (`commit -a` names an index of its own, which alone holds the change)
+    writeFileSync(join(wt, "station/src/a.ts"), "2\n");
+    git(wt, "commit", "-qam", "2");
+    assert.equal(git(main, "config", "core.bare"), "false");
+    assert.equal(git(wt, "log", "--format=%s"), "2\n1");
+    assert.equal(git(wt, "ls-tree", "-r", "--name-only", "HEAD"), "scripts/timers.ts\nstation/src/a.ts");
+    for (const d of ["prep", "step"]) assert.equal(git(join(dir, d), "log", "--format=%s"), "own", d);
+    assert.equal(readFileSync(join(tmp, "step.2.log"), "utf8").trim(), "2", "the timers' step reads what is staged");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
 test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
   const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));

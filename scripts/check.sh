@@ -28,6 +28,11 @@
 #
 set -eu
 cd "$(dirname "$0")/.."
+# A git hook runs this with the repository's own GIT_DIR set: a test's `git init` in a directory of its own then made
+# this repository bare (every worktree of it refused after), and its commits went on the branch being committed. The
+# directory says which repository this is. The index a commit names stays for what is read here of what it holds
+# (`git diff --cached`); no step is given it (step, prep), but one that reads that itself, which says so.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export PATH="$HOME/.cargo/bin:$PATH"
 # One-off builds: incremental state only fills target/, and sccache (if set as the rustc wrapper) skips
 # incremental crates.
@@ -138,6 +143,7 @@ step() {
   record_root_tests "$@"
   (
     set +e
+    unset GIT_INDEX_FILE
     for k in $before; do until [ -e "$tmp/step.$k.done" ]; do sleep 0.1; done; done
     start=$(date +%s)
     echo "$start" > "$tmp/step.$n.start"
@@ -156,7 +162,7 @@ prep() {
   [ -e "$tmp/prep.$1.log" ] && return 0
   : > "$tmp/prep.$1.log"
   name=$1; shift
-  ( set +e; "$@" > "$tmp/prep.$name.log" 2>&1; echo $? > "$tmp/prep.$name.part"; mv "$tmp/prep.$name.part" "$tmp/prep.$name.done" ) &
+  ( set +e; unset GIT_INDEX_FILE; "$@" > "$tmp/prep.$name.log" 2>&1; echo $? > "$tmp/prep.$name.part"; mv "$tmp/prep.$name.part" "$tmp/prep.$name.done" ) &
 }
 ready() {
   until [ -e "$tmp/prep.$1.done" ]; do sleep 0.1; done
@@ -502,7 +508,7 @@ parser_gates() {
       push|full) git diff -U0 "$range" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
       *) : > "$tmp/timers.diff"; timers_at=HEAD ;;
     esac
-    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
+    parsed "no polling between still.fail's parts (in what this adds)" sh -c "${GIT_INDEX_FILE:+GIT_INDEX_FILE='$GIT_INDEX_FILE' }node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
   fi
   # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, read from
   # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
