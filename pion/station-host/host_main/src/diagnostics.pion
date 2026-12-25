@@ -218,6 +218,12 @@ fn local_status_report_with_state(state : json::JsonValue, db : sqlite_ffi::Db, 
   station_status_with_state(state, db, ver, now_ms, status_procs.snapshot(), tracker=Some(waiting_tracker))
 }
 
+// What the status door does once nobody asked it for a while: the connection its answers read with, `db`, rests. That
+// door's thread is the only one to use it, so no other door may.
+fn rest_status_db(db : sqlite_ffi::Db, door : host_http::Door) -> () -> Unit {
+  fn() -> Unit { if door is host_http::Door::LocalStatus { let _ = db.rest() } }
+}
+
 fn local_status_report(w : World, db : sqlite_ffi::Db, data : String, ver : String, status_procs : host_sessions::StatusProcesses, waiting_tracker : WaitingTracker) -> String {
   let state = state_file(w, data + "/mesh/cloud.json").unwrap_or(obj([]))
   local_status_report_with_state(state, db, ver, clock_now_ms(w), status_procs, waiting_tracker)
