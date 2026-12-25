@@ -5,8 +5,9 @@
 what landed, so a run tested other changes again beside its own. `pion-client-core-test` keeps each queue run's snapshot
 as an artifact, and a pull request, a queue run or main takes the one of the nearest commit behind it. Main, where no
 input changed since that commit, builds every test without running one (the queue cannot save main's caches) and saves
-the snapshot as its own. The Mac job of the station's `host_sessions` (`pipeline.yml`) keeps and takes its own the same way,
-under a name that says all a snapshot does not: the platform, the compiler, the SDK and what its tests read.
+the snapshot as its own. The Mac and Linux jobs of the station's `host_sessions` (`pipeline.yml`) each keep and take their
+own the same way, under a name that says all a snapshot does not: the platform, the compiler, the system and what the tests
+read.
 
   ci_core_reach.py check [--filtered] FILE [OUT]   exit 1 unless FILE is a verified snapshot and OUT, what the `pionc test`
                                 that wrote it said, tells of no test that passed only when run again by itself. With
@@ -15,7 +16,7 @@ under a name that says all a snapshot does not: the platform, the compiler, the 
   ci_core_reach.py take FILE [NAME]   put the queue's snapshot of the nearest commit at FILE, and the commits from this one to
                                 that at FILE's name with `.commits` for its suffix; without one, or on any error, make no
                                 FILE (the tests then take main's cached one). NAME is the host_sessions snapshot's
-                                (`host-sessions-reach-darwin-arm64-` and 64 hex); without it, the client core's. Always
+                                (`host-sessions-reach-`, `darwin-arm64-` or `linux-x64-`, and 64 hex); without it, the client core's. Always
                                 exits 0.
   ci_core_reach.py pick QUEUE MAIN   say which snapshot to test against: QUEUE (as `take` left it), or MAIN (its commit
                                 in `commit` beside it) where that is of a nearer commit; nothing where neither is there
@@ -39,8 +40,8 @@ import ci_mq_artifact as mq  # noqa: E402
 
 NAME = "client-core-reach-"
 # (the platform is in the name: a snapshot does not say which made it, and one of Linux never stands for a Mac's)
-MAC_NAME = re.compile(r"host-sessions-reach-darwin-arm64-[0-9a-f]{64}")
-MAC_WORKFLOW = ".github/workflows/pipeline.yml"
+HOST_NAME = re.compile(r"host-sessions-reach-(?:darwin-arm64|linux-x64)-[0-9a-f]{64}")
+HOST_WORKFLOW = ".github/workflows/pipeline.yml"
 TAKE_SECONDS = 12.0
 MAX_BYTES = 64 << 20
 COMMITS = 50
@@ -146,13 +147,13 @@ def _is_queue_run(run: dict, repo: str, sha: str, workflow: str) -> bool:
             and (run["head_repository"] or {}).get("full_name") == repo)
 
 
-def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *, mac: str | None = None,
+def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *, host: str | None = None,
          get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
-    """Return the run whose snapshot is now at `dest`, and its commit: `sha`, or the nearest behind it. `mac` names the
-    Mac's host_sessions snapshot, taken in place of the client core's (whose name says `pin`)."""
+    """Return the run whose snapshot is now at `dest`, and its commit: `sha`, or the nearest behind it. `host` names a
+    platform's host_sessions snapshot, taken in place of the client core's (whose name says `pin`)."""
     deadline = time.monotonic() + TAKE_SECONDS
     # (the pin is in the name: a snapshot says nothing of the compiler that made it)
-    name, workflow = (NAME + pin, mq.WORKFLOW_PATH) if mac is None else (mac, MAC_WORKFLOW)
+    name, workflow = (NAME + pin, mq.WORKFLOW_PATH) if host is None else (host, HOST_WORKFLOW)
     listed = get(api, f"/repos/{repo}/actions/artifacts?name={name}&per_page=100", token, deadline)
     of: dict[str, list[dict]] = {}
     for artifact in listed["artifacts"]:
@@ -227,14 +228,14 @@ def main(argv: list[str]) -> int:
         if picked is not None:
             print(picked)
         return 0
-    if command != "take" or len(said) > 1 or (said and not MAC_NAME.fullmatch(said[0])):
+    if command != "take" or len(said) > 1 or (said and not HOST_NAME.fullmatch(said[0])):
         raise SystemExit(__doc__)
     what = "host_sessions" if said else "client-core"
     env = os.environ
     try:
         took = take(Path(path), env["GITHUB_REPOSITORY"], _start(env["GITHUB_EVENT_NAME"], env["GITHUB_SHA"]),
                     "" if said else mq.read_toolchain_sha("pion/app/TOOLCHAIN"), env["GITHUB_TOKEN"],
-                    env.get("GITHUB_API_URL", "https://api.github.com"), mac=said[0] if said else None)
+                    env.get("GITHUB_API_URL", "https://api.github.com"), host=said[0] if said else None)
     except Exception as e:  # (without it, the tests take main's cached one)
         print(f"{what} reach: cannot take the merge queue's snapshot ({type(e).__name__}: {e})")
         return 0

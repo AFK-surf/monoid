@@ -106,7 +106,10 @@ planTest("the core's end to end runs run on a branch", (checkPlan) => {
 planTest("station host inputs select the matching Mac shards and Linux session tests on a branch", (checkPlan) => {
   checkPlan("scripts/station-host-macos-cleanup.sh", {}, (flags) => assert.equal(flags.station_host_macos, "true"));
   for (const script of ["scripts/host-sessions-guards.sh", "scripts/host-sessions-made-with.sh"]) {
-    checkPlan(script, {}, (flags) => assert.equal(flags.station_host_macos_sessions, "true", script));
+    checkPlan(script, {}, (flags) => {
+      assert.equal(flags.station_host_macos_sessions, "true", script);
+      assert.equal(flags.station_host_sessions, "true", script);
+    });
   }
   const check = (path: string, expectedMac: string, expectedSessions = expectedMac) => {
     checkPlan(`pion/station-host/${path}`, {}, (p) => {
