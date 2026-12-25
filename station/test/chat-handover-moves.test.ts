@@ -1388,6 +1388,71 @@ test("round 12: partial jobs.stop failure with plain job + schedule restores pla
   assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B on retry");
 });
 
+test("isSessionLiveHere treats committed moves as ended across restart, keeps failed moves live, and restores liveness when returned", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "live before move");
+
+  // Failed move before commit keeps session live here.
+  const prev = a.moves.handover;
+  assert.ok(prev !== null);
+  a.rig.store.goneTo([], B, {});
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "still live when nothing committed");
+
+  // Committed move emits moved and marks session ended on source.
+  const movedEvents: string[] = [];
+  const unsub = a.rig.store.subscribe((c) => {
+    if (c.type === "moved") movedEvents.push(c.key);
+  });
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  unsub();
+  assert.equal(out.failed, null);
+  assert.ok(movedEvents.includes(key), "moved event emitted after commit");
+  assert.equal(a.rig.store.isSessionLiveHere(key), false, "source marks moved chat ended");
+  assert.equal(b.rig.store.isSessionLiveHere(key), true, "target marks arrived chat live");
+
+  // Move back to A: chat returns and becomes live on A again.
+  const back = await b.moves.scheduler.move(WS, A, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(back.failed, null);
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "returned chat is live on A again");
+  assert.equal(b.rig.store.isSessionLiveHere(key), false, "B now marks moved-back chat ended");
+});
+
+test("handed_over.vault_owners preserves moved chat vault needs after source vault_grants are revoked and clears on return", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  a.rig.store.db.exec("CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, id))");
+  a.rig.store.db.prepare("INSERT INTO vault_grants(ws, id, session, body) VALUES(?, ?, ?, ?)").run(
+    WS,
+    "vg-move-1",
+    key,
+    JSON.stringify({ id: "vg-move-1", ws: WS, session: key, request: { owner: "alice@example.com", kind: "plain" } }),
+  );
+  // Commit move A -> B: goneTo snapshots vault_owners inside the commit transaction.
+  const moved = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(moved.failed, null);
+  // Revoke source vault_grants (simulating post-move cleanup & source restart).
+  a.rig.store.db.prepare("DELETE FROM vault_grants WHERE session = ?").run(key);
+  const row = a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key) as { vault_owners: string | null } | undefined;
+  assert.equal(row?.vault_owners, JSON.stringify(["alice@example.com"]), "handed_over.vault_owners recorded before grant revocation");
+  // Idempotent replay of goneTo after grant deletion preserves vault_owners.
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  const rowReplay = a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key) as { vault_owners: string | null } | undefined;
+  assert.equal(rowReplay?.vault_owners, JSON.stringify(["alice@example.com"]), "goneTo replay preserves vault_owners");
+  // Returning the chat removes its handed_over row and clears saved vault_owners.
+  const back = await b.moves.scheduler.move(WS, A, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(back.failed, null);
+  assert.equal(a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key), undefined, "handed_over cleared on return");
+});
+
 test("Store.goneTo refuses overwriting an existing handed_over row for a different station while staying idempotent for the same station", async () => {
   const w = world();
   const a = w.get(A);

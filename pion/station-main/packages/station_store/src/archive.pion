@@ -265,3 +265,45 @@ pub fn runtime_sessions_page(
   }
   Ok(out)
 }
+
+/// SQL predicate matching a live workspace value on an aliased `sessions s` table.
+pub let SESSION_WS_LIVE_SQL : String = "(s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%'))"
+
+/// SQL predicate matching a live workspace value on an unaliased `sessions` table.
+pub let SESSION_WS_LIVE_UNQUAL_SQL : String = "(ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%'))"
+
+/// Whether a session's `ws` column represents a chat live on this station (neither handed away, arriving, nor retired).
+pub fn session_ws_is_live(ws : Option[String]) -> Bool {
+  match ws {
+    Some(s) => !s.starts_with("handed:") && !s.starts_with("coming:") && !s.starts_with("retired:")
+    None => true
+  }
+}
+
+/// Whether an already-fetched session row (`archived_at`, `ws`) is live on this station.
+pub fn session_row_live_here(archived_at_is_some : Bool, ws : Option[String]) -> Bool {
+  !archived_at_is_some && session_ws_is_live(ws)
+}
+
+/// Shared "is this chat live here" check: present in `sessions`, unarchived, live `ws`, and absent from `handed_over`.
+/// Tolerates minimal unit-test schemas that omit `handed_over`, while propagating genuine SQLite errors fail-closed.
+pub fn session_is_live_here(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
+  if key == "" { return Ok(false) }
+  let row = match db.first("SELECT archived_at, ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)])? {
+    Some(r) => r
+    None => return Ok(false)
+  }
+  let archived = !(sql_db::row_val(row, "archived_at") is Null)
+  let ws = match sql_db::row_val(row, "ws") {
+    base_codec::Json::Str(s) => Some(s)
+    _ => None
+  }
+  if !session_row_live_here(archived, ws) {
+    return Ok(false)
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => Ok(false)
+    Ok(None) => Ok(true)
+    Err(e) => if e.message.contains("no such table") { Ok(true) } else { Err(e) }
+  }
+}
