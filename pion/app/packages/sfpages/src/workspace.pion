@@ -827,9 +827,10 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
         |> sf::popover_morph_anchor_node
       }
       if !desktop {
-        // (what the others have waiting, in room of its own as wide as the chevron, as far in from the key's round end as
-        // the chevron is from its start. The room is always there, pulled 10 back over the padding's worth of it, so the
-        // name ends 16 in, mark or none, and never moves as the mark comes and goes)
+        // (what the others have waiting, in room of its own as wide as the chevron's and as far in from the key's round end
+        // as that is from its start. The room is always there, pulled 10 back over the name's end, so the name ends 16 in,
+        // mark or none, and never moves as the mark comes and goes. The mark hangs 3 past its room, 6 in from the glass's
+        // end: clear of the name before it, which a wider pill would have cost a narrow phone's bar its search key)
         s.box(fn(at) {
           at
           .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
@@ -841,6 +842,7 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
           at.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
             m
             .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
+            .margin(.Is((0.0, 0.0, -3.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail")
             |> ignore
             sf::popover_morph_chrome_node(m)

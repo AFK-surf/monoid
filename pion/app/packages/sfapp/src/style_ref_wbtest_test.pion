@@ -86,40 +86,39 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
   // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
-  // The narrow top bar's mark for the others is drawn in the room the workspace's name leaves it: the same picture to
-  // the pixel. The wide lists of the settings lie over a new chat, whose hint stays with the cursor in its field.
+  // The wide lists of the settings lie over a new chat, whose hint stays with the cursor in its field.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 20083:5f71545c
+    #|waiting narrow 20083:fbd873eb
     #|waiting wide 15489:4f56a601
-    #|waiting-dark narrow 20001:7c353363
+    #|waiting-dark narrow 20001:daa6732a
     #|waiting-dark wide 15425:5ec6bd82
-    #|finding narrow 19552:286570bb
+    #|finding narrow 19552:440b9ac0
     #|finding wide 17613:b0e4f84e
-    #|finding-dark narrow 19426:b3604c9c
+    #|finding-dark narrow 19426:66a381d1
     #|finding-dark wide 17505:a61c43f
-    #|code narrow 20066:3daaf86
+    #|code narrow 20066:3a6dfc69
     #|code wide 15449:8a043bbf
-    #|code-dark narrow 19939:ce354c09
+    #|code-dark narrow 19939:c7285068
     #|code-dark wide 15340:658ee6cc
-    #|wrong narrow 20635:c0f1b418
+    #|wrong narrow 20635:9d73531b
     #|wrong wide 15920:245a4169
-    #|wrong-dark narrow 20463:b805864f
+    #|wrong-dark narrow 20463:648151b2
     #|wrong-dark wide 15766:a7b59410
-    #|checking narrow 16808:736a8605
+    #|checking narrow 16808:ae7df10a
     #|checking wide 15378:3f5bc398
-    #|checking-dark narrow 16717:a3e91422
+    #|checking-dark narrow 16717:4b85bdb7
     #|checking-dark wide 15305:dece0caf
-    #|none narrow 23629:31bcc704
+    #|none narrow 23629:ae5c98ef
     #|none wide 18026:7b283005
-    #|none-dark narrow 23511:15ac470b
+    #|none-dark narrow 23511:4df1be52
     #|none-dark wide 17926:bec1ad12
-    #|failed narrow 13068:ba1fda2
+    #|failed narrow 13068:5cbfd641
     #|failed wide 10273:b9cd8a18
-    #|failed-dark narrow 13010:a435a6a5
+    #|failed-dark narrow 13010:b204b944
     #|failed-dark wide 10233:7203fa6b
-    #|nocode narrow 20083:5f71545c
+    #|nocode narrow 20083:fbd873eb
     #|nocode wide 15489:4f56a601
-    #|nocode-dark narrow 20001:7c353363
+    #|nocode-dark narrow 20001:daa6732a
     #|nocode-dark wide 15425:5ec6bd82
     #|
 
