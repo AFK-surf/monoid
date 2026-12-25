@@ -156,8 +156,8 @@ fn Link::say_open(self : Link, head : (Bool) -> String, took : Int, own : Int, o
   set("streams", SpanValue::Int(own.to_int64()))
   set("outcome", SpanValue::Str(outcome))
   if outcome == "replaced" || outcome == "lost" {
-    let failed = s.fail_fn
-    failed()
+    let mark = s.fail_fn
+    mark()
   }
   let end = s.end_fn
   end()
