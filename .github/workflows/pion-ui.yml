@@ -914,6 +914,7 @@ jobs:
             /pion/app/e2e/traces/wide-send.trace
             !/pion/client-core/test/**
             /pion/client-core/test/shell-contract-parity.test.mjs
+            /pion/client-core/test/ci-sqlite.sh
             !/pion/app/ios/**
           INPUT_REF: ${{ github.sha }}
           INPUT_TOKEN: ${{ github.token }}
