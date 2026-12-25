@@ -1266,6 +1266,7 @@ test("fetchOptionalAsset aborts and returns null on explicit 15s timeout, leaves
 class BootElement extends EventTarget {
   id = "";
   className = "";
+  hidden = false;
   style: Record<string, string> = {};
   textContent = "";
   children: BootElement[] = [];
@@ -1356,7 +1357,8 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
     assert.ok(active?.onmessage);
     active.onmessage({ data });
   };
-  return { ...api, root, mark, ime, frames, progress, track, label, value, tick, broadcast, setTimer };
+  const hasBroadcast = () => active !== undefined;
+  return { ...api, body, root, mark, ime, frames, progress, track, label, value, tick, broadcast, hasBroadcast, setTimer };
 }
 
 test("web boot keeps the invisible IME field out of focus on the handoff, reload and guide pages", async (t) => {
@@ -1564,6 +1566,96 @@ test("late boot messages do not arm the watchdog after the overlay is removed", 
   page.bootChannelDone("core");
   page.bootProgress(100, 600, "app");
   assert.equal(page.setTimer.mock.callCount(), timers);
+});
+
+test("bootGuidePending clears progress and stops trailing boot progress from delaying or clearing 15s stall recovery", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+
+  // Case 1: cold-boot failure before 1s progress bar renders -> progressShowTimer must not inject .progress
+  page.bootWaits();
+  assert.equal(page.hasBroadcast(), true);
+  page.bootGuidePending();
+  assert.equal(page.hasBroadcast(), false, "bootGuidePending must close boot progress BroadcastChannel");
+  page.tick(1000);
+  assert.equal(page.progress(), null, "progressShowTimer must not render a download bar while a guide is pending");
+  page.tick(14_000);
+  assert.ok(page.root.querySelector(".again"), "15s stall recovery must fire on schedule during bootGuidePending");
+
+  // Case 2: cold-boot failure after progress bar is visible -> removes .progress, ignores trailing progress/done
+  page.bootWaits();
+  page.tick(1000);
+  page.bootProgress(150, 600, "app");
+  assert.ok(page.progress());
+  page.bootGuidePending();
+  assert.equal(page.progress(), null, "bootGuidePending must remove existing download progress");
+  assert.equal(page.hasBroadcast(), false);
+
+  const timersAfterPending = page.setTimer.mock.callCount();
+  page.tick(5000);
+  page.bootProgress(300, 600, "core");
+  page.bootChannelDone("core");
+  assert.equal(page.setTimer.mock.callCount(), timersAfterPending, "trailing progress must not re-arm watchdog during bootGuidePending");
+  assert.equal(page.progress(), null);
+
+  page.tick(10_000);
+  assert.ok(page.root.querySelector(".again"), "15s stall reload must not be postponed by trailing Wasm progress");
+
+  // Trailing progress/done after stall reload appears must not clear .again
+  page.bootProgress(450, 600, "core");
+  page.bootChannelDone("app");
+  assert.ok(page.root.querySelector(".again"), "trailing progress must not clear reload notice during bootGuidePending");
+  assert.equal(page.progress(), null);
+});
+
+test("late boot progress does not arm watchdog while #boot is hidden or fading out, and bootGuidePending cancels active fade", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+
+  // Case 1: #boot hidden on handoff page (still in DOM with hidden=true)
+  page.bootWaits();
+  page.bootHide();
+  assert.equal(page.root.hidden, true);
+  const timersHidden = page.setTimer.mock.callCount();
+  page.bootProgress(100, 600, "app");
+  page.bootChannelDone("core");
+  assert.equal(page.setTimer.mock.callCount(), timersHidden, "hidden #boot must ignore progress and never arm stall watchdog");
+  assert.equal(page.progress(), null);
+  page.tick(15_000);
+  assert.equal(page.root.querySelector(".again"), null);
+
+  // Case 2: #boot in 160ms fade-out (groundOff)
+  page.bootShow();
+  page.bootWaits();
+  const host = { present() {} };
+  page.bootGoesWithFirstFrame(host);
+  host.present();
+  page.frames.shift()!();
+  assert.equal(page.root.classList.contains("gone"), true);
+  const timersFading = page.setTimer.mock.callCount();
+  page.tick(50);
+  page.bootProgress(300, 600, "app");
+  page.bootChannelDone("core");
+  assert.equal(page.setTimer.mock.callCount(), timersFading, "fading #boot must not re-arm 15s stall watchdog");
+  assert.equal(page.progress(), null);
+  page.tick(110);
+  assert.equal(document.getElementById("boot"), null);
+
+  // Case 3: bootGuidePending during 160ms fade cancels the fade removal and keeps #boot with 15s stall recovery
+  page.body.append(page.root);
+  page.root.classList.remove("gone");
+  page.bootShow();
+  page.bootWaits();
+  const host2 = { present() {} };
+  page.bootGoesWithFirstFrame(host2);
+  host2.present();
+  page.frames.shift()!();
+  assert.equal(page.root.classList.contains("gone"), true);
+  page.tick(50);
+  page.bootGuidePending();
+  assert.equal(page.root.classList.contains("gone"), false);
+  page.tick(200);
+  assert.equal(document.getElementById("boot"), page.root, "cancelled fade must not remove #boot");
+  page.tick(14_800);
+  assert.ok(page.root.querySelector(".again"), "15s stall recovery must fire after cancelling fade");
 });
 
 test("CoreWorker resolves on current-worker readiness, rejoin or stop and preserves pending readiness across suspend", async () => {
