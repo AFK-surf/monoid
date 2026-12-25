@@ -108,6 +108,12 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let code = station_ops::notice_code("station.notice.runtimeMissing", args=[("name", base_codec::json_str(label))], failed=true)
     return (text, station_store::EntryNotice::{ profile: None, runtime: Some(rt), change: None, notice: Some(base_codec::json_stringify(code)) })
   }
+  match kind {
+    TurnFailKind::OpenTimeout => return failed_notice(w, "station.notice.openTimedOut", [], "")
+    TurnFailKind::Unanswered => return failed_notice(w, "station.notice.startUnanswered", [], "")
+    TurnFailKind::Silent => return failed_notice(w, "station.notice.network", [], msg.trim())
+    _ => ()
+  }
   let trimmed = msg.trim()
   let as_is = trimmed.starts_with("⚠️")
   let after = fn(prefix : String) -> String { if trimmed.starts_with(prefix) { trimmed.slice(prefix.length(), trimmed.length()).trim() } else { trimmed } }
@@ -116,6 +122,13 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     if as_is { (trimmed, code) } else { (text, code) }
   }
   if trimmed == "" { return failed_notice(w, "station.notice.failed", [], "") }
+  // (what its account's allowance showed: limit_after.pion)
+  if trimmed.starts_with("limit:") {
+    let rest = trimmed.slice("limit:".length(), trimmed.length())
+    let end = rest.index_of(": ")
+    let (model, said) = if end < 0 { (rest.trim(), "") } else { (rest.slice(0, end), rest.slice(end + 2, rest.length()).trim()) }
+    return if model == "" { pick("station.notice.limitShownAccount", [], said, false) } else { pick("station.notice.limitShown", [("model", model)], said, false) }
+  }
   if trimmed == "model_unsupported" {
     let why_text = w.tr("station.failure.modelUnsupported", [])
     let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", why_text)])

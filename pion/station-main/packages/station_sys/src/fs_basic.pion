@@ -70,6 +70,58 @@ pub fn read_dir(path : String) -> Option[Array[String]] {
   maybe(fs::read_dir_names_unsorted(require_world(), path))
 }
 
+/// Sorted directory entries with platform entry kind: 0 = unknown (stat needed), 1 = dir, 2 = regular file, 3 = other/link.
+/// On Windows, returns 0 for all entries so callers keep using stat.
+pub fn read_dir_kinds(path : String) -> Option[Array[(String, Int)]] {
+  if fs::is_windows() {
+    return match read_dir(path) {
+      Some(xs) => {
+        xs.sort()
+        let out : Array[(String, Int)] = []
+        for name in xs { out.push((name, 0)) }
+        Some(out)
+      }
+      None => None
+    }
+  }
+  match fs::read_dir(require_world(), path) {
+    Ok(xs) => {
+      let out : Array[(String, Int)] = []
+      for e in xs {
+        let k = match e.kind {
+          fs::FileKind::Dir => 1
+          fs::FileKind::File => 2
+          _ => 3
+        }
+        out.push((e.name, k))
+      }
+      Some(out)
+    }
+    Err(_) => None
+  }
+}
+
+// Whether `path` holds a directory, a link to one not counted. The listing itself says what each name is, so no file there
+// is looked at: a directory of thousands of files costs the read of its names alone.
+pub fn holds_dir(path : String) -> Bool {
+  match fs::read_dir(require_world(), path) {
+    Ok(entries) => any_dir(entries, fn(name) { match fs::lstat(require_world(), path + "/" + name) { Ok(m) => m.kind is fs::FileKind::Dir; Err(_) => false } })
+    Err(_) => false
+  }
+}
+
+// Some file systems do not say what a name is: only such a one (`Other`) is looked at (`is_dir`).
+fn any_dir(entries : Array[fs::DirEntry], is_dir : (String) -> Bool) -> Bool {
+  for e in entries {
+    match e.kind {
+      fs::FileKind::Dir => return true
+      fs::FileKind::Other => if is_dir(e.name) { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
 pub fn read_dir_strict(path : String) -> Result[Option[Array[String]], String] {
   match fs::read_dir_names_unsorted(require_world(), path) {
     Ok(names) => Ok(Some(names))

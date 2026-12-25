@@ -107,9 +107,9 @@ test "parity(lend-renews-behind): Borrowing::renew consumes Claude early-renewal
       }
     }
   }
-  let save_at = fn(home : String) -> (Bool, String) -> Bool {
-    fn(_kc : Bool, text : String) -> Bool {
-      station_sys::write_file_atomic(home + "/.credentials.json", text.to_bytes(), mode=384)
+  let save_at = fn(home : String) -> (Bool, String) -> Result[Unit, String] {
+    fn(_kc : Bool, text : String) -> Result[Unit, String] {
+      if station_sys::write_file_atomic(home + "/.credentials.json", text.to_bytes(), mode=384) { Ok(()) } else { Err(CLAUDE_UNSAVED) }
     }
   }
   let mut post_count = 0

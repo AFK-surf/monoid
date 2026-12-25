@@ -72,6 +72,7 @@ fn parse_usage_query_fields(
   pairs : Array[(String, String)],
   lang : String,
   viewer : base_codec::Json,
+  reading~ : Bool = false,
 ) -> Result[Array[(String, base_codec::Json)], String] {
   let to = number_param(pairs, "to").unwrap_or(I64_MAX)
   let from = number_param(pairs, "from").unwrap_or(0L)
@@ -103,7 +104,7 @@ fn parse_usage_query_fields(
     ("from", int_text(from)),
     ("to", int_text(to)),
     ("tz", int_text(tz)),
-    ("reading", base_codec::json_bool(false)),
+    ("reading", base_codec::json_bool(reading)),
     ("viewer", viewer),
     ("history", base_codec::json_bool(history)),
     ("remoteRuns", base_codec::json_bool(remote_runs)),
@@ -177,7 +178,8 @@ fn usage_etag_extra(lang : String, fields : Array[(String, base_codec::Json)]) -
 fn get_usage(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
   let lang = reader_lang(ask.headers)
   let viewer = viewer_json(ask.viewer)
-  let fields = match parse_usage_query_fields(pairs, lang, viewer) {
+  let reading = usage_reading_all(owner)
+  let fields = match parse_usage_query_fields(pairs, lang, viewer, reading=reading) {
     Ok(fs) => fs
     Err(e) => return Some(said(400, e))
   }
@@ -187,7 +189,6 @@ fn get_usage(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pai
   let mut db_sig = ""
   let mut aux_sig = ""
   if !sse {
-    let reading = match base_codec::json_get(base_codec::json_obj(fields), "reading") { Some(Bool(b)) => b; _ => false }
     match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, reading)) {
       (Some(d), Some(a)) => {
         key = usage_etag_key(owner.data, viewer, extra)
@@ -212,7 +213,7 @@ fn get_usage(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pai
 }
 
 // GET /usage/recap (api/routes/usage.ts `usageRoutes`): personal full-year recap with exact `s1a_etag` 304.
-// Aligned with `get_usage` above (`reading: false`): the pure-Pion station-host has no startup full-scan phase.
+// `reading` as `get_usage` says it.
 fn get_usage_recap(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
   let year_o = match cursor_integer(pairs, "year") {
     Ok(v) => v
@@ -226,18 +227,19 @@ fn get_usage_recap(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAs
   let tz = if tz0 < -1440L { -1440L } else if tz0 > 1440L { 1440L } else { tz0 }
   let lang = reader_lang(ask.headers)
   let viewer = viewer_json(ask.viewer)
+  let reading = usage_reading_all(owner)
   let fields : Array[(String, base_codec::Json)] = [
     ("lang", base_codec::json_str(lang)),
     ("year", int_text(year)),
     ("tz", int_text(tz)),
-    ("reading", base_codec::json_bool(false)),
+    ("reading", base_codec::json_bool(reading)),
     ("viewer", viewer),
   ]
-  let extra = "recap\u{0}" + lang + "\u{0}" + year.to_string() + "\u{0}" + tz.to_string() + "\u{0}0"
+  let extra = "recap\u{0}" + lang + "\u{0}" + year.to_string() + "\u{0}" + tz.to_string() + (if reading { "\u{0}1" } else { "\u{0}0" })
   let mut key = ""
   let mut db_sig = ""
   let mut aux_sig = ""
-  match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, false)) {
+  match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, reading)) {
     (Some(d), Some(a)) => {
       key = usage_etag_key(owner.data, viewer, extra)
       db_sig = d
@@ -412,8 +414,9 @@ fn run_get_resources(w : World, stop : host_runtime::CancelToken, data : String,
     Some(h) if station_sys::os_name() != "win32" => {
       let ch : Channel[host_http::Reply] = Channel::new(1)
       h.want(host_http::Pending::waiting(ch))
-      match ch.recv_timeout(30000L) {
-        Ok(Some(r)) if r.status == 200 => match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => default_resources_snapshot() }
+      match host_runtime::wait_until(ch, stop, 30000L) {
+        Got(r) if r.status == 200 => match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => default_resources_snapshot() }
+        Stopped => { let r = stopping_refusal(false); ask.answer(r.status, "application/json", r.body); return }
         _ => default_resources_snapshot()
       }
     }

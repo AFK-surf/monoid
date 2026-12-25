@@ -670,14 +670,15 @@ pub fn require_card_posts(
   Ok(())
 }
 
-/// `store.ts` `askingMessage`.
-pub fn asking_message(
+/// The `n` of the message `asking_message` gives, read of `entries` alone: known also while the message pages' indexes
+/// are not made yet.
+pub fn asking_n(
   db : sql_db::Db,
   thread : base_codec::Json,
   about : base_codec::Json,
   from : base_codec::Json,
   to : base_codec::Json,
-) -> Result[Option[(base_codec::Json, Array[base_codec::Json])], readops_core::ReadError] {
+) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   let has_prop = match readops_core::has_proposal_column(db) {
     Ok(b) => b
     Err(e) => return Err(e)
@@ -766,8 +767,21 @@ pub fn asking_message(
     Ok(None) => false
     Err(e) => return Err(e)
   }
-  if answered || carded {
-    return Ok(None)
+  if answered || carded { Ok(None) } else { Ok(Some(n)) }
+}
+
+/// `store.ts` `askingMessage`.
+pub fn asking_message(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  about : base_codec::Json,
+  from : base_codec::Json,
+  to : base_codec::Json,
+) -> Result[Option[(base_codec::Json, Array[base_codec::Json])], readops_core::ReadError] {
+  let n = match asking_n(db, thread, about, from, to) {
+    Ok(Some(n)) => n
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e)
   }
   let msgs_json = match readops_core::messages_before(
     db,

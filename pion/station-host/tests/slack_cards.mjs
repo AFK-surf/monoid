@@ -138,7 +138,8 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   await slack.until("the mention acknowledged", () => slack.heard.find((m) => m.envelope_id === "e-mention"));
   const port = await slack.until("the agents' door", () => { try { return JSON.parse(readFileSync(join(root, "run/mcp.json"), "utf8")).port; } catch { return null; } });
   db = new DatabaseSync(join(root, "stillfail.db"), { timeout: 5000 });
-  const bound = await slack.until("the thread's chat", () => db.prepare("SELECT s.key, s.token, t.id AS thread FROM threads t JOIN thread_sessions ts ON ts.thread=t.id JOIN sessions s ON s.key=ts.session WHERE t.channel='C1' AND t.thread_ts='100.000001'").get());
+  // (the mention's own turn over first, no agent being installed: a turn that starts closes any other of its session)
+  const bound = await slack.until("the thread's chat, its turn over", () => db.prepare("SELECT s.key, s.token, t.id AS thread FROM threads t JOIN thread_sessions ts ON ts.thread=t.id JOIN sessions s ON s.key=ts.session WHERE t.channel='C1' AND t.thread_ts='100.000001' AND EXISTS (SELECT 1 FROM turns WHERE session_key=s.key AND ended_at IS NOT NULL)").get());
   db.prepare("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('test',?,?,'message',?)").run(bound.key, bound.thread, Date.now());
   const posted = await (await fetch(`http://127.0.0.1:${port}/mcp`, {
     method: "POST", signal: AbortSignal.timeout(10000),

@@ -27,7 +27,9 @@ let CODEX_UNLOADED : String = "exited: codex unloaded its thread under the turn"
 // kind. A model unsupported and a bare Bad Request are said in the forms failover.pion and session_context.pion read.
 fn codex_failure(error : base_codec::Json, generic : String) -> (String, TurnFailKind) {
   let message = field(error, "message")
-  let info_raw = base_codec::json_stringify(prop(error, "codexErrorInfo"))
+  // (a turn's own, or beside a refused request's words)
+  let own = prop(error, "codexErrorInfo")
+  let info_raw = base_codec::json_stringify(if matches_null(own) { prop(prop(error, "data"), "codexErrorInfo") } else { own })
   let info = match js_json::parse(info_raw) { Ok(j) => Some(j); _ => None }
   let reason = parse_codex::classify_error(info, message)
   // (mended by an update, never by another account: codex_update.pion)
@@ -85,10 +87,10 @@ fn codex_check_tools(write : (String) -> Result[Unit,String], state : CodexState
 // before anything is said on it. One that cannot be resumed for what it is (its rollout gone or unreadable) is begun
 // anew, the agent told; one that fails for the account's, its model's, the network's or a time limit's reasons is kept.
 fn codex_open_answered(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, frame : base_codec::Json, again : Bool, on_log : (String) -> Unit) -> Result[Unit,String] {
-  if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")); return Ok(()) }
   let error = prop(frame, "error")
   let thread = prop(prop(frame, "result"), "thread")
   let tid = field(thread, "id")
+  if host_runtime::cancelled(turn.request.stop) { codex_stopped_open(state, turn, tid); return Ok(()) }
   if matches_null(error) && tid != "" { return codex_check_tools(write, state, turn, tid, field(thread, "path"), again~) }
   let (why, kind) = codex_failure(error, "Codex could not open its thread")
   if turn.thread_id != "" && !turn.request.input.compact && codex_thread_at_fault(kind, why) && !station_drivers::is_non_session_open_error(why) {
@@ -111,10 +113,10 @@ fn codex_thread_at_fault(kind : TurnFailKind, why : String) -> Bool {
 // started again), then its turn goes to a new app-server (codex.ts `prompt`: a turn there would have no chat_post, and
 // nothing it called would say so).
 fn codex_tools_answered(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String, frame : base_codec::Json, again : Bool, on_log : (String) -> Unit, now_ms : () -> Int64) -> Result[Unit,String] {
-  if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")); return Ok(()) }
+  if host_runtime::cancelled(turn.request.stop) { codex_stopped_open(state, turn, tid); return Ok(()) }
   if !codex_station_tools_failed(frame) { return codex_opened(write, state, turn, tid, rollout_path, now_ms~) }
   if again {
-    let _ = state.loaded.remove(turn.request.input.key)
+    codex_open_left(state, turn, tid)
     codex_finish(state, turn, Some(CODEX_REOPEN + CODEX_TOOLS_FAILED))
     return Ok(())
   }
@@ -146,6 +148,7 @@ fn codex_start_refused(write : (String) -> Result[Unit,String], state : CodexSta
   if codex_thread_gone(error) && !turn.restarting && !host_runtime::cancelled(turn.request.stop) {
     turn.restarting = true
     turn.turn_id = ""
+    turn.wait.reopening(state.waits.clock.at)
     return codex_open(write, state, turn)
   }
   let (why, kind) = codex_failure(error, "Codex refused to start the turn")
@@ -163,10 +166,11 @@ fn codex_steer_refused(state : CodexState, turn : ThreadTurn, error : base_codec
 }
 
 // What a new conversation is told first: begun for a Bad Request that stood after a reload, or for one Codex could not
-// restore (the threads it was told of, and where to read them back: session_context.pion).
+// restore (the threads it was told of, and where to read them back: session_context.pion), or as its last turn was not
+// heard to end in the one before.
 fn codex_fresh_preface(state : CodexState, turn : ThreadTurn) -> String {
   let input = turn.request.input
-  if state.refused.get(input.key).unwrap_or(0) >= 2 {
+  if turn.wait.strayed || state.refused.get(input.key).unwrap_or(0) >= 2 {
     return "This is a new conversation. Read session_history with chat " + input.key + " for its earlier context.\n"
   }
   acp_resume_lost_from_disk(input.data, input.key) + "\n\n"
@@ -218,6 +222,7 @@ fn AccountRunner::serves(self : AccountRunner, key : String, turn : String) -> B
 // Why an app-server never came up: its answer to `initialize`, or why it could not be started or ended.
 fn codex_not_started(why : String, stopping : Bool) -> (String, TurnFailKind) {
   if stopping || why.trim() == "" { return ("Codex initialization failed", TurnFailKind::Other) }
+  if why == CODEX_LINK_LOST { return (why, TurnFailKind::Network) }
   if why.starts_with("exited:") { return (why, TurnFailKind::Exited) }
   codex_failure(base_codec::json_obj([("message", base_codec::json_str(why))]), "Codex initialization failed")
 }

@@ -37,7 +37,7 @@ fn ClientCore::returner(self : ClientCore, ws : String, fresh : Bool = false) ->
   if self.device_kind != "app" {
     return None
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return None
   }
@@ -419,7 +419,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
   let sub = self.membership.effective_sub()
   let c = self.verified_lock_crypto()
   let invalid = lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))
-  let first = match self.sign_lock_entry_here(return_unsigned(ws, 0, None, at, "genesis", plan.body)) {
+  let first = match self.sign_lock_entry_here(return_unsigned(ws, 0, None, at, "genesis", plan.body), sign_key=Some(plan.r.signer)) {
     Ok(e) => e
     Err(e) => {
       k(Err(e))
@@ -427,7 +427,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
     }
   }
   let successor = lock_entry_hash(first, c)
-  let bind = match self.sign_lock_entry_here(return_unsigned(ws, 1, Some(successor), at, "person", form::Json::Obj([("sub", form::Json::Str(sub)), ("person", form::Json::Str(plan.r.own))]))) {
+  let bind = match self.sign_lock_entry_here(return_unsigned(ws, 1, Some(successor), at, "person", form::Json::Obj([("sub", form::Json::Str(sub)), ("person", form::Json::Str(plan.r.own))])), sign_key=Some(plan.r.signer)) {
     Ok(e) => e
     Err(e) => {
       k(Err(e))

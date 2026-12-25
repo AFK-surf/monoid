@@ -314,6 +314,7 @@ fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[Scre
   if capture.owner != "" { fields.push(("openedBy",base_codec::json_str(capture.owner))) }
   if capture.farview { fields.push(("farview",base_codec::json_bool(true))) }
   if let Some(access) = capture.access { fields.push(("access",access)) }
+  if let Some(made) = capture.made { fields.push(("video",made.shown())) }
   fields.push(("control",base_codec::json_bool(screen_control(view))))
   if let Some(v) = view {
     let by = views.changed_by(v.id)
@@ -784,7 +785,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     Err(e) if !timing.started && mac_refused_body(e).is_some() => screen_answer(link,w,503,mac_refused_body(e).unwrap_or(""))
     Err(e) if !timing.started && !host_runtime::cancelled(link.stop) => {
       let (reason, msg) = linux_split_reason(e)
-      screen_failure(link,w,503,"The screen could not be opened: "+msg,reason=reason)
+      screen_failure(link,w,503,"The screen could not be opened: "+msg,reason=reason,lacks=msg)
     }
     Err(e) if timing.started && !host_runtime::cancelled(link.stop) => simulator_finish_view(w,link,simulators,entry,words,e,timing)
     Err(e) => Err(e)

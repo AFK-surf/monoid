@@ -209,6 +209,8 @@ fn permission_words(words : host_upkeep::Words) -> base_codec::Json {
     ("permission_flow.picker.screen_recording.missing", translated("pickCaptureMissing")),
     ("permission_flow.picker.accessibility.title", translated("guideControlTitle")),
     ("permission_flow.picker.accessibility", base_codec::json_str(words.tr(prefix + "pickControl", [("app", "%@")]))),
+    // (the first step where macOS has it in the list for the apps a person chose alone)
+    ("permission_flow.picker.accessibility.chosen", base_codec::json_str(words.tr(prefix + "pickControlChosen", [("app", "%@")]))),
     ("permission_flow.picker.accessibility.missing", translated("pickControlMissing")),
     ("permission_flow.picker.copy", translated("copyPath")),
     ("permission_flow.picker.copied", translated("copied")),

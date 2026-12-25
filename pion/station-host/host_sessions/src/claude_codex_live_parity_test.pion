@@ -144,7 +144,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   let res4 = stream_turn_with(None, rdl_prompt_json("err"), input4, cred, "fallback-uuid", io4.write, io4.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io4.consumed)
   let _ = cp4.close()
   match res4 {
-    Err(e) => debug_assert(e == "rate_limit", "credit balance error classified as rate_limit: " + e)
+    Err(e) => debug_assert(e == "credit balance is too low", "a limit in its own words: " + e)
     Ok(_) => panic("expected is_error failure")
   }
   debug_assert(interrupt_request("turn-99").contains("interrupt"), "interrupt_request builds control frame")
@@ -183,7 +183,7 @@ test "parity(codex-model-failover): live subprocess codex app-server notificatio
     retry_count: 0,
     last_retry_error: "",
     overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
-    live: codex_live_new(),
+    live: codex_live_new(), wait: CodexWait::new(),
   }
   let turns : Map[String, ThreadTurn] = Map::new()
   turns.set("k-codex", turn)
@@ -195,7 +195,7 @@ test "parity(codex-model-failover): live subprocess codex app-server notificatio
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 1,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
 
   let parts = pieces::Pieces::new()

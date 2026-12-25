@@ -316,6 +316,7 @@ PLAN
   "station status") shift 2; exec "$station" status "$@" --data "$data" ;;
   "station id") shift 2; exec "$station" id "$@" --data "$data" ;;
   "lock status"|"lock reset") what=$2; shift 2; exec "$station" lock "$what" "$@" --data "$data" ;;
+  "engine "*) shift; exec "$station" engine "$@" --data "$data" ;;
   "heap "*) shift; exec "$station" heap "$@" --data "$data" ;;
   "worktree "*|"worktree"|"-C "*|"-C"*)
     if [ "${1:-}" = "-C" ]; then
@@ -374,5 +375,5 @@ PLAN
     fi
     echo "stillfail admin: no Node with admin-cli in $here/station or $here/bin; update ($cmd update) or reinstall still.fail" >&2
     exit 1 ;;
-  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
+  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
 esac

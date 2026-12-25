@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 
 // The threads a scope joins as the station stops, named while they run, so a stop that hangs says who it waits for.
@@ -25,10 +26,12 @@ fn count_in(running : Map[String, Int], name : String) -> Unit {
   running.set(name, running.get(name).unwrap_or(0) + 1)
 }
 
-fn count_out(running : Map[String, Int], name : String) -> Unit {
+// Whether one ran under `name`.
+fn count_out(running : Map[String, Int], name : String) -> Bool {
   match running.get(name) {
-    Some(n) if n > 1 => running.set(name, n - 1)
-    _ => { let _ = running.remove(name) }
+    Some(n) if n > 1 => { running.set(name, n - 1); true }
+    Some(_) => { let _ = running.remove(name); true }
+    None => false
   }
 }
 
@@ -36,14 +39,16 @@ pub fn ShutdownTracker::new(prefix~ : String = "owner", always~ : String = "") -
   ShutdownTracker::{ prefix, always, running: Mutex::new(Map::new()), shutdown_us: Mutex::new(0L) }
 }
 
+// Called on the thread `name` is for: the system names it so too, for a stack or `/proc` to say whose it is.
 pub fn ShutdownTracker::enter(self : ShutdownTracker, name : String) -> Unit {
+  host_runtime::name_thread(name)
   self.running.with_lock(fn(running) { count_in(running, name) })
 }
 
 // One running as `from` runs as `to` from now on, in one step: never missed between the two.
 pub fn ShutdownTracker::turn(self : ShutdownTracker, from : String, to : String) -> Unit {
   self.running.with_lock(fn(running) {
-    count_out(running, from)
+    let _ = count_out(running, from)
     count_in(running, to)
   })
 }
@@ -79,7 +84,7 @@ pub fn ShutdownTracker::slow(self : ShutdownTracker, name : String, now_us : Int
 
 // One running as `name` ended at `now_us`: how long after the stop began, where that is said (`slow`).
 pub fn ShutdownTracker::left(self : ShutdownTracker, name : String, now_us : Int64) -> Option[Int64] {
-  self.running.with_lock(fn(running) { count_out(running, name) })
+  self.running.with_lock(fn(running) { let _ = count_out(running, name) })
   self.slow(name, now_us)
 }
 
@@ -97,10 +102,19 @@ pub fn ShutdownTracker::leave(self : ShutdownTracker, name : String) -> Unit {
 }
 
 /// `body`, a step of what runs as `from`, run as `to` and said as one ended: which of its steps a stop waited for.
+/// Nothing ran as `from` (its caller is on a thread never named): nothing does after it either, or a stop would name for
+/// good a thread that is not there.
 pub fn ShutdownTracker::during[T](self : ShutdownTracker, from : String, to : String, body : () -> T) -> T {
-  self.turn(from, to)
+  let named = self.running.with_lock(fn(running) -> Bool {
+    let named = count_out(running, from)
+    count_in(running, to)
+    named
+  })
   let out = body()
-  self.turn(to, from)
+  self.running.with_lock(fn(running) {
+    let _ = count_out(running, to)
+    if named { count_in(running, from) }
+  })
   self.say_slow(to, self.slow(to, clock_monotonic_us()))
   out
 }

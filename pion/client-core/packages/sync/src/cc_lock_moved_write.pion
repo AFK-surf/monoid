@@ -164,7 +164,7 @@ fn ClientCore::moved_bindable(self : ClientCore, ws : String, sub : String) -> O
     Some(s) => s
     None => return None
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(k) => k
     None => return None
   }
@@ -219,7 +219,7 @@ fn ClientCore::moved_bind_said(self : ClientCore, ws : String, sub : String) -> 
     Some(x) => x
     None => return None
   }
-  let sign = match self.lock_writes.sign {
+  let sign = match self.signer_for_key(key) {
     Some(s) => s
     None => return None
   }

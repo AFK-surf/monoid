@@ -149,7 +149,7 @@ fn ProfileDoor::handle_host_status_ask(
   if restricted != "" && station_drivers::account_restricted(restricted) {
     let was_restricted = stored_is_restricted_blocked(stored_q)
     if !was_restricted {
-      write_restricted_quota_status(db, profile_id, restricted, now_ms)
+      write_restricted_quota_status(db, failover_words_for(w_opt, self.data), profile_id, restricted, now_ms)
       let prof_opt = profile_from_config(w_opt, self.data, profile_id)
       self.notify_restricted_once(w_opt, profile_id, prof_opt, now_ms)
       self.status_moved(profile_id)
@@ -316,7 +316,7 @@ fn ProfileDoor::block_local_restricted(
   self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   let was_restricted = stored_is_restricted_blocked(stored_q)
-  write_restricted_quota_status(db, id, reason, now_ms)
+  write_restricted_quota_status(db, failover_words_for(w_opt, self.data), id, reason, now_ms)
   if !was_restricted {
     self.notify_restricted_once(w_opt, id, Some(prof), now_ms)
     self.status_moved(id)
@@ -549,6 +549,7 @@ fn ProfileDoor::drain_share_events_at(
       host_upkeep::ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req) => {
         if self.handle_host_status_ask(w_opt, db, pid, recheck, restricted, req, now_ms, owner_opt=Some(owner), verify_restricted=verify_restricted) { changed = true }
       }
+      host_upkeep::ShareEvent::ProfilesChanged => changed = true
       host_upkeep::ShareEvent::TeamTryAsk(pid, req) => self.team_try_for_peer(w_opt, db, owner, pid, req)
       host_upkeep::ShareEvent::PoolConfigured(ops) => {
         let words = match w_opt { Some(w) => host_upkeep::config_lang(w, self.data); None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
@@ -572,13 +573,11 @@ fn drain_borrow_wake(
 ) -> Bool {
   phase(PHASE_BORROW_RENEW)
   owner.borrow.renew(w, s, owner.data, owner)
-  phase(PHASE_BORROW_HOMES)
-  let homes = owner.borrow.homes_made(w, owner.data)
   phase(PHASE_BORROW_STATUSES)
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   phase(PHASE_BORROW_EVENTS)
   let ev_changed = profiles.drain_share_events_at(Some(w), db, owner, owner.wall_ms(w))
-  if homes || owner.borrow.publish_placed || ev_changed { owner.borrow.publish_placed = false; publish() }
+  if owner.borrow.publish_placed || ev_changed { owner.borrow.publish_placed = false; publish() }
   phase(PHASE_BORROW_DRAIN)
   let drained = owner.borrow.drain(w)
   // (after: what a lender said with an answer is heard before the answer is, so whoever goes on with it knows)
@@ -618,7 +617,7 @@ fn ProfileDoor::handle_restricted_report(
   self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   let was_restricted = stored_is_restricted_blocked(stored_q)
-  write_restricted_quota_status(db, id, reason, now_ms)
+  write_restricted_quota_status(db, failover_words_for(w_opt, self.data), id, reason, now_ms)
   let prof_opt = profile_from_config(w_opt, self.data, id)
   let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
   if !borrowed {
@@ -663,7 +662,7 @@ fn ProfileDoor::apply_restricted_host_said(
     }
   }
   // Older host ignored `restricted` (answered `ok`) or unreachable: keep local block and alert managers here.
-  write_restricted_quota_status(db, id, reason, now_ms)
+  write_restricted_quota_status(db, failover_words_for(w_opt, self.data), id, reason, now_ms)
   let prof_opt = profile_from_config(w_opt, self.data, id)
   self.notify_restricted_once(w_opt, id, prof_opt, now_ms)
   true

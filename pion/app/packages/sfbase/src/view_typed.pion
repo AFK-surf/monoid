@@ -1,0 +1,44 @@
+import "codec"
+import "core_bus"
+
+/// Topic `name`'s value `v` as the struct the core made it (`core_bus::is_view_topic`): the one it came with, one kept
+/// beside it as it was last said, or read of its JSON (a source of made-up words, a recording).
+fn view_said(name : String, v : Option[codec::Json]) -> Option[core_bus::TypedView] {
+  guard v is Some(value) else { return Option::None }
+  if (chats_typed_lookup.v)(value) is Some(view) { return Some(view) }
+  for l in last_said.v {
+    if physical_equal(l.value, value) && l.typed is Some(view) { return Some(view) }
+  }
+  (json_read_once.v)(value, name, fn() { core_bus::view_read(name, value.stringify()) })
+}
+
+pub fn workload_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkloadView] {
+  match view_said("usageWorkload", v) { Some(core_bus::TypedView::UsageWorkload(x)) => Some(x); _ => Option::None }
+}
+
+pub fn usage_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedUsageView] {
+  match view_said("usage", v) { Some(core_bus::TypedView::Usage(x)) => Some(x); _ => Option::None }
+}
+
+pub fn station_move_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationMoveView] {
+  match view_said("stationMove", v) { Some(core_bus::TypedView::StationMove(x)) => Some(x); _ => Option::None }
+}
+
+pub fn usage_recap_of(v : Option[codec::Json]) -> Option[core_bus::TypedUsageRecapView] {
+  match view_said("usageRecap", v) { Some(core_bus::TypedView::UsageRecap(x)) => Some(x); _ => Option::None }
+}
+
+/// The sessions a station's connect could deliver into, none while not answered.
+pub fn connect_candidates_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedConnectCandidate] {
+  match view_said("connectCandidates", v) { Some(core_bus::TypedView::ConnectCandidates(x)) => x.candidates.items; _ => ImmArray::new() }
+}
+
+/// 远程's folders and bookmarks of a workspace, each list in its order, none while not answered.
+pub fn remote_records_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedRemoteFolder], ImmArray[core_bus::TypedRemoteItem]) {
+  match view_said("wsRecords", v) { Some(core_bus::TypedView::WsRecords(x)) => (x.folders.items, x.items.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
+/// The stations' folders of a workspace and what is in them, each list in its order, none while not answered.
+pub fn station_records_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
+  match view_said("stationRecords", v) { Some(core_bus::TypedView::StationRecords(x)) => (x.folders.items, x.items.items); _ => (ImmArray::new(), ImmArray::new()) }
+}

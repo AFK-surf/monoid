@@ -11,7 +11,11 @@ struct SteerQueue {
   enabled : Bool
   numbered : Bool
   codex : Bool
+  // Its agent says as it reads a message (Claude Code): what it was given and has not read is kept (written_steers.pion).
+  exact : Bool
   mut seq : Int
+  // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
+  mut said : Bool
   mut read : Int
   mut declared_read : Int
   echoes : Map[Int, Bool]
@@ -24,7 +28,7 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", seq: 0, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [] }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [] }
 }
 
 fn Running::refresh_unread(self : Running) -> Unit {
@@ -36,7 +40,8 @@ fn Running::refresh_unread(self : Running) -> Unit {
 }
 
 // Keep the head until its transaction succeeds. Later writes are still pending in SQLite.
-fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, upto : Int, at : Int64) -> Result[Unit, sql_db::SqlError] {
+// `read` false: marked for the next station alone, its process has yet to read them (written_steers.pion).
+fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, upto : Int, at : Int64, read~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
   let q = r.queue
   let mut committed = 0
   let mut failure : Option[sql_db::SqlError] = None
@@ -44,7 +49,7 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
     if b.seq > upto { break }
     let p = b.pending
     link_took(owner, key, r.turn, p, false)
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn) {
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact) {
       Ok(v) => v
       Err(e) => { failure = Some(e); break }
     }
@@ -145,10 +150,12 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
     Wrote => {
       if seq != q.seq { return Ok(false) }
       if let Some(p) = r.pending {
+        let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
         q.written.push(WrittenInput::{ seq, pending: p, text: q.text })
         r.pending = None
         q.text = ""
         q.message_given()
+        kept?
       }
     }
     Rejected => {

@@ -472,6 +472,9 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
     for i in 0..<told.length() {
       (told[i].1)(ok && told[i].0 == written_root)
     }
+    if ok && !w.again && w.kept {
+      self.self_heal_check_soon()
+    }
     // (the next pin's write, or what a pin taken back goes back to on the disk where it is not there, or what was kept
     // beside a lock let go of)
     if w.again || (!w.aside_kept && (back || (w.deleting && w.kept)) && self.lock_writes.person_writes.get(sub) is Some(_)) {

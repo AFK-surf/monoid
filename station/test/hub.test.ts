@@ -4863,7 +4863,7 @@ test("a model's own limit passes over that model alone on its account: its other
 
 test("a failure whose words name no limit, where the allowance asked again shows one, is not moved: its notice offers 重新分配账号", async () => {
   // 2026-11-14: Claude Code said "You've hit your Fable limit · resets …", which no words here named; read as the model
-  // failing, the chat stayed on its account and failed four times over. 左子健: 「查了额度不要自动切，提示的时候带个重新分配账号的按钮」.
+  // failing, the chat stayed on its account and failed four times over. 「查了额度不要自动切，提示的时候带个重新分配账号的按钮」.
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   r.edit((raw) => {

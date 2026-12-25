@@ -601,7 +601,7 @@ class ViewSession {
   readonly #privateClip: boolean;
   /// What the screen's clipboard last held as this view knows it (said to it, or set by it): the same again is no new
   /// copy. Windows bumps its clipboard's number several times for one copy (an app's delayed rendering, clipboard
-  /// history), each read the same text: said once, not a toast each (pengxiao, 2026-11-12).
+  /// history), each read the same text: said once, not a toast each (2026-11-12).
   #clipKnown: Buffer | null = null;
   #unlogin: () => void = () => {};
   #unpasskey: () => void = () => {};

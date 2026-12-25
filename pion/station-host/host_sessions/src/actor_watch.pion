@@ -90,6 +90,17 @@ let SUB_AUX_DEVICES : Int = 54
 let SUB_AUX_RIGS : Int = 55
 let SUB_AUX_SCREENS : Int = 56
 let SUB_AUX_SUMMARY : Int = 57
+let SUB_START_OPEN : Int = 60
+let SUB_START_RECOVER : Int = 61
+let SUB_START_RUNNERS : Int = 62
+let SUB_START_MCP : Int = 63
+let SUB_START_TRANSCRIPTS : Int = 64
+let SUB_START_ACCOUNTS : Int = 65
+let SUB_START_MODELS : Int = 66
+let SUB_START_TURNS : Int = 67
+let SUB_START_WAITS : Int = 68
+let SUB_START_INBOX : Int = 69
+let SUB_START_WORKERS : Int = 70
 
 // The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent, the accounts' summary).
 let PHASE_PUBLISH_FLUSH : Int = 1
@@ -104,21 +115,22 @@ let PHASE_ROUND_MODELS : Int = 9
 let PHASE_ROUND_LENT : Int = 10
 let PHASE_ROUND_QUOTAS : Int = 11
 let PHASE_BORROW_RENEW : Int = 12
-let PHASE_BORROW_HOMES : Int = 13
-let PHASE_BORROW_STATUSES : Int = 14
-let PHASE_BORROW_EVENTS : Int = 15
-let PHASE_BORROW_DRAIN : Int = 16
-let PHASE_BORROW_REPLAY : Int = 17
-let PHASE_SUMMARY_CONFIG : Int = 18
-let PHASE_SUMMARY_ACCOUNTS : Int = 19
-let PHASE_SUMMARY_WORKSPACES : Int = 20
+let PHASE_BORROW_STATUSES : Int = 13
+let PHASE_BORROW_EVENTS : Int = 14
+let PHASE_BORROW_DRAIN : Int = 15
+let PHASE_BORROW_REPLAY : Int = 16
+let PHASE_SUMMARY_CONFIG : Int = 17
+let PHASE_SUMMARY_ACCOUNTS : Int = 18
+let PHASE_SUMMARY_WORKSPACES : Int = 19
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
-// station (and counting it a failure, `is_abnormal_exit_how`) as it does a Node silent for its heartbeat's 90 s
-// (station/native/launcher/src/lifecycle.rs): every chat waits on the actor, so a station whose actor stalled is up for
-// nothing.
+// station as it does for a Node silent for its heartbeat's 90 s: every chat waits on the actor, so a station whose
+// actor stalled is up for nothing.
 let STALL_END_MS : Int64 = 90000L
+// What it exits with then (EX_TEMPFAIL), for that alone: the launcher counts it apart from crashes
+// (pion/launcher/launcher/src/stall.pion). A stop that ran out of time still exits 1: it was asked for.
+let STALL_EXIT : Int = 75
 let WATCH_LOOK_MS : Int64 = 1000L
 // A look that came back with the wall clock this far ahead of the monotonic one, or this far past what it asked to
 // wait, slept or was frozen (the machine asleep, a VM paused, the process stopped): the launcher's `WAKE_JUMP`
@@ -203,6 +215,18 @@ fn sub_step_name(step : Int, sub : Int) -> String {
     if sub == SUB_STOP_TAR_WAITERS { return "tar_waiters" }
     if sub == SUB_STOP_FINISH_ACTIVE { return "finish_active" }
     if sub == SUB_STOP_SCOPE_JOIN { return "scope_join" }
+  } else if step == STEP_STARTING {
+    if sub == SUB_START_OPEN { return "open" }
+    if sub == SUB_START_RECOVER { return "recover" }
+    if sub == SUB_START_RUNNERS { return "runners" }
+    if sub == SUB_START_MCP { return "managed_mcp" }
+    if sub == SUB_START_TRANSCRIPTS { return "transcripts" }
+    if sub == SUB_START_ACCOUNTS { return "accounts" }
+    if sub == SUB_START_MODELS { return "model_servers" }
+    if sub == SUB_START_TURNS { return "turns" }
+    if sub == SUB_START_WAITS { return "waits" }
+    if sub == SUB_START_INBOX { return "inbox" }
+    if sub == SUB_START_WORKERS { return "workers" }
   }
   ""
 }
@@ -220,7 +244,6 @@ fn phase_name(phase : Int) -> String {
   else if phase == PHASE_ROUND_LENT { "lent_health" }
   else if phase == PHASE_ROUND_QUOTAS { "quotas" }
   else if phase == PHASE_BORROW_RENEW { "renew" }
-  else if phase == PHASE_BORROW_HOMES { "homes" }
   else if phase == PHASE_BORROW_STATUSES { "statuses" }
   else if phase == PHASE_BORROW_EVENTS { "events" }
   else if phase == PHASE_BORROW_DRAIN { "drain" }
@@ -343,10 +366,15 @@ fn woke(before_wall : Int64, before_mono : Int64, asked_ms : Int64, after_wall :
 }
 
 // Where a stall is counted from after a look (`since`, and whether a wake renewed it since the actor last went round):
-// a wake counts it from now, once until the actor goes round again, as the launcher's `note_wake` renews a Node's
-// heartbeat window once until its next heartbeat; so a stall the sleep made is not ended, and a real one still is.
-fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64) -> (Int64, Bool) {
-  if woke && !renewed { (now, true) } else { (since, renewed) }
+// a wake counts it from now, once until the actor goes round again; a later one only leaves out the time asleep
+// (`slept`: what the wait overshot by, none where the clock stands still in sleep, as Linux's does). So no sleep ends a
+// station, however often the lid is closed on one step, and a real stall still does after 90 s awake.
+fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64, slept : Int64) -> (Int64, Bool) {
+  if !woke { (since, renewed) } else if renewed { (since + slept, true) } else { (now, true) }
+}
+
+fn overshot(before_mono : Int64, asked_ms : Int64, after_mono : Int64) -> Int64 {
+  if after_mono - before_mono > asked_ms { after_mono - before_mono - asked_ms } else { 0L }
 }
 
 // Whether Linux PSI shows extreme host IO starvation across `elapsed_ms`: at least 75% `io_some` wait and 50% `io_full`
@@ -504,17 +532,20 @@ fn watch_failure_message(reason : String, label : String, takeover : String, pre
   "sessions actor: " + reason + ", on " + label + "; the process ends without it, " + takeover + pressure
 }
 
-fn report_watch_failure(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], still : Array[String] = []) -> Unit {
+// Says why, and ends the process with `code`: nothing here waits for the disk past `end_with_log_kept`'s time, for a disk
+// that does not answer is what a station stands still on.
+fn end_failed(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], code~ : Int, still~ : Array[String] = [], step~ : String = "") -> Unit {
   io_eprintln(w, msg)
   host_upkeep::station_log_error(w, "sessions", msg, fields)
   // The exporter may not flush before exit. The next station reads this file once.
-  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
-    origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still,
-  })
+  host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(code) }, crash=Some((data, host_upkeep::NodeCrash::{
+    origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still, step: step,
+  })))
 }
 
 // A stall said, kept until the actor goes on: where it was as it was said (what the stall's own line names, so the two
-// are counted as one), and since when. A wake counts it anew (`after_look`), more time for a starved disk does not.
+// are counted as one), and since when. A wake moves that as it moves the watch's own count (`after_look`): the first
+// counts it anew, a later one leaves out the time asleep. More time for a starved disk (`io_grace`) moves the watch's alone.
 struct StallSaid {
   // The step counted (`ActorWatch.rounds`).
   round : Int
@@ -527,8 +558,8 @@ struct StallSaid {
   pressure : Option[station_ops::Pressure]
 }
 
-fn StallSaid::since(self : StallSaid, from : Int64) -> StallSaid {
-  StallSaid::{ ..self, from }
+fn StallSaid::moved(self : StallSaid, by : Int64) -> StallSaid {
+  StallSaid::{ ..self, from: self.from + by }
 }
 
 fn StallSaid::label(self : StallSaid) -> String { step_label(self.step, self.req_kind, sub_step=self.sub_step, phase=self.phase) }
@@ -541,17 +572,50 @@ fn StallSaid::ended(self : StallSaid, now : Int64, pressure : String, made : Ove
   fields
 }
 
+// The stacks asked for through `asks`, one at a time, on a thread of its own: the run directory, the sample's file and
+// its child all wait on the disk, which the watch never does. A sample under way as `asks` closes is ended.
+fn run_samples(w : World, data : String, asks : host_runtime::BoundedChan[Int]) -> Unit {
+  while asks.recv().is_some() {
+    match start_sample(w, data, host_shim::pid()) {
+      Some((child, file)) => {
+        let mut taking = true
+        while taking {
+          match proc::child_try_wait(w, child) {
+            Ok(None) => {
+              // timer: a child's exit has nothing to wait on here but the watch's own look
+              if asks.recv_timeout(WATCH_LOOK_MS) is Ok(None) { taking = false }
+            }
+            _ => taking = false
+          }
+        }
+        end_sample(w, Some((child, file)))
+      }
+      None => ()
+    }
+  }
+}
+
 // The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on,
 // and once the station is ready one going on for `STALL_END_MS` ends the process. Once `shutdown_started` or `stop` is
 // told, an actor that does not begin stopping, or does not end it, has the process end without it.
+// It never waits for the disk: its lines go to the log's writer, its stacks to `run_samples`.
 fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None) -> Unit {
+  host_runtime::name_thread("actor-watch")
+  let samples : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_samples(w, data, samples) })
+    self.look(w, data, version, stop, shutdown_started, samples)
+    samples.close()
+  })
+}
+
+fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken], samples : host_runtime::BoundedChan[Int]) -> Unit {
   let mut seen = self.rounds.load()
   let mut since = clock_monotonic_us() / 1000L
   let mut since_pressure = station_ops::pressure_now()
   let mut said : Option[StallSaid] = None
   let mut shutdown_at = -1L
   let mut enter_at = -1L
-  let mut sampling : Option[(proc::Child, String)] = None
   // (ready once the actor has left its startup: its first round comes after the station said it is ready)
   let mut ready = false
   // (a wake counted the stall from then, not again until the actor goes round)
@@ -565,31 +629,10 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       _ => ()
     }
     let now = clock_monotonic_us() / 1000L
-    let (from, renewing) = after_look(since, renewed, woke(before_wall, before_mono, WATCH_LOOK_MS, clock_now_ms(w), now), now)
-    if from != since { match said { Some(s) => said = Some(s.since(from)); None => () } }
+    let (from, renewing) = after_look(since, renewed, woke(before_wall, before_mono, WATCH_LOOK_MS, clock_now_ms(w), now), now, overshot(before_mono, WATCH_LOOK_MS, now))
+    if from != since { match said { Some(s) => said = Some(s.moved(from - since)); None => () } }
     since = from
     renewed = renewing
-    match sampling {
-      Some((child, file)) => match proc::child_try_wait(w, child) {
-        Ok(Some(st)) => {
-          proc::child_close(w, child)
-          let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
-          if settle_sample_file(file, ok) {
-            io_eprintln(w, "sessions actor: every thread's stack in " + file)
-          }
-          sampling = None
-        }
-        Err(_) => {
-          let _ = proc::child_kill_tree(w, child)
-          let _ = proc::child_wait(w, child)
-          proc::child_close(w, child)
-          let _ = station_sys::unlink(file)
-          sampling = None
-        }
-        Ok(None) => ()
-      }
-      None => ()
-    }
     let step = self.step.load()
     let req_kind = self.request()
     if step != STEP_STARTING { ready = true }
@@ -607,9 +650,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
           let pressure_suffix = watch_pressure(since_pressure)
           let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
           let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still), "the next station taking over", pressure_suffix)
-          report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, phase=phase, still=still), still=still)
-          end_sample(w, sampling)
-          host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
+          samples.close()
+          end_failed(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, phase=phase, still=still), code=1, still=still)
         }
         None => ()
       }
@@ -652,9 +694,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
         continue
       }
       let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step, phase=phase), "the launcher starting the next station", pressure_suffix)
-      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
-      end_sample(w, sampling)
-      host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
+      samples.close()
+      end_failed(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase), code=STALL_EXIT, step=step_label(step, req_kind, sub_step=sub_step, phase=phase))
     }
     if said.is_some() || !stalled(step, now - since) { continue }
     let sub_step = self.sub_step.load()
@@ -665,7 +706,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
     // (said first: a sample takes seconds, and may not be had at all)
     io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still) + pressure_suffix)
     host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", with_made(watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step, phase=phase, still=still), self.made, seen))
-    if sampling is None { sampling = start_sample(w, data, host_shim::pid()) }
+    // (one at a time: none asked while one is taken)
+    let _ = samples.try_send(0)
   }
-  end_sample(w, sampling)
 }

@@ -133,10 +133,14 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
+// Whether a call in `place` (`mcp_scope_of`) is of the station's own tools where it names one: on `/mcp`'s merged list
+// and on `core`, never on `plugins` or another server's.
+fn station_scope(place : String) -> Bool { place == "" || place == "core" }
+
 // The tool a call names, for a log: one of the station's own (the one `station_tool` runs, where it is), else "other".
 fn mcp_call_kind(place : String, name : String, args : base_codec::Json) -> String {
   let name = if name == "station_tool" && field(args, "name").trim() != "" { field(args, "name").trim() } else { name }
-  let own = !place.starts_with("x:") && place != "plugins" && (name == "station_tool" || find_tool_decl(name).is_some())
+  let own = station_scope(place) && (name == "station_tool" || find_tool_decl(name).is_some())
   if own { name } else { "other" }
 }
 
@@ -402,6 +406,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       Ok(raw_call) => {
         let mut call_name = raw_call.name
         let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
+        // What a tool reached through `station_tool` takes, said with its refusal: its parameters were never declared, so
+        // the next try is no guess (mcp.ts `reached`, `withParameters`).
+        let mut takes : Option[String] = None
         done.says(mcp_call_kind(mcp_scope, call_name, call_args))
         hold_call(owner, session, mcp_scope, call_name, call_args, id, done, owner.mono_ms())
         if mcp_scope.starts_with("x:") {
@@ -453,7 +460,13 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           let mut own_tool = false
           match cmft_indirect(if mcp_scope == "core" { [] } else { owner.cmft.tools(session) }, target, base_codec::json_get(call_args, "arguments")) {
             OwnIndirect::Said(text, err) => return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(text, err) }.to_json()))
-            OwnIndirect::Run => own_tool = true
+            OwnIndirect::Run => {
+              own_tool = true
+              for it__ in owner.cmft.tools(session) {
+                let (exported, _, _, own) = it__
+                if exported == target { takes = Some(station_tools::parameters_said(target, prop(own, "inputSchema"))) }
+              }
+            }
             OwnIndirect::NotOwn => ()
           }
           if !own_tool && !isolated && !external && is_link_tool(target) {
@@ -471,13 +484,13 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             // (a third-party server's tool, this station's or another's: reached as the station's own)
             match (owner.mcp, base_codec::json_get(call_args, "arguments")) {
               (Some(m), Some(Obj(fs))) if !no_plugins && find_tool_decl(target).is_none() && is_plugin_tool(w, target) && m.plugins.is_some() =>
-              return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done)
+              return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done, indirect=true)
               (Some(m), None) | (Some(m), Some(Null)) if !no_plugins && find_tool_decl(target).is_none() && is_plugin_tool(w, target) && m.plugins.is_some() =>
               return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, None, id, done)
               (Some(m), Some(Obj(fs))) if mcp_scope != "core" && !external && !owner.cmft.is_shadowed_global(session, target) && find_tool_decl(target).is_none() && target.contains("__") => {
                 // (reached through station_tool as called by name: refused alike while in no workspace, mcp.ts `outward`)
                 if !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
-                if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done) { return None }
+                if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done, indirect=true) { return None }
                 return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
               }
               _ => ()
@@ -494,18 +507,21 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Some(sub_args) => {
                 call_name = target
                 call_args = sub_args
+                // (a tool kept back while the station is in no workspace is refused for that, whatever it was given)
+                if session_member(w, owner.data, workspace) || !station_tools::is_outward(target, false) { takes = Some(station_tools::parameters_said(target, decl.input_schema)) }
               }
             }
           }
         }
         if !isolated && !external && is_link_tool(call_name) { return link_tool(owner, session, id, call_name, call_args, done) }
+        let done = match takes { Some(said) => done.takes(said); None => done }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }
         // (an external user's chat posts and reads in its own threads alone: plugin_external.pion)
         if external && (call_name == "chat_post" || call_name == "chat_history") && !plugin_external_thread(db,session,field(call_args,"to")) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(PLUGIN_EXTERNAL_REFUSAL,true)}.to_json())) }
         if mcp_scope != "core" {
           if owner.cmft.has_tool(session,call_name) && !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
-          match cmft_call(db, owner, session, base_codec::json_stringify(id), call_name, call_args, done) { Some(Some(r)) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:r}.to_json())); Some(None) => return None; None => () }
+          match cmft_call(db, owner, session, base_codec::json_stringify(id), call_name, call_args, done) { Some(Some(r)) => return Some(with_takes(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:r}.to_json()),takes)); Some(None) => return None; None => () }
         }
         let decl = match find_tool_decl(call_name) {
           Some(d) => d
@@ -521,7 +537,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             _ => return Some(failure(id, -32602, "unknown tool: " + call_name))
           }
         }
-        let coerced = station_tools::typed_args(call_args, decl.input_schema)
+        let coerced = station_tools::typed_args(aliased_tool_args(call_name, call_args), decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
         let tool_span = match traces { Some(tr) => tr.start_root(); None => None }
         let done = match (tool_span, mcp_trace_done) {
@@ -529,6 +545,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           _ => done
         }
         let out = mcp_dispatch_tool_call(w, workers, stop, db, jobs, schedule, owner, session, token, workspace, isolated, id, call_name, coerced, plane, upkeep, vault, remoting, waits, grants, connect_pool, devices, connects, moves, done, passwords=passwords, app=app, runs=runs, on_configured=on_configured, submit_settings=submit_settings, updates=updates)
+        let out = match out { Some(r) => Some(with_takes(r, takes)); None => None }
         return mcp_finish_sync_tool_call(traces, tool_span, call_name, runtime, out)
       }
     }
@@ -599,8 +616,14 @@ fn mcp_request_stop(owner_stop : host_runtime::CancelToken, done : host_http::Pe
   }
 }
 
+// A tool's answer given at once, with what the tool takes said after its refusal (`takes`).
+fn with_takes(r : host_http::Reply, takes : Option[String]) -> host_http::Reply {
+  match takes { Some(said) => reply(r.status, host_http::refusal_said(r.body, said)); None => r }
+}
+
 fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, session : String, token : String, workspace : Option[String], isolated : Bool, id : base_codec::Json, call_name : String, coerced : base_codec::Json, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", runs : Option[VaultRuns] = None, on_configured : Option[(String, ConfigureEffect) -> Unit] = None, submit_settings : Option[(String,base_codec::Json,String,SettingsDestination) -> Option[host_http::Reply]] = None, updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
   let req_stop = mcp_request_stop(owner.stop, done)
+  let coerced = if call_name == "chat_create" { with_preset_station(coerced, fn(name) { find_preset_by_name_or_id(w, owner.data, name, ws=workspace) }) } else { coerced }
   let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:isolated}
   let tool_out = match station_tools::check_call_guard(ctx,call_name,false,coerced) {
     Some(why) => text_result(why,true)
@@ -716,7 +739,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
             let cloud = remoting.cloud_state()
             let home = field(cloud,"workspace")
             let ws = workspace.unwrap_or(home)
-            chat_query(db,session,call_name,coerced,caller_ws=ws,home_ws=home,own_station=field(cloud,"station"),now=clock_now_ms(w))
+            chat_query(db,session,call_name,coerced,caller_ws=ws,home_ws=home,own_station=field(cloud,"station"),now=clock_now_ms(w),data=owner.data,people=owner.people,cloud=Some(cloud))
           }
         }
         match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
@@ -940,7 +963,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           } else {
             match letter_paths(coerced) {
               Err(e) => text_result(e,true)
-              Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text},caller_ws=ws,target_ws=target_ws,home_ws=home,on_rows=owner_rows_sink(owner))
+              Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text},caller_ws=ws,target_ws=target_ws,home_ws=home,on_rows=owner_rows_sink(owner),data=owner.data)
               Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done,now=clock_now_ms(w),caller_ws=ws,target_ws=target_ws,home_ws=home,drive_state=remoting.connects_drive) {
                 None => return None
                 Some(why) => text_result(why,true)

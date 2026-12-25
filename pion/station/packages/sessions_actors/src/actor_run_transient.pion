@@ -392,7 +392,12 @@ pub fn ActorsGen::fire_open_retry_k(self : ActorsGen, a : Actor, k : (effect::Ex
             effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
             effect::Exit::Succeeded(true) => done(effect::Exit::Succeeded(()))
             effect::Exit::Succeeded(false) => {
-              self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+              if take_kept_retry(a) is Some(r) {
+                self.log(a, "info", "trying again a failed startup", [("kind", sessions_core::jstr(r.kind))])
+                self.start_kept_retry_k(a, r, done)
+                return
+              }
+              self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                 match ex_hp {
                   effect::Exit::Interrupted => done(effect::Exit::Interrupted)
                   effect::Exit::Failed(e) => done(effect::Exit::Failed(e))

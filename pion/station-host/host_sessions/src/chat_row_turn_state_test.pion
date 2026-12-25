@@ -1,0 +1,185 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+// A chat row says what its agent declared of an open turn only where the row asks a person something, or once the turn
+// ended or its process no longer runs: nothing is told as it declares, and the true state is told however it stops.
+
+fn crt_run(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+}
+
+// The row last told, as it is.
+fn crt_row(ev : MemberEvents, key~ : String = "s1") -> base_codec::Json {
+  let told = match ev.shared.told { Some(m) => m; None => panic("no baseline") }
+  for id in told.keys() {
+    let row = match base_codec::json_parse(told[id]) { Ok(j) => j; Err(_) => panic("row") }
+    match base_codec::json_get(row, "agents") {
+      Some(base_codec::Json::Arr(agents)) => { for a in agents { if field(a, "key") == key { return row } } }
+      _ => ()
+    }
+  }
+  panic("no row of " + key)
+}
+
+fn crt_agent(row : base_codec::Json, key~ : String = "s1") -> base_codec::Json {
+  match base_codec::json_get(row, "agents") {
+    Some(base_codec::Json::Arr(agents)) => { for a in agents { if field(a, "key") == key { return a } } }
+    _ => ()
+  }
+  panic("no agent " + key)
+}
+
+fn crt_turn(ev : MemberEvents) -> base_codec::Json {
+  match base_codec::json_get(crt_agent(crt_row(ev)), "lastTurn") { Some(t) => t; None => panic("no turn") }
+}
+
+// The state the store has of the session's latest turn is the one the row says.
+fn crt_true(ev : MemberEvents, db : sql_db::Db, dir : String, what : String, running~ : Bool = false) -> Unit {
+  let agent = crt_agent(crt_row(ev))
+  if (field(agent, "process") == "running") != running { panic(what + ": process " + field(agent, "process")) }
+  let detail = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "zh", "summary", [("key", base_codec::json_str("s1"))], 5000L, host_runtime::CancelToken::new())
+  let whole = match base_codec::json_parse(detail.body.to_string()) { Ok(j) => j; Err(_) => panic("detail") }
+  let session = match base_codec::json_get(whole, "session") { Some(s) => s; None => whole }
+  let kept = match base_codec::json_get(session, "lastTurn") { Some(t) => t; None => panic(what + ": no detail") }
+  let said = crt_turn(ev)
+  for k in ["declared", "ending", "need", "about", "waitSeconds", "waitFor", "waitWatch", "outcome", "detail", "startedAt", "endedAt"] {
+    let a = base_codec::json_stringify(base_codec::json_get(said, k).unwrap_or(base_codec::json_null()))
+    let b = base_codec::json_stringify(base_codec::json_get(kept, k).unwrap_or(base_codec::json_null()))
+    if a != b { panic(what + ": " + k + " says " + a + ", kept " + b) }
+  }
+}
+
+// The row says the open turn as one its agent declared nothing of.
+fn crt_quiet(ev : MemberEvents, what : String) -> Unit {
+  let turn = crt_turn(ev)
+  match base_codec::json_get(turn, "declared") { Some(base_codec::Json::Null) => (); _ => panic(what + ": says declared") }
+  for k in ["ending", "need", "about", "waitSeconds", "waitFor", "waitWatch"] {
+    if base_codec::json_get(turn, k).is_some() { panic(what + ": says " + k) }
+  }
+}
+
+let CRT_WAITS : String = "UPDATE turns SET declared='waiting',need='the build',wait_seconds=600,wait_for='the build',wait_watch=1,about_thread=1,about_n=2,about_ts='1.2' WHERE id='t1'"
+
+// It declares, takes it back and declares again, nothing told; then `stop`, and one read tells the row as it is.
+fn crt_case(w : World, name : String, stop : (String, sql_db::Db, TurnOwner, SessionEngine) -> Unit) -> Unit {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-state-" + name)
+  for sql in [CRT_WAITS, "UPDATE turns SET declared=NULL,wait_seconds=NULL WHERE id='t1'", "UPDATE turns SET declared='all_done',need=NULL,wait_for=NULL,wait_watch=NULL WHERE id='t1'", CRT_WAITS] {
+    crt_run(db, sql)
+    if crp_round(ev, db, owner, change=true) != 0 { panic(name + ": a state while it runs is told: " + sql) }
+    crt_quiet(ev, name)
+  }
+  stop(dir, db, owner, engine)
+  if crp_round(ev, db, owner) != 1 { panic(name + ": the stop is told once") }
+  crt_true(ev, db, dir, name)
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row state: told as its turn ends" (w : World) {
+  crt_case(w, "end", fn(dir, db, owner, engine) { crp_end(dir, db, owner, engine, None) })
+}
+
+test "chat row state: told as its process crashes" (w : World) {
+  crt_case(w, "crash", fn(dir, db, owner, engine) { crp_end(dir, db, owner, engine, Some("agent disconnected")) })
+}
+
+test "chat row state: told as a person stops it" (w : World) {
+  crt_case(w, "stop", fn(dir, db, owner, engine) {
+    owner.stopping.set("s1", "t1")
+    crp_end(dir, db, owner, engine, Some("agent stopped"))
+  })
+}
+
+test "chat row state: told as its process stops before its end is written, then its end" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-state-process-first")
+  crt_run(db, CRT_WAITS)
+  if crp_round(ev, db, owner, change=true) != 0 { panic("declared while it runs") }
+  owner.active_drop("s1")
+  if crp_round(ev, db, owner) != 1 { panic("the process's stop is told") }
+  crt_true(ev, db, dir, "process first")
+  if field(crt_turn(ev), "declared") == "" { panic("no state") }
+  crt_run(db, "UPDATE turns SET ended_at=5000,outcome='completed' WHERE id='t1'")
+  if crp_round(ev, db, owner, change=true) != 1 { panic("the end is told") }
+  crt_true(ev, db, dir, "process first, ended")
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row state: told as its end is written while its process runs on, then its process's stop" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-state-end-first")
+  crt_run(db, CRT_WAITS)
+  if crp_round(ev, db, owner, change=true) != 0 { panic("declared while it runs") }
+  crt_run(db, "UPDATE turns SET ended_at=5000,outcome='completed' WHERE id='t1'")
+  if crp_round(ev, db, owner, change=true) != 1 { panic("the end is told") }
+  crt_true(ev, db, dir, "end first", running=true)
+  if field(crt_turn(ev), "declared") == "" { panic("no state") }
+  owner.active_drop("s1")
+  if crp_round(ev, db, owner) != 1 { panic("the process's stop is told") }
+  crt_true(ev, db, dir, "end first, stopped")
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row state: a station taking over keeps it quiet for a turn it took up, tells it of one gone" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-state-restart")
+  crt_run(db, CRT_WAITS)
+  if crp_round(ev, db, owner, change=true) != 0 { panic("declared while it runs") }
+  let pid = host_shim::pid().to_int64()
+  ev.hand_over()
+  let kept = StatusProcesses::new()
+  let _ = register_read_status_procs(dir, kept)
+  let took = crp_events(dir, db, kept, Some(pid))
+  if took.shared.told.is_none() { panic("rows not handed over") }
+  let took_owner = TurnOwner::{ ..owner, status_procs: Some(kept) }
+  took.recheck_running_rows()
+  sync_owner_read_procs(took_owner)
+  if crp_round(took, db, took_owner) != 0 { panic("taken up and told") }
+  crt_quiet(took, "taken up")
+  took.hand_over()
+  let none = StatusProcesses::new()
+  let _ = register_read_status_procs(dir, none)
+  let left = crp_events(dir, db, none, Some(pid))
+  left.recheck_running_rows()
+  if crp_round(left, db, TurnOwner::{ ..owner, status_procs: Some(none), active: Map::new() }) != 1 { panic("gone and not told") }
+  crt_true(left, db, dir, "gone")
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row state: a running agent that needs a person with no card says it where its row asks" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-state-need")
+  crt_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','1.3','agent','s1','which key?',3500)")
+  crt_run(db, "UPDATE turns SET declared='need_help',need='a key',about_thread=1,about_n=3,about_ts='1.3' WHERE id='t1'")
+  if crp_round(ev, db, owner, change=true) != 1 { panic("the ask is told") }
+  if base_codec::json_get(crt_row(ev), "need").is_none() { panic("the row asks nothing") }
+  crt_true(ev, db, dir, "need", running=true)
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row state: a card posted while it runs says the state beside it; withdrawn, neither" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-state-card")
+  crt_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,3,'message','1.3','agent','s1','which one?','{\"type\":\"options\",\"options\":[{\"label\":\"a\"},{\"label\":\"b\"}]}',3500)")
+  crt_run(db, "UPDATE turns SET declared='need_help',need='a choice',about_thread=1,about_n=3,about_ts='1.3' WHERE id='t1'")
+  if crp_round(ev, db, owner, change=true) != 1 { panic("the card is told") }
+  let row = crt_row(ev)
+  if base_codec::json_get(row, "card").is_none() || base_codec::json_get(row, "decision").is_none() { panic("no card on the row") }
+  crt_true(ev, db, dir, "card", running=true)
+  crt_run(db, "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,3,'s1',3600)")
+  crt_run(db, "UPDATE turns SET declared=NULL,need=NULL,about_thread=NULL,about_n=NULL,about_ts=NULL WHERE id='t1'")
+  if crp_round(ev, db, owner, change=true) != 1 { panic("the withdrawal is told") }
+  if base_codec::json_get(crt_row(ev), "card").is_some() { panic("the card is left") }
+  crt_quiet(ev, "withdrawn")
+  crt_true(ev, db, dir, "withdrawn", running=true)
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}

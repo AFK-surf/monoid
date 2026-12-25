@@ -7,8 +7,26 @@ test "request worker: a burst before the worker starts needs one scan" {
   let rw = RequestWorker::new()
   let mut calls = 0
   for _ in 0..<10 { debug_assert(rw.kick(), "accepted without a receiver") }
-  debug_assert(rw.run_next(fn() -> Unit { calls += 1 }), "one wake")
-  debug_assert(calls == 1 && !rw.take() && rw.wake.try_recv().is_err(), "no pending scan or extra wake")
+  debug_assert(rw.run_next(fn(_ : RequestPending) -> Unit { calls += 1 }), "one wake")
+  debug_assert(calls == 1 && rw.take() is None && rw.wake.try_recv().is_err(), "no pending scan or extra wake")
+  rw.stop()
+}
+
+test "request worker: what the launcher asks is kept with a scan already waiting, and its answer said once" {
+  let rw = RequestWorker::new()
+  let _ = rw.kick()
+  rw.hup()
+  rw.look_idle()
+  let _ = rw.kick()
+  let mut hups = 0
+  let mut looks = 0
+  debug_assert(!rw.take_idle(), "nothing said before the store was asked")
+  debug_assert(rw.run_next(fn(asked : RequestPending) -> Unit {
+    if asked.hup { hups += 1 }
+    if asked.idle { looks += 1; rw.idle.store(1) }
+  }), "one wake")
+  debug_assert(hups == 1 && looks == 1 && rw.take() is None, "both in the one scan")
+  debug_assert(rw.take_idle() && !rw.take_idle(), "said once")
   rw.stop()
 }
 
@@ -18,7 +36,7 @@ test "request worker: stop drops pending work and ends the loop" {
   debug_assert(rw.kick(), "pending")
   rw.stop()
   debug_assert(!rw.kick(), "stopped")
-  while rw.run_next(fn() -> Unit { calls += 1 }) { () }
+  while rw.run_next(fn(_ : RequestPending) -> Unit { calls += 1 }) { () }
   debug_assert(calls == 0, "no scan after stop")
 }
 
@@ -31,7 +49,7 @@ test "request worker: heartbeats continue while the first scan is blocked" (w : 
   let mut kicks = 0
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = rw.run_next(fn() -> Unit {
+      let _ = rw.run_next(fn(_ : RequestPending) -> Unit {
         let _ = started.send(1)
         let _ = release.recv()
       })
@@ -59,7 +77,7 @@ test "request worker: heartbeats continue while the first scan is blocked" (w : 
     release.close()
     debug_assert(result.is_ok() && beats == 2 && kicks == 3, "startup and both heartbeats returned")
   })
-  debug_assert(rw.take() && !rw.take(), "one follow-up scan")
+  debug_assert(rw.take() is Some(_) && rw.take() is None, "one follow-up scan")
   rw.stop()
 }
 

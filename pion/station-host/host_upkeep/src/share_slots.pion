@@ -255,7 +255,7 @@ pub fn host_unreachable_in(view : Map[String, String], host : String) -> Bool { 
 
 fn Sharing::wake_sessions(self : Sharing) -> Unit {
   match self.sessions {
-    Some((_, _, wake)) if wake != 0L => sth_push_sys(wake, ptr_null(), 0L)
+    Some((_, wake)) if wake != 0L => sth_push_sys(wake, ptr_null(), 0L)
     _ => ()
   }
 }

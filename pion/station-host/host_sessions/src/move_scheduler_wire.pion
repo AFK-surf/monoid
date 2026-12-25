@@ -564,6 +564,7 @@ fn MoveHandle::build_scheduled_move_modules(
       },
       fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         back_peer_step("chats", it.id, src)?
+        chat_back_shown(data, lang, plane, ws, src, it.id)?
         let _ = moved_state.remove("chats " + it.id)
         let done_back : Array[base_codec::Json] = []
         self.finish_chat_back_with(

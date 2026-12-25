@@ -1,8 +1,10 @@
 import "job_runs"
 import "base_codec"
+import "host_connects"
 import "host_upkeep"
 import "readops_core"
 import "sql_db"
+import "station_common"
 import "station_drivers"
 import "station_jobs"
 import "station_store"
@@ -39,9 +41,13 @@ fn caller_thread_id(db : sql_db::Db, caller : String) -> Result[Option[Int64],sq
 
 fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : base_codec::Json) -> Result[String,sql_db::SqlError] {
   match latest_turn_person(db, session)? {
-    Some(p) => return Ok(p)
-    None => ()
+    Some(p) => Ok(p)
+    None => chat_starter(db, session, fallback_created_by)
   }
+}
+
+// The person who started a session's chat (opened.ts `starterOf`).
+fn chat_starter(db : sql_db::Db, session : String, fallback_created_by : base_codec::Json) -> Result[String,sql_db::SqlError] {
   match caller_thread_id(db, session)? {
     Some(tid) => match db.first("SELECT created_by FROM threads WHERE id=?1",[sql_db::int64_to_json(tid)])? {
       Some(r) => {
@@ -69,6 +75,8 @@ fn pick_new_chat_profile(
   model : Option[String],
   speed : String,
   now_ms : Int64,
+  // (the accounts it keeps to; none: any)
+  among~ : Array[String] = [],
 ) -> Result[station_drivers::Profile,sql_db::SqlError] {
   let sp = speed.trim()
   let want_uf = sp == "ultrafast" && runtime == "codex"
@@ -76,11 +84,11 @@ fn pick_new_chat_profile(
   let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
   let ws_opt = optional(ws)
   let home_opt = optional(home)
-  match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,new_chat=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
+  match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,new_chat=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
     Ok(p) => Ok(p)
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
       Ok(p) => Ok(p)
-      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,failed_too=true,serving_first=true) {
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,failed_too=true,serving_first=true) {
         Ok(p) => Ok(p)
         Err(e) => Err(reject(e))
       }
@@ -98,10 +106,10 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let statuses = statuses_kept(db)
   let speed = field(args,"speed")
   let eff_console_only = match owner { Some(o) => Some(effective_console_only(o.borrow.share, data)); None => None }
-  let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String, among : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
     match (owner, rt != "acp") {
       (Some(o), true) => match cfg_res {
-        Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,sp,now)
+        Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,sp,now,among~)
         Err(e) => Err(reject(e))
       }
       _ => peer_profile(w,db,data,ws,home,rt,mod,"",console_only=eff_console_only)
@@ -110,7 +118,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
     fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
-      pick_with_speed(ws,home,rt,mod,speed)
+      pick_with_speed(ws,home,rt,mod,speed,[])
     },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
@@ -152,7 +160,7 @@ fn create_chat_in_db(
   staged_attachments : Option[String] = None,
   // (what it changed, to be told once committed: store.ts `createSession`, `openThread`, `insertOpened`)
   told~ : Array[base_codec::Json] = [],
-  pick_profile_speed~ : Option[(String, String, String, Option[String], String) -> Result[station_drivers::Profile,sql_db::SqlError]] = None,
+  pick_profile_speed~ : Option[(String, String, String, Option[String], String, Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError]] = None,
   console_only~ : Option[Bool] = None,
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
@@ -167,13 +175,7 @@ fn create_chat_in_db(
   let mut first_attachments = staged_attachments
   let mut owned_stage_id = ""
   if file_paths.length() > 0 && first_attachments.is_none() {
-    let userkey = field(args, "key")
-    if userkey != "" {
-      match db.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1", [caller, base_codec::json_str(userkey)])? {
-        Some(r) => return Ok("already opened " + text_column(r, "child"))
-        None => ()
-      }
-    }
+    match opened_before(db, cloud, session, field(args, "key").trim())? { Some(said) => return Ok(said); None => () }
     let caller_room = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [caller])? {
       Some(r) => text_column(r, "workspace")
       None => return Err(reject("unknown chat"))
@@ -190,17 +192,13 @@ fn create_chat_in_db(
   let res = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     told.clear()
     check_not_led_for_chat_create(t,session)?
-    let userkey = field(args,"key")
-    if userkey != "" {
-      match t.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1",[caller,base_codec::json_str(userkey)])? {
-        Some(r) => return Ok("already opened "+text_column(r,"child"))
-        None => ()
-      }
-    }
+    let userkey = field(args,"key").trim()
+    match opened_before(t,cloud,session,userkey)? { Some(said) => return Ok(said); None => () }
     let src = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL",[caller])? { Some(r) => r; None => return Err(reject("unknown chat")) }
     let preset_name = field(args,"preset").trim()
     let preset_opt = if preset_name != "" { find_preset(preset_name, optional(text_column(src,"ws"))) } else { None }
     if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
+    if preset_opt is Some(p) && preset_station_refusal(p,field(cloud,"station")) is Some(why) { return Err(reject(why)) }
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
     let mut use_model = sql_db::row_val(src,"model")
@@ -236,7 +234,7 @@ fn create_chat_in_db(
       let peff = field(preset_model, "effort").trim()
       let pprof = field(preset_model, "profile").trim()
       let pspeed = optional(field(preset_model, "speed")).unwrap_or(field(args, "speed"))
-      let rt = optional(prt).unwrap_or(caller_runtime)
+      let rt = if prt != "" { prt } else { preset_model_runtime(cfg,statuses,preset_name,pmod,ws,field(cloud,"workspace"),caller_runtime)? }
       if pmod != "" {
         use_model = base_codec::json_str(pmod)
       } else if rt != caller_runtime {
@@ -252,7 +250,7 @@ fn create_chat_in_db(
         p
       } else {
         match pick_profile_speed {
-          Some(f) => f(ws,field(cloud,"workspace"),rt,mod_opt,pspeed)?
+          Some(f) => f(ws,field(cloud,"workspace"),rt,mod_opt,pspeed,preset_accounts(preset_model))?
           None => pick_profile(ws,field(cloud,"workspace"),rt,mod_opt)?
         }
       }
@@ -260,7 +258,7 @@ fn create_chat_in_db(
       default_model = profile.model.unwrap_or("")
       use_prof = base_codec::json_str(profile.id)
       if peff != "" { use_effort = base_codec::json_str(peff) }
-      pinned = rt == "acp" || pprof != ""
+      pinned = rt == "acp" || pprof != "" || preset_accounts(preset_model).length() == 1
     } else {
       let explicit_rt = optional(field(args,"runtime"))
       let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
@@ -320,6 +318,10 @@ fn create_chat_in_db(
       }
       pinned = jtext(use_rt) == "acp" || field(args,"profile").trim() != ""
     }
+    // (a level the station gave it itself, its opener's usual one, was looked at as it was given)
+    let asked_effort = optional(field(preset_model,"effort").trim()).unwrap_or(field(args,"effort"))
+    let among = if preset_model is Obj(_) { preset_accounts(preset_model) } else { match field(args,"profile").trim() { "" => []; _ => [jtext(use_prof)] } }
+    if new_effort_refusal(t,cfg,jtext(use_rt),optional(jtext(use_model)),asked_effort,among,ws,field(cloud,"workspace")) is Some(why) { return Err(reject(why)) }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
     let effective_model = context_model(cfg,jtext(use_prof),optional(jtext(use_model)).unwrap_or(default_model))
@@ -327,15 +329,19 @@ fn create_chat_in_db(
     let (key,thread) = new_chat_with_mkdir(t,data,"",opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     name_opened_chat(t,key,thread,field(args,"title"))?
     set_created_chat_options(t,key,jtext(use_rt),args,model,cap,pinned,false)?
+    keep_preset_accounts(t,key,preset_model)?
+    let sub = opened_for_sub(t,session,opener_str,chat_starter(t,session,sql_db::row_val(src,"created_by"))?,preset_opt.unwrap_or(base_codec::json_null()))?
+    if sub != "" {
+      let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[base_codec::json_str(key),base_codec::json_str(station_common::ascii_lower(opener_str.trim())),base_codec::json_str(sub)])?
+    }
     let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
       Some(wr) => text_column(wr, "workspace")
       None => ""
     }
     match preset_opt {
       Some(p) => {
-        if child_ws != "" {
-          let _ = station_sys::write_file_atomic(child_ws + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes())
-        }
+        let kept = match normalize_preset_for_save(p, field(cloud,"station"), false) { Ok(k) => k; Err(e) => return Err(reject(e.raw)) }
+        if !preset_keep(child_ws, kept) { return Err(reject("could not save the chat preset")) }
       }
       None => ()
     }
@@ -357,7 +363,13 @@ fn create_chat_in_db(
     told.push(comma_thread_row(sql_db::int64_to_json(thread)))
     told.push(base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", caller), ("opened", opened)]))
     made.push(key)
-    Ok("Opened " + key + "; its agent is " + key + "." + warning_line(warning))
+    let link = peer_chat_link(cloud,ws,key)
+    match say_opened_in_tx(t,lang,session,args,link,now)? {
+      Some((tid, _)) => told.push(comma_thread_row(sql_db::int64_to_json(tid)))
+      None => ()
+    }
+    let address = match t.first("SELECT channel,thread_ts FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)])? { Some(r) => text_column(r,"channel")+"/"+text_column(r,"thread_ts"); None => key }
+    Ok(opened_answer(OpenedChat::{session:key,link:link,thread:address,station:"",led:mode=="me",warning:warning}))
   })
   if owned_stage_id != "" && (res.is_err() || made.length() == 0) {
     discard_chat_create_stage(data, owned_stage_id)
@@ -450,7 +462,7 @@ fn chat_list_in_tx(db : sql_db::Db, caller : base_codec::Json, args : base_codec
   Ok(lines.to_string())
 }
 
-fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_codec::Json, caller_ws : String = "", home_ws : String = "", own_station : String = "", now : Int64 = 0L) -> Result[String,sql_db::SqlError] {
+fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_codec::Json, caller_ws : String = "", home_ws : String = "", own_station : String = "", now : Int64 = 0L, data : String = "", people : Option[host_connects::PeopleNames] = None, cloud : Option[base_codec::Json] = None) -> Result[String,sql_db::SqlError] {
   let caller = base_codec::json_str(session)
   let limit = match prop(args,"limit") { Null => 30; Num(n,_) if n >= 1.0 && n <= 200.0 && sql_db::double_is_i64_integer(n) => n.to_int(); _ => return Err(reject("limit must be between 1 and 200")) }
   let count = base_codec::json_int(limit)
@@ -517,162 +529,14 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
       }
       None => return Err(reject("unknown chat"))
     }
-    lines.write_string(thread_lines(db,th,field(args,"before"),raw_name,count,self_key=session)?)
+    let read = thread_lines(db,th,field(args,"before"),raw_name,count,self_key=session,data~,people~)?
+    // (chat_read says which conversation it is and who works in it: others.ts `chatRead`)
+    match cloud {
+      Some(c) if tool == "chat_read" => lines.write_string(read_thread_head(db,c,th,caller_ws)?+read+(if cross_ws || name.contains("/") { "" } else { read_others_note(db,name,th)? }))
+      _ => lines.write_string(read)
+    }
   }
   Ok(lines.to_string())
-}
-
-// Formats unresolved `deferred_files` for a single message entry, matching Node `instructions.ts`
-// so agents see usable `file_id`s both in initial turn prompts and in `chat_history({to})`.
-fn format_unfetched_files_for_entry(
-  db : sql_db::Db,
-  thread : base_codec::Json,
-  entry_n : base_codec::Json,
-  address : String,
-) -> String {
-  let rows = match db.all(
-    "SELECT file_id, name, size FROM deferred_files WHERE thread=?1 AND n=?2 AND resolved_at IS NULL ORDER BY ord ASC, rowid ASC",
-    [thread, entry_n],
-  ) {
-    Ok(rs) => rs
-    Err(_) => return ""
-  }
-  if rows.length() == 0 { return "" }
-  let how = if address != "" {
-    " (call chat_history with to=\"" + address + "\" and fetch=[\"<id>\"] to download what you need)"
-  } else {
-    ""
-  }
-  let sb = StringBuilder()
-  sb.write_string("Unfetched files" + how + ":")
-  for r in rows {
-    let fid = text_column(r, "file_id")
-    let fname = text_column(r, "name")
-    let sz = match sql_db::row_val(r, "size") { Num(d, _) => d.to_int64(); _ => 0L }
-    let size_str = if sz > 0L { ", " + sz.to_string() + " bytes" } else { "" }
-    let note = if sz > 52428800L { ", over 50 MB limit" } else { "" }
-    sb.write_string("\n- id=" + fid + " (" + fname + size_str + note + ")")
-  }
-  sb.to_string()
-}
-
-fn format_card_labels(card_raw : String, options_raw : String) -> String {
-  let labels : Array[String] = []
-  let collect = fn(arr : base_codec::Json) -> Unit {
-    for item in values(arr) {
-      let lbl = field(item, "label")
-      if lbl != "" { labels.push(lbl) }
-    }
-  }
-  if card_raw != "" {
-    match base_codec::json_parse(card_raw) {
-      Ok(j) if j is Obj(_) => collect(prop(j, "options"))
-      _ => ()
-    }
-  }
-  if labels.length() == 0 && options_raw != "" {
-    match base_codec::json_parse(options_raw) {
-      Ok(j) if j is Arr(_) => collect(j)
-      _ => ()
-    }
-  }
-  labels.join(", ")
-}
-
-fn history_via(surface : String) -> String {
-  if surface == "chat" {
-    "web"
-  } else if surface.starts_with("feishu:") {
-    "feishu"
-  } else if surface.starts_with("comma:") {
-    "comma"
-  } else if surface.starts_with("group:") {
-    "group"
-  } else if surface.starts_with("weixin:") {
-    "weixin"
-  } else if surface.starts_with("telegram:") {
-    "telegram"
-  } else {
-    "slack"
-  }
-}
-
-fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json, self_key~ : String = "") -> Result[String,sql_db::SqlError] {
-  let lines = StringBuilder()
-  let from = thread_before(db,th,before,reference)?
-  let (surface, address) = match db.first("SELECT surface, channel, thread_ts FROM threads WHERE id=?1", [th])? {
-    Some(tr) => {
-      let surf = text_column(tr, "surface")
-      let ch = text_column(tr, "channel")
-      let tts = text_column(tr, "thread_ts")
-      let addr = if ch != "" && tts != "" { ch + "/" + tts } else { reference }
-      (surf, addr)
-    }
-    None => ("", reference)
-  }
-  let rows = db.all("SELECT n,ts,author,author_kind,text,card,options,at,client,COALESCE(from_bot,0) AS from_bot FROM (SELECT n,ts,author,author_kind,text,card,options,at,client,from_bot FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
-  let mut has_card = false
-  for r in rows {
-    if text_column(r, "card") != "" || text_column(r, "options") != "" { has_card = true; break }
-  }
-  let pending_n : Option[Int64] = if has_card {
-    match readops_core::pending_card_number(db, th) {
-      Ok(Num(d, repr)) => Some(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
-      _ => None
-    }
-  } else { None }
-  let via = history_via(surface)
-  for r in rows {
-    let body = text_column(r,"text")
-    let unfetched = format_unfetched_files_for_entry(db, th, sql_db::row_val(r, "n"), address)
-    let card_raw = text_column(r, "card")
-    let opts_raw = text_column(r, "options")
-    let card_note = if card_raw != "" || opts_raw != "" {
-      let n_val = row_id(r, "n").unwrap_or(-1L)
-      // Every system card still waiting is pending too: several wait at once (store/card-kinds.ts), by pending_system_cards' key.
-      let waits = pending_n == Some(n_val) || (match db.first("SELECT 1 AS x FROM pending_system_cards s WHERE s.thread=?1 AND s.n=?2 AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=s.thread AND c.n=s.n)", [th, sql_db::row_val(r, "n")]) {
-        Ok(Some(_)) => true
-        _ => false
-      })
-      let status = if waits { "Answer card: pending" } else { "Answer card: no longer pending" }
-      let lbls = format_card_labels(card_raw, opts_raw)
-      if lbls != "" { status + " (" + lbls + ")" } else { status }
-    } else { "" }
-    let mut full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
-    if card_note != "" { full = if full == "" { card_note } else { full + "\n" + card_note } }
-    let ts = text_column(r, "ts")
-    let at_ms = int_column(r, "at")
-    let time_attr = message_time_attr(surface, ts, at_ms)
-    let author = text_column(r, "author")
-    let author_kind = text_column(r, "author_kind")
-    let is_station = author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
-    let is_agent = author_kind == "agent"
-    let from_name = if is_agent && self_key != "" && author == self_key {
-      "you"
-    } else if is_station {
-      "station"
-    } else {
-      author
-    }
-    let from_bot = int_column(r, "from_bot") > 0L
-    let bot_attr = if (is_station || is_agent || from_bot) && from_name != "you" { " bot" } else { "" }
-    let client = text_column(r, "client")
-    let client_attr = if client != "" { " client=\"" + station_drivers::escape_attr(client) + "\"" } else { "" }
-    lines.write_string(
-      "<message via=\"" + via + "\" thread=\"" + address + "\"" + time_attr + " from=\"" + station_drivers::escape_attr(from_name) + "\"" + bot_attr + client_attr + " ts=\"" + ts + "\">\n" + full + "\n</message>\n",
-    )
-  }
-  Ok(lines.to_string())
-}
-
-fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json, self_key~ : String = "") -> Result[String,sql_db::SqlError] {
-  if db.autocommit() {
-    db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
-      thread_lines_in_tx(db, th, before, reference, count, self_key=self_key)
-    })
-  } else {
-    thread_lines_in_tx(db, th, before, reference, count, self_key=self_key)
-  }
 }
 
 fn default_prepare_session_up_jobs(key : String) -> Result[Unit, String] {

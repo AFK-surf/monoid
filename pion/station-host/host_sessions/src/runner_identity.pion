@@ -27,7 +27,7 @@ fn proc_said(pid : Int, what : Int) -> Option[String] {
 
 fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
   match kind {
-    Agy => ["ANTIGRAVITY_GEMINI_DIR","GEMINI_API_KEY","GOOGLE_API_KEY","STILLFAIL_MCP_TOKEN"]
+    Agy => ["ANTIGRAVITY_GEMINI_DIR","GEMINI_API_KEY","GOOGLE_API_KEY","AGY_CLI_AUTO_COMPACT_OVERRIDE","STILLFAIL_MCP_TOKEN"]
     Codex => ["CODEX_HOME","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_API_KEY","OPENCODE_GO_KEY","STILLFAIL_API_KEY","STILLFAIL_MCP_TOKEN"]
     Devin => ["DEVIN_SESSIONS_DIR","WINDSURF_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Grok => ["GROK_HOME","XAI_API_KEY","GROK_CODE_XAI_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
@@ -88,10 +88,11 @@ fn identity_account(spec : station_drivers::DriverLaunchSpec, signature : String
 }
 
 // Who the agent of runner `id` (its runner process `runner`) runs as, kept beside it: whole or not at all, 0600, no link
-// followed.
+// followed. Not forced to the disk, as the sessions actor waits for it: a process that ends loses nothing the system
+// took, and a machine that goes down takes the runner it is about with it (`runs_as` reads it for that pid's alone).
 fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Result[Unit,String] {
   let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature,profile_id=profile_id))),("account",base_codec::json_str(identity_account(spec,signature))),("tuned",base_codec::json_str(claude_tuned(spec)))])
-  match station_sys::write_atomic_under_nofollow(runners,id + ".who",base_codec::json_stringify(doc).to_bytes(),384) {
+  match station_sys::write_atomic_under_nofollow(runners,id + ".who",base_codec::json_stringify(doc).to_bytes(),384,sync=false) {
     Ok(_) => Ok(())
     Err(rc) => Err("who runner " + id + " runs as not kept (" + rc.to_string() + ")")
   }
@@ -109,7 +110,7 @@ fn mark_who_stale(runners : String, id : String) -> Unit {
   for k in ["digest", "account", "tuned"] { of.push((k, base_codec::json_str(if own { field(who, k) } else { "" }))) }
   of.push(("stale", base_codec::json_bool(true)))
   let doc = base_codec::json_obj(of)
-  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(doc).to_bytes(), 384)
+  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(doc).to_bytes(), 384, sync=false)
 }
 
 // What a Claude Code on runner `id` was set up with (`claude_tuned`), as the station that started it kept it; "" not known.

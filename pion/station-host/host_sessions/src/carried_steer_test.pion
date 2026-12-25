@@ -1,0 +1,79 @@
+import "station_sys"
+
+// A message written to Claude Code as its reply ends is in its own queue: it goes on with it by itself.
+
+let CARRIED_RESULT : String = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n"
+let CARRIED_READ : String = "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n"
+
+// The turn's output, one step a read, `ms` passing before each. Answers how it ended, the steers read, its replies and
+// how many steps it took.
+fn carried_turn(w : World, steps : Array[(Int64, AgentOutput)], steers : Array[(Int, Int)]) -> (Bool, Array[Int], Int, Int) {
+  let input = warm_input("")
+  let mut now = 1000L
+  let mut i = 0
+  let send = fn() -> Unit {
+    for s in steers { if s.0 == i { debug_assert(input.inbox.send("seq:" + s.1.to_string() + "\n" + user_line("m" + s.1.to_string()))) } }
+  }
+  send()
+  let writes : Array[String] = []
+  let read = fn() -> Result[AgentOutput, String] {
+    if i >= steps.length() { panic("read past the turn's end") }
+    let (ms, out) = steps[i]
+    now += ms
+    i += 1
+    send()
+    Ok(out)
+  }
+  let write = fn(line : String) -> Result[Unit, String] { writes.push(line); Ok(()) }
+  let ended = stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}, now_ms=fn() -> Int64 { now }).is_ok()
+  let through : Array[Int] = []
+  let mut replies = 0
+  for req in rdl_drain_requests(input.sessions) {
+    match req {
+      SteerReceipt(_, _, seq, Through) => through.push(seq)
+      Answer(_, _, _) => replies += 1
+      _ => ()
+    }
+  }
+  debug_assert(writes.length() == steers.length(), "each steer written once")
+  input.inbox.release(w)
+  input.sessions.release(w)
+  input.events.release(w)
+  (ended, through, replies, i)
+}
+
+fn carried_out(s : String) -> AgentOutput { Out(s.to_bytes()) }
+
+test "carried steer: a reply ending before the message is read does not end the turn" (w : World) {
+  station_sys::set_world(w)
+  let (ok, through, replies, steps) = carried_turn(w, [(0L, Idle), (0L, carried_out(CARRIED_RESULT)), (30L, carried_out(CARRIED_READ)), (90000L, Idle), (0L, carried_out(CARRIED_RESULT))], [(0, 1)])
+  debug_assert(ok && through == [1] && replies == 2 && steps == 5, "read once, ended by its own reply")
+}
+
+test "carried steer: one written while the last is taken up is read too" (w : World) {
+  station_sys::set_world(w)
+  let (ok, through, _, steps) = carried_turn(w, [(0L, Idle), (0L, carried_out(CARRIED_RESULT)), (0L, carried_out(CARRIED_READ)), (0L, Idle), (0L, carried_out(CARRIED_RESULT)), (0L, carried_out(CARRIED_READ)), (0L, carried_out(CARRIED_RESULT))], [(0, 1), (3, 2)])
+  debug_assert(ok && through == [1, 2] && steps == 7, "both read once")
+}
+
+test "carried steer: a process gone or silent leaves the message unread, its reply whole" (w : World) {
+  station_sys::set_world(w)
+  for last in [Closed, Exited("signal 9")] {
+    let (ok, through, replies, _) = carried_turn(w, [(0L, Idle), (0L, carried_out(CARRIED_RESULT)), (0L, last)], [(0, 1)])
+    debug_assert(ok && through.length() == 0 && replies == 1, "given again")
+  }
+  let (ok, through, _, steps) = carried_turn(w, [(0L, Idle), (0L, carried_out(CARRIED_RESULT)), (CARRIED_STEER_MS - 1L, Idle), (1L, Idle)], [(0, 1)])
+  debug_assert(ok && through.length() == 0 && steps == 4, "waited for to the deadline alone")
+}
+
+test "carried steer: a turn with nothing unread ends at its reply" (w : World) {
+  station_sys::set_world(w)
+  let (ok, through, _, steps) = carried_turn(w, [(0L, Idle), (0L, carried_out(CARRIED_READ)), (0L, carried_out(CARRIED_RESULT))], [(0, 1)])
+  debug_assert(ok && through == [1] && steps == 3)
+}
+
+test "carried steer: a process that never says it reads ends the turn at its next reply" (w : World) {
+  station_sys::set_world(w)
+  let (ok, through, replies, steps) = carried_turn(w, [(0L, Idle), (0L, carried_out(CARRIED_RESULT)), (0L, carried_out(CARRIED_RESULT))], [(0, 1)])
+  debug_assert(ok && through.length() == 0 && replies == 2 && steps == 3, "not held open by its output")
+}

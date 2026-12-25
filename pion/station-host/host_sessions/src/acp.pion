@@ -130,8 +130,8 @@ fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Un
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
-fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
-  let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
+fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, profile_id : String) -> Result[Unit,String] {
+  let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?,profile_id=profile_id)
   let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
   match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop) || host_runtime::cancelled(input.stop),e,on_live=acp_emit_live(input,AcpRun::of(spec,input).secrets)); Ok(_) => () }
   p.state.close(w)
@@ -222,10 +222,15 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     kept.session.turn.busy = true
     if spec.runtime is Devin { devin_seed_usage(run, p, kept)? }
   }
+  let work = p.warm.grok_work
+  if prompt != "" { work.prompted() }
   let stall = station_drivers::AcpTurnGuard::new(spec.runtime)
   stall.stop.busy = true
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
+  work.heard_at = clock_monotonic_us() / 1000L
+  // (commands moved go on in silence: no stall)
+  if work.moved.length() > 0 { stall.background_count = work.moved.length(); stall.stop_stall() }
   let pending_interjects : Map[String, Int] = Map::new()
   let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
   let agy_queued_steers : Array[String] = []
@@ -251,7 +256,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         return Err("agent stopped")
       }
     } else if host_runtime::cancelled(input.stop) {
-      if o.stage < 4 || o.session == "" { return Err("agent stopped") }
+      // (a turn that only waits on commands it moved has no prompt to cancel: they end with their process)
+      if o.stage < 4 || o.session == "" || work.answered { return Err("agent stopped") }
       asked_stop = clock_monotonic_us() / 1000L
       p.warm.aborting = true
       p.warm.asked_stop_wall_ms = host_shim::wall_ms()
@@ -297,6 +303,15 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           None => ()
         }
       }
+    }
+    if spec.runtime is Grok && asked_stop < 0L && o.stage == 4 {
+      if work.over(clock_monotonic_us() / 1000L) && pending_interjects.length() == 0 {
+        kept.heard(grok_answer(o.waiting.id),fn() -> Unit { () },on_live=acp_emit_live(input,run.secrets))
+        p.turn_over(stall)
+        work.answered = false
+        return Ok(())
+      }
+      grok_move_commands(w,p,input.data)?
     }
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
@@ -431,6 +446,15 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
       let pid = o.prompt_id
       let sid = o.session
+      if spec.runtime is Grok && o.stage == 4 {
+        work.heard(frame,sid,clock_monotonic_us()/1000L)
+        stall.background_count = work.moved.length()
+        if asked_stop < 0L && work.holds(frame,o.waiting.id,clock_monotonic_us()/1000L) {
+          run.answered(kept,pid,frame,sid)
+          acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
+          continue
+        }
+      }
       kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets),on_tools_lost=fn(why : String) -> Unit { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) })
       if spec.runtime is Agy && agy_pending_read[0] && kept.session.turn.steering.length() == 0 {
         agy_pending_read[0] = false
@@ -464,6 +488,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let seq = pending_interjects[id]
           let _ = pending_interjects.remove(id)
           if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
+            work.took_message(clock_monotonic_us()/1000L)
             if !input.receipt(seq, BatchReceipt::Wrote) { finish_chunk(idx,acked); return Err("station stopped") }
             let _ = input.receipt(seq, BatchReceipt::Through)
           }
@@ -489,6 +514,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let res = prop(frame,"result")
       if !matches_null(prop(frame,"error")) {
         if o.stage == 4 && asked_stop >= 0L {
+          if spec.runtime is Grok && work.keeps_running() { finish_chunk(idx,acked); return Err("agent stopped") }
           p.owner = ""
           p.warm.aborting = false
           p.warm.asked_stop_wall_ms = 0L
@@ -637,13 +663,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           continue
         }
-        p.owner = ""
-        p.warm.aborting = false
-        p.warm.asked_stop_wall_ms = 0L
-        p.warm.silent_since_wall_ms = None
-        p.warm.devin_usage = None
-        stall.on_turn_ended()
+        p.turn_over(stall)
         finish_chunk(idx,acked)
+        // (stopped with commands of its own in the background: they end with its process)
+        if spec.runtime is Grok && asked_stop >= 0L && work.keeps_running() { return Err("agent stopped") }
         match stop_reason {
           "end_turn" => {
             if spec.runtime is Agy {
@@ -675,6 +698,16 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     if acked > 0L { (p.io.consumed)(acked) }
   }
   Err("agent stopped")
+}
+
+// The turn's prompt was answered, and nothing of it is left to follow.
+fn AcpProcess::turn_over(self : AcpProcess, stall : station_drivers::AcpTurnGuard) -> Unit {
+  self.owner = ""
+  self.warm.aborting = false
+  self.warm.asked_stop_wall_ms = 0L
+  self.warm.silent_since_wall_ms = None
+  self.warm.devin_usage = None
+  stall.on_turn_ended()
 }
 
 // Track foreground tool calls for the ACP stall guard and re-arm the deadline after updating them.

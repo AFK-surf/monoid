@@ -24,7 +24,7 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { PartCards } from "../sessions/system-cards.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
-import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { STILLFAIL_SURFACE, type SessionThread, isSessionLiveHere } from "../store/store.ts";
 
 export type EnrollMode = "full" | "tasks";
 export type EnrollStatus = "pending" | "approved" | "denied" | "expired" | "withdrawn";
@@ -333,7 +333,7 @@ export class EnrollRequests {
     this.#d = d;
     d.db.exec(SCHEMA);
     d.hub.store.subscribe((c) => {
-      if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#gone(c.key)) {
+      if ((c.type === "sessionRemoved" || c.type === "session" || c.type === "moved") && typeof c.key === "string" && this.#gone(c.key)) {
         this.#evictSessionGrants(c.key);
         for (const r of this.#pendingOf(c.key)) {
           this.#settle(r, "withdrawn", "", false);
@@ -391,8 +391,7 @@ export class EnrollRequests {
   }
 
   #gone(session: string): boolean {
-    const row = this.#d.hub.store.getSession(session);
-    return row === null || row.archivedAt != null;
+    return !isSessionLiveHere(this.#d.hub.store, session);
   }
 
   #save(r: EnrollRequest): void {
@@ -752,8 +751,9 @@ export class EnrollRequests {
   #appCardThread(session: string, decider: string | undefined): SessionThread | null {
     const hub = this.#d.hub;
     if (!hub.internal) return null;
+    if (this.#gone(session)) return null;
     const row = hub.store.getSession(session);
-    if (row === null || row.archivedAt != null) return null;
+    if (row === null) return null;
     const creator = row.createdBy || decider?.trim().toLowerCase() || "";
     const home = ensureConversationChat(hub as unknown as Hub, session, creator, null);
     if (home.hiddenAt != null || hub.store.manuallyArchived?.(home.id)) return null;

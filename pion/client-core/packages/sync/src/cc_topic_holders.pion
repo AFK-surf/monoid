@@ -166,11 +166,21 @@ struct ChatTargets {
   waiting : protocol::SubOrder
   by_thread : Map[String, protocol::SubOrder]
   values : Map[Int64, (String, Option[Int])]
+  letters : Map[Int64, LettersShown]
   counts : ChatCounts
 }
 
+/// How many letters a `chat` page said, and the thread's record its count was last read of (`gen`, -1 not read);
+/// `failed`, the record a page that failed was made again for.
+struct LettersShown {
+  shown : Int
+  mut gen : Int64
+  mut failed : Int64
+  guard_ : store::DbGuard
+}
+
 fn ChatTargets::new() -> ChatTargets {
-  ChatTargets::{ runtime: protocol::SubOrder::new(), waiting: protocol::SubOrder::new(), by_thread: Map::new(), values: Map::new(), counts: ChatCounts::new() }
+  ChatTargets::{ runtime: protocol::SubOrder::new(), waiting: protocol::SubOrder::new(), by_thread: Map::new(), values: Map::new(), letters: Map::new(), counts: ChatCounts::new() }
 }
 
 fn ChatTargets::get(self : ChatTargets, id : Int64) -> Option[(String, Option[Int])] {
@@ -180,6 +190,7 @@ fn ChatTargets::get(self : ChatTargets, id : Int64) -> Option[(String, Option[In
 fn ChatTargets::remove(self : ChatTargets, id : Int64) -> Unit {
   if self.values.get(id) is Some(old) {
     self.values.remove(id)
+    self.letters.remove(id)
     self.counts.adjust(old.0, old.1, None, -1)
     if self.runtime.contains(id) && old.1.is_some() {
       self.unlink(id, Some(old))
@@ -191,6 +202,7 @@ fn ChatTargets::remove(self : ChatTargets, id : Int64) -> Unit {
 fn ChatTargets::set(self : ChatTargets, id : Int64, target : (String, Option[Int])) -> Unit {
   let old = self.get(id)
   if old == Some(target) { return }
+  self.letters.remove(id)
   if old is Some(prev) { self.counts.adjust(prev.0, prev.1, None, -1) }
   if self.runtime.contains(id) {
     self.unlink(id, old)
@@ -202,6 +214,7 @@ fn ChatTargets::set(self : ChatTargets, id : Int64, target : (String, Option[Int
 
 fn ChatTargets::clear(self : ChatTargets) -> Unit {
   self.values.clear()
+  self.letters.clear()
   self.counts.clear()
   self.by_thread.clear()
   for id in self.runtime.ids() { self.waiting.append(id) }

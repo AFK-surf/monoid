@@ -181,7 +181,10 @@ fn replace(w : World, s : State) -> Unit {
   if replace_idle(w, s, upgrade) { return }
   if s.current.id <= 1 || s.current.ending || s.stopping || s.next.id > 1 || s.retiring.id > 1 { return }
   forget(s.c.run + "handoff-failed")
-  if upgrade { renew_windows(w, s) }
+  if upgrade {
+    bank(w, s, s.current, uptime_ms(), false)
+    renew_windows(w, s)
+  }
   if s.exit != 75 && !s.stopping { launch(w, s, true) }
 }
 

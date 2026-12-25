@@ -179,6 +179,7 @@ extern "C" fn stq_memory_used() -> Int64
 extern "C" fn stq_memory_highwater(reset : Int) -> Int64
 extern "C" fn stq_db_memory_used() -> Int64
 extern "C" fn stq_db_release_memory(db : Int64) -> Int
+extern "C" fn stq_db_rest(db : Int64) -> Int
 extern "C" fn stq_meter_entry(db : Int64, hash : Int64, text : Ptr, len : Int) -> Int
 extern "C" fn stq_meter_note(stmt : Int64, db : Int64, idx : Int, us : Int64, ended_us : Int64, preempted : Int) -> Int64
 extern "C" fn stq_meter_note_exec(db : Int64, idx : Int, steps : Int64, us : Int64, ended_us : Int64, preempted : Int) -> Int
@@ -460,6 +461,12 @@ pub fn memory_highwater(reset~ : Bool = false) -> Int64 {
 /// `SQLITE_OK`, or `SQLITE_MISUSE` for a connection closed.
 pub fn Db::release_memory(self : Db) -> Int {
   stq_db_release_memory(self.handle)
+}
+
+/// Lets go of the connection's parsed schema too (`stq_db_rest`), on the thread holding it, none of its statements
+/// stepping: it stays open as it was set, and its next statement reads the schema again.
+pub fn Db::rest(self : Db) -> Int {
+  stq_db_rest(self.handle)
 }
 
 /// Where the process counts what waits for it: an aligned 64-bit word read atomically, alive while any budget is.

@@ -5,7 +5,6 @@
 // 2. Account (compact 1-row selector with searchable virtual-scrolled popover + pinned direct sign-in)
 // 3. Behavior & Safety (reasoning effort, dry run, unrestricted control with red confirm dialog)
 
-import "codec"
 import "collections"
 import "comma_icons"
 import "comma_tokens"
@@ -479,30 +478,33 @@ struct SdPickerEntry {
   subtitle : String
   search_blob : String
   is_error : Bool
-  quota : Option[codec::Json]
+  quota : Option[core_bus::TypedProfileQuota]
   reauth_text : String
   workspace_name : String
 }
 
-fn sd_quota_fallback(q : Option[codec::Json], reauth : String) -> (String, Bool) {
+fn sd_quota_fallback(q : Option[core_bus::TypedProfileQuota], reauth : String) -> (String, Bool) {
   if reauth != "" {
-    (reauth, true)
-  } else if (match q { Option::None | Some(codec::Json::Null) => true, _ => false }) {
-    (sf::t("web-main.quota.unchecked"), false)
-  } else if settings::text(q, "detail") != "" {
-    (settings::text(q, "detail"), settings::text(q, "state") == "blocked")
-  } else if settings::text(q, "state") == "unsupported" {
-    ("", false)
-  } else if settings::text(q, "state") != "ok" {
-    (sf::t("web-main.quota.unknown"), false)
-  } else {
-    ("", false)
+    return (reauth, true)
+  }
+  match q {
+    Option::None => (sf::t("web-main.quota.unchecked"), false)
+    Some(x) => {
+      let detail = x.detail.unwrap_or("")
+      if detail != "" {
+        (detail, x.state == "blocked")
+      } else if x.state == "ok" || x.state == "unsupported" {
+        ("", false)
+      } else {
+        (sf::t("web-main.quota.unknown"), false)
+      }
+    }
   }
 }
 
 fn sd_profile_quota_node(
   parent : view::View,
-  quota : () -> Option[codec::Json],
+  quota : () -> Option[core_bus::TypedProfileQuota],
   reauth_text : () -> String,
   tips : Option[sf::TipLayer],
   group? : () -> sfbase::QuotaCompactGroup,
@@ -626,7 +628,7 @@ fn sd_picker_entries(
       subtitle: sub_str,
       search_blob: utf16::to_lower(title_str + " " + c.plan + " " + c.station_name + " " + c.workspace_name + " " + c.label + " " + sub_str),
       is_error: false,
-      quota: c.quota,
+      quota: sfbase::profile_quota_of(c.quota),
       reauth_text: c.reauth_text,
       workspace_name: c.workspace_name,
     })
@@ -915,9 +917,7 @@ fn sd_open_account_picker(
           let is_lit = list_box.selected(fn() { active_key_c.get() })
           // One set of columns for every row, so what is left reads down the list.
           let quota_group_c = signals::computed(fn(_) {
-            let quotas : Array[Option[codec::Json]] = []
-            for e in all_entries_c.get() { quotas.push(e.quota) }
-            sfbase::quota_compact_group(list_box, quotas)
+            sfbase::quota_compact_group(list_box, collections::arr_map(all_entries_c.get(), fn(e) { e.quota }))
           }, same=fn(a, b) { a == b })
           // (a workspace's name stands clear of the rows above it, and by its own)
           let heading_pad = fn(key : String) -> (Double, Double, Double, Double) {
@@ -1235,7 +1235,7 @@ fn sd_accounts_section(parent : view::View, core : settings::Core, here : () -> 
           |> ignore
           sd_profile_quota_node(
             qrow,
-            fn() { match selected_choice_c.get() { Some(c) => c.quota, Option::None => Option::None } },
+            fn() { match selected_choice_c.get() { Some(c) => sfbase::profile_quota_of(c.quota), Option::None => Option::None } },
             fn() { match selected_choice_c.get() { Some(c) => c.reauth_text, Option::None => "" } },
             copy.lent(sf::panel_tips_lent),
           )

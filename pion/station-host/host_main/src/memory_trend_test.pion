@@ -362,7 +362,7 @@ test "memory heartbeat: OTLP keeps all field names, types and values" {
   let sample = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L, phys=8192L)
   for _ in 0..<9 { let _ = heartbeat.on_sample(sample) }
   let fields = heartbeat.on_sample(sample).unwrap_or([])
-  debug_assert(fields.length() == 22, "heartbeat field count")
+  debug_assert(fields.length() == 27, "heartbeat field count")
   let line = host_upkeep::LogLine::{ ms: sample.ts_ms, level: host_upkeep::LogLevel::Info, at: "memory", message: "memory heartbeat", fields }
   let record = host_upkeep::log_record(line, "/Users/lin")
   debug_assert(mt_get(record, ["severityText"]) is Str(level) && level == "INFO", "severity")
@@ -384,6 +384,8 @@ test "memory heartbeat: OTLP keeps all field names, types and values" {
     ("rssAnonBytes", "4096"), ("physFootprintBytes", "8192"), ("windowMaxRssAnonBytes", "4096"),
     ("windowMaxPhysFootprintBytes", "8192"), ("slabLiveBytes", "32768"), ("medLiveBytes", "2048"),
     ("largeLiveBytes", "8192"), ("sqliteBytes", "3145728"), ("cHeapUsedBytes", "201326592"),
+    ("sqliteConns", "7"), ("medCachedBytes", "0"), ("largeCachedBytes", "1064960"), ("slabMappedPages", "1"),
+    ("slabAdvisedBytes", "1024"),
     ("cHeapArenaBytes", "268435456"), ("turnsActive", "3"), ("runnersWarm", "5"), ("jobsInMemory", "2"),
     ("threads", "12"), ("openFds", "40"), ("loopLagOver50msCount", "10"), ("loopLagMaxMs", "85"),
   ]
@@ -418,7 +420,7 @@ test "memory heartbeat: skip both readers before a report and on a normal report
       sample_slab_slots=fn(_ : Int, _ : Int, _ : Int) -> os::SlabSampleReport { panic("unexpected slab sample") },
       read_live_count=fn(_ : host_runtime::Live) -> Int { panic("unexpected count read") },
     )
-    if tick == 10 { debug_assert(report.unwrap_or([]).length() == 22, "normal report") }
+    if tick == 10 { debug_assert(report.unwrap_or([]).length() == 27, "normal report") }
     else { debug_assert(report is None, "no early report") }
   }
 }
@@ -428,7 +430,7 @@ test "memory heartbeat: each threshold applies to the last sample alone" {
   let mib = 1048576L
   let below = TrendSample::{ ..sample, rss_anon: 512L * mib - 1L, phys_footprint: 512L * mib - 1L,
     alloc: os::AllocatorStats::{ ..sample.alloc, slab_live_bytes: 128L * mib - 1L } }
-  debug_assert(mt_heartbeat_window(MemoryHeartbeatState::new(), below).length() == 22, "below all thresholds")
+  debug_assert(mt_heartbeat_window(MemoryHeartbeatState::new(), below).length() == 27, "below all thresholds")
   for current in [
     TrendSample::{ ..sample, alloc: mt_alloc(4096L) },
     TrendSample::{ ..sample, rss_anon: 512L * mib },
@@ -436,7 +438,7 @@ test "memory heartbeat: each threshold applies to the last sample alone" {
     TrendSample::{ ..sample, pressure: "warning" },
   ] {
     let fields = mt_heartbeat_window(MemoryHeartbeatState::new(), current)
-    debug_assert(fields.length() == 30, "threshold reached")
+    debug_assert(fields.length() == 33, "threshold reached")
     debug_assert(mt_num(base_codec::json_obj(fields), ["slabDeltaBytes"]) == 0.0, "no previous report")
   }
 }
@@ -447,11 +449,11 @@ test "memory heartbeat: compare slab bytes across reports and return to normal a
   let first = TrendSample::{ ..sample, alloc: mt_alloc(1024L) }
   let next = TrendSample::{ ..sample, alloc: mt_alloc(1536L) }
   debug_assert(heartbeat.prev_slab_live == -1L, "no baseline")
-  debug_assert(mt_heartbeat_window(heartbeat, first).length() == 22, "32 MiB at start")
+  debug_assert(mt_heartbeat_window(heartbeat, first).length() == 27, "32 MiB at start")
   debug_assert(!memory_heartbeat_is_elevated(next, 16777215L, true), "one byte below the jump")
   let jump = mt_heartbeat_window(heartbeat, next)
-  debug_assert(jump.length() == 30 && mt_num(base_codec::json_obj(jump), ["slabDeltaBytes"]) == 16777216.0, "16 MiB jump")
-  debug_assert(mt_heartbeat_window(heartbeat, next).length() == 22, "flat")
+  debug_assert(jump.length() == 33 && mt_num(base_codec::json_obj(jump), ["slabDeltaBytes"]) == 16777216.0, "16 MiB jump")
+  debug_assert(mt_heartbeat_window(heartbeat, next).length() == 27, "flat")
   let drop = mt_heartbeat_window(heartbeat, TrendSample::{ ..first, pressure: "critical" })
   debug_assert(mt_num(base_codec::json_obj(drop), ["slabDeltaBytes"]) == -16777216.0, "signed decrease")
 }
@@ -607,7 +609,7 @@ test "memory heartbeat: OTLP keeps all 30 elevated fields" {
     },
     read_live_count=mt_count,
   ).unwrap_or([])
-  debug_assert(fields.length() == 30, "heartbeat field count")
+  debug_assert(fields.length() == 33, "heartbeat field count")
   let line = host_upkeep::LogLine::{ ms: sample.ts_ms, level: host_upkeep::LogLevel::Info, at: "memory", message: "memory heartbeat", fields }
   let record = host_upkeep::log_record(line, "/Users/lin")
   debug_assert(mt_get(record, ["severityText"]) is Str(level) && level == "INFO", "severity")

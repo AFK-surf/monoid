@@ -25,9 +25,8 @@ import { parseCloudGarden } from "../garden/index.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
 
-/// Decrypted Monoid Garden binding pushed by still.fail cloud for a full workspace membership. `bucket`: the Drive bucket
-/// (or the part of it under `prefix`) granted with it, where chats' files go; none for one granted no bucket.
-export type CloudGarden = { origin: string; tenant_slug: string; handle: string; token: string; bucket?: { id: string; prefix?: string } };
+/// Decrypted Monoid Garden binding pushed by still.fail cloud for a full workspace membership.
+export type CloudGarden = { origin: string; tenant_slug: string; handle: string; token: string };
 
 /// Authoritative home workspace transition written atomically into `cloud.json` by the writer
 /// (`presence` / `joinWorkspace` write `"promote"`; explicit `enroll` writes `"enroll"`).

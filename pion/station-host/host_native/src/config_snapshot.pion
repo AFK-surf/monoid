@@ -138,7 +138,8 @@ struct SnapshotSlot {
 
 let SNAPSHOTS : Mutex[Map[String, SnapshotSlot]] = Mutex::new(Map::new())
 
-fn stable_fingerprint(path : String) -> Result[Option[String], String] {
+// `file_fingerprint`, an error too for a file changed so lately that a next change might leave the same one.
+pub fn stable_fingerprint(path : String) -> Result[Option[String], String] {
   fingerprint(path, true)
 }
 

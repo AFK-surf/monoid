@@ -323,7 +323,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
     if moving_shown_now.get() {
       out.push("moving")
       out.push("parts")
-    } else if online_of() && (core.move_on)() && settings::move_shown(core, address) {
+    } else if online_of() && (core.move_on)() && station_move_shown(core, address) {
       out.push("move")
       out.push("parts")
     } else {
@@ -755,7 +755,7 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   } else {
     Option::None
   }, name, rename?=if manager { Some(fn() { station_rename(core, signals::untracked(here), signals::untracked(s)) }) } else { Option::None }, renames=fn() { !org() }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, tags=fn(t) {
-    labels_node(t, fn() { sfbase::str_entries_to_json(labels_now.get()) })
+    labels_node(t, fn() { labels_now.get().unwrap_or([].take_imm()) })
     t.show(fn() { console_only_now.get() || console_managed_now.get() }, at_once=true, fn(row) {
       sf::style_node(row, fn() { pf_tags() }, loc="src/sfpages/station_node.pion@stillfail")
       row.pick(fn() { console_only_now.get() }, at_once=true, fn(k, is_co) {
@@ -3028,8 +3028,8 @@ fn station_labels_node(g : view::View, core : settings::Core, address : String, 
   let editable = fn() { online() && settings::flag(loaded.get(), "supported") && settings::flag(loaded.get(), "canEdit") }
   let labels = fn() {
     if settings::flag(loaded.get(), "supported") {
-      settings::field(settings::field(loaded.get(), "scheduling"), "labels")
-    } else { sfbase::str_entries_to_json(labels_now.get()) }
+      sfbase::str_entries_of(settings::field(loaded.get(), "scheduling"), "labels")
+    } else { labels_now.get().unwrap_or([].take_imm()) }
   }
   let failed = fn() { busy.set(false) }
   let read = fn(change : Option[codec::Json]) {

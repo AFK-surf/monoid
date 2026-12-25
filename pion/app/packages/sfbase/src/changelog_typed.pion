@@ -2,9 +2,8 @@ import "codec"
 import "core_bus"
 import "settings"
 
-// A `changelog` value's tabs and news, and a `connectCandidates` value's candidates: the typed view it came with
-// (`chats_typed_lookup`), as it is, or read from its JSON field by field as the pages read it (a fixture, a value said
-// as JSON).
+// A `changelog` value's tabs and news: the typed view it came with (`chats_typed_lookup`), as it is, or read from its
+// JSON field by field as the pages read it (a fixture, a value said as JSON).
 
 fn changelog_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedChangelogView] {
   if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::Changelog(snap)) { Some(snap) } else { Option::None }
@@ -57,16 +56,4 @@ pub fn changelog_news_of(v : Option[codec::Json]) -> Option[core_bus::TypedChang
     lines.extend(settings::strings(Some(e), "text"))
   }
   Some(core_bus::TypedChangelogNews::{ build: settings::opt_text(nv, "build"), versions: versions.take_imm(), lines: lines.take_imm() })
-}
-
-/// The sessions a connect could deliver into, None where the value is no object (not answered, no such connect).
-pub fn connect_candidates_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedConnectCandidate]] {
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ConnectCandidates(snap)) { return Some(snap.candidates) }
-  let out : Array[core_bus::TypedConnectCandidate] = []
-  for c in settings::items(v, "candidates") {
-    let cv = Some(c)
-    out.push(core_bus::TypedConnectCandidate::{ key: settings::text(cv, "key"), title_text: settings::text(cv, "titleText"), description: settings::text(cv, "description"), current: settings::flag(cv, "current") })
-  }
-  Some(out.take_imm())
 }

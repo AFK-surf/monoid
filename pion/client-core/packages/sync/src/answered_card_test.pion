@@ -301,7 +301,7 @@ test "answered card: a person's words told alone move a chatRow subscribed, by i
   let _ = core.db.run("UPDATE thread SET surface = 'chat' WHERE station = ? AND id = 7", params=[base_codec::json_str(st)])
   let t = ChatTally::new()
   let s = StationTally::new()
-  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "lin@example.com", text: "Yes", notice: None, files: 0, letter: false }
+  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "lin@example.com", text: "Yes", notice: None, files: 0, letter: false, edits: 0 }
   ch_must(core.tally_chat_event(t, CoreEvent::EntryAdded(st, 7, entry, None)), "a chat's entry")
   ch_must(!t.all_dirty && t.keys.length() == 1, "told by its key alone")
   let mut moved = ""
@@ -692,7 +692,7 @@ test "answered card: a moved chat's row and watch asked of where it was settle a
     sql::SqlResult::Err(e) => panic(e.to_string())
     _ => ()
   }
-  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false }
+  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false, edits: 0 }
   let told = ac_tell_ids(core, [CoreEvent::EntryAdded(b, 7, entry, None)], [80, 81])
   let fresh = ac_moved_subs(core, 82, 83)
   ch_must(fresh == "row=busy watch=busy", "read whole, both settled: " + fresh)
@@ -737,7 +737,7 @@ test "answered card: a moved chat's readers are told once a frame, never another
   let _ = ch_topic(core, 84, "{\"topic\":\"chatRow\",\"station\":\"" + c + "\",\"session\":\"k1\"}")
   let _ = core.drain_pending_wire_events()
   let entry = fn(n : Int) -> CoreEvent {
-    CoreEvent::EntryAdded(b, 7, store::Entry::{ n, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false }, None)
+    CoreEvent::EntryAdded(b, 7, store::Entry::{ n, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false, edits: 0 }, None)
   }
   // where it was and where it is, in one frame: the answer held at B
   match store::log_put(core.db, "entry", b, 7, [(11, oe_said(11, "alice@example.com", "Yes"))]) {

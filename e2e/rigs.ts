@@ -141,6 +141,12 @@ try {
     });
 
     await must(`${mode}a chat's agent with no grant is refused by the rig`, async () => {
+      // (a moved workspace's rig says hello, and is listed as reached, once it holds the workspace's chain; it answers a
+      // task only once a station brought it the people's logs and statements the lock is made of there)
+      if (locked && moved) {
+        const rigData = `${process.env.E2E_STATION}-rig/data`;
+        await whenChanged([rigData], () => /^MOVED \S+ on /m.test(stationSays("lock-state", "rig")), 60_000, () => `the rig was not given the workspace's lock: ${stationSays("lock-state", "rig").split("\n").slice(0, 3).join("; ")}`);
+      }
       await refused(NO_GRANT);
       chat = await a.until({ topic: "chat", station, session }, (v) => typeof v?.thread?.id === "number" && typeof v?.key === "string" && (v.key as string));
     });

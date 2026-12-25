@@ -346,7 +346,7 @@ fn open_preview_ws(
   let key = preview_ws_new_key()
   let base_head = match websocket::try_build_client_handshake(host, path, key, protocols) {
     Ok(h) => h
-    Err(e) => return Err((400, websocket::ws_error_string(e)))
+    Err(e) => return Err((400, words.tr("station.preview.badAddress", [("error", websocket::ws_error_string(e))])))
   }
   let sb = StringBuilder()
   sb.write_string(base_head.slice(0, base_head.length() - 2))

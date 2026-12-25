@@ -345,7 +345,7 @@ pub fn SubOrder::in_sub_order(self : SubOrder, ids : Array[Int64]) -> Array[Int6
 /// next may be a change of that value.
 fn Slice1Router::holds_sent_value(self : Slice1Router, sub : ActiveSub) -> Bool {
   let (ag, vg) = self.gens(sub.topic)
-  sub.last_value.is_some() && sub.last_error.is_none() && sub.asked.is_none() && sub.auth_gen == ag && sub.vault_gen == vg
+  sub.holds() && sub.last_error.is_none() && sub.asked.is_none() && sub.auth_gen == ag && sub.vault_gen == vg
 }
 
 /// As `force_matching`, but a subscription whose topic `quiet` picks and that holds a value sent under the
@@ -385,7 +385,7 @@ pub fn Slice1Router::refresh_or_force_matching(
       continue
     }
     let told = match read.0 {
-      CoreEvent::Value(_, _, _) =>
+      CoreEvent::Value(_, _, _) | CoreEvent::View(_, _) =>
       match self.refresh_sub_read(sub, read) {
         Some(ev) => Some((sub.topic, ev))
         None => None

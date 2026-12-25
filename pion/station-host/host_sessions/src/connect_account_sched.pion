@@ -421,7 +421,7 @@ fn group_run(bind : base_codec::Json, runtime : String, profile : String, model 
 // `connect_account` as a group connect's chat is made (group_live.pion): of its connect (`cfg`: config.json), its
 // workspace and the runtime, account and model it would run on with no policy; kept to the accounts its connect
 // binds, which the chat is then made with (its `profiles`, pinned where one). With no policy in force it is
-// `group_run` as it is.
+// the account picked for it by load.
 fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, connect_id : String, ws : Option[String], runtime : String, profile : String, model : Option[String], now_ms : Int64) -> Result[InboundRun, String] {
   let bind = local_connect_bind(cfg, connect_id).unwrap_or(base_codec::json_null())
   if runtime == "acp" {
@@ -434,7 +434,13 @@ fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : ba
   let home = failover_home_ws(w, owner.data)
   let console_only = effective_console_only(owner.borrow.share, owner.data)
   let eff_bound = filter_connect_bound_profiles_in(cfg, bound_of(bind), ws=ws, home=home, console_only=console_only)
-  connect_account(w, db, owner, ws, group_run(bind, runtime, profile, model), now_ms, bound=eff_bound)
+  // (with no policy in force one of the accounts it may use, by load, as any connect's new chat)
+  let run = match local_bind_pick(w, db, owner, cfg, ws, home, bind, runtime, console_only=console_only) {
+    // (a connect that binds no model: the account's own)
+    Some(r) => if r.model.is_some() { r } else { InboundRun::{ ..r, model: resolve_connect_profile(owner.data, r.runtime, r.profile, ws=ws, home=home, console_only=console_only).2 } }
+    None => group_run(bind, runtime, profile, model)
+  }
+  connect_account(w, db, owner, ws, run, now_ms, bound=eff_bound)
 }
 
 fn connect_account_of(w : World, db : sql_db::Db, owner : TurnOwner) -> (String, Option[String], String, String, Option[String]) -> Result[InboundRun, String] {

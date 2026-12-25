@@ -1,0 +1,161 @@
+// An account past its allowance that goes on by spending credits: told in each chat that runs on it, once a window
+// (`Hub.noteOverageCredits`, accounts.ts `overageNoticeOf`). Looked at as each turn begins, as the account is changed
+// (`spend_profile_commit`) and as its allowance is read again meanwhile, on whichever of its profiles.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+
+// Posts `station.notice.overageCredits` once per overage window for `(session_key, account_key)`,
+// checked against persisted SQLite `entries` since `since_ms` (scoped by the entry's profile: the account's here, `same`)
+// so two sessions sharing an overage account each get 1 notice, switching accounts posts the new account's
+// notice, restarts dedupe via SQLite, and a new overage window after `reset_allowance` re-posts.
+fn overage_credits_notice(
+  lang : host_upkeep::Words,
+  profile_label : String,
+  unlimited : Bool,
+  balance : Option[String],
+  overage~ : Bool = false,
+) -> (base_codec::Json, String) {
+  // (an additional budget, Copilot's `overage_permitted`, bills each request past the included ones: no balance to
+  // tell: accounts.ts `overageCreditsCode`)
+  if !unlimited && overage {
+    let text = lang.tr("station.notice.overageBudget", [("profile", profile_label)])
+    let c = station_ops::notice_code("station.notice.overageBudget", args=[("profile", base_codec::json_str(profile_label))])
+    return (c, text)
+  }
+  if unlimited {
+    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
+    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
+    (c, text)
+  } else {
+    let bal = station_drivers::format_credits_decimal(balance.unwrap_or(""))
+    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
+    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
+    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
+    let c = station_ops::notice_code(
+      "station.notice.overageCredits",
+      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
+    )
+    (c, text)
+  }
+}
+
+fn maybe_post_overage_notice(
+  w : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  session_key : String,
+  profile_id : String,
+  profile_label : String,
+  quota : Option[station_drivers::ProfileQuota],
+  now_ms : Int64,
+  account_key~ : String = "",
+  // The profiles that are the same account: one told of any of them was told (Node keeps the profile of a notice, a
+  // station from before the account).
+  same~ : () -> Array[String] = fn() -> Array[String] { [] },
+) -> Bool {
+  let (epoch_key, since_ms, credits) = match station_drivers::overage_window_since_ms(quota, now_ms) {
+    Some(v) => v
+    None => return false
+  }
+  let eff_acc = if account_key != "" { account_key } else { profile_id }
+  let overage_key = session_key + "\u{0000}" + eff_acc
+  if owner.failover.overage_notified.get(overage_key) == Some(epoch_key) {
+    return false
+  }
+  let told_as = same()
+  for id in [profile_id, eff_acc] { if !told_as.contains(id) { told_as.push(id) } }
+  let lang = failover_words(w, owner.data)
+  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance, overage=credits.overage)
+  let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
+    match t.first(
+      "SELECT 1 FROM entries WHERE thread = ?1 AND notice LIKE '%\"station.notice.overage%' AND profile IN (SELECT value FROM json_each(?3)) AND at >= ?2 LIMIT 1",
+      [sql_db::int64_to_json(thread), sql_db::int64_to_json(since_ms), base_codec::json_str(base_codec::json_stringify(strs_json(told_as)))],
+    )? {
+      Some(_) => return Ok(false)
+      None => ()
+    }
+    let notice_entry = station_store::EntryNotice::{ ..station_store::EntryNotice::coded(code), profile: Some(profile_id) }
+    let _ = station_says_in_tx(t, session_key, thread, said, now_ms, notice=Some(notice_entry))?
+    Ok(true)
+  })
+  match posted {
+    Ok(true) => {
+      owner.failover.overage_notified.set(overage_key, epoch_key)
+      true
+    }
+    Ok(false) => {
+      owner.failover.overage_notified.set(overage_key, epoch_key)
+      false
+    }
+    Err(_) => false
+  }
+}
+
+// The profiles of config.json that are account `account`.
+fn profiles_of_account(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, account : String) -> Array[String] {
+  let out : Array[String] = []
+  match prop(cfg, "profiles") {
+    Arr(ps) => { for p in ps { let id = field(p, "id"); if id != "" && resolve_account_key_by_id(w, db, cfg, data, id, "") == account { out.push(id) } } }
+    _ => ()
+  }
+  out
+}
+
+// Session `key`, at work on profile `id`, told where that spends credits now. `read`: its allowance as another profile
+// of the same account just read it.
+fn note_overage_credits(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, id : String, now_ms : Int64, read~ : Option[station_drivers::ProfileQuota] = None) -> Unit {
+  let status = ProfileStatusSnapshot::load_one(db, id)
+  // (few accounts have credits: nothing more is read for the others)
+  if !station_drivers::quota_overage_credits(match read { Some(q) => Some(q); None => status.status(id).quota }) { return }
+  let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return }
+  let entry = match profile_entry_of(cfg, id) { Some(e) => e; None => return }
+  let row = match db.first("SELECT model, runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return }
+  match failover_profile_config(w, cfg, owner.data, id, text_column(row, "runtime")) { Ok(p) if station_drivers::billed_per_use(p) => return; _ => () }
+  let model = match optional(text_column(row, "model")) { Some(m) => Some(m); None => optional(field(entry, "model")) }
+  let account = resolve_account_key_by_id(w, db, cfg, owner.data, id, "", snapshot=Some(status))
+  let health = status.health_at(id, Some(owner), now_ms, account_key=account, agy=entry_runs_agy(entry), model~)
+  let quota = station_drivers::quota_for_model(match read { Some(q) => Some(q); None => health.quota }, model)
+  // (one its limit already stopped goes on elsewhere, or waits)
+  if !station_drivers::profile_usable(station_drivers::ProfileHealth::{ ..health, quota }, now_ms) { return }
+  let _ = maybe_post_overage_notice(w, db, owner, key, id, profile_label_in_cfg(cfg, id), quota, now_ms, account_key=account, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, account) })
+}
+
+fn on_quota_updated(w : World, db : sql_db::Db, owner : TurnOwner, profile_id : String) -> Unit {
+  on_quota_updated_at(Some(w), db, owner, profile_id, owner.wall_ms(w))
+}
+
+// Whether a reading of an allowance may have to be told in a chat, or ends what was told: a turn is at work, or a chat
+// was told of credits being spent.
+fn owner_heeds_quota(owner : TurnOwner) -> Bool {
+  owner.active.length() > 0 || owner.failover.overage_notified.length() > 0
+}
+
+// The allowance of `profile_id` was read (hub.ts `quotaUpdated`): what its account spends is told in every chat at work
+// on that account, whichever profile of it each runs on, and an account within its allowance again is told of anew the
+// next time it is not.
+fn on_quota_updated_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, now_ms : Int64) -> Unit {
+  account_summary_due()
+  if !owner_heeds_quota(owner) { return }
+  let status = ProfileStatusSnapshot::load_one(db, profile_id)
+  let quota = match status.status(profile_id).quota { Some(q) if q.state == "ok" => q; _ => return }
+  let within = station_drivers::quota_within_windows(Some(quota), now_ms)
+  if !station_drivers::quota_overage_credits(Some(quota)) && !(within && owner.failover.overage_notified.length() > 0) { return }
+  let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let account = resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, "", snapshot=Some(status))
+  if within {
+    let over : Array[String] = []
+    for k in owner.failover.overage_notified.keys() { if k.ends_with("\u{0000}" + account) { over.push(k) } }
+    for k in over { let _ = owner.failover.overage_notified.remove(k) }
+  }
+  for key in owner.active.keys() {
+    let run = owner.active[key]
+    if run.profile != profile_id && resolve_account_key_by_id(w, db, cfg, owner.data, run.profile, "") != account { continue }
+    note_overage_credits(w, db, owner, key, run.profile, now_ms, read=Some(quota))
+  }
+}

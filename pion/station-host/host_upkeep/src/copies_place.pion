@@ -205,13 +205,14 @@ pub fn kept_held(root : String, ws : String, origin : String) -> station_replica
 // Strict read of kept copies (`places.ts` `heldStrict`): any corrupted or unreadable head.json
 // sets `has_unverified_head = true` and records `unverified_gens` so handover fails closed and
 // never approves deleting the local copy.
-fn kept_held_strict(root : String, ws : String, origin : String) -> Result[station_replica::Held, String] {
+fn kept_held_strict(root : String, ws : String, origin : String, stopped~ : () -> Bool = fn() { false }) -> Result[station_replica::Held, String] {
   copy_named(ws, origin)?
   let base = ws + "/" + origin
   let gens : Array[station_replica::Holding] = []
   let unverified_gens : Array[String] = []
   for gen in names_under(root, base) {
     if !station_replica::is_gen(gen) { continue }
+    if stopped() { return Err("station stopping") }
     let batches : Array[String] = []
     for b in station_replica::sort_strings(names_under(root, base + "/" + gen + "/log")) {
       if station_replica::is_batch(b) { batches.push(b) }
@@ -580,16 +581,28 @@ pub fn kept_read(root : String, ws : String, origin : String, gen : String, name
 }
 
 // What is kept of a workspace this station left, gone (copies.ts `placesChanged`).
-pub fn kept_forget_workspaces(data : String, workspaces : Array[String]) -> Unit {
+// Each is first named as one being dropped: what a stop leaves of it (`stop`) is no copy by its name, should the station
+// join that workspace again, and goes the next time this is asked.
+pub fn kept_forget_workspaces(data : String, workspaces : Array[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
   kept_leaves_forget()
   for root in [kept_root(data), data + "/replica/own"] {
-    for ws in station_sys::read_dir(root).unwrap_or([]) {
-      if station_replica::is_workspace(ws) && !station_common::str_array_contains(workspaces, ws) {
-        let _ = remove_tree_under_root(data, root + "/" + ws)
+    for name in station_sys::read_dir(root).unwrap_or([]) {
+      if host_runtime::cancelled(stop) { return }
+      let dropping = if name.starts_with(DROPPING) {
+        root + "/" + name
+      } else if station_replica::is_workspace(name) && !station_common::str_array_contains(workspaces, name) {
+        let to = root + "/" + DROPPING + name + "-" + clock_monotonic_us().to_string()
+        if station_sys::rename(root + "/" + name, to) { to } else { root + "/" + name }
+      } else {
+        continue
       }
+      let _ = remove_tree_under_root_until(stop, data, dropping)
     }
   }
 }
+
+// What a copy being let go of is named by until it is gone.
+let DROPPING : String = ".dropping-"
 
 // The mesh closed this file after hashing it. Sync the regular file without opening a link,
 // then publish it once. The request owns the source until the rename succeeds.

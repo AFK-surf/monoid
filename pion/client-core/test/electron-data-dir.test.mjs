@@ -229,6 +229,46 @@ test("driver stop rejects abnormal exits", async () => {
   }
 });
 
+function openSfv2(raw, kek, installId, deviceId, key, user) {
+  assert.equal(raw.subarray(0, 4).toString("ascii"), "SFV2", "SFV2 magic");
+  assert.equal(raw[4], 2, "SFV2 version");
+  const hlen = raw.readUInt32LE(5);
+  const headerBytes = raw.subarray(9, 9 + hlen);
+  const h = JSON.parse(headerBytes.toString("utf8"));
+  assert.equal(h.v, 2);
+  assert.equal(h.install_id, installId);
+  assert.equal(h.device_id, deviceId);
+  assert.equal(h.key, key);
+  assert.equal(h.user, user);
+  const slotKey = Buffer.from(
+    crypto.hkdfSync("sha256", kek, Buffer.from(installId, "hex"), Buffer.from("stillfail-secure-v2-slot/1"), 32),
+  );
+  const nonce = raw.subarray(9 + hlen, 9 + hlen + 12);
+  const ctAndTag = raw.subarray(9 + hlen + 12);
+  const ct = ctAndTag.subarray(0, ctAndTag.length - 16);
+  const tag = ctAndTag.subarray(ctAndTag.length - 16);
+  const aad = Buffer.concat([Buffer.from("stillfail-secure-v2\0"), headerBytes]);
+  const d = crypto.createDecipheriv("chacha20-poly1305", slotKey, nonce, { authTagLength: 16 });
+  d.setAAD(aad);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(ct), d.final()]);
+}
+
+function deviceIdOfSeed(seed) {
+  const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
+  const priv = crypto.createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+  const spki = crypto.createPublicKey(priv).export({ format: "der", type: "spki" });
+  return spki.subarray(spki.length - 32).toString("hex");
+}
+
+async function waitForFile(p, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fs.existsSync(p)) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+}
+
 test("electron data directory: sealed keys opened and kept, the TypeScript core's database read and written in place", { skip: !darwin && "macOS alone" }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pion-electron-home-"));
   // (every driver and the directory let go of however the test ends)
@@ -255,6 +295,8 @@ test("electron data directory: sealed keys opened and kept, the TypeScript core'
     const before = rowsOf(dbFile);
     const keychain = path.join(home, "keychain.json");
 
+    const v2Dir = path.join(dataDir, "secure", "v2");
+    const signerSlot = path.join(v2Dir, `${Buffer.from("lock-signer").toString("hex")}.v2`);
     const core = driver(new Driver(dataDir, keychain));
     core.send({ id: 1, subscribe: { topic: "accounts" } });
     const accounts = await core.waitFor((m) => m.id === 1 && "value" in m, "accounts");
@@ -263,15 +305,29 @@ test("electron data directory: sealed keys opened and kept, the TypeScript core'
     assert.equal(draft.ok?.text, "written by the desktop app", `the desktop app's draft read back: ${JSON.stringify(draft)}`);
     const put = await core.call(3, "draft.put", { key: `${WS}/st1:s-2`, value: { text: "written by the Pion core" } });
     assert.ok("ok" in put, `written: ${JSON.stringify(put)}`);
+    // Wait for async start_device_identity load_k migration to finish before stopping.
+    await waitForFile(signerSlot, 5000);
     await core.stop();
 
-    // 1. the sealed keys
+    // 1. the sealed keys: secure/v2 manifest + random install_id KEK in Keychain + zero path-named Keychain writes
+    const installPath = path.join(v2Dir, "install");
+    const install = JSON.parse(fs.readFileSync(installPath, "utf8"));
+    assert.equal(install.v, 2);
+    assert.equal(install.backend, "keychain");
+    assert.equal(install.stage, "migrating");
+    assert.match(install.install_id, /^[0-9a-f]{32}$/);
     const kept = JSON.parse(fs.readFileSync(keychain, "utf8"));
-    const signer = Object.entries(kept).find(([k]) => k.startsWith("fail.still.pion.core.electron-e2e\t") && k.endsWith("\nlock-signer"));
-    assert.ok(signer, `lock-signer kept in the Keychain again: ${Object.keys(kept).join(" | ")}`);
-    assert.equal(Buffer.from(signer[1], "base64").toString("hex"), SEED.toString("hex"), "the desktop app's seed, unchanged");
-    assert.equal(Buffer.from(kept.user, "base64").toString("hex"), BOX.toString("hex"), "the vault's box key opened as the person's");
-    assert.ok(Object.keys(kept).some((k) => k.endsWith("\nvault-box\nuser")), "the box key kept as the person's");
+    const kekEntry = Object.entries(kept).find(([k]) => k.endsWith(`\tv2\n${install.install_id}\nkek`));
+    assert.ok(kekEntry, `v2 KEK kept in Keychain: ${Object.keys(kept).join(" | ")}`);
+    const kek = Buffer.from(kekEntry[1], "base64");
+    assert.equal(kek.length, 32, "32-byte v2 KEK");
+    assert.ok(!Object.keys(kept).some((k) => k.endsWith("\nlock-signer") || k.endsWith("\nvault-box\nuser")), `no path-named Keychain writes: ${Object.keys(kept).join(" | ")}`);
+    assert.equal(Buffer.from(kept.user, "base64").toString("hex"), BOX.toString("hex"), "the vault's box key opened read-only as the person's");
+    const devSeed1 = fs.readFileSync(path.join(dataDir, "device"));
+    const devId1 = deviceIdOfSeed(devSeed1);
+    assert.ok(fs.existsSync(signerSlot), "lock-signer SFV2 slot must exist after migration");
+    const openedSeed1 = openSfv2(fs.readFileSync(signerSlot), kek, install.install_id, devId1, "lock-signer", false);
+    assert.equal(openedSeed1.toString("hex"), SEED.toString("hex"), "SFV2 lock-signer holds original Electron SEED");
 
     // 2. the database: what the TypeScript core wrote is all there; this core's draft beside it
     const now = rowsOf(dbFile);
@@ -282,20 +338,82 @@ test("electron data directory: sealed keys opened and kept, the TypeScript core'
     assert.ok(now.draft.includes(JSON.stringify({ station: `${WS}/st1`, chat: "s-1", json: JSON.stringify({ text: "written by the desktop app" }) })), "the desktop app's draft as it was");
     assert.ok(now.draft.some((r) => r.includes("written by the Pion core")), `this core's draft written: ${now.draft.join(" | ")}`);
 
-    // 3. again with the desktop app gone: the keys from the Keychain alone, the same
+    // 3. again with the desktop app gone: v2 KEK + install manifest stay identical, SFV2 lock-signer still yields SEED
     fs.rmSync(path.join(userData, "sealed"), { recursive: true, force: true });
     const keychain2 = path.join(home, "keychain2.json");
     const again = driver(new Driver(dataDir, keychain2, keychain));
     const mine = await again.call(4, "draft.get", { key: `${WS}/st1:s-2` });
     assert.equal(mine.ok?.text, "written by the Pion core", `this core's draft read back: ${JSON.stringify(mine)}`);
     await again.stop();
+    const install2 = JSON.parse(fs.readFileSync(installPath, "utf8"));
+    assert.equal(install2.install_id, install.install_id, "install_id preserved across reopen");
+    const openedSeed2 = openSfv2(fs.readFileSync(signerSlot), kek, install2.install_id, devId1, "lock-signer", false);
+    assert.equal(openedSeed2.toString("hex"), SEED.toString("hex"), "reopened SFV2 lock-signer still yields original SEED");
     const second = JSON.parse(fs.readFileSync(keychain2, "utf8"));
-    const signer2 = Object.entries(second).find(([k]) => k.endsWith("\nlock-signer"));
-    assert.ok(signer2 && Buffer.from(signer2[1], "base64").toString("hex") === SEED.toString("hex"), "the seed from the Keychain, the sealed file gone");
-    assert.equal(Buffer.from(second.user, "base64").toString("hex"), BOX.toString("hex"), "the box key from the Keychain");
-    // and with neither: none, never another key made in its place by this read
+    assert.ok(!Object.keys(second).some((k) => k.endsWith("\nlock-signer")), "no path-named Keychain writes on reopen");
+    assert.ok(String(second.user).startsWith("error:none"), `sealed gone and not yet migrated -> none (no prompt/resurrection): ${second.user}`);
+
+    // 4. same-path delete `<data>` while keeping parent `sealed/` and original Keychain:
+    //    mints fresh install_id + device_id in `ready` stage and NEVER resurrects old SEED.
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.mkdirSync(path.join(userData, "sealed"), { recursive: true });
+    fs.writeFileSync(path.join(userData, "sealed", "lock-signer"), sealed(SEED, false));
+    fs.writeFileSync(path.join(userData, "sealed", "vault-box"), sealed(BOX, true));
+    const keychainReset = path.join(home, "keychain-reset.json");
+    const resetCore = driver(new Driver(dataDir, keychainReset, keychain));
+    resetCore.send({ id: 10, subscribe: { topic: "accounts" } });
+    await resetCore.waitFor((m) => m.id === 10 && "value" in m, "accounts after reset");
+    await resetCore.call(11, "draft.get", { key: `${WS}/st1:s-2` });
+    await resetCore.stop();
+    const installReset = JSON.parse(fs.readFileSync(installPath, "utf8"));
+    assert.equal(installReset.stage, "ready", "deleted-and-reopened dir starts ready, never migrating");
+    assert.notEqual(installReset.install_id, install.install_id, "deleted-and-reopened dir gets new install_id");
+    const devSeedReset = fs.readFileSync(path.join(dataDir, "device"));
+    assert.notEqual(deviceIdOfSeed(devSeedReset), devId1, "deleted-and-reopened dir gets new device_id");
+    const resetSignerSlot = path.join(dataDir, "secure", "v2", `${Buffer.from("lock-signer").toString("hex")}.v2`);
+    assert.ok(!fs.existsSync(resetSignerSlot), "deleted-and-reopened dir must NOT resurrect old SEED before key creation");
+    // Now sign into the already-initialized `ready` dir and turn safe mode on so core_runtime genuinely mints a new signer.
+    fs.mkdirSync(path.join(dataDir, "databases"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, "accounts"),
+      JSON.stringify([{ sub: SUB, email: "lin@example.com", name: "Lin", picture: "", access: "tok-r", refresh: "ref-r", access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAX" }]),
+    );
+    const resetDbFile = path.join(dataDir, "databases", `${dbName(SUB)}.db`);
+    const rdb = nodeSql(resetDbFile);
+    tsMade(rdb, "migrated");
+    rdb.run("INSERT INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)", [
+      "me",
+      JSON.stringify({ user: { sub: SUB, email: "lin@example.com" }, workspaces: [{ id: WS, name: "Reset", role: "owner" }] }),
+      1,
+    ]);
+    // (a workspace's own row says it is this person's, as a `/v1/me` taken writes both)
+    rdb.run("INSERT INTO workspace (id, json, confirmed) VALUES (?, ?, ?)", [WS, JSON.stringify({ id: WS, name: "Reset", role: "owner" }), 1]);
+    rdb.close();
+    const keychainReset2 = path.join(home, "keychain-reset2.json");
+    const resetMake = driver(new Driver(dataDir, keychainReset2, keychainReset));
+    // (no cloud to ask: safe mode is refused, once the key it would be signed with is made)
+    const opened = await resetMake.call(12, "lock.open", { workspace: WS });
+    await waitForFile(resetSignerSlot, 5000);
+    await resetMake.stop();
+    assert.ok(fs.existsSync(resetSignerSlot), `new lock-signer SFV2 slot MUST exist after lock.open on reset dir: ${JSON.stringify(opened)}`);
+    const keptReset = JSON.parse(fs.readFileSync(keychainReset, "utf8"));
+    const resetKekEntry = Object.entries(keptReset).find(([k]) => k.endsWith(`\tv2\n${installReset.install_id}\nkek`));
+    assert.ok(resetKekEntry, "new v2 KEK stored for reset dir");
+    const resetPlain = openSfv2(
+      fs.readFileSync(resetSignerSlot),
+      Buffer.from(resetKekEntry[1], "base64"),
+      installReset.install_id,
+      deviceIdOfSeed(devSeedReset),
+      "lock-signer",
+      false,
+    );
+    assert.notEqual(resetPlain.toString("hex"), SEED.toString("hex"), "old SEED must NOT be resurrected");
+
+    // 5. brand-new empty data dir + empty keychain: none, never another key made in its place
+    const freshData = path.join(home, "fresh", "core");
+    fs.mkdirSync(freshData, { recursive: true });
     const empty = path.join(home, "keychain3.json");
-    const none = driver(new Driver(dataDir, empty));
+    const none = driver(new Driver(freshData, empty));
     await none.call(5, "draft.get", { key: `${WS}/st1:s-2` });
     await none.stop();
     const third = JSON.parse(fs.readFileSync(empty, "utf8"));

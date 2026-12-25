@@ -30,7 +30,7 @@ fn ClientCore::vault_note_box(self : ClientCore, box : Option[String]) -> Unit {
 
 fn ClientCore::vault_me_shown(self : ClientCore, ws : String, lock : vault::LockView) -> Option[(String, String)] {
   if !self.vault_able() { return self.vault_me(ws, lock) }
-  let signer = match self.device_sign_key {
+  let signer = match self.vault_sign_key_for_lock(ws, lock) {
     Some(key) => Some(key)
     None => self.vault.shown_signer
   }

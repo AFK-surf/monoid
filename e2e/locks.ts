@@ -115,6 +115,10 @@ try {
   log(`A signed in as ${sub}: workspace ${workspace}, station ${station}`);
   await a.stationState(workspace, (s) => s.state === "online", 120_000);
   const baseOf = async (d: Device) => (await d.lock(workspace, (l) => typeof l.me?.device === "string")).me.device as string;
+  /// `d`'s own entry in the workspace's lock once `ready` and with its device ID: a new device can be told that it waits
+  /// before its mesh is bound and it knows its ID.
+  const askingOf = async (d: Device, ready: (l: J) => unknown, ms: number): Promise<J> =>
+    (await d.lock(workspace, (l) => ready(l) && typeof l.me?.device === "string", ms)).me;
   const shownBy = (approver: Device, device: string, scope?: string) =>
     approver.until({ topic: "lockPrompts" }, (v) =>
       (v?.pairing ?? []).find((p: J) => p.device === device &&
@@ -191,8 +195,8 @@ try {
     // (left out by the station first: then it waits in the workspace, to be approved, once it has heard the workspace's
     // lock names alice's own: until then its request would go to the workspace's lock)
     await c.stationState(workspace, (s) => s.cause === "lock", 60_000);
-    const waiting = await c.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
-    const shown = shownBy(a, waiting.me.device, workspace);
+    const waiting = await askingOf(c, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
+    const shown = shownBy(a, waiting.device, workspace);
     await c.call("lock.pair", { workspace });
     const p = await shown;
     await c.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);
@@ -656,7 +660,7 @@ try {
     // anew, be refused as rebound, `reboundText`, until it has heard they were taken out: round 12's K asked 3 ms after
     // the removal and was refused so in two side runs of four)
     const t1 = Date.now();
-    const me = (await x.lock(workspace, (l) => l.me?.waiting && !l.me?.ownLock && !l.me?.reboundText, 90_000)).me;
+    const me = await askingOf(x, (l) => l.me?.waiting && !l.me?.ownLock && !l.me?.reboundText, 90_000);
     log(`  ${x.name}'s page in Dev: ${JSON.stringify({ waiting: me.waiting, ownLock: me.ownLock ?? false })} after ${Date.now() - t1} ms`);
     const shown = shownBy(approver, me.device, workspace);
     await x.call("lock.pair", { workspace });
@@ -828,8 +832,8 @@ try {
   await h.signIn();
   await must("bob's first device H, not in the workspace's lock, refused; B approves it face to face", async () => {
     log(`  H sees the first: ${short(await h.stationState(workspace, (s) => s.cause === "lock", 90_000))}`);
-    const waiting = await h.lock(workspace, (l) => l.me?.waiting, 60_000);
-    const shown = shownBy(b, waiting.me.device, workspace);
+    const waiting = await askingOf(h, (l) => l.me?.waiting, 60_000);
+    const shown = shownBy(b, waiting.device, workspace);
     await h.call("lock.pair", { workspace });
     const p = await shown;
     await h.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);
@@ -955,7 +959,7 @@ try {
   // (as a person does it on a new phone: 发送批准请求 on the page that waits in the workspace, not the settings' 个人锁.
   // Approved into the workspace's lock that way, as it was before, every station went on refusing it: 2026-11-10)
   await must("J asks from the page that waits in Dev: it joins alice's own lock, face to face with B", async () => {
-    const me = (await j.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000)).me;
+    const me = await askingOf(j, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
     log(`  J's page in Dev: ${JSON.stringify({ waiting: me.waiting, ownLock: me.ownLock, pair: me.pair?.state ?? null })}`);
     const shown = shownBy(b, me.device, workspace);
     await j.call("lock.pair", { workspace });
@@ -1260,8 +1264,8 @@ try {
   await must("O, a new device of carol's, refused; asks from its waiting page, L shows the code: O on carol's own lock", async () => {
     log(`  O sees the first: ${short(await oDev.stationState(workspace, (s) => s.cause === "lock", 90_000))}`);
     // (once it has heard the workspace's lock names carol's own: until then its request would go to the workspace's)
-    const waiting = await oDev.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
-    const shown = shownBy(lDev, waiting.me.device, workspace);
+    const waiting = await askingOf(oDev, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
+    const shown = shownBy(lDev, waiting.device, workspace);
     await oDev.call("lock.pair", { workspace });
     const p = await shown;
     await oDev.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);

@@ -1,0 +1,62 @@
+// The spans of the turns and processes of a session (run_spans.pion; actor.ts `emitTrace`).
+
+fn spans_heard(owner : TurnOwner, engine : SessionEngine, clock : Array[Int64]) -> Array[base_codec::Json] {
+  let heard : Array[base_codec::Json] = []
+  owner.failover.spans.bind(fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] })
+  engine.hooks.spans = Some(owner.failover.spans)
+  engine.owed.spans = engine.hooks.spans
+  heard
+}
+
+fn span_attr(p : base_codec::Json, key : String) -> String { base_codec::json_stringify(prop(prop(p, "attributes"), key)) }
+
+test "a turn tells its span as it ends, with the process it opened, its tools and its first step" (w : World) {
+  station_sys::set_world(w)
+  let made : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let admin = match made { Ok(m) => m; Err(e) => panic(e) }
+  let dir = rl_temp_dir("run-spans")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let engine = r2_test_engine(dir, admin)
+  let owner = mbw_make_owner(dir)
+  let clock = [1000L]
+  let heard = spans_heard(owner, engine, clock)
+  fb66_seed_session(db, "s1", "t", "claude", "cc", false)
+
+  r2_seed_turn(db, "s1", "t1", "cc", "message", 1000L)
+  turn_span_started(db, owner, "s1", "t1", "claude", "claude-opus-5-6")
+  owner.failover.spans.opening("s1", "t1", "claude", "claude-opus-5-6", "kick")
+  owner.active.set("s1", r2_make_run("cc", "t1", ["cc"]))
+  clock[0] = 1400L
+  debug_assert(handle_turn_written(db, owner, "s1", "t1", 1400L).is_ok(), "its prompt written")
+  debug_assert(heard.length() == 1 && field(heard[0], "name") == "agent.open", "the process opened is told as its prompt went")
+  debug_assert(span_attr(heard[0], "stillfail.kind") == "\"kick\"", "by a message")
+  debug_assert(base_codec::json_stringify(prop(heard[0], "endMs")) == "1400", "from its start to then")
+  active_progress_live(db, owner, "s1", fn() -> String { "" }, "{\"event\":{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\"}}", 1600L)
+  active_progress_live(db, owner, "s1", fn() -> String { "" }, "{\"event\":{\"kind\":\"start\",\"id\":\"b\",\"step\":\"tool\"}}", 1700L)
+  clock[0] = 2000L
+  debug_assert(engine.end_turn("t1", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some("s1")).is_ok(), "ended")
+  debug_assert(heard.length() == 2 && field(heard[1], "name") == "turn.run", "the turn told as it ends")
+  debug_assert(span_attr(heard[1], "stillfail.outcome") == "\"done\"", "done")
+  debug_assert(span_attr(heard[1], "stillfail.tools_count") == "2", "its tools")
+  debug_assert(span_attr(heard[1], "stillfail.ttft_ms") == "600", "its first step")
+  debug_assert(!(prop(heard[1], "failed") is Bool(true)), "not failed")
+
+  // A process that never opened: its failure is of its kind, never its words.
+  r2_seed_turn(db, "s1", "t2", "cc", "message", 3000L)
+  turn_span_started(db, owner, "s1", "t2", "codex", "")
+  owner.failover.spans.opening("s1", "t2", "codex", "", "kick")
+  debug_assert(engine.end_turn("t2", "failed", base_codec::json_str("auth: lin@example.com is signed out"), base_codec::json_null(), base_codec::json_null(), stop_key=Some("s1")).is_ok(), "failed")
+  debug_assert(heard.length() == 4, "both told")
+  debug_assert(span_attr(heard[2], "error.type") == "\"auth\"" && span_attr(heard[2], "stillfail.take_across") == "true", "the opening, on another runtime than before")
+  debug_assert(span_attr(heard[3], "stillfail.outcome") == "\"failed\"" && prop(heard[3], "failed") is Bool(true), "the turn")
+  for p in heard { debug_assert(!base_codec::json_stringify(p).contains("lin@example.com"), "no word of the failure") }
+
+  // One stopped.
+  r2_seed_turn(db, "s1", "t3", "cc", "message", 4000L)
+  turn_span_started(db, owner, "s1", "t3", "claude", "")
+  debug_assert(engine.end_turn("t3", "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some("s1")).is_ok(), "stopped")
+  debug_assert(span_attr(heard[4], "stillfail.outcome") == "\"stopped\"", "told stopped")
+  store.close()
+}

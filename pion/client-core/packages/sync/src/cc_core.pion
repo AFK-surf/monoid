@@ -369,6 +369,7 @@ pub struct ClientCore {
   mut inbox_carry_seq : Int64
   inbox_carry_wanted : Map[String, Int64]
   inbox_carry_settled : Map[String, Int64]
+  inbox_carries : InboxCarries
   sidebar_lanes : Map[String, SidebarLane]
   folder_scopes : Map[String,Bool]
   folder_lanes : Map[String, SidebarLane]
@@ -574,6 +575,12 @@ pub struct ClientCore {
   mut device_id : String
   mut device_kind : String
   mut device_sign_key : Option[String]
+  mut device_next_sign_key : Option[String]
+  /// The key `device_sign_key` replaced (`lock-signer-prev`): signs only where a lock names this device with it.
+  mut device_prev_sign_key : Option[String]
+  mut secure_fault : Option[String]
+  /// The data directory `secure_fault`'s words tell the person to move away, "" where nobody can.
+  mut secure_data_dir : String
   mut lock_available : Bool
   mut vaults_set_up : Bool
   /// A chat's sharing asked here and not answered yet (`cc_xshare.pion`).
@@ -895,6 +902,7 @@ pub fn ClientCore::new(
     inbox_carry_seq: 0L,
     inbox_carry_wanted: Map::new(),
     inbox_carry_settled: Map::new(),
+    inbox_carries: InboxCarries::new(),
     sidebar_lanes: Map::new(),
     folder_scopes: Map::new(),
     folder_lanes: Map::new(),
@@ -1038,6 +1046,10 @@ pub fn ClientCore::new(
     device_id: "",
     device_kind: "app",
     device_sign_key: None,
+    device_next_sign_key: None,
+    device_prev_sign_key: None,
+    secure_fault: None,
+    secure_data_dir: "",
     lock_available: true,
     vaults_set_up: false,
     xshare: XshareAsking::new(),

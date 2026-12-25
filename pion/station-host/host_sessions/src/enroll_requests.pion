@@ -180,9 +180,8 @@ fn enroll_session_starter(db : sql_db::Db, session : String) -> String {
 }
 
 fn enroll_session_archived(db : sql_db::Db, session : String) -> Bool {
-  match db.first("SELECT archived_at FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => !(sql_db::row_val(r, "archived_at") is Null)
-    Ok(None) => true
+  match station_store::session_is_live_here(db, session) {
+    Ok(live) => !live
     Err(_) => false
   }
 }
@@ -1137,7 +1136,10 @@ fn enroll_mcp_tool(
     if command.trim() == "" {
       return Some(text_result("command is required when running with an enrollment grant", true))
     }
-    let row = match db.first("SELECT workspace FROM sessions WHERE key = ?1 AND archived_at IS NULL", [base_codec::json_str(session)]) {
+    if enroll_session_archived(db, session) {
+      return Some(text_result("unknown or archived session", true))
+    }
+    let row = match db.first("SELECT workspace FROM sessions WHERE key = ?1 AND archived_at IS NULL AND " + station_store::SESSION_WS_LIVE_UNQUAL_SQL, [base_codec::json_str(session)]) {
       Ok(Some(r)) => r
       _ => return Some(text_result("unknown or archived session", true))
     }

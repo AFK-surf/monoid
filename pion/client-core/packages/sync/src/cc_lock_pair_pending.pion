@@ -93,6 +93,25 @@ fn pair_pending_valid(x : base_codec::Json, account : String) -> Bool {
     Some(base_codec::Json::Arr(ps)) => ps
     _ => return false
   }
+  match base_codec::json_get(x, "signers") {
+    None => ()
+    Some(base_codec::Json::Obj(locks)) => {
+      for l in locks {
+        match l.1 {
+          base_codec::Json::Arr(keys) => {
+            for key in keys {
+              match key {
+                base_codec::Json::Str(_) => ()
+                _ => return false
+              }
+            }
+          }
+          _ => return false
+        }
+      }
+    }
+    _ => return false
+  }
   for p in places {
     if pair_jstr(p, "ws").is_none() || pair_jstr(p, "sub").is_none() || pair_jstr(p, "account").is_none() {
       return false
@@ -138,8 +157,9 @@ fn ClientCore::pair_pending_write(self : ClientCore, items : Array[base_codec::J
   }
 }
 
-/// `a` as it is kept (`Pending`).
-fn pair_pending_record(a : PairAsking, id : String, now_ms : Int64) -> base_codec::Json {
+/// `a` as it is kept (`Pending`). `signers`: what its device signed with then in the locks it could be written into
+/// (`pair_signers_now`), this core's alone: not said where there is none, as in what another core kept.
+fn pair_pending_record(a : PairAsking, id : String, now_ms : Int64, signers : Map[String, Array[String]] = Map::new()) -> base_codec::Json {
   let places : Array[base_codec::Json] = []
   for p in a.places {
     let fs : Array[(String, base_codec::Json)] = [
@@ -196,9 +216,146 @@ fn pair_pending_record(a : PairAsking, id : String, now_ms : Int64) -> base_code
     Some(c) => fs.push(("boxCerts", c))
     None => ()
   }
+  let locks : Array[(String, base_codec::Json)] = []
+  for lock in signers.keys() {
+    let keys : Array[base_codec::Json] = []
+    for key in signers.get(lock).unwrap_or([]) {
+      keys.push(base_codec::json_str(key))
+    }
+    locks.push((lock, base_codec::json_arr(keys)))
+  }
+  if locks.length() > 0 {
+    fs.push(("signers", base_codec::json_obj(locks)))
+  }
   fs.push(("created_at", base_codec::json_int64(now_ms / 1000L)))
   fs.push(("expiresAt", base_codec::json_int64(now_ms + PAIR_PENDING_MS)))
   base_codec::json_obj(fs)
+}
+
+/// The keys `device` signs with as `sub`'s in the lock of `ws` as held here, live: by its chain, and by the logs it is
+/// read with.
+fn ClientCore::pair_signers_in(self : ClientCore, ws : String, device : String, sub : String, now : Double) -> Array[String] {
+  let out : Array[String] = []
+  let see = fn(d : lock::Device) -> Unit {
+    if d.id == device && d.sub == sub && pair_live(d, now) && d.sign_key is Some(key) && !out.contains(key) {
+      out.push(key)
+    }
+  }
+  let read = fn(st : lock::LockState) -> Unit {
+    if st.devices.get(device) is Some(d) {
+      see(d)
+    }
+    for extra in st.extra_devices {
+      see(extra.0)
+    }
+  }
+  match self.held_lock_state(ws) {
+    // (one that moved says who signs by its people's logs alone)
+    Some(st) => if st.moved.is_none() {
+      read(st)
+    }
+    None => return out
+  }
+  match self.held_effective_lock(ws) {
+    Some(e) => read(e.state)
+    None => ()
+  }
+  out
+}
+
+/// As `pair_signers_in`, on this account's person's own lock.
+fn ClientCore::pair_signers_on_own(self : ClientCore, device : String) -> Array[String] {
+  let out : Array[String] = []
+  match personal_check_active(self.personal_pinned(), self.membership.effective_sub(), self.verified_person_crypto()) {
+    Some(devs) => {
+      for d in devs.values() {
+        if d.id == device && d.sign_key is Some(key) && !out.contains(key) {
+          out.push(key)
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// What `a`'s device signs with now in each lock approving it could write it into, by the lock (a workspace, or
+/// `person:<sub>`); those that name no key of it left out.
+fn ClientCore::pair_signers_now(self : ClientCore, a : PairAsking) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  if a.kind != "app" {
+    return out
+  }
+  let now = self.pair_now_secs()
+  let note = fn(lock : String, keys : Array[String]) -> Unit {
+    if keys.length() > 0 {
+      out.set(lock, keys)
+    }
+  }
+  if a.personal.is_some() {
+    note(lock::person_ws(a.account), self.pair_signers_on_own(a.device))
+    for ws in self.personal_owned_workspaces() {
+      note(ws, self.pair_signers_in(ws, a.device, a.account, now))
+    }
+  }
+  for p in a.places {
+    note(p.ws, self.pair_signers_in(p.ws, a.device, p.sub, now))
+  }
+  out
+}
+
+/// `signers` as kept (`pair_pending_record`), none where the one kept says none.
+fn pair_pending_signers(j : base_codec::Json) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  if base_codec::json_get(j, "signers") is Some(base_codec::Json::Obj(locks)) {
+    for l in locks {
+      out.set(l.0, pair_jstrs(Some(l.1)))
+    }
+  }
+  out
+}
+
+/// Whether `there`, what a device signs with in `lock` now, names a key it took since it asked with `key`: neither that
+/// one nor one it had there as it asked (`signers`). Approving what it asked would put back a key it let go of.
+fn pair_key_moved_on(there : Array[String], lock : String, key : Option[String], signers : Map[String, Array[String]]) -> Bool {
+  let had = signers.get(lock).unwrap_or([])
+  for k in there {
+    if Some(k) != key && !had.contains(k) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether what `a` asks of the lock of `ws` was overtaken there since it was first kept (`pair_key_moved_on`), its line
+/// still open or not: what it asks to be signed is the key it said then.
+fn ClientCore::pair_overtaken_in(self : ClientCore, a : PairAsking, ws : String, sub : String) -> Bool {
+  a.kind == "app" && pair_key_moved_on(self.pair_signers_in(ws, a.device, sub, self.pair_now_secs()), ws, a.sign_key, a.kept_signers)
+}
+
+/// As `pair_overtaken_in`, for the person's own lock: by it, or by a workspace's lock an approval there writes too
+/// (`personal_put_on_bound_k`).
+fn ClientCore::pair_overtaken_on_own(self : ClientCore, a : PairAsking) -> Bool {
+  a.kind == "app" && self.pair_own_moved_on(a.device, a.sign_key, a.kept_signers, self.pair_now_secs())
+}
+
+///|
+fn ClientCore::pair_own_moved_on(self : ClientCore, device : String, key : Option[String], signers : Map[String, Array[String]], now : Double) -> Bool {
+  let sub = self.membership.effective_sub()
+  if pair_key_moved_on(self.pair_signers_on_own(device), lock::person_ws(sub), key, signers) {
+    return true
+  }
+  for ws in self.personal_owned_workspaces() {
+    if self.personal_signs_bound(ws).is_some() && pair_key_moved_on(self.pair_signers_in(ws, device, sub, now), ws, key, signers) {
+      return true
+    }
+  }
+  false
+}
+
+/// A request kept that no longer stands: its device is to ask again.
+fn ClientCore::pair_gone_err(self : ClientCore) -> protocol::CoreError {
+  protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-misc.lock.pendingGone") }
 }
 
 ///|
@@ -282,6 +439,7 @@ fn ClientCore::pair_pending_asking(self : ClientCore, j : base_codec::Json) -> P
     places,
     hidden: true,
     proved: true, pending_id: pair_jstr(j, "id"),
+    kept_signers: pair_pending_signers(j),
     on_away: fn() -> Unit { () },
     on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_end: fn() -> Unit { () },
@@ -352,7 +510,8 @@ fn pair_pending_subset(
   (Some(base_codec::json_obj(fields)), true)
 }
 
-/// A failed settle can leave the original row on disk. Only the verified locks decide what to offer again.
+/// A failed settle can leave the original row on disk. Only the verified locks decide what to offer again: not what
+/// is let in already, nor what its device took another key since (`pair_key_moved_on`).
 fn ClientCore::pair_pending_remaining(self : ClientCore, j : base_codec::Json, now_ms : Int64) -> (Option[base_codec::Json], Bool) {
   match pair_jsafe_int(j, "expiresAt") {
     Some(t) => if now_ms > t { return (None, true) }
@@ -360,9 +519,15 @@ fn ClientCore::pair_pending_remaining(self : ClientCore, j : base_codec::Json, n
   }
   let device = match pair_jstr(j, "device") { Some(d) => d; None => return (None, true) }
   let now = (now_ms / 1000L).to_double()
+  let is_app = pair_jstr(j, "kind") == Some("app")
+  let asked = pair_jstr(j, "signKey")
+  let signers = pair_pending_signers(j)
   pair_pending_subset(j, fn(sub, key) {
     if sub != self.membership.effective_sub() {
       return true
+    }
+    if is_app && self.pair_own_moved_on(device, asked, signers, now) {
+      return false
     }
     match personal_check_active(self.personal_pinned(), sub, self.verified_person_crypto()) {
       Some(devs) => match devs.get(key) {
@@ -384,8 +549,11 @@ fn ClientCore::pair_pending_remaining(self : ClientCore, j : base_codec::Json, n
     if base_codec::json_get(x, "admit") is Some(ad) && st.persons.get(sub) != pair_jstr(ad, "lock") {
       return true
     }
+    if is_app && pair_key_moved_on(self.pair_signers_in(ws, device, sub, now), ws, asked, signers) {
+      return false
+    }
     let kind = pair_jstr(j, "kind").unwrap_or("")
-    let key = pair_jstr(j, "signKey")
+    let key = asked
     let matches = fn(d : lock::Device) -> Bool {
       d.id == device && d.sub == sub && d.kind == kind && pair_live(d, now) &&
       (kind != "app" || key.is_none() || d.sign_key == key)
@@ -403,8 +571,10 @@ fn ClientCore::pair_pending_remaining(self : ClientCore, j : base_codec::Json, n
 }
 
 /// `a` kept before its person is asked (`keepPending`; a root's confirmation is not: it lets nobody in), the one kept
-/// before for the same device gone; Ok(Some(id)) on success, Ok(None) when nothing needs keeping, Err on storage failure
-/// or corrupt existing record (never silently overwrite corrupt records).
+/// before for the same device gone; Ok(Some(id)) on success, Ok(None) when nothing needs keeping (nothing is signed of
+/// it), Err on storage failure or corrupt existing record (never silently overwrite corrupt records; nothing is approved).
+/// What its device signs with is read as it is first kept alone, for its row and `a` itself: kept again (its code typed
+/// again after an interrupted prompt), it still goes by what it was first asked on.
 fn ClientCore::pair_pending_keep(self : ClientCore, a : PairAsking) -> Result[Option[String], String] {
   if a.adopt_root.is_some() || (a.personal.is_none() && a.places.length() == 0) {
     return Ok(None)
@@ -429,14 +599,20 @@ fn ClientCore::pair_pending_keep(self : ClientCore, a : PairAsking) -> Result[Op
       }
     }
   }
-  kept.push(pair_pending_record(a, id, now))
+  if a.pending_id.is_none() {
+    a.kept_signers = self.pair_signers_now(a)
+  }
+  kept.push(pair_pending_record(a, id, now, signers=a.kept_signers))
   let from = if kept.length() > PAIR_PENDING_MOST { kept.length() - PAIR_PENDING_MOST } else { 0 }
   let trimmed : Array[base_codec::Json] = []
   for i in from..<kept.length() {
     trimmed.push(kept[i])
   }
   match self.pair_pending_write(trimmed) {
-    Ok(_) => Ok(Some(id))
+    Ok(_) => {
+      a.pending_id = Some(id)
+      Ok(Some(id))
+    }
     Err(e) => Err(e)
   }
 }
@@ -711,7 +887,7 @@ fn ClientCore::pair_pending_approve_k(self : ClientCore, id : String, k : (Resul
 
 ///|
 fn ClientCore::pair_pending_approve_once_k(self : ClientCore, id : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  let gone = protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-misc.lock.pendingGone") }
+  let gone = self.pair_gone_err()
   self.pair_pending_prune()
   let now = self.rt.now()
   let items = match self.pair_pending_read() {

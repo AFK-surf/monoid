@@ -187,10 +187,11 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     }, loc=loc)
   }
   let dismissable = signals::computed(fn(_) { sw_of() is Some(_) && !(after() is Some(a) && (a.call == "session.cancelRetry" || a.second_call == "session.cancelRetry")) }, same=fn(a, b) { a == b }, loc=loc)
-  // (clear of the time under the message before)
-  v.fills_across(.Is(true), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
+  v.fills_across(.Is(true), loc=loc) |> ignore
   v.pick(fn() { dismissable.get() }, fn(slot, dismisses) {
-    slot.fills_across(.Is(true), loc=loc) |> ignore
+    // (clear of the time under the message before; never `v`'s padding, which is its row's sides where the card is a
+    // row of its own at the chat's foot)
+    slot.fills_across(.Is(true), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
     slot.box(fn(room) {
       sf::style_node(room, fn() { stuck_card_room }, loc=loc)
       let foot = fn(tray : view::View) {

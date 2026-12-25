@@ -631,7 +631,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
   const rigPort = await until("rig loopback port", () => readPorts(rigData).admin || null);
   const rigHz = await httpCall(rigPort, "GET", "/healthz");
   assert.equal(rigHz.status, 200);
-  await until("rig log prefix confirms rig_daemon role", () => rigLogs.join("").includes("[rig]"));
+  await until("the rig's own ready line", () => /INFO rig: station ready/.test(rigLogs.join("")));
 
   rigLauncher.kill("SIGTERM");
   await until("rig launcher exit", () => rigLauncher.exitCode !== null || rigLauncher.signalCode !== null);
@@ -1030,7 +1030,7 @@ exit 0
   await until("bidi launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
 });
 
-test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guard + live peer revocation", async (t) => {
+test("W17A.3: SQLite devices + unified 404 + serial probe + own-port loopback guard + live peer revocation", async (t) => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
@@ -1168,7 +1168,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   assert.equal(stJson.edge.connects.stopped, false);
   const created = await adminRequest(
     adminConn, "POST", "/sessions", [["content-type", "application/json"]],
-    JSON.stringify({ key: "sess-edge-forward", title: "Device forward fixture", runtime: "claude", cwd: dir }),
+    JSON.stringify({ key: "sess-edge-forward", title: "Device forward fixture", runtime: "claude" }),
   );
   assert.equal(created.status, 200, created.body.toString("utf8"));
   const sessionKey = JSON.parse(created.body.toString("utf8")).key;
@@ -1190,7 +1190,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   assert.ok(typeof linkLocal6 === "object");
   liveDb.close();
 
-  // 2. Verify `stillfail/http/1` `device:` tunnel authorization, 501, own-port guard, & live revocation.
+  // 2. Verify `stillfail/http/1` `device:` tunnel authorization, own-port guard, & live revocation.
   const fdBefore = openFdCount(pionPid);
   const httpConn = await until("peer http conn ready", async () => {
     const c = await peerEp.connect({ id: stationId, relays: [], ips: [`127.0.0.1:${udpPort}`] }, PEER_HTTP_ALPN);
@@ -1226,14 +1226,14 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
     assert.equal(head.status, 404, `expected unified 404 for cross-ws device, got ${JSON.stringify(head)}`);
   }
 
-  // 2c. Unsupported serial device -> 501.
+  // 2c. A serial device is reached too: a probe answers for it without opening its port.
   {
     const s = await httpConn.openBi();
     await writeLine(s, { workspace: "ws-edge", device: addedSerial.id, session: "s1", tcp: true, probe: true });
     await s.finish();
     const r = new Reader(s, 65536);
     const head = (await r.line()) as { status: number };
-    assert.equal(head.status, 501, `expected 501 for serial device, got ${JSON.stringify(head)}`);
+    assert.equal(head.status, 200, `expected a serial device to be reached, got ${JSON.stringify(head)}`);
   }
 
   // 2d. Own-port loopback alias (`127.0.0.2:<adminPort>` & `0.0.0.0:<adminPort>`) -> 403!
@@ -1608,7 +1608,7 @@ test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + 
     "POST",
     "/sessions",
     [["content-type", "application/json"]],
-    JSON.stringify({ key: "sess-offline-1", title: "OfflineChat", runtime: "claude", cwd: dir }),
+    JSON.stringify({ key: "sess-offline-1", title: "OfflineChat", runtime: "claude" }),
   );
   assert.equal(createSess.status, 200, createSess.body.toString("utf8"));
   const createdOff = JSON.parse(createSess.body.toString("utf8")) as { key?: string };
@@ -1805,7 +1805,7 @@ rl.on("line", async (line) => {
       "POST",
       "/sessions",
       [["content-type", "application/json"]],
-      JSON.stringify({ key: "sess-live", title: "LiveUtf8Test", runtime: "claude", cwd: dir }),
+      JSON.stringify({ key: "sess-live", title: "LiveUtf8Test", runtime: "claude" }),
     );
     assert.equal(cr.status, 200, cr.body.toString("utf8"));
     const created = JSON.parse(cr.body.toString("utf8"));
@@ -2605,7 +2605,9 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
               if (c.includes(10)) break;
             }
             const head = JSON.parse(Buffer.concat(chunks).toString("utf8").split("\n")[0]!);
-            const answer = head.request?.method === "connect.call" ? (calls.push(head), { result: { result: "1800.000200" } }) : { error: "not served here" };
+            // (a call beside the post, as `userEmail` for who the message is from: this station knows nothing of them)
+            const answer = head.request?.method !== "connect.call" ? { error: "not served here" }
+              : head.request.op === "post" ? (calls.push(head), { result: { result: "1800.000200" } }) : { result: { result: null } };
             await stream.write(Buffer.from(JSON.stringify(answer) + "\n")).catch(() => {});
             await stream.finish().catch(() => {});
           }
@@ -2693,7 +2695,7 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
         });
       } catch { return null; }
     }, 15_000);
-    assert.deepEqual(ev1.result, { ok: true });
+    assert.deepEqual(ev1.result, { ok: true, delivered: true });
 
     const ev2 = await peerRpc(peerEp, stationId, `127.0.0.1:${udpPort}`, "ws-rem-b5", {
       method: "connect.event",
@@ -2702,7 +2704,7 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
       described,
       event: { type: "changed", channel: "C_REM", threadTs: "500.001", ts: "500.001", text: "remote-msg-edited-on-pion" },
     });
-    assert.deepEqual(ev2.result, { ok: true });
+    assert.deepEqual(ev2.result, { ok: true, delivered: false });
 
     // A chat here posts in that thread: the post goes back through the connect's station (`connect.call` `post`).
     const remoteSess = await until("Scenario 2 session of the remote connect's thread", () => {
@@ -2873,7 +2875,7 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
         return null;
       }
     }, 15_000);
-    assert.deepEqual(nativeResp.result, { ok: true }, `expected native connect.event acceptance, got: ${JSON.stringify(nativeResp)}`);
+    assert.deepEqual(nativeResp.result, { ok: true, delivered: true }, `expected native connect.event acceptance, got: ${JSON.stringify(nativeResp)}`);
     assert.equal(existsSync(join(dataDir, "remote-connects.json")), true, "native connect.event must persist remote-connects.json");
     launcher.kill("SIGTERM");
     await until("W17C-1 native launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);

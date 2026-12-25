@@ -40,7 +40,10 @@ fn wrap_browser_h264_fallback(
   encode_keyframe : Option[() -> Result[ScreenVideo, String]] = None,
   allow_first_fallback : Bool = true,
   on_capture_error : Option[() -> Unit] = None,
+  encoder~ : String = "ffmpeg libx264 (software)",
 ) -> ScreenCapture {
+  let plain = capture.made
+  let made = match plain { Some(m) => Some(ScreenMade::new(m.capture,encoder=encoder,coded=true)); None => None }
   let mut fallen_back = false
   let mut capture_failed = false
   let mut pending_jpeg : Option[ScreenVideo] = None
@@ -82,6 +85,8 @@ fn wrap_browser_h264_fallback(
       Err(e) => {
         if !capture_failed && allow_jpeg && (!first || allow_first_fallback) && !host_runtime::cancelled(stop) {
           fallen_back = true
+          // (the state after it says the pictures as they are now)
+          if let (Some(now),Some(was)) = (made,plain) { now.encoder = was.encoder; now.coded = was.coded }
           on_close()
           match pending_jpeg {
             Some(jpeg) => {
@@ -99,7 +104,7 @@ fn wrap_browser_h264_fallback(
   let rate = fn(bps : Int) -> Unit {
     if !fallen_back { on_rate(bps) }
   }
-  ScreenCapture::{ ..capture, next, rate: Some(rate) }
+  ScreenCapture::{ ..capture, next, rate: Some(rate), made }
 }
 
 fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String], on_capture_error : Option[() -> Unit] = None, helper : Option[DesktopHelper] = None) -> Result[Unit,String] {
@@ -145,8 +150,13 @@ fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : 
     input_int("bitrate",start_rate),input_int("fps",browser_encoder_fps(options))]
   with_mac_helper_frames(w,stop,helper,options,"h264",fields,Helper,fn(encoder : DesktopFrames) -> Result[Unit,String] {
     let info = encoder.record(clock_monotonic_us()+3000000L)?
+    let mut encoder_name = "VideoToolbox H.264 (hardware)"
     match info {
-      Some((1,raw)) => if station_common::json_bool_field(desktop_meta(raw)?,"ok") != Some(true) { return Err("still.fail Helper did not open an H.264 encoder") }
+      Some((1,raw)) => {
+        let said = desktop_meta(raw)?
+        if station_common::json_bool_field(said,"ok") != Some(true) { return Err("still.fail Helper did not open an H.264 encoder") }
+        if let Some(name) = station_common::json_str_field(said,"encoder") { if name != "" { encoder_name = name } }
+      }
       _ => return Err("still.fail Helper did not open an H.264 encoder")
     }
     let encode_jpeg = fn(jpeg : ScreenVideo, _force : Bool) -> Result[ScreenVideo,String] {
@@ -170,6 +180,7 @@ fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : 
       encode_keyframe=Some(encode_keyframe),
       allow_first_fallback=false,
       on_capture_error=on_capture_error,
+      encoder=encoder_name,
     )
     use(wrapped)
   })

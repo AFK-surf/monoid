@@ -2595,7 +2595,7 @@ fn fx_summary_profiles() -> Array[codec::Json] {
   [// Claude 订阅 (5): weighted tight weekly pace (4 days left to reset, heavy usage + 1 weekly dead + 1 expired login)
     fx_profile("cc", "Claude 主账号", "subscription", "green", "可用", "claude", "Claude 订阅", [("planText", str("Max 20x")), ("quota", ok_q_reset([fx_window("5 小时", "5H", 48, "2 小时后恢复", ""), fx_window("每周", "W", 28, "5 天后恢复", ""), fx_window("每周 · Fable", "Fable", 52, "5 天后恢复", "Fable")], 1, "剩余 1 次重置 · 28 小时后过期"))]), fx_profile("cc2", "ana.dev@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("ana.dev@example.com")), ("planText", str("Max 20x")), ("quota", ok_q([fx_window("5 小时", "5H", 36, "3 小时后恢复", ""), fx_window("每周", "W", 22, "5 天后恢复", ""), fx_window("每周 · Fable", "Fable", 45, "5 天后恢复", "Fable")]))]), fx_profile("cc3", "ben.dev@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("ben.dev@example.com")), ("planText", str("Max 5x")), ("quota", ok_q([fx_window("5 小时", "5H", 0, "42 分钟后恢复", "", short="42m"), fx_window("每周", "W", 40, "4 天后恢复", ""), fx_window("每周 · Fable", "Fable", 80, "4 天后恢复", "Fable")]))]), fx_profile("cc4", "chen.w@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("chen.w@example.com")), ("planText", str("Max 20x")), ("quota", ok_q([fx_window("每周", "W", 0, "2 天后恢复", "", short="2d"), fx_window("每周 · Fable", "Fable", 100, "2 天后恢复", "Fable")]))]), fx_profile("cc5", "dana@example.com", "subscription", "red", "需要登录", "claude", "Claude 订阅", [("email", str("dana@example.com")), ("planText", str("Max 20x")), ("trouble", obj([("title", str("需要重新登录")), ("detail", str("登录凭证已过期")), ("next", str("重新登录这个账号后恢复使用")), ("action", str("login")), ("label", str("重新登录"))])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]), // ChatGPT 订阅 (3): comfortable pace, and jia@example.com resets in 14h with 84% weekly quota untouched
     fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("planText", str("Pro 200")), ("quota", ok_q([fx_window("5 小时", "5H", 82, "3 小时后恢复", ""), fx_window("每周", "W", 68, "3 天后恢复", "")]))]), fx_profile("cx2", "jia@example.com", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("email", str("jia@example.com")), ("planText", str("Pro 200")), ("quota", ok_q([fx_window("5 小时", "5H", 92, "4 小时后恢复", ""), fx_window("每周", "W", 84, "14 小时后恢复", "")]))]), fx_profile("cx3", "yang@example.com", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", [("email", str("yang@example.com")), ("planText", str("Plus")), ("quota", ok_q([fx_window("5 小时", "5H", 100, "5 小时后恢复", ""), fx_window("每周", "W", 0, "2 天后恢复", "", short="2d")]))]), // Google 订阅 (2): provides both Gemini and Claude / GPT independent pools, marked as the core marks them
-    fx_profile("ag1", "zover.v@gmail.com", "subscription", "green", "可用", "agy", "Google 订阅", [("email", str("zover.v@gmail.com")), ("planText", str("AI Ultra")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("quota", ok_q([fx_window("5 小时 · Gemini", "Gemini 5H", 76, "3 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 68, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 0, "4 小时 21 分钟后恢复", "Claude / GPT", short="4h21m"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]), fx_profile("ag2", "zzj3720@gmail.com", "subscription", "green", "可用", "agy", "Google 订阅", [("email", str("zzj3720@gmail.com")), ("planText", str("AI Ultra")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("quota", ok_q([fx_window("5 小时 · Gemini", "Gemini 5H", 64, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 62, "4 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "5 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 68, "4 天后恢复", "Claude / GPT")]))]), // API key (2): 1 ready with balance, 1 invalid key
+    fx_profile("ag1", "z.lin@example.com", "subscription", "green", "可用", "agy", "Google 订阅", [("email", str("z.lin@example.com")), ("planText", str("AI Ultra")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("quota", ok_q([fx_window("5 小时 · Gemini", "Gemini 5H", 76, "3 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 68, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 0, "4 小时 21 分钟后恢复", "Claude / GPT", short="4h21m"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]), fx_profile("ag2", "zyuan@example.com", "subscription", "green", "可用", "agy", "Google 订阅", [("email", str("zyuan@example.com")), ("planText", str("AI Ultra")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("quota", ok_q([fx_window("5 小时 · Gemini", "Gemini 5H", 64, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 62, "4 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "5 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 68, "4 天后恢复", "Claude / GPT")]))]), // API key (2): 1 ready with balance, 1 invalid key
     fx_profile("k1", "OpenRouter", "api-provider", "green", "可用", "key", "API key", [("providerName", str("OpenRouter")), ("providerMark", str("openrouter")), ("access", obj([("kind", str("api-provider")), ("provider", str("openrouter")), ("key", str("sk-or-…9c2a"))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("creditsText", str("余额 $42.80")), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([codec::Json::String("k1")]))]), fx_profile("k2", "备用 key", "anthropic-api", "red", "key 已失效", "key", "API key", [("trouble", obj([("title", str("key 已失效")), ("detail", str("服务商拒绝了这个 key")), ("next", str("更换有效 key")), ("action", str("key")), ("label", str("更换 key"))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))])]
 }
 
@@ -3432,32 +3432,22 @@ fn fx_usage_summary() -> codec::Json {
     cells.push(codec::Json::Number(level.to_double(), Option::None))
     levels.push(level)
   }
-  // each day's date from 2025-10-05 (2026 no leap year), as the core says it under the pointer
-  let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  let date = fn(n : Int) {
-    let mut m = 9
-    let mut d = 5 + n
-    while d > lengths[m] {
-      d = d - lengths[m]
-      m = (m + 1) % 12
-    }
-    "\{m + 1}月\{d}日"
-  }
   let tips : Array[codec::Json] = []
   let week_tips : Array[codec::Json] = []
   let running_tips : Array[codec::Json] = []
-  for i, level in levels {
-    tips.push(str(if level < 0 {
-      ""
-    } else if level == 0 {
-      date(i) + " · 没有用 token"
-    } else {
-      date(i) + " · \{level * 1200} 万 token"
-    }))
+  for level in levels {
+    if level >= 0 { tips.push(str(if level == 0 { "" } else { "\{level * 1200} 万" })) }
   }
   for w in 0..<52 {
-    week_tips.push(str(date(w * 7) + "起一周 · " + (if w < 22 { "没有用 token" } else { "\{(w * 5 % 4) + 3} 千万 token" })))
-    running_tips.push(str("截至" + date(collections::cmp_minimum(w * 7 + 6, 51 * 7 + 5)) + " · 共 \{w} 亿 token"))
+    week_tips.push(str(if w < 22 { "" } else { "\{(w * 5 % 4) + 3} 千万" }))
+    running_tips.push(str("\{w} 亿"))
+  }
+  // each month's first day from 2025-10-05 (2026 no leap year)
+  let dates : Array[codec::Json] = []
+  let mut at = 0
+  for i, days in [27, 30, 31, 31, 28, 31, 30, 31, 30, 31, 31, 30] {
+    dates.push(obj([("at", codec::Json::Number(at.to_double(), Option::None)), ("day", codec::Json::Number(if i == 0 { 5.0 } else { 1.0 }, Option::None)), ("date", str("\{(i + 9) % 12 + 1}月{day}日"))]))
+    at += days
   }
   let weekly : Array[codec::Json] = []
   let cumulative : Array[codec::Json] = []
@@ -3471,7 +3461,7 @@ fn fx_usage_summary() -> codec::Json {
   }
   obj([("title", str("")), ("figures", codec::Json::Array(collections::arr_map([("累计 token", "18.3 亿"), ("归档的对话", "1,358"), ("跨设备任务", "312")], fn(f) {
     obj([("label", str(f.0)), ("value", str(f.1))])
-  }))), ("activity", obj([("title", str("Token 活跃度")), ("sub", str("近 12 个月")), ("views", codec::Json::Array([str("按天"), str("按周")])), ("weekdays", codec::Json::Array(collections::arr_map(["日", "一", "二", "三", "四", "五", "六"], str))), ("months", codec::Json::Array(collections::arr_map(months, fn(m) { obj([("week", codec::Json::Number(m.0.to_double(), Option::None)), ("label", str(m.1))]) }))), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(weekly)), ("cumulative", codec::Json::Array(cumulative)), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(week_tips)), ("runningTips", codec::Json::Array(running_tips)), ("less", str("少")), ("more", str("多")), ("captions", codec::Json::Array([str(""), str("每列一周 · 最高 1.1 亿")]))])), ("stations", named("各设备的工作量", "name", [("Willow", "12.6 亿 token · 69%"), ("Maple", "4.1 亿 token · 22%"), ("Birch", "1.6 亿 token · 9%")])), ("places", named("对话来自", "name", [("still.fail", "1,212 个对话"), ("Slack", "184 个对话"), ("飞书", "34 个对话")])), ("asOf", str(""))])
+  }))), ("activity", obj([("title", str("Token 活跃度")), ("sub", str("近 12 个月")), ("views", codec::Json::Array([str("按天"), str("按周")])), ("weekdays", codec::Json::Array(collections::arr_map(["日", "一", "二", "三", "四", "五", "六"], str))), ("months", codec::Json::Array(collections::arr_map(months, fn(m) { obj([("week", codec::Json::Number(m.0.to_double(), Option::None)), ("label", str(m.1))]) }))), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(weekly)), ("cumulative", codec::Json::Array(cumulative)), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(week_tips)), ("runningTips", codec::Json::Array(running_tips)), ("dates", codec::Json::Array(dates)), ("said", codec::Json::Array(collections::arr_map(["{date} · {tokens}", "{date}起一周 · {tokens}", "截至{date}累计 · {tokens}", "{n} token", "没有用 token", "暂无可用记录"], str))), ("less", str("少")), ("more", str("多")), ("captions", codec::Json::Array([str(""), str("每列一周 · 最高 1.1 亿")]))])), ("stations", named("各设备的工作量", "name", [("Willow", "12.6 亿 token · 69%"), ("Maple", "4.1 亿 token · 22%"), ("Birch", "1.6 亿 token · 9%")])), ("places", named("对话来自", "name", [("still.fail", "1,212 个对话"), ("Slack", "184 个对话"), ("飞书", "34 个对话")])), ("asOf", str(""))])
 }
 
 ///|
@@ -3887,7 +3877,11 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
       if pk > max_single_peak {
         max_single_peak = pk
       }
-      fields.push(("peak", codec::Json::Number(pk.to_double(), Option::None)))
+      fields.push(("peaks", obj(if has_host {
+        [("work", codec::Json::Number(pk.to_double(), Option::None)), ("cpu", codec::Json::Number(cpu_pk_m.to_double(), Option::None)), ("mem", codec::Json::Number(mem_pk_kib, Option::None))]
+      } else {
+        [("work", codec::Json::Number(pk.to_double(), Option::None))]
+      })))
     }
     if has_host {
       if cpu_m > max_cpu_milli {
@@ -3899,9 +3893,6 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
       cpu_sum += cpu_m.to_double()
       cpu_cnt += 1
       fields.push(("cpu", codec::Json::Number(cpu_m.to_double(), Option::None)))
-      if is_single {
-        fields.push(("cpuPeak", codec::Json::Number(cpu_pk_m.to_double(), Option::None)))
-      }
       if mem_kib > max_mem_kib {
         max_mem_kib = mem_kib
       }
@@ -3911,9 +3902,6 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
       mem_sum_kib += mem_kib
       mem_cnt += 1
       fields.push(("mem", codec::Json::Number(mem_kib, Option::None)))
-      if is_single {
-        fields.push(("memPeak", codec::Json::Number(mem_pk_kib, Option::None)))
-      }
     }
     if !is_single {
       let b64_chars = [
@@ -6494,7 +6482,7 @@ fn fx_adb_share() -> codec::Json {
     // on the locks of two accounts (a phone signed in to both), the second's email long; a chat's grant held
     // on the locks of two accounts (a phone signed in to both), the second's email long; a chat's grant held
     "lock-two" =>
-    granted("connected", [("personal", codec::Json::Array([obj([("sub", str("s-zuo")), ("email", str("zuozijian1994@gmail.com")), ("standing", str("member")), ("devices", codec::Json::Array([device("ed25519:z1", "youdid.wtf 桌面版 · 左子健的 MacBook Air", false), device("ed25519:z2", "youdid.wtf Android · OPPO Find N6", true), device("ed25519:z3", "still.fail Android · OPPO Find N6", false)]))]), obj([("sub", str("s-work")), ("email", str("zijian.zuo.engineering@example-company.com")), ("standing", str("member")), ("devices", codec::Json::Array([device("ed25519:w1", "youdid.wtf Android · OPPO Find N6", true), device("ed25519:w2", "still.fail 桌面版 · Mac Studio", false)]))])]))])
+    granted("connected", [("personal", codec::Json::Array([obj([("sub", str("s-zhy")), ("email", str("zhouzhiyuan@example.com")), ("standing", str("member")), ("devices", codec::Json::Array([device("ed25519:z1", "youdid.wtf 桌面版 · 周知远的 MacBook Air", false), device("ed25519:z2", "youdid.wtf Android · OPPO Find N6", true), device("ed25519:z3", "still.fail Android · OPPO Find N6", false)]))]), obj([("sub", str("s-work")), ("email", str("zhiyu.zhou.engineering@example-company.com")), ("standing", str("member")), ("devices", codec::Json::Array([device("ed25519:w1", "youdid.wtf Android · OPPO Find N6", true), device("ed25519:w2", "still.fail 桌面版 · Mac Studio", false)]))])]))])
     // 共享调试 with no lock of the person's own yet (the page as it is: allowing a request begins it), or this device
     // typing the code a trusted device of theirs shows (the page is that step alone)
     // 共享调试 with no lock of the person's own yet (the page as it is: allowing a request begins it), or this device

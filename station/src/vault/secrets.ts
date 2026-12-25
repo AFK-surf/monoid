@@ -27,7 +27,7 @@ import { code, render } from "../ops/notice-code.ts";
 import { postNotice } from "../sessions/actor.ts";
 import { foreground } from "../store/backfill.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
-import { type Json, STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { type Json, STILLFAIL_SURFACE, type SessionThread, isSessionLiveHere } from "../store/store.ts";
 import { CARD_OCCUPIED, cardPlace, recordPostedCard } from "../sessions/card-place.ts";
 import type { WaitingCard } from "../sessions/system-cards.ts";
 import type { Hub } from "../sessions/hub.ts";
@@ -565,10 +565,10 @@ export class Secrets {
     if (typeof d.plain.onChange === "function") this.#unsubStores.push(d.plain.onChange((ws) => this.recheck(ws)));
     this.#restore(ended);
     d.hub.store.subscribe((c) => {
-      if ((c.type === "sessionRemoved" || c.type === "session") && ended(c.key)) {
+      if ((c.type === "sessionRemoved" || c.type === "session" || c.type === "moved") && ended(c.key)) {
         for (const [id, away] of this.#away) if (away.session === c.key && away.workspace) void this.#d.ask?.(away.station, { method: "vault.revoke", workspace: away.workspace, id }).catch(() => {});
         if (this.keeper.holds(c.key)) this.keeper.end(c.key);
-        const ws = (c as { ws?: string }).ws ?? d.hub.store.getSession(c.key)?.ws ?? d.home();
+        const ws = (c as { ws?: string | null }).ws ?? d.hub.store.getSession(c.key)?.ws ?? d.home();
         if (ws !== null && ws !== undefined) d.db.prepare("DELETE FROM vault_cross_listings WHERE ws = ? AND session = ?").run(ws, c.key);
         else d.db.prepare("DELETE FROM vault_cross_listings WHERE session = ?").run(c.key);
         this.#expireSession(c.key);
@@ -784,6 +784,24 @@ export class Secrets {
           this.keeper.restore({ request, grant: { ...grant, secret: "" } as Grant, secret: secret!, uses, ...(until === undefined ? {} : { until }), ...(Number.isSafeInteger(amendAt) ? { amendAt } : {}) });
           return true;
         }
+      }
+      if (ended(request.session) && typeof request.owner === "string" && request.owner !== "") {
+        try {
+          const ho = this.#d.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(request.session) as { vault_owners: string | null } | undefined;
+          if (ho !== undefined) {
+            let owners: string[] = [];
+            if (typeof ho.vault_owners === "string" && ho.vault_owners !== "") {
+              try {
+                const parsed = JSON.parse(ho.vault_owners);
+                if (Array.isArray(parsed)) owners = parsed.filter((x): x is string => typeof x === "string" && x !== "");
+              } catch {}
+            }
+            if (!owners.includes(request.owner)) {
+              owners.push(request.owner);
+              this.#d.db.prepare("UPDATE handed_over SET vault_owners = ? WHERE session = ?").run(JSON.stringify(owners), request.session);
+            }
+          }
+        } catch {}
       }
       let removed: number | bigint;
       if (checked === undefined) {
@@ -1255,10 +1273,9 @@ export class Secrets {
       : this.#d.hub.store.latestThread(session);
   }
 
-  /// Whether `session`'s chat is archived or gone.
+  /// Whether `session`'s chat is archived, moved away, or gone.
   #ended(session: string): boolean {
-    const row = this.#d.hub.store.getSession(session);
-    return row === null || row.archivedAt != null;
+    return !isSessionLiveHere(this.#d.hub.store, session);
   }
 
   /// Cross-workspace personal secret listings granted to `session` (empty if archived or deleted),
@@ -1710,8 +1727,7 @@ export class Secrets {
     const thread = this.#latestThreadReady(session);
     if (thread === undefined) {
       await this.#d.hub.prepareLatestThreads!([session]);
-      const current = this.#d.hub.store.getSession(session);
-      if (current === null || current.archivedAt != null) throw new Refused("This chat is archived or gone.");
+      if (this.#ended(session)) throw new Refused("This chat is archived or gone.");
       // The item, owner or latest delivery may have changed while the order was prepared.
       return this.ask(session, a);
     }
@@ -1914,8 +1930,9 @@ export class Secrets {
   #appCardThread(session: string, decider: string | undefined): SessionThread | null {
     const hub = this.#d.hub;
     if (!hub.internal) return null;
+    if (this.#ended(session)) return null;
     const row = hub.store.getSession(session);
-    if (row === null || row.archivedAt != null) return null;
+    if (row === null) return null;
     const creator = row.createdBy || decider?.trim().toLowerCase() || "";
     const home = ensureConversationChat(hub, session, creator, null);
     if (home.hiddenAt != null || hub.store.manuallyArchived(home.id)) return null;
@@ -2055,8 +2072,7 @@ export class Secrets {
     const thread = this.#latestThreadReady(session);
     if (thread === undefined) {
       await this.#d.hub.prepareLatestThreads!([session]);
-      const current = this.#d.hub.store.getSession(session);
-      if (current === null || current.archivedAt != null) throw new Refused("This chat is archived or gone.");
+      if (this.#ended(session)) throw new Refused("This chat is archived or gone.");
       return this.describe(session, a);
     }
     const plain = found.vault === PLAIN;
@@ -2178,8 +2194,7 @@ export class Secrets {
     const thread = this.#latestThreadReady(session);
     if (thread === undefined) {
       await this.#d.hub.prepareLatestThreads!([session]);
-      const current = this.#d.hub.store.getSession(session);
-      if (current === null || current.archivedAt != null) throw new Refused("This chat is archived or gone.");
+      if (this.#ended(session)) throw new Refused("This chat is archived or gone.");
       return this.remove(session, a);
     }
     const plain = found.vault === PLAIN;
@@ -2282,8 +2297,7 @@ export class Secrets {
     const thread = this.#latestThreadReady(session);
     if (thread === undefined) {
       await this.#d.hub.prepareLatestThreads!([session]);
-      const current = this.#d.hub.store.getSession(session);
-      if (current === null || current.archivedAt != null) throw new Refused("This chat is archived or gone.");
+      if (this.#ended(session)) throw new Refused("This chat is archived or gone.");
       return this.browse(session, a);
     }
     const now = this.#d.now();

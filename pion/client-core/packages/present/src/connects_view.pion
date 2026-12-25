@@ -5,6 +5,7 @@
 // first step is a profile, the platforms each station up offers a new connect on, and what the list still waits on; its times in words and shaped as `ConnectsView`.
 
 import "base_codec"
+import "core_bus"
 import "views"
 import "i18n"
 
@@ -104,27 +105,37 @@ pub fn cv_connect_shown(c : base_codec::Json, me_email : Option[String], members
 
 /// `waitNote`: what a list still waits on (the stations not read yet), those that could not be read, and whether it is
 /// empty.
-pub fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String) -> base_codec::Json {
-  let text = if waiting.length() == 0 {
-    base_codec::Json::Null
-  } else if waiting.length() == 1 {
-    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from", [("name", waiting[0])]))
-  } else {
-    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
-  }
-  let failed : Array[base_codec::Json] = []
+fn uv_wait(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String) -> core_bus::TypedUsageWait {
+  let failed : Array[core_bus::TypedUsageFailing] = []
   for f in failing {
-    failed.push(base_codec::json_obj([
-      ("station", base_codec::json_str(f.0)),
-      ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]))),
-      ("message", base_codec::json_str(f.2)),
-    ]))
+    failed.push(core_bus::TypedUsageFailing::{ station: f.0, text: i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]), message: Some(f.2) })
+  }
+  core_bus::TypedUsageWait::{
+    reading: waiting.length() > 0,
+    text: if waiting.length() == 0 {
+      None
+    } else if waiting.length() == 1 {
+      Some(i18n::tr(lang, "core-logic.looks.wait.from", [("name", waiting[0])]))
+    } else {
+      Some(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
+    },
+    failing: core_bus::Rows::of(failed),
+    empty: waiting.length() == 0 && failing.length() == 0 && empty,
+  }
+}
+
+/// `uv_wait`'s for a view that is told as JSON.
+pub fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String) -> base_codec::Json {
+  let w = uv_wait(waiting, failing, empty, lang)
+  let failed : Array[base_codec::Json] = []
+  for f in w.failing.items {
+    failed.push(base_codec::json_obj([("station", base_codec::json_str(f.station)), ("text", base_codec::json_str(f.text)), ("message", base_codec::json_str(f.message.unwrap_or("")))]))
   }
   base_codec::json_obj([
-    ("reading", base_codec::json_bool(waiting.length() > 0)),
-    ("text", text),
+    ("reading", base_codec::json_bool(w.reading)),
+    ("text", match w.text { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
     ("failing", base_codec::json_arr(failed)),
-    ("empty", base_codec::json_bool(waiting.length() == 0 && failing.length() == 0 && empty)),
+    ("empty", base_codec::json_bool(w.empty)),
   ])
 }
 

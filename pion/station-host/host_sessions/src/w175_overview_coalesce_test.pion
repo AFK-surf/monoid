@@ -160,7 +160,7 @@ fn W175Stream::publish(self : W175Stream, view : String) -> Unit {
   match change.patch(true, false) {
     Some((patch, merged)) => {
       self.frames += 1
-      self.rows += change.items.length()
+      self.rows += (match change.profiles { Some(p) => p.items.length(); None => 0 })
       self.bytes += ("id: run." + self.frames.to_string() + "\nevent: overview-patch\ndata: " + patch + "\n\n").length()
       self.told = merged
     }

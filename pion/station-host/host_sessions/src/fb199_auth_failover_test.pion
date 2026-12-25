@@ -70,8 +70,7 @@ test "fb199(runner): result_failure_typed maps auth, rate_limit, overloaded, mod
   debug_assert(m_auth.contains("OAuth token revoked") && result_failure(mk("Failed to authenticate: OAuth token revoked. Please log in again.")) == m_auth, "auth string preserved")
 
   let (k_rl, m_rl) = result_failure_typed(mk("You've hit your limit · resets 5pm"))
-  debug_assert(k_rl is TurnFailKind::RateLimit && m_rl == "rate_limit", "rate_limit mapped")
-  debug_assert(result_failure(mk("You've hit your limit · resets 5pm")) == "rate_limit", "rate_limit string preserved")
+  debug_assert(k_rl is TurnFailKind::RateLimit && m_rl == "You've hit your limit · resets 5pm", "rate_limit mapped, in its own words")
 
   let (k_ov, m_ov) = result_failure_typed(mk("API Error: 529 overloaded_error"))
   debug_assert(k_ov is TurnFailKind::Overloaded && m_ov.contains("overloaded"), "overloaded mapped")

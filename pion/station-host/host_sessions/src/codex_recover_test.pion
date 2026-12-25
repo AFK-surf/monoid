@@ -25,7 +25,7 @@ fn fake_codex(profile~ : String = "p") -> FakeCodex {
   FakeCodex::{
     sent: [], out: [], said: [],
     account: AccountRunner::new(match box_r { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(4)),
-    state: CodexState::{ profile: profile, sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false },
+    state: CodexState::{ profile: profile, sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() },
   }
 }
 
@@ -227,6 +227,29 @@ test "codex: a bare Bad Request that stands after a reload is begun afresh, and 
   engine.close()
   db.close()
   nce_rm(dir)
+}
+
+test "codex: a Bad Request counts with the one before it only where nothing else came between" (w : World) {
+  station_sys::set_world(w)
+  let bad = "{\"message\":\"{\\\"detail\\\":\\\"Bad Request\\\"}\"}"
+  let codex = fake_codex()
+  let home = scratch("codex-bad-request-apart")
+  let mut n = 0
+  let turns : Array[CodexTurn] = []
+  for id in ["t1", "t2", "t3", "t4"] { turns.push(codex.turn(home, id, "thr-1")) }
+  let _ = codex.run(turns, fn(method, _params) {
+    if method != "turn/start" { return None }
+    n += 1
+    if n == 4 { return None }
+    let id = "end-" + n.to_string()
+    Some(("\"result\":{\"turn\":{\"id\":\"" + id + "\"}}", [fake_completed("thr-1", id, if n == 2 { "{\"message\":\"a tool broke\"}" } else { bad })]))
+  })
+  let ends = codex.ends()
+  debug_assert(ends.length() == 4 && ends[1] == "t2: a tool broke" && ends[2].contains("Bad Request") && ends[3] == "t4", ends.join("; "))
+  debug_assert(!codex.asked().contains("thread/start"), "the chat keeps its conversation, only loaded again: " + codex.asked())
+  debug_assert(codex.asked().ends_with("thread/unsubscribe thr-1, thread/resume thr-1, mcpServerStatus/list thr-1, turn/start thr-1"), codex.asked())
+  debug_assert(!codex.prompt(4).contains("This is a new conversation"), "and the agent is told of no new one: " + codex.prompt(4))
+  for r in codex.said { debug_assert(!(r is CodedNotice(_, _, _)), "nor is the chat") }
 }
 
 test "codex: its own words of a failure are told, and what kind of failure they say" (w : World) {

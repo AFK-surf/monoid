@@ -2435,6 +2435,7 @@ test "r3 coverage: FB-39 auth_retry starts at once beside another running turn a
     codex_retried: true,
     passive: false,
     fresh: false,
+    held: false,
   })
   actors.current.enqueue_cap_wait(s2)
   actors.heard("{\"drainCapQueue\":true,\"now\":3000}", s.disp)

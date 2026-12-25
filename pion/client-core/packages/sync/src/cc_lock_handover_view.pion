@@ -32,7 +32,7 @@ fn ClientCore::hand_over_topic_view(self : ClientCore, ws : String) -> Option[ba
     None => None
   }
   let replacement_seen = self.lock_writes.personal.seen.length() > 0
-  let signer = self.device_sign_key
+  let signer = self.lock_effective_sign_key_for_ws(ws)
   let base = self.device_id
   let build = self.device_build
   let part = self.lock_read_part(ws)
