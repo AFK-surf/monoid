@@ -91,22 +91,26 @@ test "monoid.link coordinator: account switch, nickname update, sign-out, and au
   let (c7, fwd3) = c6.note_account_changed("sub-2", "Ming", "Ming")
   mlc_must(!fwd3 && c7.account_forwards == 2, "no forward after shutdown")
 
-  // AuthCallbackBook: nickname change keeps callback valid; switched/mismatched sub drops it.
+  // AuthCallbackBook: nickname change keeps callback valid; one of a switched/mismatched sub is never told the answer.
   let book : AuthCallbackBook[Int] = AuthCallbackBook::new()
   let req1 = book.register("sub-lin", 101)
   mlc_must(book.has_matching(req1, "sub-lin"), "req1 matches sub-lin")
   mlc_must(!book.has_matching(req1, "sub-other"), "req1 does not match sub-other")
-  // Stale response after account switched to sub-other is discarded even if clear was skipped.
-  let stale = book.take_if_matching(req1, true, "sub-other", "sub-lin")
-  mlc_must(stale is None, "stale sub response must be discarded")
+  // Stale response after account switched to sub-other is not for this callback, which is still handed back to be told so.
+  let stale = book.take(req1, true, "sub-other", "sub-lin")
+  mlc_must(stale is Some((101, false)), "stale sub response must not be told")
   // Fresh request for sub-lin succeeds when only nickname changed (sub stays sub-lin).
   let req2 = book.register("sub-lin", 202)
-  let kept = book.take_if_matching(req2, true, "sub-lin", "sub-lin")
-  mlc_must(kept == Some(202), "same sub keeps callback alive across nickname change")
-  // Disabled plugin drops callback.
+  let kept = book.take(req2, true, "sub-lin", "sub-lin")
+  mlc_must(kept is Some((202, true)), "same sub keeps callback alive across nickname change")
+  // Disabled plugin gives no answer.
   let req3 = book.register("sub-lin", 303)
-  let off_res = book.take_if_matching(req3, false, "sub-lin", "sub-lin")
-  mlc_must(off_res is None, "disabled plugin discards callback")
+  let off_res = book.take(req3, false, "sub-lin", "sub-lin")
+  mlc_must(off_res is Some((303, false)), "disabled plugin gives no answer")
+  mlc_must(book.take(req3, true, "sub-lin", "sub-lin") is None, "each is handed back once")
+  // Every one waiting is let go of at once.
+  let _ = book.register("sub-lin", 404)
+  mlc_must(book.take_all().length() == 1 && book.take_all().length() == 0, "none is left waiting")
 }
 
 test "monoid.link serial worker: waits for old scope exit, skips stale gen, starts only latest gen" (w : World) {

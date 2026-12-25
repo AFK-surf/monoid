@@ -1282,13 +1282,15 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (the built-in monoid.link switch turned off: its page left in each window's own stack)
   root.reacts(fn() { sfbase::monoid_link_feature.get() }, fn(on) { if !on { sfbase::monoid_link_pages_left() } })
   // (forward Monoid account switches or sign-out ONLY while monoid.link is enabled)
+  let link_as : signals::Ref[String] = signals::ref_new("")
   host_reacts(root, wid, fn() {
     if sfbase::monoid_link_available() {
-      sfbase::monoid_link_account_snapshot(src)
+      sfbase::monoid_link_account_snapshot(src, was=link_as.v)
     } else {
       ("", "", "")
     }
   }, fn(snap) {
+    link_as.v = snap.0
     if sfbase::monoid_link_available() {
       sfbase::monoid_link_account_changed(snap.0, snap.1, snap.2)
     }
