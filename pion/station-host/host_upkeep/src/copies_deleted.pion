@@ -30,8 +30,9 @@ let UNNAMED_PAUSE_MS : Int64 = 2L
 let ARRIVING_MS : Int64 = 86400000L
 // How long before a copy waiting for that alone is read again.
 let ARRIVING_LOOK_MS : Int64 = 3600000L
-// A copy's rows folded, and its batches written anew, against the bytes of its batches as they are.
-let PRUNE_ROOM : Int64 = 10L
+// The disk a writing anew takes for a while (its rows lie unpacked), against the bytes of its batches: up to 7.3 times
+// measured on copies of 40 to 270 MB, about once for one of many small batches.
+let PRUNE_ROOM : Int64 = 8L
 
 // ── the writers' gate, as a writing anew uses it (`copies_handover.pion`) ──
 
@@ -297,21 +298,18 @@ fn prune_made(w : World, data : String, stop : host_runtime::CancelToken, dir : 
   }
 }
 
-// Whether this station's disk takes `bytes` more and stays above its low mark; one that cannot be looked at says nothing.
-fn prune_room(data : String, h : CopiesHandle, bytes : Int64) -> Bool {
-  if disk_low_now(data, h) { return false }
-  match disk_space(data) { Some((free, total)) => free - bytes > station_ops::disk_low(total); None => true }
+// Whether a disk takes `bytes` more for a while and keeps half its low mark: a copy written anew frees what it took out,
+// so one below that mark is no reason not to.
+fn prune_fits(free : Int64, total : Int64, bytes : Int64) -> Bool { free - bytes >= station_ops::disk_low(total) / 2L }
+
+fn prune_room(data : String, bytes : Int64) -> Bool {
+  match disk_space(data) { Some((free, total)) => prune_fits(free, total, bytes); None => true }
 }
 
 // What a writing anew goes by: a copy's list and heads. What is sent before its head is no part of it.
 fn prune_sees(root : String, ws : String, origin : String) -> Result[String, String] {
-  Ok(deleted_kept(root, ws, origin)?.sessions.length().to_string() + "\n" + heads_kept(root, ws, origin)?)
-}
-
-// Every head of a copy kept here, by generation and hash.
-fn heads_kept(root : String, ws : String, origin : String) -> Result[String, String] {
   let base = ws + "/" + origin
-  let out : Array[String] = []
+  let out = [deleted_kept(root, ws, origin)?.sessions.length().to_string()]
   for gen in names_strict(root, base)? {
     if !station_replica::is_gen(gen) { continue }
     match read_under(root, base + "/" + gen + "/head.json", DELETED_MOST)? { Some(b) => out.push(gen + " " + crypto::sha256_hex(b)); None => () }
@@ -325,8 +323,6 @@ struct PruneAsks {
   // The copies to look at (`ws\norigin`), in the order asked, and the requests each answers.
   mut order : Array[String]
   asks : Map[String, Array[host_mesh::PeerRequest]]
-  // The copies whose last writing anew failed for what is no other writer's doing.
-  stuck : Map[String, Bool]
   // Stations a copy is not handed to for now (`ws\norigin\nstation`: until when), and what is to be said of that.
   shut : Map[String, Int64]
   // The stations asked again and again while they have a copy to write anew: since when, the last time, how often.
@@ -342,7 +338,7 @@ pub struct CopyPrunes {
 }
 
 pub fn CopyPrunes::new() -> CopyPrunes {
-  CopyPrunes::{ waiting: Mutex::new(PruneAsks::{ order: [], asks: Map::new(), stuck: Map::new(), shut: Map::new(), slow: Map::new(), notes: [], closed: false }), wake: Channel::new(1), woken: AtomicInt::new(0) }
+  CopyPrunes::{ waiting: Mutex::new(PruneAsks::{ order: [], asks: Map::new(), shut: Map::new(), slow: Map::new(), notes: [], closed: false }), wake: Channel::new(1), woken: AtomicInt::new(0) }
 }
 
 // A copy looked at soon: `req` answered once its chats are gone from it.
@@ -377,22 +373,31 @@ fn CopyPrunes::next(self : CopyPrunes, asks : Array[host_mesh::PeerRequest]) -> 
   })
 }
 
-// How a copy's last writing anew went.
-fn CopyPrunes::went(self : CopyPrunes, key : String, done : Result[Bool, String]) -> Unit {
-  self.waiting.with_lock(fn(q) {
-    match done {
-      Err(why) if why != COPY_CHANGED && why != COPY_ARRIVING && why != "station stopping" => q.stuck.set(key, true)
-      Err(_) => ()
-      Ok(_) => { let _ = q.stuck.remove(key) }
-    }
-  })
-}
-
-fn CopyPrunes::is_stuck(self : CopyPrunes, ws : String, origin : String) -> Bool { self.waiting.with_lock(fn(q) { q.stuck.contains(ws + "\n" + origin) }) }
-
 pub fn CopyPrunes::close(self : CopyPrunes) -> Unit {
   self.waiting.with_lock(fn(q) { q.closed = true })
   self.wake.close()
+}
+
+// A copy not written anew yet: how often that failed, when it is tried again, what it went by (`prune_sees`) and why.
+struct PruneLater {
+  tries : Int
+  at : Int64
+  was : Result[String, String]
+  why : String
+}
+
+// Why a copy last failed, where it is asked for again before its time with nothing of it changed since: whoever asks,
+// and however often, it is not read over and over.
+fn prune_put_off(last : Option[PruneLater], now : Int64, sees : Result[String, String]) -> Option[String] {
+  match last { Some(l) if now < l.at && l.was == sees => Some(l.why); _ => None }
+}
+
+// The next try of a copy that failed `why`: later each time, or once more of a newer one may be whole.
+fn prune_later(last : Option[PruneLater], now : Int64, sees : Result[String, String], why : String) -> PruneLater {
+  if why == COPY_ARRIVING { return PruneLater::{ tries: 0, at: now + ARRIVING_LOOK_MS, was: sees, why: why } }
+  let tries = match last { Some(l) => l.tries; None => 0 }
+  let ms = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
+  PruneLater::{ tries: tries + 1, at: now + (if ms > RETRY_MOST_MS { RETRY_MOST_MS } else { ms }), was: sees, why: why }
 }
 
 // Every copy a stop left due, asked again as the station starts; what its rewriting had made goes.
@@ -411,16 +416,13 @@ fn CopyPrunes::take_up(self : CopyPrunes, data : String, root : String) -> Unit 
 
 fn CopiesHandle::prune_copies(self : CopiesHandle, w : World, data : String, root : String) -> Unit {
   self.prunes.take_up(data, root)
-  // (a copy that could not be written anew and whose asker does not come back: tried again later each time)
-  let again : Map[String, (Int, Int64)] = Map::new()
-  // (one with nothing left to do but wait for a newer copy to be whole or given up: until when, and what it was)
-  let waits : Map[String, (Int64, String)] = Map::new()
+  let again : Map[String, PruneLater] = Map::new()
   while self.stop.load() == 0 {
     let now = clock_now_ms(w)
     for note in self.prunes.said() { io_eprintln(w, note) }
     let mut at = -1L
     for key in again.keys() {
-      let due = again[key].1
+      let due = again[key].at
       if due <= now { let parts = key.split("\n"); self.prunes.ask(parts[0], parts[1]) } else { at = earliest(at, due) }
     }
     let asks : Array[host_mesh::PeerRequest] = []
@@ -434,34 +436,26 @@ fn CopiesHandle::prune_copies(self : CopiesHandle, w : World, data : String, roo
     }
     let parts = key.split("\n")
     let mut had_one = false
-    let waiting = match waits.get(key) { Some((until, was)) => now < until && prune_sees(root, parts[0], parts[1]) == Ok(was); None => false }
-    let done = if waiting { Err(COPY_ARRIVING) } else { prune_kept(self.writes, data, root, parts[0], parts[1],
+    let sees = fn() -> Result[String, String] { prune_sees(root, parts[0], parts[1]) }
+    let put_off = prune_put_off(again.get(key), now, sees())
+    let done = if let Some(why) = put_off { Err(why) } else { prune_kept(self.writes, data, root, parts[0], parts[1],
       fn(dir : String, out : String, deleted : String) -> Result[base_codec::Json, String] { prune_made(w, data, self.stop_token, dir, out, deleted) },
       fn() -> Int64 { clock_now_ms(w) },
       fn(ms : Int64) -> Bool { sleep_unless_stopped(self.stop, ms.to_int()); self.stop.load() == 0 },
       accept_others=accepts_others(data),
-      room=fn(bytes : Int64) -> Bool { prune_room(data, self, bytes) },
+      room=fn(bytes : Int64) -> Bool { prune_room(data, bytes) },
       on_had=fn() -> Unit { had_one = true }) }
-    self.prunes.went(key, done)
     if had_one {
       self.chats.forget()
       // (what the station it is of, or one handing it here, knew of this copy is no longer so: looked at again)
       self.heard("", "", self.disk_low.load() == 0)
     }
     match done {
-      Ok(_) => { let _ = again.remove(key); let _ = waits.remove(key) }
-      Err(why) if why == COPY_ARRIVING => {
-        if !waiting {
-          io_eprintln(w, "copies: more of the copy of " + parts[1] + " is still being sent here: deleted chats are looked for in it once it is whole")
-          match prune_sees(root, parts[0], parts[1]) { Ok(seen) => waits.set(key, (clock_now_ms(w) + ARRIVING_LOOK_MS, seen)); Err(_) => () }
-        }
-        again.set(key, (0, match waits.get(key) { Some((until, _)) => until; None => clock_now_ms(w) + ARRIVING_LOOK_MS }))
-      }
+      Ok(_) => { let _ = again.remove(key) }
+      Err(_) if put_off is Some(_) => ()
       Err(why) => {
-        if self.stop.load() == 0 { io_eprintln(w, "copies: deleted chats still in the copy of " + parts[1] + " kept here: " + why) }
-        let tries = match again.get(key) { Some((t, _)) => t; None => 0 }
-        let ms = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
-        again.set(key, (tries + 1, clock_now_ms(w) + (if ms > RETRY_MOST_MS { RETRY_MOST_MS } else { ms })))
+        if why == COPY_ARRIVING { io_eprintln(w, "copies: more of the copy of " + parts[1] + " is still being sent here: deleted chats are looked for in it once it is whole") } else if self.stop.load() == 0 { io_eprintln(w, "copies: deleted chats still in the copy of " + parts[1] + " kept here: " + why) }
+        again.set(key, prune_later(again.get(key), clock_now_ms(w), sees(), why))
       }
     }
     for q in asks {

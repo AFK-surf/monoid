@@ -451,18 +451,8 @@ test "deleted chats: a copy handed here by a station that never heard of them lo
   debug_assert(f.prunes.next([]).is_some(), "asked of itself")
   // (a station from before knows no such request, and is no reason not to hand on)
   let old = fn(_ : base_codec::Json, _ : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ refused: true, why: "no such replica request", unreached: false }) }
-  debug_assert(match h.deleted_shared(c.root, RW3_HOME, CDT_ORIGIN, old) { Ok(Before(false)) => true; _ => false }, "an old one")
-  // (one that cannot be written anew is handed on as it is, its list with it: never to a station that knows no list)
-  let key = RW3_HOME + "\n" + CDT_ORIGIN
-  f.prunes.went(key, Err(COPY_CHANGED))
-  debug_assert(match f.deleted_shared(fourth.root, RW3_HOME, CDT_ORIGIN, ask_third) { Ok(Wait) => true; _ => false }, "another writer's doing is no failure")
-  let _ = f.prunes.next([])
-  f.prunes.went(key, Err("the batch does not read"))
-  debug_assert(match f.deleted_shared(fourth.root, RW3_HOME, CDT_ORIGIN, ask_third) { Ok(Owing(true)) => true; _ => false }, "goes on with its list")
-  debug_assert(f.prunes.next([]) is None, "its next try comes in its own time")
-  debug_assert(match f.deleted_shared(fourth.root, RW3_HOME, CDT_ORIGIN, old) { Ok(Before(true)) => true; _ => false }, "not to one from before")
-  f.prunes.went(key, Ok(true))
-  debug_assert(!f.prunes.is_stuck(RW3_HOME, CDT_ORIGIN), "until it is")
+  debug_assert(match h.deleted_shared(c.root, RW3_HOME, CDT_ORIGIN, old) { Ok(Before) => true; _ => false }, "an old one")
+  debug_assert(match f.deleted_shared(fourth.root, RW3_HOME, CDT_ORIGIN, old) { Ok(Wait) => true; _ => false }, "nothing goes there before it is written anew here")
   cdt_end(c)
 }
 
