@@ -291,7 +291,7 @@ test("a message kept with no workspace is answered again to a joined workspace's
   };
   try {
     // A chat of each workspace, then the process before's messages handed over as Node kept them before workspaces
-    // were (no `workspace`): one of the joined workspace's chat, one of the home's eleven minutes old.
+    // were (no `workspace`): one of the joined workspace's chat, two of the home's eleven minutes old.
     const first = await launch(a.data, a.app, env);
     let made: { home: number; joined: number };
     {
@@ -303,7 +303,7 @@ test("a message kept with no workspace is answered again to a joined workspace's
     await first.stop();
     const sent = (thread: number, key: string, at: number, n: number) => ({ viewer: "lin@example.com", thread, key, at, status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ n })).toString("base64") });
     mkdirSync(join(a.data, "run"), { recursive: true });
-    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99)] }));
+    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99), sent(made.home, "ku", Date.now() - 11 * 60 * 1000, 98)] }));
     const station = await launch(a.data, a.app, env);
     try {
       const d = await doors(station);
@@ -326,11 +326,12 @@ test("a message kept with no workspace is answered again to a joined workspace's
     assert.ok(kj, JSON.stringify(handed));
     assert.equal(kj.workspace, undefined, "with no workspace, as it came");
     assert.deepEqual([kj.thread, Buffer.from(kj.body, "base64").toString("utf8")], [made.joined, JSON.stringify({ n: 1 })]);
-    assert.ok(!handed.some((x) => x.key === "ko"), "eleven minutes old: in the store alone");
+    assert.deepEqual(handed.filter((x) => x.key === "ko").map((x) => Buffer.from(x.body, "base64").toString("utf8")), [JSON.stringify({ n: 99 })], "eleven minutes old, asked again just now: its first answer");
+    assert.ok(!handed.some((x) => x.key === "ku"), "as old and not asked again: in the store alone");
     const store = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-    const kept = store.prepare("SELECT body FROM kept_sends WHERE thread = ? AND key = 'ko'").all(made.home) as { body: string }[];
+    const kept = store.prepare("SELECT key, body FROM kept_sends WHERE thread = ? ORDER BY key").all(made.home) as { key: string; body: string }[];
     store.close();
-    assert.deepEqual(kept.map((x) => x.body), [JSON.stringify({ n: 99 })], "kept there as it was, once");
+    assert.deepEqual(kept.map((x) => [x.key, x.body]), [["ko", JSON.stringify({ n: 99 })], ["ku", JSON.stringify({ n: 98 })]], "both kept there as they were, once each");
   } finally {
     await homeEp.close();
     await joinedEp.close();
