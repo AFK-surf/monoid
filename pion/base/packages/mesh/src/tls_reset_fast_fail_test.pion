@@ -1420,3 +1420,260 @@ test "tls_reset_fast_fail: supplemental relay failing at 2s is re-dialled at 3s 
   trf_close(net, client)
   trf_close(net, server)
 }
+
+fn trf_window_run(join : Int, high : Bool) -> Int64 {
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  let _ = net.relay(trf_ok, 20)
+  let mut server_rtt_opt : Option[Mesh] = None
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_ok])
+  if high {
+    // Healthy sibling link on a 2000 ms one-way (4000 ms RTT) relay gives `observed_high_rtt_ms() >= 3500`
+    // -> `grace = 12,000 ms`, `effective_connect_timeout_ms() = 20,000 ms` (main window: 12 s .. 32 s).
+    let _ = net.relay(trf_ok2, 2000)
+    client.note_rtt_hint(4000)
+    let (sr_store, _) = make_mem_store()
+    let sr = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+      Mesh::make_k(net.shells[1], sr_store, Options::new(sim_alpn, [trf_ok2]), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+    }) { effect::Exit::Succeeded(m) => m; _ => panic("21: server_rtt") }
+    let door_r = SimDoor::new(sr)
+    let _ = door_r.start(net.rt)
+    server_rtt_opt = Some(sr)
+    let _ = net.rt.run_ready()
+    let box_r : Array[Option[effect::Exit[Link]]] = [None]
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      client.link_k(sr.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+        box_r[0] = Some(ex)
+        k(effect::Exit::Succeeded(()))
+      }, theirs=Some([trf_ok2]), off=Some([direct_name]))
+    })
+    let _ = trf_wait(net, box_r, net.rt.now(), 15000)
+    match box_r[0] {
+      Some(effect::Exit::Succeeded(l)) => l.answered_ms = Some(4000)
+      _ => panic("21: sibling high-rtt link failed to open")
+    }
+    trf_must(client.observed_high_rtt_ms() >= 3500, "21: expected observed_high_rtt_ms >= 3500, got " + client.observed_high_rtt_ms().to_string())
+    trf_must(client.effective_connect_timeout_ms() == 20000, "21: expected 20s high-rtt timeout")
+    // Reset client's main relay reset timer so fresh resets start cleanly at dial time.
+    rst.tls_reset_count = 0L
+    rst.last_reset_tick = net.rt.now() - 200L
+  }
+  let _ = net.rt.run_ready()
+  let mine : Array[SimEnd] = []
+  for e in net.ends() {
+    if e.side == 1 && !e.closed && e.id == server.id {
+      mine.push(e)
+    }
+  }
+  for e in mine {
+    e.relays.clear()
+  }
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let t0 = net.rt.now()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  let mut joined = false
+  while box[0].is_none() && net.rt.now() - t0 < 60000L {
+    net.rt.advance(50)
+    if !joined && net.rt.now() - t0 >= join.to_int64() {
+      joined = true
+      for e in mine {
+        e.relays.push(relay_key(trf_ok))
+      }
+      net.retry_dials()
+    }
+  }
+  let took = net.rt.now() - t0
+  let ok = match box[0] {
+    Some(effect::Exit::Succeeded(l)) => l.usable()
+    _ => false
+  }
+  trf_close(net, client)
+  trf_close(net, server)
+  match server_rtt_opt {
+    Some(sr) => trf_close(net, sr)
+    None => ()
+  }
+  if ok { took } else { -1L }
+}
+
+// 21 (From zz_probe_window_test): Owed original grace dial preserves the full `main` dial window:
+// when the station only joins `trf_ok` after the ~1.5 s supplemental dial has timed out (normal
+// network: 12, 12.5, 12.9 s; high-RTT network: 22.5, 25, 29 s), the owed original grace dial
+// connects immediately, never slower than `main`.
+test "tls_reset_fast_fail: owed original grace dial covers full main window on normal and high-rtt networks" {
+  for j in [12000, 12500, 12900] {
+    let took = trf_window_run(j, false)
+    trf_must(took >= j.to_int64() && took <= (j + 500).to_int64(), "21 normal join=" + j.to_string() + ": expected <=" + (j + 500).to_string() + "ms (matching main), got " + took.to_string() + "ms")
+  }
+  for j in [22500, 25000, 29000] {
+    let took = trf_window_run(j, true)
+    trf_must(took >= j.to_int64() && took <= (j + 500).to_int64(), "21 high-rtt join=" + j.to_string() + ": expected <=" + (j + 500).to_string() + "ms (matching main), got " + took.to_string() + "ms")
+  }
+}
+
+// 22 (In-flight dedup at 3 s grace): While the ~1.5 s supplemental dial on `trf_ok` is still in
+// flight at 3.0 s, the original grace hedge records `owed` without starting a duplicate concurrent
+// dial (`client.dialing == 1` at 3.2 s; removing the `st.active.contains(rk)` guard fails RED with 2).
+test "tls_reset_fast_fail: original 3s grace defers to in-flight supplement with dialing == 1 at 3.2s" {
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  let _ = net.relay(trf_ok, 20)
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_ok])
+  let _ = net.rt.run_ready()
+  let mine : Array[SimEnd] = []
+  for e in net.ends() {
+    if e.side == 1 && !e.closed {
+      e.relays.clear()
+      mine.push(e)
+    }
+  }
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  // At 3.2 s (past 1.5 s supplement and 3.0 s original grace): still only 1 pinned dial in flight.
+  net.rt.advance(3200)
+  trf_must(box[0].is_none(), "22: dial still in flight at 3.2s")
+  trf_must(client.dialing == 1, "22: expected client.dialing == 1 at 3.2s (no duplicate concurrent dial), got " + client.dialing.to_string())
+  trf_close(net, client)
+  trf_close(net, server)
+}
+
+// 23 (No double online-fail blacklist): When both the supplemental dial (`count_online_fail=false`)
+// and the owed original grace dial (`count_online_fail=true`) time out on an online relay in the
+// same `link_k` call, `relay_timeouts` increments only ONCE (matching `main`) and the relay is NOT
+// blacklisted (removing `count_online_fail=false` triggers the 2-failure 4m blacklist and fails RED).
+test "tls_reset_fast_fail: supplement plus owed original grace both failing does not blacklist online relay" {
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  // `trf_ok` is UP on client (`on_a_relay == true`), but server is NOT on `trf_ok`, so both the
+  // ~1.5 s supplement (fails ~11.5 s) and the owed original grace (fails ~21.5 s) time out.
+  let _ = net.relay(trf_ok, 20)
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_rst])
+  let _ = net.rt.run_ready()
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  // Advance to 25 s: both the ~1.5 s supplement and the ~11.5 s owed grace dial have timed out.
+  net.rt.advance(25000)
+  trf_must(box[0].is_none(), "23: main still waiting to 30s")
+  trf_must(client.dialing == 0, "23: both supplement and owed dial finished by 25s, dialing=" + client.dialing.to_string())
+  let ok_key = relay_key(trf_ok)
+  trf_must(!client.dead_relays.contains(ok_key), "23: online relay must NOT be blacklisted after 1 link_k call")
+  trf_must(client.relay_timeouts.get(ok_key) == Some(1), "23: expected exactly 1 online timeout recorded (matching main), got " + client.relay_timeouts.get(ok_key).unwrap_or(0).to_string())
+  trf_close(net, client)
+  trf_close(net, server)
+}
+
+// 24a. Cancelling (`drop_link`) while a supplemental dial is in flight AND `owed` is already
+// recorded (at 3.5 s, after 3.0 s grace) must NOT launch the owed redial and must zero all state.
+test "tls_reset_fast_fail: cancel while owed dial is pending does not redial and cleans up all state" {
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  let _ = net.relay(trf_ok, 20)
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_rst])
+  let _ = net.rt.run_ready()
+  let ok_creds = sim_creds("w")
+  let cred_calls : Array[Int] = [0]
+  let counting_creds = fn(peer : String, fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    cred_calls[0] += 1
+    ok_creds(peer, fresh, k)
+  }
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, counting_creds, fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  // At 3.5 s: supplement is in flight on `trf_ok` AND 3.0 s original grace has recorded `owed`.
+  net.rt.advance(3500)
+  trf_must(box[0].is_none(), "24a: link_k in flight at 3.5s")
+  trf_must(client.dialing == 1, "24a: expected client.dialing == 1 at 3.5s, got " + client.dialing.to_string())
+  trf_must(client.pinned.length() == 1, "24a: expected client.pinned.length() == 1 at 3.5s, got " + client.pinned.length().to_string())
+  let calls_before = cred_calls[0]
+  client.drop_link(server.id)
+  net.rt.advance(100)
+  trf_must(client.dialing == 0, "24a: client.dialing must be 0 after cancel, left=" + client.dialing.to_string())
+  trf_must(client.way_dials.length() == 0, "24a: way_dials must be 0 after cancel")
+  trf_must(client.pinned.length() == 0, "24a: pinned must be 0 after cancel")
+  trf_must(client.live.length() == 0, "24a: live must be 0 after cancel")
+  // Advance past when the supplement would have timed out (~11.5 s): owed dial must NEVER run.
+  net.rt.advance(15000)
+  trf_must(cred_calls[0] == calls_before, "24a: owed dial must not launch after cancel, extra calls=" + (cred_calls[0] - calls_before).to_string())
+  trf_must(client.dialing == 0 && client.pinned.length() == 0 && client.live.length() == 0, "24a: state remains zero after 15s")
+  trf_close(net, client)
+  trf_close(net, server)
+}
+
+// 24b. Closing (`mesh.close_k`) while a supplemental dial is in flight AND `owed` is already
+// recorded (at 3.5 s, after 3.0 s grace) must NOT launch the owed redial and must zero all state.
+test "tls_reset_fast_fail: mesh close while owed dial is pending does not redial and cleans up all state" {
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  let _ = net.relay(trf_ok, 20)
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_rst])
+  let _ = net.rt.run_ready()
+  let ok_creds = sim_creds("w")
+  let cred_calls : Array[Int] = [0]
+  let counting_creds = fn(peer : String, fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    cred_calls[0] += 1
+    ok_creds(peer, fresh, k)
+  }
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, counting_creds, fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  net.rt.advance(3500)
+  trf_must(box[0].is_none(), "24b: link_k in flight at 3.5s")
+  trf_must(client.dialing == 1, "24b: expected client.dialing == 1 at 3.5s, got " + client.dialing.to_string())
+  trf_must(client.pinned.length() == 1, "24b: expected client.pinned.length() == 1 at 3.5s, got " + client.pinned.length().to_string())
+  let calls_before = cred_calls[0]
+  let closed : Array[Bool] = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.close_k(fn(_ : effect::Exit[Unit]) -> Unit {
+      closed[0] = true
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(100)
+  trf_must(closed[0], "24b: close_k finished promptly")
+  match box[0] {
+    Some(effect::Exit::Failed(e)) =>
+    trf_must(connect_cause_of(e) == Some("closed"), "24b: link_k settled with closed")
+    _ => trf_must(false, "24b: expected link_k to settle with Failed(closed)")
+  }
+  trf_must(client.dialing == 0, "24b: client.dialing must be 0 after close, left=" + client.dialing.to_string())
+  trf_must(client.way_dials.length() == 0, "24b: way_dials must be 0 after close")
+  trf_must(client.pinned.length() == 0, "24b: pinned must be 0 after close")
+  trf_must(client.live.length() == 0, "24b: live must be 0 after close")
+  net.rt.advance(15000)
+  trf_must(cred_calls[0] == calls_before, "24b: owed dial must not launch after close, extra calls=" + (cred_calls[0] - calls_before).to_string())
+  trf_must(client.dialing == 0 && client.pinned.length() == 0 && client.live.length() == 0, "24b: state remains zero after 15s")
+  trf_close(net, server)
+}
