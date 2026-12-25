@@ -8,7 +8,6 @@ test "comma_thread_ts_of and comma_connect_url match Node station/src/comma" {
   debug_assert(ts1.contains("."), "slack-style dot separator")
   let parts = ts1.split(".")
   debug_assert(parts.length() == 2 && parts[1].length() == 6, "6-digit microsecond suffix")
-  debug_assert(comma_session_key("cm", "cnv_1") == "cm:TASK:" + ts1, "session key format")
   debug_assert(comma_seq_ts(11L) == "11.000000", "seq ts format")
 
   // P2-2: subpath on server URL is stripped to root /v1/connect (surface.ts:269)
@@ -310,7 +309,8 @@ test "index_follow_all timeout reuses pending Follow registration, retries INDEX
   debug_assert(closed_follows[0].step is Ended, "closed keeper must end retries immediately")
 }
 
-test "a Task run on another station keeps where it runs, invited anew takes where it is invited now, and its connect's asks go to the relayed queue" {
+test "a Task run on another station keeps where it runs, invited anew takes where it is invited now, and its connect's asks go to the relayed queue" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/comma_relay_test_" + random_hex_str(6)
   let _ = hc_mkdir_p(dir.as_cstr())
   let path = dir + "/comma-tasks.json"

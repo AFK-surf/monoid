@@ -8,43 +8,6 @@ import "station_common"
 
 pub let CLOUD_CHANNEL_PREFIX : String = "channel:"
 pub let CLOUD_CHANNEL_CONNECT_PREFIX : String = "channel:c:"
-pub let CLOUD_CHANNEL_MAX_ATTEMPTS : Int = 5
-
-pub let CLOUD_CHANNEL_SCHEMA_SQL : String =
-"CREATE TABLE IF NOT EXISTS cloud_channel_sessions (" +
-"  chat_key TEXT PRIMARY KEY," +
-"  thread_key TEXT NOT NULL DEFAULT ''," +
-"  outbound_mode TEXT NOT NULL," +
-"  context_rev INTEGER NOT NULL DEFAULT 0," +
-"  system_instructions TEXT NOT NULL DEFAULT ''," +
-"  session_mcp_json TEXT NOT NULL DEFAULT '{}'," +
-"  meta_json TEXT NOT NULL DEFAULT '{}'," +
-"  transport TEXT NOT NULL DEFAULT 'station'," +
-"  connect_id TEXT NOT NULL DEFAULT ''," +
-"  updated_at INTEGER NOT NULL" +
-");" +
-"CREATE TABLE IF NOT EXISTS cloud_channel_inbound (" +
-"  id TEXT PRIMARY KEY, chat_key TEXT NOT NULL, thread_key TEXT NOT NULL, metadata_json TEXT NOT NULL, prompt_text TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL" +
-");" +
-"CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);" +
-"CREATE TABLE IF NOT EXISTS cloud_channel_outbox (" +
-"  id TEXT PRIMARY KEY, thread_key TEXT NOT NULL, chat_key TEXT NOT NULL, text TEXT NOT NULL, metadata_json TEXT NOT NULL, at INTEGER NOT NULL," +
-"  attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0" +
-");"
-
-pub let CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS : ImmArray[String] = [
-  "ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''",
-  "ALTER TABLE cloud_channel_inbound ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''",
-  "ALTER TABLE cloud_channel_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE cloud_channel_outbox ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0",
-  "CREATE INDEX IF NOT EXISTS cloud_channel_outbox_next_at ON cloud_channel_outbox (next_at ASC, at ASC)",
-  "DROP TRIGGER IF EXISTS cloud_channel_outbox_after_entry",
-  "CREATE TRIGGER IF NOT EXISTS cloud_channel_outbox_after_entry AFTER INSERT ON entries WHEN NEW.kind = 'message' AND NEW.author_kind = 'agent' AND NEW.text IS NOT NULL AND length(NEW.text) > 0 AND EXISTS (SELECT 1 FROM threads t LEFT JOIN cloud_channel_sessions s ON s.chat_key = t.home WHERE t.id = NEW.thread AND t.home LIKE 'channel:%' AND COALESCE(s.outbound_mode, 'channel_outbound') != 'mcp_only') BEGIN INSERT OR IGNORE INTO cloud_channel_outbox (id, thread_key, chat_key, text, metadata_json, at, attempts, next_at) SELECT CAST(NEW.thread AS TEXT) || ':' || COALESCE(NULLIF(NEW.ts, ''), CAST(NEW.n AS TEXT)), COALESCE(NULLIF(s.thread_key, ''), substr(t.home, 9)), t.home, NEW.text, '{}', NEW.at, 0, 0 FROM threads t LEFT JOIN cloud_channel_sessions s ON s.chat_key = t.home WHERE t.id = NEW.thread AND t.home LIKE 'channel:%' AND COALESCE(s.outbound_mode, 'channel_outbound') != 'mcp_only'; END;",
-]
-
-pub fn cloud_channel_session_key(thread_key : String) -> String {
-  CLOUD_CHANNEL_PREFIX + thread_key
-}
 
 pub fn cloud_channel_connect_session_key(connect_id : String, thread_key : String) -> String {
   CLOUD_CHANNEL_CONNECT_PREFIX + connect_id + ":" + thread_key
@@ -132,18 +95,6 @@ pub struct CmftDraftUpdate {
   pub source_message_ids : Array[String]
 }
 
-pub struct ChannelOutboundAck {
-  pub id : String
-  pub ok : Bool
-  pub error : String
-  pub retryable : Option[Bool]
-}
-
-pub enum OutboxAckAction {
-  Drop
-  Retry(Int, Int64)
-}
-
 fn cc_push_unique_id(out : Array[String], seen : Map[String, Bool], raw : String) -> Unit {
   let t = raw.trim()
   if t.length() > 0 && !seen.contains(t) {
@@ -212,42 +163,6 @@ pub fn cloud_channel_merge_batch_meta(metas : Array[base_codec::Json]) -> Option
   }
   let latest = metas[metas.length() - 1]
   Some(ChannelBatchMeta::{ latest_metadata: latest, source_message_ids: ids })
-}
-
-pub fn parse_channel_outbound_ack(frame : base_codec::Json) -> Option[ChannelOutboundAck] {
-  let id = station_common::json_str_field(frame, "id").unwrap_or("").trim()
-  if id.length() == 0 { return None }
-  Some(ChannelOutboundAck::{
-    id: id,
-    ok: station_common::json_bool_field(frame, "ok").unwrap_or(false),
-    error: station_common::json_str_field(frame, "error").unwrap_or("").trim(),
-    retryable: station_common::json_bool_field(frame, "retryable"),
-  })
-}
-
-pub fn cloud_channel_is_permanent_error(err : String, retryable : Option[Bool]) -> Bool {
-  if retryable == Some(false) { return true }
-  let e = station_common::ascii_lower(err.trim())
-  e == "cmft_mcp_not_enabled" || e == "not_managed" || e == "project_inactive" ||
-  e == "thread_not_found" || e == "cross_project_thread_forbidden" || e == "empty_outbound_text" ||
-  e == "invalid_channel_outbound" || e == "salix_im_unavailable" ||
-  e == "control_plane_disabled" || e == "managed_mode_disabled" || e == "workspace_mismatch"
-}
-
-pub fn cloud_channel_retry_backoff_ms(attempt : Int) -> Int64 {
-  if attempt <= 1 { 2000L }
-  else if attempt == 2 { 8000L }
-  else if attempt == 3 { 30000L }
-  else if attempt == 4 { 120000L }
-  else { 300000L }
-}
-
-pub fn cloud_channel_decide_ack(ack : ChannelOutboundAck, prev_attempts : Int, now_ms : Int64) -> OutboxAckAction {
-  if ack.ok { return OutboxAckAction::Drop }
-  if cloud_channel_is_permanent_error(ack.error, ack.retryable) { return OutboxAckAction::Drop }
-  let next_attempts = prev_attempts + 1
-  if next_attempts >= CLOUD_CHANNEL_MAX_ATTEMPTS { return OutboxAckAction::Drop }
-  OutboxAckAction::Retry(next_attempts, now_ms + cloud_channel_retry_backoff_ms(next_attempts))
 }
 
 pub fn parse_channel_inbound(
@@ -685,34 +600,6 @@ pub fn format_cloud_channel_display_text(msg : CloudChannelInbound) -> String {
   if event_kind.length() > 0 { "[" + event_kind + "]" } else { "" }
 }
 
-pub fn encode_channel_inbound_ack(id : String, ok : Bool, chat_key : String, error~ : Option[String] = None) -> String {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("type", base_codec::json_str("channel_inbound_ack")),
-    ("id", base_codec::json_str(id)),
-    ("ok", base_codec::json_bool(ok)),
-    ("chat_key", base_codec::json_str(chat_key)),
-  ]
-  match error { Some(e) if e.length() > 0 => fields.push(("error", base_codec::json_str(e))), _ => () }
-  base_codec::json_stringify(base_codec::json_obj(fields))
-}
-
-pub fn encode_channel_outbound(
-  id : String,
-  thread_key : String,
-  chat_key : String,
-  text : String,
-  metadata : base_codec::Json,
-) -> String {
-  base_codec::json_stringify(base_codec::json_obj([
-    ("type", base_codec::json_str("channel_outbound")),
-    ("id", base_codec::json_str(id)),
-    ("thread_key", base_codec::json_str(thread_key)),
-    ("chat_key", base_codec::json_str(chat_key)),
-    ("text", base_codec::json_str(text)),
-    ("metadata", metadata),
-  ]))
-}
-
 pub fn build_cmft_usage_payload(u : CmftTurnUsage) -> base_codec::Json {
   base_codec::json_obj([
     ("id", base_codec::json_str(u.id)),
@@ -734,17 +621,6 @@ pub fn build_cmft_usage_payload(u : CmftTurnUsage) -> base_codec::Json {
     ("tool_calls", base_codec::json_int(u.tool_calls)),
     ("at_ms", base_codec::json_int64(u.at_ms)),
   ])
-}
-
-pub fn encode_cmft_station_usage_frame(u : CmftTurnUsage) -> String {
-  match build_cmft_usage_payload(u) {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("cmft_turn_usage"))]
-      for i in 0..<fs.length() { out.push(fs[i]) }
-      base_codec::json_stringify(base_codec::json_obj(out))
-    }
-    other => base_codec::json_stringify(other)
-  }
 }
 
 pub fn build_cmft_draft_payload(d : CmftDraftUpdate) -> base_codec::Json {
@@ -771,15 +647,4 @@ pub fn build_cmft_draft_payload(d : CmftDraftUpdate) -> base_codec::Json {
     fields.push(("source_message_ids", base_codec::json_arr(ids)))
   }
   base_codec::json_obj(fields)
-}
-
-pub fn encode_cmft_station_draft_frame(d : CmftDraftUpdate) -> String {
-  match build_cmft_draft_payload(d) {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("cmft_draft"))]
-      for i in 0..<fs.length() { out.push(fs[i]) }
-      base_codec::json_stringify(base_codec::json_obj(out))
-    }
-    other => base_codec::json_stringify(other)
-  }
 }

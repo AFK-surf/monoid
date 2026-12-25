@@ -148,31 +148,21 @@ fn VaultDoor::ask_with(
     }
   }
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool, String), GrantError] {
+  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool, String, String), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
     if is_platform_starter(owner) {
       return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
     }
-    let mut member_sub = ""
-    match lock_state {
-      Some(st) if owner != "" => {
-        for sub in st.members.keys() {
-          match st.members.get(sub) {
-            Some(m) if jscase::lower(m.email) == owner => { member_sub = sub; break }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
+    let account = match lock_state { Some(_) => asked_account(s, caller.workspace, session, owner, lock_state)?; None => "" }
+    let member_sub = match lock_state { Some(st) if st.members.contains(account) => account; _ => "" }
     let f = find_listing(s, caller.workspace, session, owner, member_sub, is_plain, wanted)?
     let (mine_sub, mine_shared_now) = match f { Some(fl) => mine_of(s, caller.workspace, session, owner, member_sub, fl)?; None => ("", false) }
     let decider = match (f, lock_state) {
       (Some(fl), Some(st)) if fl.cross.is_none() && fl.vault != "" && fl.vault != "plain" => vault_decider(s, caller.workspace, fl.vault, st, owner, member_sub)?
       _ => ""
     }
-    Ok((session, owner, f, mine_sub, mine_shared_now, decider))
+    Ok((session, owner, f, mine_sub, mine_shared_now, decider, account))
   })
   db.close()
   if is_plain {
@@ -183,7 +173,7 @@ fn VaultDoor::ask_with(
       _ => return Err("vault authorization changed")
     }
   }
-  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now, vault_decides) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
+  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now, vault_decides, asked_sub) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
   let found = match found_opt {
     Some(f) => f
     None => return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
@@ -230,7 +220,7 @@ fn VaultDoor::ask_with(
     if lock_fn().is_none() {
       return Err("Cross-workspace secret use requires a workspace or personal lock.")
     }
-    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner, owner_sub=asked_sub, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else if vault == "plain" {
     let wdb = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
     let r = request_plain(wdb, caller, home, q, now / 1000L, plain_fn, run_on=run_on)

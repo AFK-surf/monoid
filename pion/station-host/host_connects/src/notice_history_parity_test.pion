@@ -65,22 +65,18 @@ fn nh_test_cfg(id : String) -> LiveConnectConfig {
 
 fn nh_make_signed_group_event(seed_tag : String, author : String, topic : String, aseq : Int64, text : String) -> base_codec::Json {
   let seed = crypto::sha256(seed_tag.to_bytes())
-  let g = GroupChannel::new("grp-" + author, seed)
-  g.member = author
-  let built = match g.build_signed_post_events("s_0123456789abcdef01234567", topic, "msg.post", base_codec::json_obj([("text", base_codec::json_str(text))]), 1000L + aseq, 0L) {
-    Ok(b) => b
-    Err(e) => panic("build signed group event: " + e)
-  }
-  let frame_raw = built.body.slice(11, built.body.length() - 2)
-  let frame = match group_proto::GroupEventFrame::from_json(frame_raw) {
+  let frame = match sign_group_event(seed, group_proto::GroupEventFrame::{
+    v: 2, space: "s_0123456789abcdef01234567", author, device: "", dseq: 1L, hlc: [1000L + aseq, 0L], prev: "", topic,
+    kind: "msg.post", enc: 0, body: base_codec::json_obj([("text", base_codec::json_str(text))]), sig: None,
+  }) {
     Ok(f) => f
-    Err(e) => panic("parse signed frame: " + e)
+    Err(e) => panic("sign group event: " + e)
   }
   let ev_id = match verify_group_event(frame) {
     Ok(id) => id
     Err(e) => panic("verify signed frame: " + e)
   }
-  let frame_j = match base_codec::json_parse(frame_raw) {
+  let frame_j = match base_codec::json_parse(frame.to_json()) {
     Ok(j) => j
     Err(e) => panic("parse frame json: " + e)
   }

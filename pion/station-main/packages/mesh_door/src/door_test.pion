@@ -112,27 +112,6 @@ test "door control-stream parse error in Open enters terminal state without repe
 }
 
 test "direct iroh envelopes match client/shell ABI" {
-  // Direct iroh ABI checks
-  let sk = Bytes::new(32)
-  let bind_env = direct_iroh_bind(sk, ["proto/1"], [], false, false, "cubic")
-  assert(bind_env.op == "iroh.bind")
-  match bind_env.bytes {
-    Some(b) => assert(b.length() == 32)
-    None => panic("expected 32-byte secret key payload")
-  }
-  match base_codec::json_get(bind_env.args, "alpns") {
-    Some(base_codec::Json::Arr(a)) => {
-      assert(a.length() == 1)
-      assert(base_codec::json_stringify(a[0]) == "\"" + base_codec::hex_encode("proto/1".to_bytes()) + "\"")
-    }
-    _ => panic("expected hex-encoded alpns")
-  }
-  assert(base_codec::json_get(bind_env.args, "relayToken") is None)
-  let tok_env = direct_iroh_bind(sk, ["proto/1"], [], false, false, "cubic", relay_token="t-1")
-  match base_codec::json_get(tok_env.args, "relayToken") {
-    Some(base_codec::Json::Str(t)) => assert(t == "t-1")
-    _ => panic("expected relayToken in iroh.bind args")
-  }
 
   let conn_env = direct_iroh_connect(1.to_int64(), "abcd", "proto/2", ["proto/1"], [], ips=["127.0.0.1:1234"])
   assert(conn_env.op == "iroh.connect")
@@ -155,14 +134,12 @@ fn test_is_refused_or_ending(d : DoorConn) -> Bool {
 
 test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and eof_control" {
   let d = DoorConn::new(7.to_int64())
-  assert(d.is_awaiting_hello())
   assert(!d.is_open())
   assert(!test_is_refused_or_ending(d))
   assert(!d.is_closed())
 
   let eof_acts = d.eof_control()
   assert(d.is_closed())
-  assert(!d.is_awaiting_hello())
   assert(eof_acts.length() == 2)
   match eof_acts[0] {
     DoorAction::ResetControl(0) => ()
@@ -186,7 +163,6 @@ test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and 
   }
   let renew = fn(_l : base_codec::Json) -> RenewOutcome { RenewOutcome::SoftError("n/a") }
   let _ = d2.feed_control("{}\n".to_bytes(), 100.to_int64(), refuse, renew)
-  assert(!d2.is_awaiting_hello())
   assert(!d2.is_open())
   assert(d2.is_pending_close())
   assert(test_is_refused_or_ending(d2))

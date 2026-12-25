@@ -83,7 +83,6 @@ test "an index numbers its rows as they change, tombstones a row gone, keeps a k
   // the probe only asks
   let probe = ix_json(index_probe_page(index))
   debug_assert(prop(probe, "reset") is Bool(false) && ix_num(probe, "since") == 4L && ix_num(probe, "through") == 4L, "a probe: since = through = rev, no rows")
-  debug_assert(index_held_from(ix_json("{\"epoch\":7}")) is None && (match index_held_from(ix_json("{}")) { Some(h) => h.epoch is None && h.through == 0L; None => false }), "Comma's answer: an epoch not text is none")
 }
 
 test "a page holds at most 200 rows and 60 KiB of them, a short one bringing Comma to its last row, never splitting a revision" (w : World) {

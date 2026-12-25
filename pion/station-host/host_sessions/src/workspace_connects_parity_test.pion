@@ -73,7 +73,6 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
     no_bytes: false,
   }
   debug_assert(!may_have_taken_peer_reply(busy_rep), "structured busy refusal (unreached=false) must NOT pin")
-  debug_assert(!may_have_taken_connect_error("the station is busy; try again shortly"), "busy refusal string helper also allows failover")
   let pre_write_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the other station could not open stream before write"),
@@ -216,19 +215,7 @@ test "workspace-connects parity: multi-station allowlist & autoStation ranking, 
   debug_assert(allow.length() == 2 && allow[0] == sid_a && allow[1] == sid_b, "workspace-prefixed station ids normalized & deduped")
 }
 
-test "workspace-connects parity: ambiguous post-write error pinning vs pre-write failover and per-thread route gate" {
-  // Post-write ambiguous failures -> MUST pin (true) to avoid duplicate sessions.
-  debug_assert(may_have_taken_connect_error("peer request timed out; execution may have happened"), "post-write timeout pins")
-  debug_assert(may_have_taken_connect_error("the other station's connection was gone: the request got no answer from it"), "post-write gone pins")
-  debug_assert(may_have_taken_connect_error("the other station answered nothing"), "post-write EOF pins")
-  debug_assert(may_have_taken_connect_error("the other station is stopping: the request got no answer from it"), "stopping pins after retry exhausted")
-
-  // Pre-write / refusal failures -> safe to fail over (false).
-  debug_assert(!may_have_taken_connect_error("peer request timed out"), "pre-write timeout fails over")
-  debug_assert(!may_have_taken_connect_error("the other station could not open stream before write: openBi"), "pre-write openBi fails over")
-  debug_assert(!may_have_taken_connect_error("the other station could not be reached: dial failed"), "dial failure fails over")
-  debug_assert(!may_have_taken_connect_error("peer transport busy"), "transport busy fails over")
-  debug_assert(!may_have_taken_connect_error("station is retiring: refused"), "retiring refusal fails over")
+test "workspace-connects parity: per-thread route gate serializes concurrent arrivals" {
 
   // Per-thread route gate serializes concurrent arrivals and drains FIFO.
   let gkey = thread_route_key("c-gate", "C1", "10.1")

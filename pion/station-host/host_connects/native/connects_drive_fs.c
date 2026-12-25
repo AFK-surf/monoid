@@ -616,7 +616,6 @@ static int hc_walk_handle(HANDLE root, const char *rel, ACCESS_MASK access, ULON
   return rc;
 }
 
-
 static HANDLE hc_win_guarded(const char *path, ACCESS_MASK access, ULONG create, ULONG options, DWORD share, int *error) {
   wchar_t *wide = hc_win_path(path);
   *error = -EINVAL;
@@ -808,61 +807,6 @@ int64_t hc_fs_write_at(int root_fd, const char *rel, int64_t offset, const char 
   rc = hc_win_write(h, offset, data, len, truncate_flag, &size);
   CloseHandle(h);
   return rc ? rc : size;
-}
-
-char *hc_fs_list(int root_fd, const char *rel, int32_t *out_len) {
-  if (out_len) *out_len = 0;
-  HANDLE h;
-  if (hc_walk(root_fd, rel ? rel : "", FILE_LIST_DIRECTORY, FILE_OPEN, FILE_DIRECTORY_FILE, HC_DIR_SHARE, &h))
-    return NULL;
-  union { FILE_ID_BOTH_DIR_INFO align; unsigned char bytes[16384]; } batch;
-  size_t cap = 512, used = 0;
-  char *out = malloc(cap);
-  while (out && GetFileInformationByHandleEx(h, FileIdBothDirectoryInfo, batch.bytes, sizeof(batch.bytes))) {
-    FILE_ID_BOTH_DIR_INFO *entry = (FILE_ID_BOTH_DIR_INFO *)batch.bytes;
-    for (;;) {
-      size_t units = entry->FileNameLength / sizeof(wchar_t);
-      if (units > 0 && units <= 255) {
-        wchar_t wide[256];
-        memcpy(wide, entry->FileName, units * sizeof(*wide));
-        wide[units] = 0;
-        int visible = wcscmp(wide, L".") && wcscmp(wide, L"..");
-        if (visible && (entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-          HANDLE item;
-          visible = hc_open_child(h, wide, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, HC_SHARE, &item) == 0;
-          if (visible) CloseHandle(item);
-        }
-        if (visible) {
-          char *name = hc_win_utf8(wide, NULL);
-          char line[1100];
-          BOOL dir = (entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-          int n = name ? snprintf(line, sizeof(line), "%c\t%lld\t%s\n", dir ? 'D' : 'F',
-                                  dir ? 0LL : (long long)entry->EndOfFile.QuadPart, name) : -1;
-          free(name);
-          if (n <= 0 || n >= (int)sizeof(line) || used + (size_t)n + 1 > INT32_MAX) goto fail;
-          if (used + (size_t)n + 1 > cap) {
-            cap = (used + (size_t)n + 1) * 2;
-            char *next = realloc(out, cap);
-            if (!next) goto fail;
-            out = next;
-          }
-          memcpy(out + used, line, (size_t)n);
-          used += (size_t)n;
-        }
-      }
-      if (!entry->NextEntryOffset) break;
-      entry = (FILE_ID_BOTH_DIR_INFO *)((unsigned char *)entry + entry->NextEntryOffset);
-    }
-  }
-  if (!out || GetLastError() != ERROR_NO_MORE_FILES) goto fail;
-  CloseHandle(h);
-  out[used] = '\0';
-  if (out_len) *out_len = (int32_t)used;
-  return out;
-fail:
-  CloseHandle(h);
-  free(out);
-  return NULL;
 }
 #else
 #define _GNU_SOURCE

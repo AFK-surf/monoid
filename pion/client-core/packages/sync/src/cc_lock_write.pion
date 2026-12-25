@@ -1175,7 +1175,7 @@ fn ClientCore::lock_station_name(self : ClientCore, ws : String, id : String) ->
       return listed[i].name
     }
   }
-  if id.length() > 8 { id.slice(0, 8) } else { id }
+  present::unlisted_station_told(id, self.lang)
 }
 
 /// The transport of station `id` of `ws` where one is mounted.

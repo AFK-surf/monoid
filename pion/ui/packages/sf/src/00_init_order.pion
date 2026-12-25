@@ -5694,11 +5694,15 @@ let nav_cut_faint : ui::TextStyle = ui::text_style(w=.Cut, color=.Muted)
 // origin: skeleton_node.mbt:98:5:32:32
 pub let skeleton_ms : Double = 1600.0
 
+/// How faint a skeleton pulses down to, and the ink's share its neutral fill is (measured across light/dark themes and surfaces).
 // origin: skeleton_node.mbt:101:1:29:29
-let skeleton_low : Double = 0.5
+let skeleton_low : Double = 0.58
 
 // origin: skeleton_node.mbt:104:1:32:32
-let skeleton_ground : Double = 0.08
+let skeleton_ground : Double = 0.075
+
+/// Maximum corner radius of a skeleton line bar (r_xs), keeping tall title bars softly rounded instead of bloated capsules.
+let skeleton_line_r : Double = 6.0
 
 // origin: skeleton_node.mbt:108:1:35:35
 let skeleton_card_face : Double = 40.0
@@ -8219,8 +8223,8 @@ let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_colo
 
 // origin: skeleton_node.mbt:113:1:33:33
 fn skeleton_card() -> ui::Style {
-  // (a card's stand-in: its line a point; in Comma's look a surface's half point, as the card it stands for)
-  style_kept(420, fn() { ui::css(if comma_look_set.untracked() { "w=Full p=S5 gap=S3 bg=Surface border=B0_5 border_color=Border" } else { "w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border" }).then(ui::style(radius=look_radius(row_radius))) })
+  // Borderless quiet well surface (matches Zanwei SkeletonCard); 20pt inset clears row_radius arc across both looks.
+  style_kept(420, fn() { ui::css("w=Full p=S5 gap=S4 bg=Card").then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: tiles_node.mbt:167:1:29:29
@@ -8417,11 +8421,25 @@ let dialog_small_corner : Double = paint::concentric(dialog_row_corner, corner_i
 // origin: tokens.mbt:247:1:44:44
 let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
+/// How round a full-width capsule button is: half of its 44.
+pub let button_corner : Double = 22.0
+
+/// A card round a capsule button (a mobile card's or sheet's way on, its last row): concentric with it, `corner_inset`
+/// (8) out, outer corner = inner corner + gap, 22 + 8 = 30. A run of its own in the theme's ladders: nothing else steps to it.
+pub let button_card_corner : Double = paint::concentric_out(button_corner, corner_inset)
+
+/// How round a one-line field that is a capsule is: half of its 40.
+pub let round_field_corner : Double = 20.0
+
+/// A board with a capsule field in its corner (a chat of two halves, its field at the foot): concentric with it,
+/// `corner_inset` (8) out, outer corner = inner corner + gap, 20 + 8 = 28. A run of its own in the theme's ladders too.
+pub let field_board_corner : Double = paint::concentric_out(round_field_corner, corner_inset)
+
 // origin: tokens.mbt:252:1:43:43
-let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
+let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, button_card_corner, button_corner, field_board_corner, round_field_corner]
 
 // Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
-let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner, button_card_corner, button_corner, field_board_corner, round_field_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61
@@ -8950,7 +8968,7 @@ pub let updating_rise_ms : Double = 1400.0
 let updating_stand : Double = 0.4
 
 // origin: waiting.mbt:326:1:25:25
-let wait_low : Double = 0.5
+let wait_low : Double = 0.58
 
 // origin: waiting.mbt:330:1:29:29
 let wait_pills_x : Double = 20.0

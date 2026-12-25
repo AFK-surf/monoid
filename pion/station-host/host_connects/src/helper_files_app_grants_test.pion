@@ -375,7 +375,7 @@ fn test_symlink(target : String, link_path : String) -> Int {
 /// The program of a release's app no team signed, another one for another `code`: asked to `install` it answers as the
 /// Helper's own does (Install.swift), that it stays the station's alone.
 fn fake_helper_program(app : String, code : String) -> Unit {
-  let program = app + HELPER_PROGRAM
+  let program = app + "/Contents/MacOS/stillfail-helper"
   let script = "#!/bin/sh\n# " + code + "\n[ \"$1\" = install ] && echo '{\"shared\":false}'\n"
   debug_assert(write_atomic_bytes(program, script.to_bytes()) && station_sys::chmod(program, 493), "the fake Helper's program")
 }
@@ -708,18 +708,22 @@ test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failu
   let _ = match drive_folders_with_backend(prot, home, words, viewer, "", Some(fail_hf), Some(fail_backend)) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(fail_rig.fail_attempts == 2, "retried once after 30,000ms backoff")
 
-  // Part D: HelperGrants cache freshness, invalidation (preserving status), and 30s failure backoff.
+  // Part D: the grants looked at last stand 2 s, and are asked for at once when invalidated; the last look is kept meanwhile.
+  let mut looks = 0
+  let look = fn(_force : Bool) -> Result[base_codec::Json, String] { looks = looks + 1; Ok(st_sample) }
   let _ = fail_helper.record_grants_ok(st_sample)
-  debug_assert(fail_helper.grants_fresh(), "grants fresh right after ok")
   fail_helper.advance_test_now(1999L)
-  debug_assert(fail_helper.grants_fresh(), "still fresh at 1999ms")
+  let _ = fail_helper.refresh_grants_with(false, look)
+  debug_assert(looks == 0, "still fresh at 1,999 ms")
   fail_helper.advance_test_now(1L)
-  debug_assert(!fail_helper.grants_fresh(), "stale at 2000ms")
-  let _ = fail_helper.record_grants_ok(st_sample)
+  let _ = fail_helper.refresh_grants_with(false, look)
+  debug_assert(looks == 1, "asked again at 2,000 ms")
   fail_helper.invalidate_grants()
-  debug_assert(!fail_helper.grants_fresh() && fail_helper.cached_status().is_some(), "invalidate marks stale without discarding status")
-  let kept = fail_helper.record_grants_err("NSError 0x1234")
-  debug_assert(kept.is_some() && !fail_helper.grants_fresh(), "record_grants_err keeps last status and marks unanswered")
+  debug_assert(fail_helper.cached_status().is_some(), "the last look is kept once invalidated")
+  let _ = fail_helper.refresh_grants_with(false, look)
+  debug_assert(looks == 2, "asked at once when invalidated")
+  let kept = fail_helper.record_grants_err("LSOpenURLsWithRole() failed at 0x7a68c38ff0")
+  debug_assert(kept.is_some(), "a failed look keeps the last one")
 
   helper_rm_tree(base)
 }

@@ -1037,7 +1037,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     ("stillfail-no-hedge", "1"),
     ("accept", BATCH_LINES + ", application/json"),
   ]
-  let waiting = self.status_begin(st, "POST", "/batch")
+  let waiting = self.status_begin(st, "POST", "/batch", asked=false)
   // (as the answer comes: its head, each line put in, what came before a cut kept)
   let applied : Array[Int] = [0]
   let status_box : Array[Int] = [0]

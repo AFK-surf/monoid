@@ -250,7 +250,8 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   }
   let answer = match ask(request) {
     Ok(a) => a
-    // (refused there, asked the first time: it did not take it, whatever it has of the same id; it stays here)
+    // (refused there, and no ask of it before may have been taken: it did not take it, whatever it has of the same id; it
+    // stays here)
     Err(Refused(e)) => { done_moving(w,data,id); return Err(e) }
     Err(Unreached(e)) => return Err(e)
   }
@@ -486,11 +487,15 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // True: one was settled (gone, or here again to run).
 // `whole`: whether the directory of the station a move went to came whole just now (connect_directory.pion): one that
 // says it holds it not settles nothing until it did, since it may have moved it on to a third station (H→S lost, S→T).
-pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None) -> Bool {
+pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new()) -> Bool {
   let mut went = false
-  for m in moves_kept(w,data,peer) {
+  let round = order.round("connects")
+  // (one asked of a station that does not answer never keeps the others from being asked: settle_order.pion)
+  for m in round.sorted(moves_kept(w,data,peer),fn(m : ConnectMoving) -> String { m.id }) {
     let entry = match entry_of(w,data,m.id) { Ok(Some(e)) => e; Ok(None) => base_codec::json_obj([]); Err(_) => continue }
-    let (holds,threads_taken) = match ask(m.to,m.ws,holds_request(m.ws,m.id,here,entry,m.transfer)) {
+    let answer = ask(m.to,m.ws,holds_request(m.ws,m.id,here,entry,m.transfer))
+    round.asked(m.id,m.to,answer is Ok(_))
+    let (holds,threads_taken) = match answer {
       Ok(a) => match held_of(a) { Yes => (true,takes_threads(a)); No => (false,false); Unproven => continue }
       Err(_) => continue
     }
@@ -922,11 +927,6 @@ pub fn connect_holds(w : World, data : String, here : String, home : String, ws 
   // before took, though started again on this one since, did not)
   if verified && (match entry { Some(e) => jtrue(e,"movedInFeishuThreads"); None => false }) { return Ok(base_codec::json_obj([("holds",base_codec::json_bool(true)),("verified",base_codec::json_bool(true)),("feishuThreads",base_codec::json_bool(true))])) }
   Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds)),("verified",base_codec::json_bool(verified))]))
-}
-
-// Where connect item `item` (`<id>@<origin>`) runs, as far as this station knows: here while config.json has it.
-pub fn connect_here(w : World, data : String, here : String, item : String) -> Bool {
-  match entry_of(w,data,local_of(known_of(item,here),here)) { Ok(Some(_)) => true; _ => false }
 }
 
 // Shared pure rule for the logins a whole move / plan includes beyond chat-used ones (move/station.ts `used`):

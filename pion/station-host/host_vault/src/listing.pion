@@ -152,9 +152,9 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
     db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
       let session = authenticate(db,caller,home)?
       let owner = listing_owner(db,session,person)?
-      let mut member = ""
-      for sub in state.members.keys() {
-        match state.members.get(sub) { Some(m) if owner != "" && jscase::lower(m.email) == owner => { member = sub; break }; _ => () }
+      // (which account is meant is not known: none of its items, said why; what the chat holds is listed all the same)
+      let (member, unknown) = match asked_member(db,caller.workspace,session,owner,state) {
+        Ok(sub) => (sub, ""); Err(Refused(_,why)) => ("", why); Err(e) => return Err(e)
       }
       let shown : Array[base_codec::Json] = []
       let memo = OwnMemo::{ own: None }
@@ -198,7 +198,7 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
           _ => ()
         }
       }
-      let status = vault_status_locked(db,state,owner,member)?
+      let status = if unknown != "" { unknown } else { vault_status_locked(db,state,owner,member)? }
       if shown.length() == 0 && held.length() == 0 { return Ok(listed_none(person, status)) }
       Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(shown)),("grants",base_codec::json_arr(held)),("vault",text(status))])))
     })

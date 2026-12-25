@@ -244,6 +244,19 @@ fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachm
 }
 
 ///|
+/// Share this attachment through the core (system share sheet on iOS/Android/macOS/web), matching Drive's folder menu.
+fn share_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
+  // Windows (3) and Linux (5) hosts do not implement native file sharing (`ui::share` returns false).
+  guard ui::platform() != 3 && ui::platform() != 5 else { return Option::None }
+  let (station, name, size) = (here.station, stored_name(a.path), a.size)
+  let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
+  let active = settings::flag(sfbase::download_of(src, station, owner, name), "active")
+  let from = download_from(here, a)
+  let mime = sfbase::preview_kind(a.name).1
+  Some(sf::menu_item_of(sf::t("android-misc.drive.share"), fn() { sfbase::download_start(src, station, owner, name, size, from=from, purpose="share", mime=mime) }, icon="share", disabled=going_up || name == "" || active))
+}
+
+///|
 /// Where a message's file is downloaded from, listed with its download (download_start's `from`): its chat and the
 /// file as the message says it.
 fn download_from(here : MessageHere, a : sfbase::Attachment) -> codec::Json {
@@ -273,7 +286,7 @@ fn browser_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachme
 fn message_file_held(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, at : String, rect : (Double, Double, Double, Double)) -> Unit {
   let owner = owner_of(here, a)
   let items : Array[Option[sf::MenuItem]] = []
-  for x in [beside_option(here, a, at), browser_option(src, here, a, owner), download_option(src, here, a, owner)] {
+  for x in [beside_option(here, a, at), browser_option(src, here, a, owner), download_option(src, here, a, owner), share_option(src, here, a, owner)] {
     if x is Some(_) {
       items.push(x)
     }

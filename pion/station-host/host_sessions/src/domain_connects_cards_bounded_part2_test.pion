@@ -154,16 +154,6 @@ test "domain(card-outbox-store): outer-tx refusal, close=false/true restate, lat
   let (dir1, path1, db1) = d4_open_temp_db("cos-outer")
   debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c',1)", []).is_ok(), "thread")
   debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','card','agent','a','q',1,'{\"type\":\"text\",\"adb\":{}}')", []).is_ok(), "entry")
-  let mut saved_inside = false
-  let outer_res = db1.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let r = station_store::save_card_outcome(t, 1L, "card", "a", "adb", true, "{}", 10L, fn(_tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      saved_inside = true
-      Ok(())
-    })
-    debug_assert(r.is_err(), "save_card_outcome refuses outer transaction")
-    Ok(())
-  })
-  debug_assert(outer_res.is_ok() && !saved_inside, "save callback not run inside outer tx")
   db1.close()
   d4_cleanup_dir(dir1, path1)
 

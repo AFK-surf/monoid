@@ -21,7 +21,6 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),
     data_dir: data,
-    next_term_id: AtomicInt::new(1),
     hub_cmds: Channel::new(4),
     drive: DriveHttpState::open(data, 0L),
     screen_views: screens.views,

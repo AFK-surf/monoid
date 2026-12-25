@@ -28,10 +28,10 @@ test "locked vault save queues the current card and appends one edit after resta
   ), "seed")
   let body = deep_parse_json("{\"request\":\"r\",\"vault\":\"v1\"}", "body")
   deep_ok(db.exec("CREATE TRIGGER reject_outcome BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'queue failed'); END;"), "reject")
-  debug_assert(actor.settle_locked_save("w1", "w1", "a", "a@example.test", lock, body, 1001L) is Err(Storage), "queue failure fails the save")
+  debug_assert(actor.settle_locked_save("w1", "w1", "a", lock, body, 1001L, roster=Some(state)) is Err(Storage), "queue failure fails the save")
   debug_assert(ve_count(db, "SELECT count(*) AS n FROM vault_requests WHERE status='pending'") == 1 && ve_count(db, "SELECT count(*) AS n FROM closed_cards") == 0, "the request and card stay open")
   deep_ok(db.exec("DROP TRIGGER reject_outcome"), "restore")
-  let _ = deep_ok(actor.settle_locked_save("w1", "w1", "a", "a@example.test", lock, body, 1001L), "save")
+  let _ = deep_ok(actor.settle_locked_save("w1", "w1", "a", lock, body, 1001L, roster=Some(state)), "save")
   db.close()
 
   let reopened = deep_ok(sql_db::Db::attach(path), "restart")

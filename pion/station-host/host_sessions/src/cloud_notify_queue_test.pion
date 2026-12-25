@@ -31,23 +31,23 @@ test "cloud notifier skips disk until due and retries a failed read without cons
   let db = su_open_db(":memory:")
   let q = CloudNotifier::new(0L)
   q.enqueue([], 0L)
-  debug_assert(q.next_delay_ms(0L) == -1L && q.take_due_from_disk(None, dir, db, 0L) is None, "empty")
+  debug_assert(q.next_delay_ms(0L) == -1L && q.take_due_with_cloud(None, dir, db, 0L) is None, "empty")
   q.enqueue(queue_notices(0, 49), 1L)
   q.enqueue(queue_notices(49, 52), 800L)
-  debug_assert(q.next_delay_ms(1000L) == 1L && q.take_due_from_disk(None, dir, db, 1000L) is None, "missing file untouched before deadline")
-  debug_assert(q.take_due_from_disk(None, dir, db, 1001L) is Some(Err(_)), "due read fails")
+  debug_assert(q.next_delay_ms(1000L) == 1L && q.take_due_with_cloud(None, dir, db, 1000L) is None, "missing file untouched before deadline")
+  debug_assert(q.take_due_with_cloud(None, dir, db, 1001L) is Some(Err(_)), "due read fails")
   debug_assert(q.next_delay_ms(1001L) == 0L, "deadline still due")
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mesh")
   let path = dir + "/mesh/cloud.json"
   let body = base_codec::json_stringify(queue_cloud()).to_bytes()
   debug_assert(station_sys::write_file_atomic(path, body), "cloud file")
-  let first = match q.take_due_from_disk(None, dir, db, 1030L) { Some(Ok(xs)) => xs; _ => panic("retry") }
+  let first = match q.take_due_with_cloud(None, dir, db, 1030L) { Some(Ok((_, xs))) => xs; _ => panic("retry") }
   check_queue_range(first[0].1, 0, 50)
   debug_assert(station_sys::write_file_atomic(path, "{".to_bytes()), "invalid cloud file")
-  debug_assert(q.take_due_from_disk(None, dir, db, 2029L) is None, "next window starts at retry")
-  debug_assert(q.take_due_from_disk(None, dir, db, 2030L) is Some(Err(_)), "invalid file keeps partial queue")
+  debug_assert(q.take_due_with_cloud(None, dir, db, 2029L) is None, "next window starts at retry")
+  debug_assert(q.take_due_with_cloud(None, dir, db, 2030L) is Some(Err(_)), "invalid file keeps partial queue")
   debug_assert(station_sys::write_file_atomic(path, body), "restore")
-  let second = match q.take_due_from_disk(None, dir, db, 2030L) { Some(Ok(xs)) => xs; _ => panic("second retry") }
+  let second = match q.take_due_with_cloud(None, dir, db, 2030L) { Some(Ok((_, xs))) => xs; _ => panic("second retry") }
   check_queue_range(second[0].1, 50, 50)
   check_queue_range(q.take_due_batches(db, queue_cloud(), 3030L)[0].1, 100, 1)
   debug_assert(q.next_delay_ms(3030L) == -1L, "drained")

@@ -1,0 +1,48 @@
+// Whether anything a person waits on is on its way to a station now, which the inbox's whole states give way to
+// (`cc_inbox_carry.pion`): each looked up where it is kept, so an end nothing tells of holds nothing back past the next
+// look (`INBOX_YIELD_MS` the longest).
+//
+// - A call under way on `doing` (`doing_calls`), or waiting on one asked before it (`coalesced_calls`).
+// - A write shown at once, or one `doing` says nothing of (`asked_calls`): under way all the same.
+// - A message, a new chat or a chat's change the outbox sends: its call was answered as it was kept.
+// - A chat opening (`cold_req`), or a read a page asked (`StatusWait.asked`): never the core's own reading.
+
+import "effect"
+
+/// Whether `Silent` call `name` (`call_doing_policy`) is one a person waits on: a write, but the pairings and personal
+/// grants that wait on another device for as long as it takes.
+fn call_asked_unshown(name : String) -> Bool {
+  match name {
+    "lock.pair" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "session.warm" => false
+    _ => call_doing_written(name).is_some()
+  }
+}
+
+fn ClientCore::person_waits(self : ClientCore) -> Bool {
+  if self.doing_calls.length() > 0 || self.coalesced_calls.length() > 0 || self.asked_calls.length() > 0 || self.local_outbox.any_sending() {
+    return true
+  }
+  for w in self.status.waits { if w.asked { return true } }
+  for key in self.chat_open_sync.slots.keys() {
+    if self.chat_open_sync.slots.get(key) is Some(s) && s.cold_req != 0L { return true }
+  }
+  false
+}
+
+/// Whether a message, a chat made or a change of one is on its way.
+fn LocalOutbox::any_sending(self : LocalOutbox) -> Bool {
+  self.in_flight_threads.length() > 0 || self.in_flight_pending.length() > 0 || self.in_flight_overlays.length() > 0
+}
+
+/// `request`, `on_sent` told once its answer is dealt with (what goes next of the same queue already on its way).
+fn LocalOutbox::sending(
+  self : LocalOutbox,
+  request : (String, String, Array[(String, String)], Bytes, (effect::Exit[HttpReply]) -> Unit) -> Unit,
+) -> (String, String, Array[(String, String)], Bytes, (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request(method, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      k(ex)
+      (self.on_sent)()
+    })
+  }
+}

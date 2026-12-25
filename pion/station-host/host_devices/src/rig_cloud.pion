@@ -3,7 +3,6 @@
 import "host_native"
 import "base_codec"
 import "form"
-import "host_runtime"
 import "station_rig"
 import "rig_proto"
 import "rig_signed_proto"
@@ -464,40 +463,6 @@ fn handle_probe_rig_tunnel(
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => { let _ = reply.send(Ok(())) }
   }
-}
-
-fn handle_clear_rig_workspace(
-  rigs : Map[String, RigState],
-  rig_tunnels : Map[Int64, ActiveRigTunnel],
-  workspace : String,
-  reply : Channel[Result[Int, String]],
-) -> Unit {
-  let rm_rigs : Array[String] = []
-  for k in rigs.keys() {
-    match rigs.get(k) {
-      Some(r) if r.workspace == workspace => rm_rigs.push(k)
-      _ => ()
-    }
-  }
-  for k in rm_rigs { let _ = rigs.remove(k) }
-  let cut_ids : Array[Int64] = []
-  let dead_ids : Array[Int64] = []
-  for tid in rig_tunnels.keys() {
-    match rig_tunnels.get(tid) {
-      Some(t) => {
-        if is_rig_tunnel_dead(t) {
-          dead_ids.push(tid)
-        } else if t.workspace == workspace {
-          host_runtime::cancel(t.token)
-          cut_ids.push(tid)
-        }
-      }
-      None => ()
-    }
-  }
-  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
-  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-  let _ = reply.send(Ok(cut_ids.length()))
 }
 
 fn handle_sync_rigs_from_cloud(

@@ -4,7 +4,6 @@
 // read with no memory, byte for byte.
 
 import "base_codec"
-import "host_http"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -142,16 +141,12 @@ test "remote_jobs_ends surgical: a read a prune or a notice overtook keeps all b
   rig.done()
 }
 
-test "remote_jobs_ends surgical: a delete or a notice naming no job drops all kept" (w : World) {
+test "remote_jobs_ends surgical: a delete naming no job drops all kept" (w : World) {
   station_sys::set_world(w)
   let rig = rjc_rig("surg-wipe")
   let ids = rjs_ids("j", 100)
   rjs_fill(rig, ids, "s1", 1L)
   rjs_warm(rig, ids)
-  station_store::note_job_notices_changed()
-  debug_assert(rjs_ask(rig, ids, false, "ends after notices wipe") == -1, "ends stay kept")
-  debug_assert(rig.desk.terminal_notices.length() == 0 && rig.desk.notice_units == 0, "notices dropped whole")
-  debug_assert(rjs_ask(rig, ids, true, "notices after wipe") == 100, "all notices read")
   station_store::note_jobs_deleted()
   debug_assert(rjs_ask(rig, ids, true, "after delete wipe") == 100, "all read after a delete naming no job")
   debug_assert(rig.desk.terminal_ends.length() == 100, "that read kept their ends again")
@@ -186,7 +181,7 @@ test "remote_jobs_ends surgical: past the log's room every job deleted is still 
     Ok(n) => if n != deleted { panic("deleted " + n.to_string()) }
     Err(e) => panic("delete: " + e.message)
   }
-  for i in 0..<deleted { station_store::note_jobs_deleted_id(ids[i]) }
+  for i in 0..<deleted { station_store::note_jobs_deleted_ids([ids[i]]) }
   debug_assert(rjs_ask(rig, ids, false, "after overflow") == ids.length(), "all read again")
   for i in 0..<deleted { debug_assert(!rig.desk.terminal_ends.contains(ids[i]), "a deleted one never kept") }
   debug_assert(rjs_ask(rig, ids, true, "notices after overflow") == 400, "only the 400 remaining read for notices; those gone kept as absent")
@@ -196,28 +191,5 @@ test "remote_jobs_ends surgical: past the log's room every job deleted is still 
     Some((_, named)) => debug_assert(named.length() == cap && named[0] == ids[over], "the newest cap named")
     None => panic("the newest cap are in the log")
   }
-  rig.done()
-}
-
-test "remote_jobs_ends surgical: clearing a session's ended jobs drops those alone" (w : World) {
-  station_sys::set_world(w)
-  let rig = rjc_rig("surg-clear")
-  jp_add_session(rig.db, "s1", None)
-  jp_add_session(rig.db, "s2", None)
-  let mine = rjs_ids("a", 20)
-  let theirs = rjs_ids("b", 200)
-  rjs_fill(rig, mine, "s1", 1L)
-  rjs_fill(rig, theirs, "s2", 1L)
-  let all = mine.copy()
-  for id in theirs { all.push(id) }
-  rjs_warm(rig, all)
-  let events = MemberEvents::{ data: rig.dir, db: rig.db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
-  match clear_ended_jobs(rig.db, rig.jobs, events, "s1") {
-    Ok(xs) => debug_assert(xs.length() == 20, "cleared 20")
-    Err(e) => panic("clear: " + e.1)
-  }
-  debug_assert(rjs_ask(rig, all, false, "after clear") == 20, "only the cleared session's read")
-  debug_assert(rjs_ask(rig, all, true, "notices after clear") == -1, "cleared 20 kept as absent: 0 lane jobs with notices")
-  debug_assert(rig.desk.terminal_ends.length() == 200 && rig.desk.notice_units == rjs_units(rig.desk), "the other session's kept")
   rig.done()
 }

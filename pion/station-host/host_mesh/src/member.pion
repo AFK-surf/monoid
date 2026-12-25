@@ -92,14 +92,76 @@ pub struct MemberAsk {
   // Shared per-request flag set once `MemberNote::Gone` has been emitted for this ask,
   // so an already-enqueued late `Streamed` message never emits a duplicate `Gone`.
   gone : AtomicInt
+  came : MemberCame
 }
 
+// When the whole request was here (wall ms), the way it came (`direct`, `relay`, `hub`, `local`) and, where its headers no
+// longer say it, its sender's `traceparent`.
+struct MemberCame {
+  at : Int64
+  way : String
+  parent : String
+}
+
+fn MemberCame::now(way : String, parent~ : String = "") -> MemberCame { MemberCame::{ at: clock_now_ms_host(), way, parent } }
+
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
-pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
+pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox, came~ : Option[(Int64, String)] = None) -> MemberAsk {
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), came: match came { Some((at, way)) => MemberCame::{ at, way, parent: "" }; None => MemberCame::now("local") } }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
+
+// A message posted to a chat (`POST /threads/:id/messages`).
+fn is_message_post(method : String, path : String) -> Bool {
+  if method != "POST" || !path.starts_with("/threads/") { return false }
+  let bare = match path.index_of("?") { i if i >= 0 => path.slice(0, i); _ => path }
+  bare.split("/").length() == 4 && bare.ends_with("/messages")
+}
+
+fn message_trace_of(method : String, path : String, headers : String, came : MemberCame) -> Option[(Int64, String, String)] {
+  if !is_message_post(method, path) { return None }
+  let parent = if came.parent != "" { came.parent } else {
+    match base_codec::json_parse(headers) { Ok(h) => header_of(h, "traceparent"); Err(_) => "" }
+  }
+  match parse_parent(parent) { Some(p) if p.sampled => Some((came.at, came.way, parent)); _ => None }
+}
+
+/// When a posted message was here, the way it came and its sender's `traceparent`; None where the sender's app lets
+/// nothing of it be told, or says no trace.
+pub fn MemberAsk::message_trace(self : MemberAsk) -> Option[(Int64, String, String)] {
+  message_trace_of(self.method, self.path, self.headers, self.came)
+}
+
+/// A posted message the plane refused with no `MemberAsk` handed on: when it was here, the way it came, its sender's
+/// `traceparent` and why (`starting`, `busy`, `stopping`). The part that serves members tells it, as it keeps the traces.
+pub struct RefusedMessage {
+  at : Int64
+  way : String
+  parent : String
+  why : String
+}
+
+// Those kept until told; more are not.
+let REFUSED_MESSAGES_MOST : Int = 32
+
+fn Plane::message_refused(self : Plane, method : String, path : String, headers : String, came : MemberCame, why : String) -> Unit {
+  let (at, way, parent) = match message_trace_of(method, path, headers, came) { Some(t) => t; None => return }
+  let refused = RefusedMessage::{ at, way, parent, why }
+  match self.members.sink {
+    Some((queue, _)) => queue.refused.with_lock(fn(kept) { if kept.length() < REFUSED_MESSAGES_MOST { kept.push(refused) } })
+    None => if self.members.refused.length() < REFUSED_MESSAGES_MOST { self.members.refused.push(refused) }
+  }
+}
+
+/// The messages the plane refused since last asked.
+pub fn MemberQueue::take_refused(self : MemberQueue) -> ImmArray[RefusedMessage] {
+  self.refused.with_lock(fn(kept) {
+    let taken = kept.to_imm()
+    kept.clear()
+    taken
+  })
+}
 
 // Only admitted requests can leave a terminal reply here, one per caller or keyed waiter.
 fn PlaneInbox::send_told(self : PlaneInbox, token : Int64, status : Int, kind : String, body : String) -> Unit {
@@ -190,6 +252,7 @@ pub struct MemberQueue {
   told_keys : Mutex[Map[String, Bool]]
   // Latest-wins coalescing for `ToldTo` events by key (e.g. `lock\0<ws>`, `person\0<genesis>`).
   told_to_latest : Mutex[Map[String, (String, String, String)]]
+  refused : Mutex[Array[RefusedMessage]]
 }
 
 pub let MEMBER_QUEUED_MOST : Int = 256
@@ -201,6 +264,7 @@ pub fn MemberQueue::new() -> MemberQueue {
     asked_queued: AtomicInt::new(0),
     told_keys: Mutex::new(Map::new()),
     told_to_latest: Mutex::new(Map::new()),
+    refused: Mutex::new([]),
   }
 }
 
@@ -315,6 +379,9 @@ pub fn PlaneInbox::members(self : PlaneInbox, queue : MemberQueue, wake : Int64)
 // is set, so callers and tests synchronize on the real handoff instead of retrying `503`.
 fn Plane::install_members(self : Plane, queue : MemberQueue, wake : Int64) -> Unit {
   let was_none = self.members.sink is None
+  let refused = self.members.refused.copy()
+  self.members.refused.clear()
+  if refused.length() > 0 { queue.refused.with_lock(fn(kept) { for r in refused { kept.push(r) } }) }
   self.members.sink = Some((queue, wake))
   if was_none { self.said.push("mesh member door serving") }
 }
@@ -382,6 +449,8 @@ struct Members {
   reverse_reqs : Channel[ReverseBiReq]
   reverse_pending : Map[Int64,ReverseBiReq]
   mut sink : Option[(MemberQueue,Int64)]
+  // Messages refused before `sink` was there.
+  refused : Array[RefusedMessage]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
   // (each part told as a lock or the cloud's word on members changes)
@@ -414,7 +483,7 @@ struct Members {
   mut busy_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
 
 fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
   let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
@@ -941,7 +1010,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
         }
       }
     }
-    AskStopped(token) => self.member_ask_stopped(token)
+    AskStopped(token) => self.member_ask_stopped(token, code=if d.error == "" { station_common::json_int64_field(decoded(d.json), "code") } else { None })
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
     AnswerEnd(sid) => {
       match self.members.discarding.get(sid) {

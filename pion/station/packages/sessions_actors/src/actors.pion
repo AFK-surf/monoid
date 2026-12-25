@@ -378,15 +378,6 @@ pub fn Actors::new_with_store_provider(
   }
 }
 
-pub fn Actors::new(
-  host : sessions_core::SessionHost,
-  gen : sessions_core::HubGen,
-  sep : String,
-  handlers : ActorRunHandlers,
-) -> Actors {
-  Actors::new_with_store_provider(host, gen, sep, handlers, default_sql_store_db)
-}
-
 pub fn Actors::has_stubs(self : Actors) -> Bool {
   self.handlers.is_stub
 }

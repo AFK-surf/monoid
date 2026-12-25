@@ -67,8 +67,6 @@ test "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex" {
   debug_assert(field(kw_monthly[0], "kind") == "rolling" && field(kw_monthly[1], "kind") == "monthly" && field(kw_monthly[2], "group") == "Code", "kimi monthly window kinds")
   let kw_ratio = kimi_windows_of(pjson("{\"usages\":{\"limit_5h\":{\"used_ratio\":0.5},\"limit_7d\":{\"used_ratio\":0.2}}}"))
   debug_assert(kw_ratio.length() == 2 && field(kw_ratio[0], "kind") == "rolling" && field(kw_ratio[1], "kind") == "weekly", "kimi ratio-only usages")
-  debug_assert(kimi_due(1000L + 200000L, 900000L, 1000L), "kimi due within half life")
-  debug_assert(!kimi_due(1000L + 800000L, 900000L, 1000L), "kimi not due")
 
   let mm = minimax_windows_of(pjson("{\"base_resp\":{\"status_code\":0},\"model_remains\":[{\"model_name\":\"general\",\"current_interval_remaining_percent\":70,\"start_time\":1700000000000,\"end_time\":1700018000000}]}"))
   debug_assert(mm.length() == 1, "minimax general window")

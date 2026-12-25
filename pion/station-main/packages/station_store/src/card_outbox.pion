@@ -17,14 +17,6 @@ pub struct CardOutcome {
   pub outcome_json : String
 }
 
-pub enum CardPageResult {
-  Found(String)
-  Next(String)
-  End
-}
-
-pub let CARD_OUTBOX_DONE_KEEP : Int64 = 10000.to_int64()
-
 fn outbox_table_ddl(name : String) -> String {
   "CREATE TABLE IF NOT EXISTS " +
   name +
@@ -363,44 +355,5 @@ pub fn complete_card_outcome(
   ) {
     Ok(_) => Ok(true)
     Err(e) => Err(e)
-  }
-}
-
-/// Bounded scan for a target message's latest edit (`cardMessagePage`).
-pub fn card_message_page(
-  db : sql_db::Db,
-  thread : Int64,
-  target : String,
-  before : Option[String],
-) -> Result[CardPageResult, sql_db::SqlError] {
-  let (sql, args) = match before {
-    None => (
-      "WITH page AS MATERIALIZED (SELECT n, target FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT 512)" +
-      " SELECT (SELECT CAST(n AS TEXT) FROM page WHERE target = CAST(?2 AS INTEGER) ORDER BY n DESC LIMIT 1) AS edit," +
-      " CAST(MIN(n) AS TEXT) AS before, COUNT(*) AS count FROM page",
-      [sql_db::int64_to_json(thread), base_codec::json_str(target)],
-    )
-    Some(b) => (
-      "WITH page AS MATERIALIZED (SELECT n, target FROM entries WHERE thread = ?1 AND n < CAST(?3 AS INTEGER) ORDER BY n DESC LIMIT 512)" +
-      " SELECT (SELECT CAST(n AS TEXT) FROM page WHERE target = CAST(?2 AS INTEGER) ORDER BY n DESC LIMIT 1) AS edit," +
-      " CAST(MIN(n) AS TEXT) AS before, COUNT(*) AS count FROM page",
-      [sql_db::int64_to_json(thread), base_codec::json_str(target), base_codec::json_str(b)],
-    )
-  }
-  let row = match db.first(sql, args) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok(CardPageResult::End)
-    Err(e) => return Err(e)
-  }
-  match row_str_opt(row, "edit") {
-    Some(n) => Ok(CardPageResult::Found(n))
-    None => {
-      let count = row_i64(row, "count", 0.to_int64()).to_int()
-      if count < 512 {
-        Ok(CardPageResult::End)
-      } else {
-        Ok(CardPageResult::Next(row_str(row, "before", "0")))
-      }
-    }
   }
 }

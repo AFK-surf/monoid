@@ -244,10 +244,6 @@ pub fn feishu_frame_ack_data(f : FeishuFrame, answer_json : Option[String]) -> B
   feishu_frame_encode(ack)
 }
 
-pub fn feishu_frame_ack(f : FeishuFrame) -> Bytes {
-  feishu_frame_ack_data(f, None)
-}
-
 // Feishu's own ping, a control frame (`surface.ts` `runSocket`): sent with a WebSocket ping as the socket opens and at
 // each ping after, so Feishu's pong (a control frame) or the socket's says the connection still goes.
 pub fn feishu_frame_ping(service : Int) -> Bytes {

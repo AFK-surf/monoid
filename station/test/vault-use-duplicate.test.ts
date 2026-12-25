@@ -9,7 +9,7 @@ function fixture() {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);
   vaults.putVault({ ws: "w", id: "mine", seq: 0, members: ["alice"] } as never);
   vaults.putVault({ ws: "w", id: "theirs", seq: 0, members: ["bob"] } as never);
-  const lock = { ws: "w" } as never;
+  const lock = { ws: "w", members: new Map() } as never;
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
@@ -85,7 +85,7 @@ test("a plain-use owner with an isolated surrogate keeps JavaScript identity", a
 test("a vault-use identity with an isolated surrogate keeps JavaScript identity", async () => {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db), id = String.fromCharCode(0xd800);
   vaults.putVault({ ws: "w", id, seq: 0, members: ["alice"] } as never);
-  const lock = { ws: "w" } as never;
+  const lock = { ws: "w", members: new Map() } as never;
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });

@@ -2895,9 +2895,8 @@ test("pion-station-main token, engines, and rows-parity jobs reuse multi-call st
 test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {
   const wf = readFileSync(join(root, ".github/workflows/pion-station.yml"), "utf8");
   const expectedJobs = [
-    "gate-data-2",
+    "gate-data-2-workers-sqlite",
     "gate-data-1-replica",
-    "gate-workers-sqlite",
     "gate-w8-sessions-1",
     "gate-w7-w8-sessions",
   ];
@@ -3051,7 +3050,7 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
   const expectedRef = "ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}";
   for (const [name, minCount] of [
     ["pion-station-main.yml", 12],
-    ["pion-station.yml", 9],
+    ["pion-station.yml", 8],
   ] as const) {
     const wf = readFileSync(join(root, ".github/workflows", name), "utf8");
     if (name === "pion-station.yml") {

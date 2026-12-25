@@ -147,7 +147,7 @@ test "3. irreversible INSERT OR IGNORE ask creation & WHERE status='pending' app
     link: None,
     told_link: None,
   }
-  debug_assert(store.revoke_phone_request_atomic(ended, 5000L, None).is_ok(), "revoke")
+  debug_assert(store.decide_phone_request_atomic(ended, None).is_ok(), "ended")
   // Re-creating with same ID MUST be rejected (INSERT OR IGNORE, never overwrite terminal row)!
   debug_assert(store.create_phone_request(base).is_err(), "duplicate ask ID must not overwrite terminal row")
   // Stale approval replay MUST fail WHERE status='pending' and roll back closed_cards!
@@ -440,13 +440,11 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
     Ok(Some(r)) => debug_assert(status_to_sql(r.status) == "pending", "status rolled back to pending")
     _ => debug_assert(false, "missing request after rollback")
   }
-  debug_assert(store.is_card_closed(7L, 201L) == Ok(false), "closed_cards rolled back")
   debug_assert(store.card_outcome_heads_count() == Ok(0), "card_outbox_head empty after rollback")
 
   // Drop trigger -> decide + link + revoke -> replay ordered outcomes onto entries!
   debug_assert(store.db.exec("DROP TRIGGER fail_outbox;").is_ok(), "drop fail trigger")
   debug_assert(store.settle_phone_request_atomic(granted, true, true, "lin@example.com", 1800000001000L, None).is_ok(), "decide atomic")
-  debug_assert(store.is_card_closed(7L, 201L) == Ok(true), "card closed immediately in same tx")
   let linked = grant_proto::PhoneRequestRecord::{ ..granted, link: Some("connected") }
   debug_assert(store.settle_phone_request_atomic(linked, false, false, "lin@example.com", 1800000002000L, None).is_ok(), "link atomic")
   let revoked = grant_proto::PhoneRequestRecord::{ ..linked, status: grant_proto::GrantStatus::Ended, why: Some("revoked"), last_used_at: None }
@@ -658,7 +656,6 @@ test "settle_phone_request_atomic commits or rolls back adb_revokes with adb_req
     Ok(Some(r)) => debug_assert(status_to_sql(r.status) == "granted", "adb_requests rolled back to granted")
     _ => debug_assert(false, "missing g-atom-1 after rollback")
   }
-  debug_assert(store.is_card_closed(11L, 301L) == Ok(false), "closed_cards rolled back")
   debug_assert(store.card_outcome_heads_count() == Ok(0), "card_outbox rolled back")
   debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-atom-1", now_secs) == Ok(false), "adb_revokes not written on rollback")
 
@@ -672,7 +669,6 @@ test "settle_phone_request_atomic commits or rolls back adb_revokes with adb_req
     Ok(Some(r)) => debug_assert(status_to_sql(r.status) == "ended" && r.why == Some("revoked"), "adb_requests committed as ended")
     _ => debug_assert(false, "missing g-atom-1 after commit")
   }
-  debug_assert(store.is_card_closed(11L, 301L) == Ok(true), "closed_cards committed")
   debug_assert(store.card_outcome_heads_count() == Ok(1), "card_outbox committed")
   debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-atom-1", now_secs) == Ok(true), "adb_revokes committed in same tx")
   match store.revokes_of_owner("lin@example.com", now_secs) {

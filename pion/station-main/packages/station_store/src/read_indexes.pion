@@ -174,15 +174,6 @@ let CC_DDL_END : String = "PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
 " CREATE TRIGGER cc_entry_change AFTER UPDATE OF rowid,_rowid_,oid,thread,n,ts,at ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread ORDER BY session DESC LIMIT 1) WHERE NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread); END;" +
 " CREATE TRIGGER cc_entry_drop AFTER DELETE ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); END;"
 
-// 1:1 port of `station/src/store/legacy-said-build.ts` (`hasLegacySaid`, `legacySaidLatest`)
-// and `station/src/store/said-state.ts` (`installSaidState`).
-fn has_legacy_said(db : sql_db::Db) -> Result[Bool, String] {
-  match has_legacy_said_sql(db) {
-    Ok(v) => Ok(v)
-    Err(e) => Err(e.message)
-  }
-}
-
 fn legacy_said_latest_new_thread(except : Option[String]) -> String {
   let except_entry = match except { Some(ex) => " AND e.n != " + ex, None => "" }
   let except_prepared = match except { Some(ex) => " AND s.n != " + ex, None => "" }

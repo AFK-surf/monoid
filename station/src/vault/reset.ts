@@ -10,6 +10,8 @@ import { type Viewer } from "../mesh/credential.ts";
 import { CHAINS_A_PERSON, isRetiredChain, subOf } from "../mesh/person-chains.ts";
 import { enqueueCardOutcome, hasCardOutbox, installCardOutbox } from "../store/card-outbox.ts";
 import { type Request, type VaultReset, vaultResetHash, vaultResetHistoryOk, vaultResetOk } from "./crypto.ts";
+import { PLAIN } from "./plain.ts";
+import type { RequestOwners } from "./request-accounts.ts";
 import type { VaultStore } from "./store.ts";
 
 const MAX_RESET_EXTRA_CHAINS = 4;
@@ -22,7 +24,9 @@ export type ResetHandlerDeps = {
   now: () => number;
   beginReset?: (ws: string, sub: string, targetGen: number) => number;
   endReset?: (ws: string, sub: string, gen: number) => void;
-  applyResetCleanup?: (ws: string, sub: string, ownerEmail: string, cancelledRequests: Request[]) => void;
+  applyResetCleanup?: (ws: string, sub: string, cancelledRequests: Request[], owners?: RequestOwners) => void;
+  /// Whose the requests of a workspace are that do not say their account; none given: nobody's.
+  requestOwners?: (ws: string) => RequestOwners;
   tellReset?: (rec: VaultReset, hash: string) => void;
   tellGrantsChanged?: (ws: string) => void;
 };
@@ -173,11 +177,11 @@ function safeHashOf(rec: VaultReset): string | null {
   }
 }
 
-function zeroLeakCleanupInTx(
+export function zeroLeakCleanupInTx(
   db: DatabaseSync,
   ws: string,
   sub: string,
-  ownerEmail: string,
+  owners: RequestOwners | null,
   win: VaultReset,
   winHash: string,
   nowMs: number,
@@ -210,8 +214,10 @@ function zeroLeakCleanupInTx(
   for (const rr of pendingRows) {
     let reqObj: Request & { resetReason?: string };
     try { reqObj = JSON.parse(rr.body) as Request & { resetReason?: string }; } catch { continue; }
-    const rOwner = typeof reqObj.owner === "string" ? reqObj.owner.trim().toLowerCase() : "";
-    if ((ownerEmail !== "" && rOwner === ownerEmail) || personalVaultIds.has(reqObj.vault)) {
+    // (a vault its members share keeps its own: only what is one person's to decide goes with their vault)
+    const personal = reqObj.vault !== PLAIN && (Boolean(reqObj.save) || reqObj.browse !== undefined || reqObj.cross !== undefined);
+    const theirs = personal && (reqObj.ownerSub ? reqObj.ownerSub === sub : owners?.owns(reqObj, sub) === true);
+    if (personalVaultIds.has(reqObj.vault) || theirs) {
       reqObj.status = "withdrawn";
       reqObj.resetReason = "vault_reset";
       const updated = updateReq.run(JSON.stringify(reqObj), ws, rr.id).changes;
@@ -315,7 +321,6 @@ export function applyResetBatch(
   d: ResetHandlerDeps,
   ws: string,
   sub: string,
-  ownerEmail: string,
   deviceFilter: string,
   rawItems: VaultReset[],
   carriedChains: Map<string, unknown[]>,
@@ -630,6 +635,7 @@ export function applyResetBatch(
   let finalWinHash = "";
   const nowMs = d.now();
 
+  const owners = isSafeMode ? null : (d.requestOwners?.(ws) ?? null);
   d.db.exec("BEGIN IMMEDIATE");
   try {
     const curResets = d.vaults.resets(ws, sub);
@@ -661,7 +667,7 @@ export function applyResetBatch(
           // match `safe_root` so it takes effect, any pending requests left from safe mode are
           // cleaned up by the next reset.
           if (!isSafeMode) {
-            cancelledRequests = zeroLeakCleanupInTx(d.db, ws, sub, ownerEmail, afterWin, finalWinHash, nowMs);
+            cancelledRequests = zeroLeakCleanupInTx(d.db, ws, sub, owners, afterWin, finalWinHash, nowMs);
           }
         }
       }
@@ -684,7 +690,7 @@ export function applyResetBatch(
   d.vaults.noteResetWritten();
   if (winnerChanged && finalWin !== null && !isSafeMode) {
     d.endReset?.(ws, sub, Math.max(prevMemGen, finalWin.gen));
-    d.applyResetCleanup?.(ws, sub, ownerEmail, cancelledRequests);
+    d.applyResetCleanup?.(ws, sub, cancelledRequests, owners ?? undefined);
     d.tellGrantsChanged?.(ws);
     d.tellReset?.(finalWin, finalWinHash);
   } else if (!isSafeMode) {
@@ -749,7 +755,6 @@ export function handlePutVaultReset(
     d,
     viewer.workspace,
     viewer.sub,
-    (viewer.email ?? "").trim().toLowerCase(),
     viewer.device ?? "",
     items,
     carriedChains,
@@ -758,7 +763,7 @@ export function handlePutVaultReset(
   );
 }
 
-export type ResetLiveCleanup = Pick<ResetHandlerDeps, "beginReset" | "endReset" | "applyResetCleanup">;
+export type ResetLiveCleanup = Pick<ResetHandlerDeps, "beginReset" | "endReset" | "applyResetCleanup" | "requestOwners">;
 
 const LIVE_CLEANUP = new WeakMap<DatabaseSync, ResetLiveCleanup>();
 
@@ -772,7 +777,6 @@ export function applyResetEntriesForMove(
   d: ResetHandlerDeps,
   ws: string,
   ownerSub: string,
-  ownerEmail: string,
   resets: VaultReset[],
   resetChains: Map<string, unknown[]>,
   held: ResetHeld,
@@ -785,9 +789,10 @@ export function applyResetEntriesForMove(
         beginReset: d.beginReset ?? live.beginReset,
         endReset: d.endReset ?? live.endReset,
         applyResetCleanup: d.applyResetCleanup ?? live.applyResetCleanup,
+        requestOwners: d.requestOwners ?? live.requestOwners,
       }
     : d;
-  const res = applyResetBatch(eff, ws, ownerSub, ownerEmail.trim().toLowerCase(), "", resets, resetChains, "move", held);
+  const res = applyResetBatch(eff, ws, ownerSub, "", resets, resetChains, "move", held);
   if (res.status < 200 || res.status >= 300) {
     return { ok: false, error: `move vault resets rejected (${res.status}): ${JSON.stringify(res.body)}` };
   }

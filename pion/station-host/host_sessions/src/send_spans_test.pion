@@ -1,0 +1,231 @@
+// The span of a message a member sent (send_spans.pion).
+
+let SEND_PARENT : String = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+fn send_bound(clock : Array[Int64], heard : Array[base_codec::Json]) -> SendSpans {
+  let sends = SendSpans::new()
+  sends.tell = Some((fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] }))
+  sends
+}
+
+fn send_ask(came : Int64, parent : String = SEND_PARENT, body : String = "{\"text\":\"secret words\"}", thread : String = "7") -> host_mesh::MemberAsk {
+  host_mesh::MemberAsk::new(
+    ar_ask("GET", "/", "", "member").viewer, "POST", "/threads/" + thread + "/messages", "{\"traceparent\":\"" + parent + "\"}", body, 1L,
+    host_mesh::PlaneInbox::new(), came=Some((came, "relay")),
+  )
+}
+
+fn send_mark(n : Int) -> InputMark { InputMark::{ letter: false, thread: base_codec::json_int(7), n: base_codec::json_int(n) } }
+
+// A message came at `came` and was kept as entry `n` for "s1", answered 60 ms later.
+fn send_kept(sends : SendSpans, clock : Array[Int64], came : Int64, n : Int) -> Unit {
+  clock[0] = came + 30L
+  sends.took()
+  sends.posting(send_ask(came), sends.taken_at)
+  clock[0] = came + 40L
+  sends.stored(came + 30L)
+  sends.kept(7L, n.to_int64(), ["s1"])
+  clock[0] = came + 60L
+  sends.answered(200)
+}
+
+fn send_attrs(p : base_codec::Json) -> String { base_codec::json_stringify(prop(p, "attributes")) }
+
+test "a message's span says each part from its coming to its agent's first step" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  send_kept(sends, clock, 1000L, 1)
+  debug_assert(heard.length() == 0, "it waits for its agent")
+  clock[0] = 1100L
+  sends.held("s1", "account")
+  clock[0] = 41100L
+  sends.held("s1", "account")
+  sends.held("s1", "login")
+  clock[0] = 42100L
+  sends.given("s1", "t1", "claude", [send_mark(1)], false)
+  clock[0] = 42200L
+  sends.launching("s1", "t1")
+  clock[0] = 45200L
+  sends.process_opened("s1")
+  clock[0] = 45300L
+  sends.written("s1", [send_mark(1)])
+  sends.live("s1", 49300L)
+  sends.live("s1", 49400L)
+  sends.turn_ended("t1", "completed")
+  debug_assert(heard.length() == 1, "told once")
+  let p = heard[0]
+  debug_assert(field(p, "name") == "station.message" && field(p, "parent") == SEND_PARENT, "under its request")
+  debug_assert(base_codec::json_stringify(prop(p, "startMs")) == "1000" && base_codec::json_stringify(prop(p, "endMs")) == "49300", "from its coming to the first step")
+  for pair in [
+    ("stillfail.path", "\"relay\""), ("stillfail.outcome", "\"began\""), ("stillfail.runtime", "\"claude\""), ("http.response.status_code", "200"),
+    ("stillfail.queue_ms", "30"), ("stillfail.prepare_ms", "0"), ("stillfail.store_ms", "10"), ("stillfail.answer_ms", "60"),
+    ("stillfail.wait_ms", "41040"), ("stillfail.hold", "\"account\""), ("stillfail.hold_ms", "40000"),
+    ("stillfail.launch_ms", "100"), ("stillfail.open_ms", "3000"), ("stillfail.ready_ms", "100"), ("stillfail.first_ms", "4000"),
+  ] { debug_assert(span_attr(p, pair.0) == pair.1, pair.0 + ": " + send_attrs(p)) }
+  debug_assert(prop(p, "alwaysKeep") is Bool(true) && prop(p, "failed") is Bool(false), "slow, not failed")
+  debug_assert(!base_codec::json_stringify(p).contains("secret") && !base_codec::json_stringify(p).contains("lin@"), "nothing of what it says or who sent it")
+}
+
+test "a message taken by the turn under way ends there, and one it never took waits for the next" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  send_kept(sends, clock, 1000L, 1)
+  send_kept(sends, clock, 1100L, 2)
+  clock[0] = 1200L
+  sends.given("s1", "t1", "claude", [send_mark(1), send_mark(2)], true)
+  // (the turn's own steps are no answer to them)
+  sends.live("s1", 1250L)
+  clock[0] = 1300L
+  sends.written("s1", [send_mark(1)])
+  debug_assert(heard.length() == 1 && span_attr(heard[0], "stillfail.outcome") == "\"steered\"", "taken")
+  debug_assert(span_attr(heard[0], "stillfail.ready_ms") == "100" && prop(heard[0], "alwaysKeep") is Bool(false), "quickly")
+  clock[0] = 9000L
+  sends.turn_ended("t1", "completed")
+  debug_assert(heard.length() == 1, "the other waits on")
+  clock[0] = 9100L
+  sends.given("s1", "t2", "claude", [send_mark(2)], false)
+  sends.written("s1", [send_mark(2)])
+  sends.live("s1", 9500L)
+  debug_assert(heard.length() == 2 && span_attr(heard[1], "stillfail.outcome") == "\"began\"", "the next turn began on it")
+  debug_assert(span_attr(heard[1], "stillfail.hold") == "\"retry\"" && span_attr(heard[1], "stillfail.hold_ms") == "7800", "after the one that never took it: " + send_attrs(heard[1]))
+}
+
+test "a message for two sessions is told by the first it is given to, and one given again waited for that" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  send_kept(sends, clock, 1000L, 1)
+  clock[0] = 1200L
+  sends.given("s1", "t1", "claude", [send_mark(1)], false)
+  clock[0] = 1300L
+  sends.given("s2", "t2", "codex", [send_mark(1)], false)
+  sends.written("s2", [send_mark(1)])
+  sends.live("s2", 1400L)
+  debug_assert(heard.length() == 0, "the other session's turn is not its")
+  clock[0] = 7200L
+  sends.given("s1", "t3", "claude", [send_mark(1)], false)
+  sends.written("s1", [send_mark(1)])
+  sends.live("s1", 7300L)
+  debug_assert(heard.length() == 1 && span_attr(heard[0], "stillfail.runtime") == "\"claude\"", "the first's")
+  debug_assert(span_attr(heard[0], "stillfail.hold") == "\"retry\"" && span_attr(heard[0], "stillfail.hold_ms") == "6000", "its own turns alone: " + send_attrs(heard[0]))
+}
+
+test "a message whose turn failed, or that is waiting as the station stops, is told" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  send_kept(sends, clock, 1000L, 1)
+  clock[0] = 1200L
+  sends.given("s1", "t1", "codex", [send_mark(1)], false, opening=true)
+  sends.turn_ended("t1", "failed")
+  debug_assert(heard.length() == 1 && span_attr(heard[0], "stillfail.outcome") == "\"failed\"" && prop(heard[0], "failed") is Bool(true), "failed")
+  send_kept(sends, clock, 2000L, 2)
+  sends.handed_over()
+  debug_assert(heard.length() == 2 && span_attr(heard[1], "stillfail.outcome") == "\"handover\"" && prop(heard[1], "alwaysKeep") is Bool(true), "handed over")
+  sends.handed_over()
+  debug_assert(heard.length() == 2, "once")
+}
+
+test "a sender whose app sends no reports, or a station that keeps no traces, notes nothing" (w : World) {
+  station_sys::set_world(w)
+  let clock = [1000L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  for parent in ["", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"] {
+    sends.posting(send_ask(1000L, parent=parent), 1000L)
+    sends.kept(7L, 1L, ["s1"])
+    sends.answered(500)
+  }
+  debug_assert(heard.length() == 0 && sends.waiting.length() == 0, "nothing noted")
+  let off = SendSpans::new()
+  off.took()
+  off.posting(send_ask(1000L), 1000L)
+  off.kept(7L, 1L, ["s1"])
+  off.answered(200)
+  off.held("s1", "account")
+  debug_assert(off.waiting.length() == 0, "no traces kept")
+}
+
+test "the messages waited on are bounded, the oldest told as it stands" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  for i in 0..<(SENDS_MOST + 1) { send_kept(sends, clock, 1000L, i + 1) }
+  debug_assert(sends.waiting.length() == SENDS_MOST && sends.waiting[0].n == 2L, "the oldest let go")
+  debug_assert(heard.length() == 1 && span_attr(heard[0], "stillfail.outcome") == "\"dropped\"", "and told")
+}
+
+test "one the plane refused is told with why" (w : World) {
+  station_sys::set_world(w)
+  let clock = [5000L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  sends.turned_away([host_mesh::RefusedMessage::{ at: 4000L, way: "hub", parent: SEND_PARENT, why: "busy" }, host_mesh::RefusedMessage::{ at: 4500L, way: "hub", parent: SEND_PARENT, why: "starting" }])
+  debug_assert(heard.length() == 2, "both")
+  for pair in [("stillfail.step", "\"busy\""), ("error.type", "\"busy\""), ("http.response.status_code", "503"), ("stillfail.outcome", "\"refused\""), ("stillfail.path", "\"hub\"")] {
+    debug_assert(span_attr(heard[0], pair.0) == pair.1, pair.0 + ": " + send_attrs(heard[0]))
+  }
+  debug_assert(span_attr(heard[1], "stillfail.step") == "\"starting\"" && span_attr(heard[1], "error.type") == "\"unready\"", send_attrs(heard[1]))
+  debug_assert(base_codec::json_stringify(prop(heard[0], "endMs")) == "4000", "as it was refused")
+}
+
+test "a sent message is followed through the store and the queue of a full account to its turn" (w : World) {
+  station_sys::set_world(w)
+  let cfg = rpf_cfg_with_fallback(scratch("send-spans")).replace("\"enabled\":true", "\"enabled\":true,\"maxConcurrentSessions\":1")
+  let (dir, engine, db) = rpf_station("send-spans", cfg)
+  rpf_insert_session(db, dir, "chat", 7L, "cc-ok", 0)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let launched : Channel[String] = Channel::new(4)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(1700000000000L, 200L)), runner_launches: Some(launches), suppress_host_daemons: false }) }
+  let clock = [2000L]
+  let heard = spans_heard(owner, engine, clock)
+  let mine = fn() -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for p in heard { if field(p, "name") == "station.message" { out.push(p) } }
+    out
+  }
+  let events = open_member_events(dir, db, None)
+  let post = fn(came : Int64) -> Int {
+    owner.failover.spans.sends.took()
+    post_member_message_with_cc(w, db, owner, events, send_ask(came), "7", "lin@example.com").status
+  }
+
+  // The store refuses it: which kind of failure, never its words.
+  debug_assert(db.exec("CREATE TRIGGER no_room BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'no room for lin'); END;").is_ok(), "trigger")
+  let refused = post(1990L)
+  debug_assert(refused >= 500, "refused: " + refused.to_string())
+  debug_assert(mine().length() == 1 && span_attr(mine()[0], "stillfail.step") == "\"store\"" && span_attr(mine()[0], "error.type") == "\"constraint\"", "its step and kind")
+  debug_assert(!base_codec::json_stringify(mine()[0]).contains("no room"), "no word of it")
+  debug_assert(db.exec("DROP TRIGGER no_room").is_ok(), "dropped")
+
+  owner.active.set("busy", nac_fake_running("cc-ok", "busy", 2L))
+  debug_assert(post(1990L) == 200, "kept")
+  debug_assert(mine().length() == 1 && owner.failover.spans.sends.waiting.length() == 1, "waits for its agent")
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at")
+    debug_assert(!owner.active.contains("chat") && owner.failover.spans.sends.waiting[0].why == "account", "waits for an account")
+    clock[0] = 62000L
+    let _ = owner.active.remove("busy")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "drained")
+    let turn = match owner.active.get("chat") { Some(r) => r.turn; None => panic("no turn") }
+    clock[0] = 63000L
+    debug_assert(handle_turn_written(db, owner, "chat", turn, 63000L).is_ok(), "written")
+    active_progress_live(db, owner, "chat", fn() -> String { "" }, "{\"event\":{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\"}}", 64000L)
+    launches.close()
+  })
+  debug_assert(mine().length() == 2, "told as its agent began")
+  let p = mine()[1]
+  for pair in [("stillfail.outcome", "\"began\""), ("stillfail.hold", "\"account\""), ("stillfail.hold_ms", "60000"), ("stillfail.runtime", "\"claude\""), ("stillfail.first_ms", "1000")] {
+    debug_assert(span_attr(p, pair.0) == pair.1, pair.0 + ": " + send_attrs(p))
+  }
+  engine.close()
+}

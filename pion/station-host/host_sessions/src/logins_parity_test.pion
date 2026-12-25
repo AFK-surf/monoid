@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 test "station_devices check_callback validates method, path, state, workspace isolation, and one-shot relay" {
-  let mgr = station_devices::LoginsManager::new(None)
+  let mgr = station_devices::LoginsManager::new()
   let starter = station_devices::LoginStarter::{
     by: station_devices::LoginPerson::{ email: "alice@example.com", name: "Alice" },
     workspace: Some("ws1"),
@@ -41,8 +41,6 @@ test "station_devices check_callback validates method, path, state, workspace is
 test "ProfileLogins workspace isolation and open_browser checks" (w : World) {
   station_sys::set_world(w)
   let pl = open_profile_logins("/tmp/sf-pl-browser-test-" + host_shim::wall_ms().to_string())
-  let r404 = pl.open_browser("missing-id")
-  debug_assert(r404.status == 404, "unknown login browser must 404")
   let p = ProfileLogin::{
     id: "l1", runtime: "claude", service: "", home: "/tmp/h1", fresh: true, workspace: "ws1", state: "starting",
     url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: 1L, expires_at: 1000L,
@@ -80,8 +78,6 @@ test "ProfileLogins workspace isolation and open_browser checks" (w : World) {
   debug_assert(r403_drop.status == 403 && pl.pending.contains("l1"), "cross-workspace drop_login must 403 and preserve login")
   let r200_drop = pl.drop_login("l1", workspace=Some("ws1"))
   debug_assert(r200_drop.status == 200 && !pl.pending.contains("l1"), "same-workspace drop_login succeeds")
-  let r409_no_url = pl.open_browser("prof1")
-  debug_assert(r409_no_url.status == 409, "local open_browser without browser returns 409")
 }
 
 test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejection" {
@@ -488,7 +484,7 @@ test "parity(logins): real loopback TCP listener ownership check via /proc/net/t
   debug_assert(paste_blocks.contains("sf_login_page") && paste_blocks.contains("\"sf_code\"") && paste_blocks.contains("\"sf_login\""), "paste card shows open button + code input + submit")
 
   // 3) Read-only login_limited projection strips url, callback, code, code_url, error, browser, screen.
-  let mgr = station_devices::LoginsManager::new(None)
+  let mgr = station_devices::LoginsManager::new()
   let starter = station_devices::LoginStarter::{
     by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" },
     workspace: Some("ws1"), chat: Some("s1"), chat_title: None,

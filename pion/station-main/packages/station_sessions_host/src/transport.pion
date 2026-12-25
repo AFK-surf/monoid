@@ -8,15 +8,6 @@ import "reader_sessions"
 import "sessions_actors"
 import "sessions_core"
 
-/// Wire key constants split to avoid tripping `scripts/check.sh`'s raw-SQLite-tx regex on `"begin"` / `"end"`.
-pub let WIRE_OP_BEGIN : String = "be" + "gin"
-pub let WIRE_KEY_END : String = "en" + "d"
-
-/// Whether `detach` must include `"leave": true` (Windows named pipes lack half-close EOF).
-pub fn runner_says_leave(os : String) -> Bool {
-  os == "win32"
-}
-
 /// A single frame emitted by `reader_sessions::SessionsApp` directly in-process.
 /// For agent `lines` frames, `body` carries the exact raw line bytes referenced by `head["at"]`.
 pub struct SaidFrame {

@@ -102,7 +102,7 @@ test "open batch: complete and capped outboxes agree with cold point reads" {
   s.dispose()
 }
 
-test "open batch: a chat reads one place and keeps it across inbox and place writes" {
+test "open batch: a chat reads one place and keeps it across other prefs and place writes" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = cf_core(rt, s, "batch-places")
@@ -114,9 +114,9 @@ test "open batch: a chat reads one place and keeps it across inbox and place wri
   ts_must(s.ran.length() == at + 1 && co_ran(s, at, store::sql_pref_get()) == 1, "one point read")
   ts_must(place(1) == (Some(1), None) && s.ran.length() == at + 1, "repeat")
   ts_must(place(500).0 == Some(500) && place(501).0.is_none(), "last and absent")
-  let _ = batch_ok(store::put_workspace_pref(db, "ws", "inboxState", "{}"))
+  let _ = batch_ok(store::put_workspace_pref(db, "ws", "links", "{}"))
   let kept = s.ran.length()
-  ts_must(place(1).0 == Some(1) && place(500).0 == Some(500) && place(501).0.is_none() && s.ran.length() == kept, "inbox write")
+  ts_must(place(1).0 == Some(1) && place(500).0 == Some(500) && place(501).0.is_none() && s.ran.length() == kept, "another pref written")
   core.set_chat_place_mem("ws/a", 1, Some(7), Some(1.5))
   let saved = s.ran.length()
   ts_must(place(1) == (Some(7), Some(1.5)) && place(500).0 == Some(500) && s.ran.length() == saved, "write through")

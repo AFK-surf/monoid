@@ -95,6 +95,16 @@ pub fn file_mark(name : String) -> String {
 // moved to 00_init_order.pion: tile_h
 
 ///|
+/// What a file's card holds, for what carries a card into another of another shape (a card sent from a composer going
+/// to its pill in its message): its mark, its name, what it says beside or under it.
+#derive(Eq)
+pub enum FileCardPart {
+  Mark
+  Name
+  Meta
+}
+
+///|
 /// What of a file's card a press was on: its ✕, its ↻ or its ✎, or (one that opens) the card itself.
 
 #derive(Eq)

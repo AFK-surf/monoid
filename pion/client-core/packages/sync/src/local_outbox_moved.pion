@@ -359,6 +359,7 @@ fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, deli
   match station_http_outcome(ex) {
     effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
       match self.send_reports { Some(r) => r.send_ack(send, rt.now()); None => () }
+      self.late_end(client_key, "delivered")
       match base_codec::json_parse(bytes_to_str(reply.body)) {
         base_codec::JsonParseResult::Ok(j) => {
           // (the key it answers for, as `dispatch_message` reads it: none said is the one sent)
@@ -378,7 +379,9 @@ fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, deli
     }
     effect::Exit::Succeeded(reply) => {
       if self.keep_moving_refusal(rt, st, th, client_key, reply, send) { return }
+      self.late_failed_moved(st, th, client_key, SendFailure::PostRefused)
     }
+    effect::Exit::Failed(_) => self.late_failed_moved(st, th, client_key, SendFailure::PostFailed)
     _ => ()
   }
   if self.online {

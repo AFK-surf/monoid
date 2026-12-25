@@ -129,14 +129,16 @@ fn vibe_catalog(w : World, stop : host_runtime::CancelToken, data : String, prof
   let p = checked_profile(profile, data, "vibe")?
   let _ = station_sys::mkdir_p(vibe_home_abs(p.home))
   let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
-  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
+  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
   let spec = match station_drivers::build_vibe_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()
   for kv in vibe_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
+  apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, env, [])?
   let walk = FxWalk::new(runtime="vibe")
-  let run_res = host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+  let run_res = host_runtime::with_child(w, run_argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
     match walk.heard(base_codec::json_null(), p.home) { Some(line) => write_line(w, child, line)?; None => () }
     let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
     let deadline = clock_now_ms(w) + 60000L
@@ -206,14 +208,16 @@ fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profil
   let p = checked_profile(profile, data, "fx")?
   let _ = station_sys::mkdir_p(fx_home_abs(p.home))
   let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
-  let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
+  let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
   let spec = match station_drivers::build_fx_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()
   for kv in fx_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
+  apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, env, [])?
   let walk = FxWalk::new()
-  let run_res = host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+  let run_res = host_runtime::with_child(w, run_argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
     match walk.heard(base_codec::json_null(), p.home) { Some(line) => write_line(w, child, line)?; None => () }
     let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
     let deadline = clock_now_ms(w) + 60000L

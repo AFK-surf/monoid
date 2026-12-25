@@ -14,6 +14,9 @@ import "station_sys"
 let HANDOFF_DELIVERY_PAGE : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 let HANDOFF_LETTER_PAGE : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 
+/// What a chat not this station's to hand over, and a policy not read, are refused in (what follows names which).
+let NOT_LIVE_HERE : String = "session is not live in workspace ("
+let POLICY_UNREAD : String = "scheduling policy unavailable: "
 let HANDOFF_CHAT_PREPARE : String = "session.handoff.chat.prepare"
 let HANDOFF_CHAT_ROWS : String = "session.handoff.chat.rows"
 let HANDOFF_CHAT_ACTIVATE : String = "session.handoff.chat.activate"
@@ -38,15 +41,14 @@ let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
 /// (`reason` "model_change") or refuses it: one from before would take it and drop some of them.
 let HANDOFF_CHAT_MODEL_FLAG : String = "sessionChatHandoffModel"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
-/// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
-/// activate requests. Every other table of the store stays where it is, each for a reason
-/// station/test/handoff-chat-tables.test.ts gives, which fails on a table none of the three names.
+/// (`handoff_chat_insert_row_in_tx`). station/test/handoff-chat-tables.test.ts names the tables whose rows its target
+/// makes of the prepare and activate requests, and those that stay where they are, each for a reason: it fails on a
+/// table none of the three names.
 let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
   "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats",
   "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "letter_deliveries", "opened_chats",
   "session_creators",
 ]
-let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"]
 
 pub struct NativeChatHandoffJob {
   pub token : Int64
@@ -222,7 +224,7 @@ fn handoff_check_native_chat_eligibility(
   }
   let ws_raw = text_column(row, "ws")
   if handoff_ws_is_inactive(ws_raw) {
-    return Err("session is not live in workspace (" + ws_raw + ")")
+    return Err(NOT_LIVE_HERE + ws_raw + ")")
   }
   let ws = if ws_raw != "" { ws_raw } else { home_ws }
   if ws == "" { return Err("session has no workspace") }
@@ -352,7 +354,7 @@ fn try_submit_native_chat_handoff(
   }
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
-    Err(e) => return Err("scheduling policy unavailable: " + e)
+    Err(e) => return Err(POLICY_UNREAD + e)
   }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
@@ -383,6 +385,7 @@ fn try_submit_native_chat_handoff(
     let _ = owner.failover.handoff_in_flight.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
+    clear_handoff_stage(owner, key)
     return Err("station connect pool is full; retry shortly")
   }
   Ok(token)
@@ -716,6 +719,11 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     plugins=sched_plugins,
+    on_stage=Some(fn(stage : String, done : Int, total : Int, to_name : String) -> Unit {
+      if effective_job.box.send(Request::NativeChatHandoffStage(effective_job.token, effective_job.key, HandoffStage::{ stage, done, total, to_name })) {
+        wake()
+      }
+    }),
   )
   sched_plugins_done(w, sched_plugins)
   if effective_job.box.send(Request::NativeChatHandoffPrepared(outcome)) { wake() }
@@ -726,6 +734,7 @@ fn execute_native_chat_handoff_with(
   job : NativeChatHandoffJob,
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
   plugins~ : Option[host_plugins::SchedPlugins] = None,
+  on_stage~ : Option[(String, Int, Int, String) -> Unit] = None,
 ) -> NativeChatHandoffOutcome {
   let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
@@ -776,6 +785,9 @@ fn execute_native_chat_handoff_with(
       continue
     }
     cand_names.set(c.0, c.1)
+    if c.1 != "" {
+      match on_stage { Some(cb) => cb("contacting", 0, 0, c.1); None => () }
+    }
     match ask_fn(c.0, build_connect_describe_request(job.ws)) {
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
@@ -906,9 +918,12 @@ fn execute_native_chat_handoff_with(
     }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
-      None => match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
-        Ok(p) => { exported = Some(p); p }
-        Err(e) => return fail(e,false)
+      None => {
+        match on_stage { Some(cb) => cb("preparing", 0, 0, to_name); None => () }
+        match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
+          Ok(p) => { exported = Some(p); p }
+          Err(e) => return fail(e,false)
+        }
       }
     }
     let write_out = fn(state : String, tb : Int64, t_link : String) -> Unit {
@@ -932,6 +947,7 @@ fn execute_native_chat_handoff_with(
       ]))
     }
     write_out("preparing", 0L, "")
+    match on_stage { Some(cb) => cb("contacting", 0, 0, to_name); None => () }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)),
       ("workspace", base_codec::json_str(job.ws)),
@@ -1017,6 +1033,7 @@ fn execute_native_chat_handoff_with(
         ("page", base_codec::json_str(handoff_id + "-" + b_idx.to_string())),
         ("tables", batches[b_idx]),
       ])
+      match on_stage { Some(cb) => cb("transferring", b_idx + 1, batches.length(), to_name); None => () }
       match ask_fn(to_id, page_req) {
         Ok(_) => ()
         Err(e) => { rows_err = e; break }

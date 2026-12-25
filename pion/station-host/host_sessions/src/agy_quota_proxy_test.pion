@@ -1,0 +1,63 @@
+import "base_codec"
+import "host_runtime"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+// The allowance of an Antigravity CLI account is asked through the proxy the station's owners set for its agents
+// (config.json's `agentEnv`), as its chats go out: a fake `agy` that reaches its provider only through that proxy, and
+// a fake proxy that says who asked.
+
+// Answers each connection's CONNECT with 418, its first line kept, until one says nothing.
+fn aqp_proxy(w : World, lfd : Int, asked : Mutex[String]) -> Unit {
+  while true {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { return }
+    let head = tcp_read(w, cfd, 4096)
+    if head == "" { let _ = tcp_close(w, cfd); return }
+    let said = asked.lock()
+    asked.set(said + head.split("\r\n")[0] + "\n")
+    asked.unlock()
+    let _ = tcp_write(w, cfd, "HTTP/1.1 418 Seen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    let _ = tcp_close(w, cfd)
+  }
+}
+
+fn aqp_lines(asked : Mutex[String]) -> Array[String] {
+  let said = asked.lock()
+  asked.unlock()
+  let out : Array[String] = []
+  for line in said.split("\n") { if line != "" { out.push(line) } }
+  out
+}
+
+test "an Antigravity account's allowance is asked through the proxy agentEnv names" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"] { let _ = unsetenv(name.as_cstr()) }
+  let root = station_sys::tmpdir() + "/sf-agy-proxy-" + station_sys::random_hex(6).unwrap_or("0")
+  let home = root + "/homes/ag"
+  let _ = station_sys::mkdir_p(home + "/agy/.gemini/antigravity-cli")
+  let _ = station_sys::write_file_atomic(agy_oauth_token_path(home), "{\"token\":{\"access_token\":\"a\",\"refresh_token\":\"r\"}}".to_bytes())
+  let agy = root + "/agy.sh"
+  let body = "#!/bin/sh\ncode=$(curl -s -o /dev/null --max-time 10 -w '%{http_connect}' https://allowance.invalid/)\n[ \"$code\" = 418 ] || exit 1\necho 'asked'\n"
+  debug_assert(station_sys::write_file_mode(agy, body.to_bytes(), 493, false), "the CLI")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let cfg = "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://lin:pass-word@127.0.0.1:" + port.to_string() + "\"},\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"}}]}"
+  let _ = station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes())
+  let asked : Mutex[String] = Mutex::new("")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit { aqp_proxy(w2, lfd, asked) })
+    let said = base_codec::json_stringify(agy_quota_probe(w, host_runtime::CancelToken::new(), root, home, false, words, 1800000000000L, cmd=agy, profile_id="ag"))
+    let _ = tcp_close(w, tcp_connect(w, "127.0.0.1", port))
+    let lines = aqp_lines(asked)
+    debug_assert(lines.length() == 1 && lines[0].starts_with("CONNECT allowance.invalid:443"), "the proxy is asked: " + lines.length().to_string() + "; " + said)
+    debug_assert(!said.contains("unanswered"), "answered: " + said)
+    debug_assert(!said.contains("pass-word"), "no password said: " + said)
+  })
+  let _ = tcp_close(w, lfd)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

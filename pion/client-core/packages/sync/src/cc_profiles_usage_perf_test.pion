@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "effect"
 import "present"
@@ -114,7 +115,7 @@ test "overview keeps the workspace text and invalidates pools after a document c
   let (core, _) = pow_open(effect::Runtime::new(), 2, 3)
   let _ = pow_shown(core)
   let items = present::cj_arr(pib_rows(core, true).listed, "items")
-  let read = fn() -> base_codec::Json {
+  let read = fn() -> core_bus::TypedProfilesOverviewView {
     core.profiles_overview.project(OPS_WS, items, fn(st : String) -> base_codec::Json { core.profile_pace_for_read(st) }, core.choose_now(), core.utc_offset_min, said=core.overview_said(OPS_WS))
   }
   let before = read()

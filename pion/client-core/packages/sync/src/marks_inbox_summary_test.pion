@@ -112,10 +112,7 @@ fn mis_state(core : ClientCore, dismissed : Array[(String, Bool)], snoozed : Arr
     ("owed", base_codec::json_arr([])),
     ("met", base_codec::json_arr([])),
   ]))
-  match core.db.run(store::sql_pref_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("inboxState"), base_codec::json_str(text)]) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => panic(e.to_string())
-  }
+  irk_put(core.db, CH_WS, text)
 }
 
 fn mis_next_until(core : ClientCore) -> String {

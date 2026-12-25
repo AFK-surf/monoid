@@ -126,12 +126,12 @@ fn w7b_run_counted_handover_with(
       if gate.admits(from_id, "w1", hid) { admitted_during = true }
       ans
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       rpcs = rpcs + 1
       let ans = ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=Some(contract_noop_flush))
       w7b_apply_gate_updates(gate, ins)
       ans
-    },
+    }),
   )
   ins.release_all_update_holds()
   match r {

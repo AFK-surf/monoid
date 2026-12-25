@@ -139,13 +139,6 @@ test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP 
   let mgr = snap_manager(data)
   let changed = mgr.sync_garden(w)
   debug_assert(changed, "initial sync_garden registers garden:ws_home")
-  let cfg_path = station_cloud::garden_gitconfig_path(data, "ws_home")
-  let cfg_text = match station_sys::read_file_strict(cfg_path) {
-    Ok(b) => b.to_string()
-    Err(_) => panic("expected garden gitconfig file")
-  }
-  debug_assert(cfg_text == "[http \"https://monoid.garden/\"]\n\textraheader = Authorization: Bearer mg_tok_pion_1\n", "exact gitconfig content")
-  debug_assert(station_sys::read_file_strict(station_cloud::garden_gitconfig_path(data, "ws_rig")).is_err(), "no rig gitconfig")
 
   // Verify dynamic MCP entry registered for ws_home only.
   mgr.dynamic.with_lock(fn(m) {
@@ -178,7 +171,6 @@ test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP 
   debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", disc_cloud.to_bytes(), mode=384), "write disconnected cloud.json")
   let changed2 = mgr.sync_garden(w)
   debug_assert(changed2, "disconnect clears garden:ws_home")
-  debug_assert(station_sys::read_file_strict(cfg_path).is_err(), "gitconfig deleted on disconnect")
   let (code_after, out_after, err_after) = garden_run_git(w, ["config", "--get-urlmatch", "http.extraheader", "https://monoid.garden/acme/repo.git"], env_no_member, data)
   debug_assert(code_after != 0 && out_after.trim() == "" && err_after.trim() == "", "missing gitconfig silently ignored" + garden_said(code_after, out_after, err_after))
 
@@ -188,7 +180,6 @@ test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP 
   let removed_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + hex_a + "\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"S1\",\"relay_url\":\"https://relay.still.fail\",\"relay_urls\":[\"https://relay.still.fail\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[],\"removed_at\":1700000000,\"garden\":{\"origin\":\"https://monoid.garden\",\"tenant_slug\":\"acme\",\"handle\":\"monoid-bot\",\"token\":\"mg_tok_pion_1\"}}"
   debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", removed_cloud.to_bytes(), mode=384), "write removed cloud.json")
   debug_assert(mgr.sync_garden(w), "removed_at clears garden:ws_home")
-  debug_assert(station_sys::read_file_strict(cfg_path).is_err(), "removed_at deletes gitconfig")
   mgr.dynamic.with_lock(fn(m) {
     debug_assert(!m.contains("garden:ws_home"), "removed_at clears dynamic MCP")
   })

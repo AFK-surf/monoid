@@ -534,8 +534,6 @@ fn agy_content_length(headers_raw : String) -> Int64 {
   0L
 }
 
-let AGY_MANIFESTS_URL : String = host_connects::AGY_MANIFESTS_URL
-
 fn agy_manifest_url(build : String) -> String {
   host_connects::agy_manifest_url(None, build)
 }

@@ -93,9 +93,6 @@ pub fn main(w : World) -> Int {
   if args.length() == 4 && (args[1] == "round" || args[1] == "orphans") {
     match maintenance(w,args[2],base_codec::parse_int64_str(args[3]).unwrap_or(0L),args[1] == "orphans") { Ok(n) => { io_println(w,n.to_string()); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }
-  if args.length() == 4 && args[1] == "login" {
-    match test_login(w,args[2],args[3]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
-  }
   if args.length() == 3 && args[1] == "init" {
     match setup_store(args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }

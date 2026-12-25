@@ -71,16 +71,6 @@ fn full_workspace_peers(w : World, data : String) -> Array[(String, Array[(Strin
   out
 }
 
-fn full_workspaces(w : World, data : String) -> Array[String] {
-  if data == "" { return [] }
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  let out : Array[String] = []
-  for m in store.full_memberships(clock_now_ms(w).to_double() / 1000.0) {
-    if m.workspace != "" { out.push(m.workspace) }
-  }
-  out
-}
-
 // Loads `<data>/mcp-catalog.json` (shared byte-for-byte v1 schema with Node station).
 fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
   if self.data == "" { return }

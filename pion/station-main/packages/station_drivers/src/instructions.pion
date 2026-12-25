@@ -16,7 +16,6 @@ pub let MEMORY_READ_SLACK : Int = 4096
 pub let SKILL_MOST : Int = 24576
 pub let LINE_MOST : Int = 1500
 pub let SITE_INSTRUCTIONS_MAX : Int = 4096
-pub let LONG_CHAT : Int = 20
 
 pub let MOVE_LINE : String = " To move chats, or a whole station, to another station, skill stillfail-move."
 
@@ -42,7 +41,6 @@ pub let GO_ON_AFTER_AFRESH : String = "A person rotated your context to a fresh 
 pub let GO_ON_AFTER_REFILL : String = "Your last turn was cut off: the account it ran on hit its usage limit, and no other account could take over. Its allowance should have refilled by now. Check where you were, then continue the work. Post only if people need to know."
 pub let TOOLS_LOST : String = "Your last turn could not reach the station's tools (chat_post, chat_state and the rest failed or were not connected), so nothing you said reached anyone. The station restarted your process; the tools work again. Check where you were, then post what people still need to see (your answer, results, questions) and end the turn with a state as usual."
 pub let BACKGROUND_STOPPED_WAITING : String = "You ended your last turn waiting, but what you waited on was stopped with your process (see above), so it will never bring you back. Check where it got to (a run it watched may already be done), act on that, and watch again what is still going before you wait."
-pub let UNDECIDED : String = "You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card)."
 
 /// Injectable file descriptor snapshot for deterministic, O_NOFOLLOW-checked memory reads.
 pub struct MemoryFileEntry {

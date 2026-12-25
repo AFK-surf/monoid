@@ -3098,6 +3098,8 @@ test "a model used up here offers the stations with some left: it stays until on
       t.act(.Button, .Activate, label="Opus 5.5")
       t.run_for(ui::move_most_ms)
       cl_must(t.find(said).is_some() && t.query(.Button, label="使用") is None, "\{win.0}: stays, said why")
+      // (saved as it is made, it waits here all the same: gone on with here is confirmed)
+      cl_must(sffixture::new_fix.model == (if instant { "claude-sonnet-5" } else { "claude-opus-5-5" }) && (!instant || t.query(.Button, label="确认").is_some()), "\{win.0}: not switched yet, \{sffixture::new_fix.model}")
       let choose = fn(now : String, to : String) {
         t.click(.Button, label="选择 station: " + now)
         t.run_for(ui::move_most_ms)
@@ -3112,6 +3114,27 @@ test "a model used up here offers the stations with some left: it stays until on
       t.click(.Button, label="使用")
       t.run_for(ui::move_most_ms)
       cl_must(t.find("新对话将在 Cedar 上运行").is_some() && model_calls(calls, "pick.borrow").length() == 1, "\{win.0}: begun there")
+    }
+  }
+}
+
+test "a model used up here is switched to at once by nothing but 确认 where picks are saved as they are made, and dropped as the panel shuts" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    for confirmed in [true, false] {
+      let (t, src, calls) = cl_at("newchat-model", win.1, win.2)
+      cl_set(t, src, ["modelInstant"], true)
+      sffixture::new_fix.route = "start"
+      sffixture::new_fix.used_up = true
+      t.click(.Button, label="Sonnet 5")
+      t.run_for(ui::move_most_ms)
+      cl_must(sffixture::new_fix.model == "claude-sonnet-5" && t.query(.Button, label="确认") is None, "\{win.0}: one with some left is saved at once")
+      t.act(.Button, .Activate, label="Opus 5.5")
+      t.run_for(ui::move_most_ms)
+      let saves = model_calls(calls, "pick.save").length()
+      if confirmed { t.click(.Button, label="确认") } else { t.key(ui::key_escape) }
+      t.run_for(ui::move_most_ms)
+      cl_must(model_calls(calls, "pick.save").length() == saves + (if confirmed { 1 } else { 0 }), "\{win.0}: saved only as confirmed")
+      cl_must(sffixture::new_fix.model == (if confirmed { "claude-opus-5-5" } else { "claude-sonnet-5" }), "\{win.0}: \{sffixture::new_fix.model}")
     }
   }
 }

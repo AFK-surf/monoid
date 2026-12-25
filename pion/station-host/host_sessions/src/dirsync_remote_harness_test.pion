@@ -264,7 +264,7 @@ fn ds_open_station(
   match remoting.hosts {
     Some(h) => {
       let _ = h.remote.start(remoting.root, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-      let _ = h.actors.call_raw("#remote", "attached", [], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+      let _ = h.actors.call_raw("#remote", "attached", [], fn(_ : Result[base_codec::Json, String]) -> Unit { () })
       let _ = h.jobs.memory_seen(remoting.host_pressure(), fn(_ : Result[base_codec::Json, String]) -> Unit { () })
       remoting.resume_jobs_queue()
     }

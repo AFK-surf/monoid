@@ -94,10 +94,6 @@ pub fn comma_thread_ts_of(task : String) -> String {
   hi.to_string() + "." + pad6(lo)
 }
 
-pub fn comma_session_key(connect_id : String, task : String) -> String {
-  connect_id + ":TASK:" + comma_thread_ts_of(task)
-}
-
 pub fn comma_seq_ts(seq : Int64) -> String {
   seq.to_string() + ".000000"
 }

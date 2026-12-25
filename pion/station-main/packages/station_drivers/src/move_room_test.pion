@@ -5,7 +5,6 @@ fn move_room_week(used : Int, resets : Int64) -> Option[ProfileQuota] {
     state: "ok",
     windows: [QuotaWindow::{ label: "weekly", used_percent: used, resets_at: Some(resets), minutes: Some(10080), model_scope: None }],
     scoped: [],
-    resets: [],
     credits: None,
     extra_usage: None,
     detail: None,

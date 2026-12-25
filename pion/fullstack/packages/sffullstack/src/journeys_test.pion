@@ -152,7 +152,7 @@ fn fs_send_journey(seed : Int) -> Option[String] {
 fn fs_read_journey(seed : Int) -> Option[String] {
   let fs = Fs::new(seed)
   let th = fs_chat_of_three(fs)
-  match fs.st.store.set_read(FS_ME, th, 1L, fs.st.now) {
+  match fs.st.mark_read(th, 1L) {
     Ok(_) => ()
     Err(e) => return Some("station: " + e.message)
   }
@@ -251,7 +251,7 @@ fn fs_drawn_picture(t : ui::Tester, name : String) -> Bool {
 fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
   let fs = Fs::new(seed)
   let th = fs_chat_of_three(fs)
-  match fs.st.store.set_read(FS_ME, th, 1L, fs.st.now) {
+  match fs.st.mark_read(th, 1L) {
     Ok(_) => ()
     Err(e) => return Some("station: " + e.message)
   }
@@ -328,7 +328,7 @@ fn fs_live_journey(seed : Int, motion : Bool) -> Option[String] {
   let journey = if motion { "live" } else { "live_reduced" }
   let fs = Fs::new(seed, motion=motion)
   let th = fs_chat_of_three(fs)
-  match fs.st.store.set_read(FS_ME, th, 3L, fs.st.now) {
+  match fs.st.mark_read(th, 3L) {
     Ok(_) => ()
     Err(e) => return Some("station: " + e.message)
   }

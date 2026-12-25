@@ -210,14 +210,6 @@ pub fn card_replaced_by(db : sql_db::Db, thread : Int64, n : Int64) -> Result[Op
   load_card_event_row(db, thread, asked)
 }
 
-pub fn Store::card_ended_by_message(self : Store, thread : Int64, n : Int64) -> Result[Option[CardEventRow], sql_db::SqlError] {
-  card_ended_by_message(self.db, thread, n)
-}
-
-pub fn Store::card_replaced_by(self : Store, thread : Int64, n : Int64) -> Result[Option[CardEventRow], sql_db::SqlError] {
-  card_replaced_by(self.db, thread, n)
-}
-
 /// Look up one `(session, thread)` membership without enumerating `session_threads`.
 pub fn session_thread_by_id(db : sql_db::Db, session : String, thread : Int64) -> Result[Option[SessionThreadRow], sql_db::SqlError] {
   match db.first(
@@ -232,10 +224,6 @@ pub fn session_thread_by_id(db : sql_db::Db, session : String, thread : Int64) -
     }))
     None => Ok(None)
   }
-}
-
-pub fn Store::session_thread_by_id(self : Store, session : String, thread : Int64) -> Result[Option[SessionThreadRow], sql_db::SqlError] {
-  session_thread_by_id(self.db, session, thread)
 }
 
 fn card_waits_store(db : sql_db::Db, thread : Int64, n : Int64) -> Result[Bool, sql_db::SqlError] {
@@ -320,12 +308,4 @@ pub fn pending_card_header_if_ready(db : sql_db::Db, thread : Int64) -> Result[P
     },
     fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
   )
-}
-
-pub fn Store::pending_card_header(self : Store, thread : Int64) -> Result[Option[CardHeaderRow], sql_db::SqlError] {
-  pending_card_header(self.db, thread)
-}
-
-pub fn Store::pending_card_header_if_ready(self : Store, thread : Int64) -> Result[PendingCardHeader, sql_db::SqlError] {
-  pending_card_header_if_ready(self.db, thread)
 }

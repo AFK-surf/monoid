@@ -71,3 +71,37 @@ test "an unnamed Slack DM's chat and message hits are a DM in the viewer's langu
     }
   }
 }
+
+test "a chat only its station has says when it was last active, and says it again as the clock moves" {
+  let rt = effect::Runtime::new()
+  let remote = HeldStation::new()
+  let core = ws_search_core(rt, remote)
+  core.lang = "en"
+  rt.advance(10 * 86400000)
+  let now = rt.now()
+  let at = now - 120000L
+  let _ = ws_search(core, 1, "deploy")
+  let _ = rt.run_ready()
+  rt.advance(SEARCH_SETTLE_MS)
+  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
+    "{\"chat\":\"undated\",\"thread\":3,\"title\":\"deploy\",\"text\":\"\",\"at\":null,\"archived\":true}," +
+    "{\"chat\":\"older\",\"thread\":4,\"title\":\"deploy\",\"text\":\"\",\"at\":" + (at - 3600000L).to_string() + ",\"archived\":true}," +
+    "{\"chat\":\"newer\",\"thread\":5,\"title\":\"deploy\",\"text\":\"\",\"at\":" + at.to_string() + ",\"archived\":true}]}]}")
+  let _ = rt.run_ready()
+  let value = ws_search(core, 2, "deploy")
+  let ids : Array[String] = []
+  for item in present::cj_arr(value, "items") { ids.push(search_text(item, "id")) }
+  ss_must(ids.join(",") == "newer,older,undated", "the latest first: " + ids.join(","))
+  let ago = fn(v : base_codec::Json, id : String) -> String {
+    search_text(present::cj_at(present::cj_at(sht_chat(v, id), "time"), "lastActiveAt"), "ago")
+  }
+  let said = ago(value, "newer")
+  ss_must(said != "" && ago(value, "older") != "" && ago(value, "older") != said, "each says its time: " + base_codec::json_stringify(value))
+  ss_must(ago(value, "undated") == "", "one with no time says none")
+  rt.advance(300000)
+  core.refresh_search_times()
+  let after = ago(ws_search(core, 3, "deploy"), "newer")
+  let pushed = ws_search_pushed(core, 2)
+  ss_must(after != "" && after != said && pushed.contains("\"" + after + "\""), "said again as time passes: " + said + " then " + after + ": " + pushed)
+  core.stop()
+}

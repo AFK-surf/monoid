@@ -53,11 +53,14 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Chat(_)) => "chat;" + head.stringify()
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
+    Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
     Some(core_bus::TypedView::UsageWorkload(_)) => "usageWorkload;" + head.stringify()
     Some(core_bus::TypedView::UsageRecap(_)) => "usageRecap;" + head.stringify()
     Some(core_bus::TypedView::Usage(_)) => "usage;" + head.stringify()
     Some(core_bus::TypedView::Connects(_)) => "connects;" + head.stringify()
+    Some(core_bus::TypedView::ProfilesOverview(_)) => "profilesOverview;" + head.stringify()
+    Some(core_bus::TypedView::ModelCache(_)) => "modelCache;" + head.stringify()
     Some(core_bus::TypedView::Connect(_)) => "connect;" + head.stringify()
     Some(core_bus::TypedView::Station(_)) => "station;" + head.stringify()
     Some(core_bus::TypedView::StationPart(_)) => "stationPart;" + head.stringify()
@@ -283,6 +286,30 @@ test "a vault item's uses are found by its typed head" {
   match typed_of(head) {
     Some(core_bus::TypedView::VaultUses(v)) => if !physical_equal(v, snap) || v.uses[0].session != "s" { panic("another view") }
     _ => panic("its uses not found by its value")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "what is said of monoid.link chats is found by its typed head, and let go of with it" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("linkRooms")
+  let j = base_codec::json_obj([
+    ("more", base_codec::json_str("i")),
+    ("items", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("s"))])])),
+  ])
+  let snap = core_bus::typed_link_rooms_from_base(j)
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::LinkRooms(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("not taken") }
+  guard s.value is Some(head) else { panic("no value") }
+  if head.stringify() != "{\"more\":\"i\"}" { panic("its head: " + head.stringify()) }
+  match typed_of(head) {
+    Some(core_bus::TypedView::LinkRooms(v)) => if !physical_equal(v, snap) || v.items[0].channel != "s" { panic("another view") }
+    _ => panic("its rows not found by its value")
   }
   tw_off()
   serve_end()

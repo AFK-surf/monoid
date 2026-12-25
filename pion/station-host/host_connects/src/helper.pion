@@ -15,7 +15,6 @@ extern "C" fn hc_helper_symlink(target : Ptr, link_path : Ptr) -> Int
 extern "C" fn hc_helper_file_mode(path : Ptr) -> Int
 
 let HELPER_APP : String = "still.fail Helper.app"
-let HELPER_PROGRAM : String = "/Contents/MacOS/stillfail-helper"
 let HELPER_LOCAL_NETWORK : String = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
 let HELPER_CODE_FILES : Array[String] = [
   "Contents/MacOS/stillfail-helper",

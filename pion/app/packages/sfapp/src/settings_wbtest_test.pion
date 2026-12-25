@@ -1049,7 +1049,7 @@ test "settings: a station's network not open yet waits at the end of its metric 
   let t = stations_unread_net()
   // Willow's line 2: semantic meters on the left, compact network waiting bones flush right on the same line band
   let (mem_x, mem_y, mem_w, mem_h) = collections::opt_unwrap(t.rect_of("5.8G"))
-  let line = sf::theme().p.line >> 8
+  let line = sf::skeleton_bone_color() >> 8
   let bars = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.4 >> 8 == line && r.0 > mem_x + mem_w && r.1 >= mem_y - 2.0 && r.1 + r.3 <= mem_y + mem_h + 4.0
   })

@@ -205,7 +205,9 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
     }
     _ => return
   }
-  let next = j_set_field(base_codec::json_obj(held), "updates", updates)
+  // (how its own update goes held over the row: overview_updates_held.pion)
+  let settled = updates_settled(updates)
+  let next = j_set_field(base_codec::json_obj(held), "updates", settled.unwrap_or(updates))
   let rows_before = self.rows_tables()
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -231,6 +233,7 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
     sql::SqlResult::Ok(())
   }) {
     sql::SqlResult::Ok(_) => {
+      let _ = self.overview_readings.hold_updates(self.db.id, st, if settled.is_some() { Some(updates) } else { None })
       self.clear_station_overview_baselines(st)
       self.rows_account_step(st, rows_before, self.rows_tables())
       self.outbox.tell(overview_changed(st))
@@ -319,7 +322,7 @@ fn ClientCore::software_batch_overview_read(self : ClientCore, st : String, seq 
     return
   }
   batch.wait_read_after = 0
-  match self.overview_held(st) {
+  match self.overview_held_now(st) {
     Some(o) => self.software_batch_state(batch, base_codec::json_arr(present::cj_arr(o, "updates")), false)
     None => ()
   }
@@ -498,7 +501,7 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
   let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, skip_station: false, waiting: "", in_flight_id: "", saw_updating: false, saw_done_updates: None, saw_moved_no_start: false, wait_read_after: 0, pre_read_id: "", cancel_pending_id: "", cancel_pending_idle: None, cancel_pending_overview: None, timer: None, begun: None }
   self.software_batches.set(st, batch)
   // (the first it will update shown under way from the press, as the station's overview kept says it)
-  match self.overview_held(self.membership.canonicalize(st, fallback_ws=self.workspace)) {
+  match self.overview_held_now(self.membership.canonicalize(st, fallback_ws=self.workspace)) {
     Some(o) =>
     match software_batch_first(present::cj_arr(o, "updates")) {
       Some(first) => {

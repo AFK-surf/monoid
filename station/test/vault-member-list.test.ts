@@ -36,7 +36,7 @@ function fixture() {
   for (const v of visible) vaults.putVault(v as never);
   const item = { ws: "w", vault: "alice-1", id: "one", version: 0, epoch: 0 };
   vaults.putItem(item as never);
-  const handlers = routes({ vaults, lock: (ws) => ws === "w" ? { ws: "w" } as never : null });
+  const handlers = routes({ vaults, lock: (ws) => ws === "w" ? { ws: "w", members: new Map() } as never : null });
   const read = async (path: string) => {
     vaultRows = 0;
     const request: Request = { method: "GET", path, query: [], headers: {}, body: Buffer.alloc(0),

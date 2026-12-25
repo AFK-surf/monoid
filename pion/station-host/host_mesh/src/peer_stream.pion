@@ -799,7 +799,7 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
           self.give_up_dial(q.call_id)
           q.answer = None
           self.sync_offline_note(q.peer, now)
-          reply.tell_unreached("the other station did not answer: its connection timed out", stopped=false)
+          reply.tell_unreached(q.unsent_words(NOT_CONNECTED_ERR), stopped=false)
         }
         None => ()
       }

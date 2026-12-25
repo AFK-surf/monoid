@@ -70,7 +70,7 @@ test "actor live: the sizes are those of the remoting's, the owner's and the poo
   let logged = r.events.log.append("e", "{}", base_codec::json_obj([]), clock[0], None)
   owner.waiting.set("chat:c-live", WaitingTimer::{ due_mono_ms: 1L, seconds: 1L })
   let _ = pool.held.fetch_add(1)
-  r.events.set_told_overview("al-overview", "abcde")
+  r.events.set_told_overview("al-overview", OverviewDoc::read("abcde"))
   let got = actor_sizes(r, owner, [pool])
   debug_assert(got.told_overviews_bytes == empty.told_overviews_bytes + 5, "the overviews told")
   let (ends, noticed, units) = r.jobs_ends.live_sizes()

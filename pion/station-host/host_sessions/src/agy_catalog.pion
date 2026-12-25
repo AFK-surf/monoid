@@ -113,7 +113,7 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
     None
   }
   let base = station_drivers::OpenOptions::new("models-" + p.id, p, cwd, "", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
-  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), sep: sep, data_dir: data, station_env: station_environment() }
+  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), sep: sep, data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
   let spec = station_drivers::build_agy_launch(opts)?
   let env : Map[String, String] = Map::new()
   for kv in spec.env { env.set(kv.0, kv.1) }

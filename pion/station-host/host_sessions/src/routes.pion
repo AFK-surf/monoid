@@ -48,7 +48,8 @@ pub enum Command {
   Entries(String)
   CloseCard(String,String)
   SetTitle(String,String)
-  Settings(String,String)
+  // Its session, what is asked, and the language it was asked in (`stillfail-lang`; "": none said).
+  Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
@@ -101,6 +102,7 @@ pub enum Request {
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
   CrossStationHandoffDone(CrossStationHandoffOutcome)
+  NativeChatHandoffStage(Int64, String, HandoffStage)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
   CancelHandoff(String)
@@ -124,7 +126,6 @@ pub enum Request {
   CascadeDeleteStep(Int64)
   CascadeCommitShared(CascadeSharedCommit)
   CascadeDeleteDone(Int64, host_http::Reply)
-  PostProgress(String, String, Bool)
   // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
@@ -145,7 +146,6 @@ pub enum Request {
   RunnerReady(String, String, Option[String])
   // A thread's command for a session, taken as delivered (thread_command.pion): its session, the command, and the
   // message saying it (thread, n).
-  ThreadCommandAsked(String, ThreadCommand, Int64, Int64)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   // Reconcile persisted station_home_ws & session ws ownership: (curr_home, move_from, move_kind, reply)
@@ -636,7 +636,8 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }))
     routes.pattern("POST","/admin-api/sessions/:key/settings",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body)), done) })
+      let lang = req.head.header("stillfail-lang").unwrap_or("")
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body),lang), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/archive",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))

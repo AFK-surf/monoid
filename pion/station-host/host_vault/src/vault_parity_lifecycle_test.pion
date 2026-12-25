@@ -22,6 +22,12 @@ fn lc_db() -> sql_db::Db {
   db
 }
 
+// The owner of a plain item takes a chat's grant back by the member route's own path: whether it went.
+fn lc_take_back(db : sql_db::Db, ws : String, id : String, email : String) -> Bool {
+  let body = base_codec::json_obj([("request", text(id)), ("kind", text("grant"))])
+  match f6_actor("").revoke_grant_plain(db, ws, email, body, 1000L) { Ok(ids) => ids.length() == 1; Err(_) => false }
+}
+
 fn lc_seed_plain_grant(
   db : sql_db::Db,
   ws : String,
@@ -83,8 +89,9 @@ test "parity(vault-once-handover): claim_plain one-use grant spent once, second 
   db.close()
 }
 
-test "parity(vault-grant-forget-bounded): revoke_plain deletes only (ws,id) for owner via PK, preserves other workspaces and non-plain grants" {
+test "parity(vault-grant-forget-bounded): taking a plain grant back deletes only (ws,id) for its owner via PK, preserves other workspaces and non-plain grants" {
   let db = lc_db()
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@x.test',NULL)", [])
   lc_seed_plain_grant(db, "w1", "mine", "s1", "alice@x.test", "i1", "chat", 5000L, 5000L, 0L)
   lc_seed_plain_grant(db, "other", "mine", "s1", "alice@x.test", "i1", "chat", 5000L, 5000L, 0L)
   let _ = db.run("INSERT INTO vault_grants(ws,id,session,body) VALUES('w1','enc1','s1',?)", [text("{\"request\":{\"owner\":\"alice@x.test\"},\"grant\":{\"vault\":\"v_enc\"}}")])
@@ -94,11 +101,11 @@ test "parity(vault-grant-forget-bounded): revoke_plain deletes only (ws,id) for 
   for r in plan { if row_text(r, "detail").contains("ws=? AND id=?") { uses_pk = true } }
   debug_assert(uses_pk, "delete uses PK (ws,id)")
   // Wrong owner cannot revoke
-  debug_assert(match revoke_plain(db, "w1", "mine", "bob@x.test") { Ok(false) => true; _ => false }, "wrong owner no-op")
-  // Non-plain grant untouched by revoke_plain
-  debug_assert(match revoke_plain(db, "w1", "enc1", "alice@x.test") { Ok(false) => true; _ => false }, "non-plain untouched")
+  debug_assert(!lc_take_back(db, "w1", "mine", "bob@x.test"), "wrong owner no-op")
+  // Non-plain grant untouched
+  debug_assert(!lc_take_back(db, "w1", "enc1", "alice@x.test"), "non-plain untouched")
   // Owner revokes w1/mine without touching other/mine
-  debug_assert(match revoke_plain(db, "w1", "mine", "Alice@X.test") { Ok(true) => true; _ => false }, "owner revokes w1/mine")
+  debug_assert(lc_take_back(db, "w1", "mine", "Alice@X.test"), "owner revokes w1/mine")
   debug_assert(db.first("SELECT 1 FROM vault_grants WHERE ws='other' AND id='mine'", []).unwrap_or(None).is_some(), "other workspace grant preserved")
   debug_assert(db.first("SELECT 1 FROM vault_grants WHERE ws='w1' AND id='enc1'", []).unwrap_or(None).is_some(), "encrypted grant preserved")
   db.close()
@@ -124,7 +131,7 @@ test "a browser restart resumes only a spent, active, session-owned one-use gran
   debug_assert(resume(other,1001L).is_err(),"different chat cannot resume a grant")
   debug_assert(claim_plain(db,owner,"w1","r1","browser",1001L,plain).is_err(),"ordinary second use refused")
   debug_assert(resume(owner,4600L).is_err(),"expired install cannot be resumed")
-  let _ = revoke_plain(db,"w1","r1","alice@x.test")
+  let _ = db.run("DELETE FROM vault_grants WHERE ws='w1' AND id='r1'",[])
   debug_assert(resume(owner,1001L).is_err(),"revoked install cannot be resumed")
   db.close()
 }
@@ -173,7 +180,7 @@ test "parity(vault-restore-startup): restore_plain keyset batching removes expir
   db.close()
 }
 
-test "parity(vault-keeper-and-held): claim_plain idle renewal vs fixed deadline, GrantStore session isolation/expiry/revoke" {
+test "parity(vault-keeper-and-held): claim_plain idle renewal vs fixed deadline" {
   let db = lc_db()
   let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@x.test',NULL)", [])
   let _ = db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','i1','alice@x.test',0,?)", [text("{\"id\":\"i1\",\"owner\":\"alice@x.test\",\"kind\":\"token\",\"name\":\"API\",\"fields\":{\"value\":\"sk_idle\"},\"listing\":{\"name\":\"API\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[]}}")])
@@ -185,42 +192,6 @@ test "parity(vault-keeper-and-held): claim_plain idle renewal vs fixed deadline,
   debug_assert(r_idle.until == 4600L, "idle grant renewed to now + 3600")
   let r_fixed = match claim_plain(db, c1, "w1", "g_fixed", "env", 1000L, fn() -> Bool { true }) { Ok(r) => r; Err(e) => panic(grant_error(e)) }
   debug_assert(r_fixed.until == 1500L, "fixed grant stays at exp")
-  // station_vault::GrantStore session isolation, list_for_session, revoke_session, and expiry
-  let gs = station_vault::GrantStore::new()
-  let sf : Map[String, String] = Map::new()
-  sf.set("value", "sk_secret_val")
-  let sec = station_vault::VaultSecret::{ kind: "token", name: "Tok", fields: sf }
-  debug_assert(gs.register(station_vault::GrantRecord::{
-    id: "ga",
-    session: "s1",
-    mode: station_vault::DeliveryMode::Env,
-    grant_scope: station_vault::GrantScope::Chat,
-    hosts: [],
-    env_var: None,
-    secret: sec,
-    expires_sec: 5000L,
-    idle_sec: 0L,
-    uses: 0,
-    revoked: false,
-  }, 1000L).is_ok(), "register ga")
-  debug_assert(gs.register(station_vault::GrantRecord::{
-    id: "gb",
-    session: "s2",
-    mode: station_vault::DeliveryMode::Env,
-    grant_scope: station_vault::GrantScope::Chat,
-    hosts: [],
-    env_var: None,
-    secret: sec,
-    expires_sec: 5000L,
-    idle_sec: 0L,
-    uses: 0,
-    revoked: false,
-  }, 1000L).is_ok(), "register gb")
-  debug_assert(gs.list_for_session("s1", 1000L).length() == 1, "s1 sees only ga")
-  debug_assert(gs.list_for_session("s2", 1000L).length() == 1, "s2 sees only gb")
-  debug_assert(gs.revoke_session("s1") == 1, "revoke s1")
-  debug_assert(gs.list_for_session("s1", 1000L).length() == 0 && gs.list_for_session("s2", 1000L).length() == 1, "s2 untouched")
-  debug_assert(gs.purge_expired(6000L) == 1 && gs.len() == 0, "purge_expired clears expired")
   db.close()
 }
 
