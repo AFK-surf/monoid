@@ -371,7 +371,8 @@ fn left_there(real : String, target : station_replica::NormalizedS3Target, all :
   let held = delete_target_scope(target)
   let takers = takers_at(all, held)
   for ws in station_store::cloud_pinned_ws(db, held).unwrap_or([]) {
-    if takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
+    // (what `ws` does not read there is refused it: never its to let go)
+    if !station_replica::reads_ws(target, ws) || takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
     out.push((ws, station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)))
   }
   db.close()
