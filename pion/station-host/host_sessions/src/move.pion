@@ -1003,7 +1003,7 @@ fn MoveHandle::hand_with(
       }
       let platform = match db.all("SELECT DISTINCT ts.connect, t.surface FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 50",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(ks)))]) { Ok(rows) => { let out : Array[(String,String)] = []; for r in rows { out.push((text_column(r,"connect"),text_column(r,"surface"))) }; Ok(out) }; Err(e) => Err(e.message) }
       db.close()
-      connects_to_carry = pack_chat_connects_described(data,here,home,ws,lang,chat_label,platform?,to=to,moved_connects=moved_connects)?
+      connects_to_carry = pack_chat_connects_described(data,here,home,ws,lang,chat_label,platform?,to=to,moved_connects=moved_connects,stopped_for=stopped_for)?
       ks
     }
     Err(e) => return Err(e.message)
@@ -1236,18 +1236,18 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         self.sizes.set_quiet(true)
         let (here_id,home_ws) = here_of(plane)
         let (go_peer_accounts, go_peer_accounts_err) = fetch_peer_accounts(w,data,plane,here_id,ws,to)
+        let (go_peer_settings, go_peer_settings_err) = fetch_peer_settings(w,data,plane,ws,to)
         match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
           Ok(pdb) => {
             let sname = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
-            let (peer_settings, peer_settings_err) = fetch_peer_settings(w,data,plane,ws,to)
             self.publish_held_plan_with(ws, to, fn() -> Result[host_upkeep::MoveSnapshot,String] {
-              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err)
+              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=go_peer_settings,peer_settings_err=go_peer_settings_err,sizes=Some(self.sizes),peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err)
             })
             pdb.close()
           }
           Err(_) => ()
         }
-        self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history,wait_busy=wait_busy,peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err,skip_modules=skip_modules.to_array())
+        self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history,wait_busy=wait_busy,peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err,skip_modules=skip_modules.to_array(),peer_settings=go_peer_settings,peer_settings_err=go_peer_settings_err)
         self.sizes.set_quiet(false)
         update_hold.release()
       }
@@ -1315,6 +1315,12 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             let bfields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("move.back")),("workspace",base_codec::json_str(ws)),("module",base_codec::json_str(mod_name)),("id",base_codec::json_str(key)),("to",base_codec::json_str(here)),("told",base_codec::json_str(told))]
             if mod_name == "chats" && ask_history { bfields.push(("askHistory",base_codec::json_bool(true))) }
             if mod_name == "chats" && (history == "with" || history == "without") { bfields.push(("history",base_codec::json_str(history))) }
+            if mod_name == "chats" {
+              match host_upkeep::back_chat_stopped_for(data,here,ws,from,key) {
+                Some(sf) => bfields.push(("stoppedFor",sf))
+                None => ()
+              }
+            }
             match self.ask_step(lang,plane,ws,from,base_codec::json_obj(bfields),told) {
               Ok(_) => if mod_name == "chats" { chat_back_shown(data,lang,plane,ws,from,key) } else { Ok(()) }
               Err(e) => Err(e)
@@ -1374,10 +1380,11 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         else if self.hand_end(data,key,req.peer) == host_upkeep::HandEnd::Went { Ok(()) }
         else {
           let (_,home) = here_of(plane)
+          let stopped_for = stopped_for_of_back(request)
           self.asked_chat_back_with(
             data, home, req.workspace, key, lang, request, host_upkeep::HISTORY_ASK_BYTES,
             fn(ks : Array[String], nh : Bool) -> Result[Unit, String] {
-              self.hand(w, data, plane, box, req.peer, name, req.workspace, key, no_history=nh, keys_override=Some(ks))
+              self.hand(w, data, plane, box, req.peer, name, req.workspace, key, stopped_for=stopped_for, no_history=nh, keys_override=Some(ks))
             },
             fn(k : String) -> Unit { self.told_unused(w, data, plane, req.workspace, k) },
           )

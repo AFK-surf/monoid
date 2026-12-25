@@ -92,9 +92,14 @@ fn viz_tone_color(tone : String, idx : Int) -> Int64 {
 
 ///|
 fn viz_fmt_num(v : Double, unit : String) -> String {
+  if !viz_is_finite(v) {
+    return ""
+  }
   let abs_v = v.abs()
-  let num_str = if (v - dmath::round_half_up(v)).abs() < 0.005 {
-    dmath::round_half_up(v).to_int().to_string()
+  let num_str = if abs_v >= 1.0e15 {
+    dmath::format_double_shortest(v)
+  } else if (v - dmath::round_half_up(v)).abs() < 0.005 {
+    dmath::round_half_up(v).to_int64().to_string()
   } else if abs_v >= 100.0 {
     dmath::format_double_shortest((dmath::round_half_up((v * 10.0)) / 10.0))
   } else {

@@ -341,7 +341,7 @@ fn CloudArchive::evict_now(self : CloudArchive, db : sql_db::Db, anchor : String
 /// A round's letting go (`upkeep`), after what it checked (`prepare_evict_if_due`): each still due and as it was checked
 /// let go in one run with no ask answered between two (no `yield_asks`), the copies told once of them all, then their
 /// files removed. How many went.
-fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared : Array[PreparedEvict], now : Int64, days : Int) -> Int {
+fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared : Array[PreparedEvict], now : Int64, days : Int, kept : Int64) -> Int {
   let committed : Array[PreparedEvict] = []
   let all_threads : Array[Int64] = []
   let all_members : Array[String] = []
@@ -351,7 +351,7 @@ fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared :
       // (a stop: those let go already are told and removed, the rest wait for the next round)
       if self.is_stopping() { break }
       let went = match self.still_due(db, prep, now, days) {
-        Ok(true) => self.commit_evict(db, prep, cooldown_at=Some(now))
+        Ok(true) => self.commit_evict(db, prep, cooldown_at=Some(kept))
         Ok(false) => Ok(false)
         Err(e) => Err(e)
       }
@@ -498,5 +498,12 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
     if !looked.contains(anchor) { self.evict_cursor = before.get(anchor).unwrap_or(None); break }
   }
   if prepared.length() == 0 { return 0 }
-  self.evict_prepared(db, prepared, now, days)
+  // (kept as let go earlier by what a round after a cut one waits less: a station started again, as every release does,
+  // waits the same)
+  let every = self.cfg.evict_every_ms
+  let kept = if over && every > CLOUD_EVICT_CUT_EVERY_MS { now - every + CLOUD_EVICT_CUT_EVERY_MS } else { now }
+  let gone = self.evict_prepared(db, prepared, now, days, kept)
+  // (of the round whose time is kept, as `last_evict_at`: one that let none go leaves both as they were)
+  if gone > 0 { self.evict_cut = over }
+  gone
 }

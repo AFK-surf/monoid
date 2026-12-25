@@ -133,7 +133,7 @@
 //    write of `write-classes.json` (a station's or the cloud's alone, never shown at once; one named in a comment is
 //    none), or hands on to a `let` or helper `fn` naming one (two hops, `r18Expand`), each say it: `busy=` (a button's
 //    ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a condition
-//    naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
+//    naming a write on its way (`R18_RING`), or its words while it is
 //    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. Its press is its `press=` or
 //    the argument it stands at (`R18_PRESS_AT`), never its look or what it holds (`control=`, a control inside it
 //    answering for itself). A write it hands on to, and one a row, choice or chooser asks itself (all but `R18_TURNS`),
@@ -378,7 +378,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 const R22_UNTYPED_MOST = 91;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 6;
+const R22_BRIDGE_MOST = 5;
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
@@ -1955,6 +1955,9 @@ function controlCalls(raw, code) {
   return out;
 }
 
+/// Rule 18: what shows a write on its way: a ring, one where words or an icon were, a doing mark or a bar.
+const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|stop_mark_node|doing_mark_node|progress_node)\s*\(`;
+
 /// Rule 18: the names saying a write is on its way in `expr`.
 function inflightOf(expr) {
   return [...new Set([...expr.matchAll(R18_INFLIGHT)].map((m) => m[0].replace(/\s*\($/, "")))];
@@ -1973,9 +1976,9 @@ function r18Shows(c, code, names) {
     const starting = placed[3];
     if (starting && !/^fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(starting.code.trim())) return true;
   }
-  if (/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(c.code)) return true;
+  if (new RegExp(R18_RING).test(c.code)) return true;
   const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
-  for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
+  for (const m of before.matchAll(new RegExp(String.raw`\b([\w.]+)\.(?:show|pick)\(([^\n]*?)${R18_RING}`, "g"))) {
     const signals = inflightOf(m[2].split(/,\s*fn\b/)[0]);
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
   }
@@ -1988,7 +1991,7 @@ function r18Shows(c, code, names) {
     const close = closeOf(code, open);
     if (close > c.at) continue;
     const whole = code.slice(open, close + 1);
-    if (!/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(whole)) continue;
+    if (!new RegExp(R18_RING).test(whole)) continue;
     const args = listParts(code, open + 1, close).map(([a, b]) => code.slice(a, b).trim()).filter((x) => !/^[a-z_]+\s*=(?!=)/.test(x));
     const signals = inflightOf(args[0] ?? "");
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
@@ -2466,7 +2469,7 @@ function r18MenuShownOf(env, server) {
   for (const f of env.parsed) {
     const { code, str } = f;
     const sites = [];
-    for (const m of code.matchAll(/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/g)) {
+    for (const m of code.matchAll(new RegExp(R18_RING, "g"))) {
       const open = m.index + m[0].length - 1;
       const start = code.lastIndexOf("\n", m.index) + 1;
       const end = Math.min(code.length, closeOf(code, open) + 1);
@@ -2475,7 +2478,7 @@ function r18MenuShownOf(env, server) {
     for (const m of code.matchAll(/\.(?:show|pick)\s*\(/g)) {
       const open = m.index + m[0].length - 1;
       const close = closeOf(code, open);
-      if (/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/.test(code.slice(open, Math.min(code.length, close + 1)))) {
+      if (new RegExp(R18_RING).test(code.slice(open, Math.min(code.length, close + 1)))) {
         // Only the first positional argument (the condition, which may itself be a `fn() { ... }` closure), never the
         // body closure argument (which may hold unrelated actions).
         const parts = listParts(code, open + 1, close);
@@ -3541,6 +3544,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const action = (look) => `sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {\n  ${look}\n  sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { lit } else { words } }) |> ignore\n})`;
     assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
     assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
+    assert(r18(action("sf::words_at_work_node(k, words, doing, style)")).length === 0, "rule 18: a spinner where its words were passes");
+    assert(r18('a.show(busy, fn(s) { sf::words_spinner_node(s, size, ink) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a spinner of words' size just before it passes");
     assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
     assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
     assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, shut, disabled=fn() { busy.get() })').length === 0, "rule 18: Cancel kept still beside the one that turns passes");

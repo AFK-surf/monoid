@@ -1,6 +1,6 @@
 // Unified bounded, symlink-following + realpath-deduplicated Codex rollout walker
 // matching `station/src/read/transcript-soon.ts` (`rolloutUnder`).
-// Shared by both `Finder::rollout` (uncached live-locator) and `Finder::gather_rollouts` (cached replica export).
+// `Finder::rollout` uses `fast_fs()` with a lazy resumable `Rollouts` cursor when `cache_dirs` is true.
 
 import "base_codec"
 import "builders_core"
@@ -15,41 +15,19 @@ struct LocateRolloutState {
   seen_real : Map[String, Bool]
 }
 
-fn Finder::real_with(
-  self : Finder,
-  path : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
-) -> Option[String] {
-  if self.cache_dirs {
-    match self.real_cache.get(path) {
-      Some(known) => return known
-      None => ()
-    }
-  }
-  self.asked = self.asked + 1
-  let found = match sync_fn("fs.realpath", base_codec::json_obj([("path", base_codec::json_str(path))])) {
-    Ok(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  if self.cache_dirs {
-    self.real_cache.set(path, found)
-  }
-  found
-}
-
-fn Finder::walk_rollouts_rec(
+fn Finder::walk_rollouts_rec_fs(
   self : Finder,
   dir : String,
   depth : Int,
   state : LocateRolloutState,
   on_file : (String, String) -> Bool,
   on_failed : (String) -> Unit,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  fs : LocateFs,
 ) -> Unit {
   if state.stopped || depth > LOCATE_ROLLOUT_MAX_DEPTH || state.left <= 0 {
     return
   }
-  let entries = match self.typed_entries_with(dir, sync_fn) {
+  let entries = match (fs.typed_entries)(dir) {
     Some(es) => es
     None => {
       on_failed(dir)
@@ -63,15 +41,15 @@ fn Finder::walk_rollouts_rec(
     state.left = state.left - 1
     let (name, kind) = entries[i]
     let path = self.join([dir, name])
-    if kind == "dir" || (kind != "file" && self.is_dir_with(path, sync_fn)) {
+    if kind == "dir" || (kind != "file" && (fs.stat)(path) == Some("dir")) {
       if depth < LOCATE_ROLLOUT_MAX_DEPTH {
-        let key = match self.real_with(path, sync_fn) {
+        let key = match (fs.real)(path) {
           Some(rp) => rp
           None => continue
         }
         if !state.seen_real.contains(key) {
           state.seen_real.set(key, true)
-          self.walk_rollouts_rec(path, depth + 1, state, on_file, on_failed, sync_fn)
+          self.walk_rollouts_rec_fs(path, depth + 1, state, on_file, on_failed, fs)
         }
       }
     } else if name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
@@ -83,28 +61,126 @@ fn Finder::walk_rollouts_rec(
   }
 }
 
-fn Finder::walk_rollouts_with(
+fn Finder::walk_rollouts_fs(
   self : Finder,
   dir : String,
   on_file : (String, String) -> Bool,
   on_failed : (String) -> Unit,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  fs : LocateFs,
 ) -> Unit {
   let seen : Map[String, Bool] = Map::new()
-  let root_key = match self.real_with(dir, sync_fn) {
+  let root_key = match (fs.real)(dir) {
     Some(rp) => rp
     None => dir
   }
   seen.set(root_key, true)
   let state = LocateRolloutState::{ left: LOCATE_ROLLOUT_MAX_ENTRIES, stopped: false, seen_real: seen }
-  self.walk_rollouts_rec(dir, 1, state, on_file, on_failed, sync_fn)
+  self.walk_rollouts_rec_fs(dir, 1, state, on_file, on_failed, fs)
 }
 
-fn Finder::rollout_with(
+fn Finder::init_rollouts(self : Finder, dir : String, fs : LocateFs) -> Rollouts {
+  let seen : Map[String, Bool] = Map::new()
+  let root_key = match (fs.real)(dir) {
+    Some(rp) => rp
+    None => dir
+  }
+  seen.set(root_key, true)
+  Rollouts::{
+    files: [],
+    failed: [],
+    by_tail: Map::new(),
+    by_tail_upto: Map::new(),
+    stack: [RolloutFrame::{ dir: dir, depth: 1, entries: None, next_idx: 0 }],
+    seen_real: seen,
+    left: LOCATE_ROLLOUT_MAX_ENTRIES,
+    done: false,
+  }
+}
+
+fn Finder::resume_rollouts_fs(
+  self : Finder,
+  r : Rollouts,
+  match_id : Option[String],
+  fs : LocateFs,
+) -> Option[String] {
+  let jsonl_suf = match match_id { Some(id) => id + ".jsonl"; None => "" }
+  let zst_suf = match match_id { Some(id) => id + ".jsonl.zst"; None => "" }
+  while !r.done {
+    if r.left <= 0 || r.stack.length() == 0 {
+      r.done = true
+      return None
+    }
+    let top_idx = r.stack.length() - 1
+    let frame = r.stack[top_idx]
+    if frame.depth > LOCATE_ROLLOUT_MAX_DEPTH {
+      let _ = r.stack.pop()
+      continue
+    }
+    let entries = match frame.entries {
+      Some(es) => es
+      None =>
+      match (fs.typed_entries)(frame.dir) {
+        Some(es) => {
+          frame.entries = Some(es)
+          es
+        }
+        None => {
+          r.failed.push(frame.dir)
+          let _ = r.stack.pop()
+          continue
+        }
+      }
+    }
+    let mut descended = false
+    while frame.next_idx < entries.length() {
+      if r.left <= 0 {
+        r.done = true
+        return None
+      }
+      let i = frame.next_idx
+      frame.next_idx = i + 1
+      r.left = r.left - 1
+      let (name, kind) = entries[i]
+      let path = self.join([frame.dir, name])
+      if kind == "dir" || (kind != "file" && (fs.stat)(path) == Some("dir")) {
+        if frame.depth < LOCATE_ROLLOUT_MAX_DEPTH {
+          let key = match (fs.real)(path) {
+            Some(rp) => rp
+            None => continue
+          }
+          if !r.seen_real.contains(key) {
+            r.seen_real.set(key, true)
+            r.stack.push(RolloutFrame::{ dir: path, depth: frame.depth + 1, entries: None, next_idx: 0 })
+            descended = true
+            break
+          }
+        }
+      } else if name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
+        r.files.push((name, path))
+        match match_id {
+          Some(_) => {
+            if name.ends_with(jsonl_suf) {
+              return Some(path)
+            } else if name.ends_with(zst_suf) {
+              return Some(host_shim::str_slice_bytes(path, 0, path.length() - 4))
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    if !descended {
+      let _ = r.stack.pop()
+    }
+  }
+  None
+}
+
+fn Finder::rollout_fs(
   self : Finder,
   dir : String,
   id : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  fs : LocateFs,
 ) -> Option[String] {
   if self.cache_dirs {
     let found = match self.rollout_cache.get(dir) {
@@ -113,26 +189,24 @@ fn Finder::rollout_with(
         known
       }
       None => {
-        let r = Rollouts::{ files: [], failed: [], by_tail: Map::new() }
-        self.walk_rollouts_with(
-          dir,
-          fn(name : String, path : String) -> Bool {
-            r.files.push((name, path))
-            false
-          },
-          fn(failed_dir : String) -> Unit { r.failed.push(failed_dir) },
-          sync_fn,
-        )
+        let r = self.init_rollouts(dir, fs)
         self.rollout_cache.set(dir, r)
         r
       }
     }
-    return found.find(id)
+    match found.find(id) {
+      Some(hit) => return Some(hit)
+      None => ()
+    }
+    if found.done {
+      return None
+    }
+    return self.resume_rollouts_fs(found, Some(id), fs)
   }
   let jsonl_suf = id + ".jsonl"
   let zst_suf = id + ".jsonl.zst"
   let mut matched : Option[String] = None
-  self.walk_rollouts_with(
+  self.walk_rollouts_fs(
     dir,
     fn(name : String, path : String) -> Bool {
       if name.ends_with(jsonl_suf) {
@@ -146,7 +220,7 @@ fn Finder::rollout_with(
       }
     },
     fn(_failed_dir : String) -> Unit { () },
-    sync_fn,
+    fs,
   )
   matched
 }

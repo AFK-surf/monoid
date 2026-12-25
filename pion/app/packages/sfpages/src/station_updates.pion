@@ -331,9 +331,7 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> c
         sf::words_node(v, version, fn() { su_version }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_updates.pion@stillfail")
       meta.show(auto_shown, fn(a) {
-        sf::style_node(a, fn() { sf::beside }, loc="src/sfpages/station_updates.pion@stillfail")
-        a.show(auto_busy, fn(spin) { sf::spinner_node(spin, size=sf::spinner_size, loc="src/sfpages/station_updates.pion@stillfail") |> ignore }, loc="src/sfpages/station_updates.pion@stillfail")
-        sf::text_action_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() { station_auto_call(core, station) }, style=fn() { if auto_off() { su_version } else { su_auto } }, disabled=auto_off, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+        sf::text_action_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() { station_auto_call(core, station) }, style=fn() { if auto_off() && !auto_busy() { su_version } else { su_auto } }, disabled=auto_off, busy=auto_busy, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_updates.pion@stillfail")
     }, loc="src/sfpages/station_updates.pion@stillfail")
     col.show(fn() { it().detail.unwrap_or("") != "" || software_failed.get(station) is Option::Some(_) }, fn(w) {

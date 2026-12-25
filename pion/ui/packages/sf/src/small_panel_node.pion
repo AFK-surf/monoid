@@ -39,12 +39,13 @@ pub fn ground_node(v : view::View) -> view::View {
 /// 500 at the meta size, the hover's ground where the hand is on it (lit_node); `tone` its look (Quiet: muted words,
 /// the words' ink where the hand is on it; Accent: the accent's words; Filled: those on the accent's pale ground); read
 /// out a button named by its words, `press` done as it is pressed. Its words changed (复制链接 to 已复制), its ground
-/// and its words go together to where they are laid out (button_reshape, as panel_button's). The node.
+/// and its words go together to where they are laid out (button_reshape, as panel_button's). `busy`: while what it does
+/// is under way, a spinner where its words were (words_at_work_node), no press taken. The node.
 
-pub fn panel_button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : PanelTone, loc~ : String = "") -> view::View {
+pub fn panel_button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : PanelTone, busy? : () -> Bool, loc~ : String = "") -> view::View {
   let tone = match tone { Some(x) => x, None => .Plainly }
 
-  headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(v, _) {
+  headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled?=busy, fn(v, _) {
     style_node(v, fn() { if tone == .Filled { panel_button_filled() } else { panel_button_box() } }, loc="src/controls/small_panel_node.pion@ui")
     v.focus_ring_theme(loc="src/controls/small_panel_node.pion@ui") |> ignore
     let hot = fn() { lit_node(v) }
@@ -52,13 +53,17 @@ pub fn panel_button_node(parent : view::View, label : () -> String, press : () -
     if tone != .Filled {
       hover_ground_node(v)
     }
-    let words = words_node(v, label, fn() {
+    let style = fn() {
       match tone {
         PanelTone::Accent | .Filled => panel_button_accent
         .Quiet => if hot() { panel_button_words } else { panel_button_quiet }
         .Plainly => panel_button_words
       }
-    }, loc="src/controls/small_panel_node.pion@ui")
+    }
+    let words = words_node(v, label, style, loc="src/controls/small_panel_node.pion@ui")
+    if busy is Some(on) {
+      words_at_work_node(v, words, on, style, loc="src/controls/small_panel_node.pion@ui")
+    }
     let m = button_moves_for(v, label)
     m.reshapes(v)
     m.moves_with(words, centered=true)

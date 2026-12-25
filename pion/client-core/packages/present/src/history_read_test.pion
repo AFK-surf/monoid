@@ -1,24 +1,26 @@
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "views"
 
 fn hread_context() -> HistoryContext {
   let cx = stream_context()
-  HistoryContext::{ ..cx, offset_min: 0, md_of: fn(text : String) -> (base_codec::Json, String) {
+  HistoryContext::{ ..cx, offset_min: 0, md_of: fn(text : String) -> (core_bus::TypedMd, String) {
     let tree = views::parse_md_ast(text)
-    (tree, md_line_of(tree, text))
+    (core_bus::TypedMd::{ raw: base_codec::json_stringify(tree) }, md_line_of(tree, text))
   } }
 }
 
 fn hread_check(m : HistoryMemo, log : TimelineLog, cx : HistoryContext, before : base_codec::Json) -> base_codec::Json {
   let old = base_codec::json_stringify(before)
   let live = base_codec::json_obj([("loaded", base_codec::json_bool(true))])
-  let fresh = present_history(live, cx, log=Some(log))
-  let raw = present_history(live, cx, memo=Some(m), log=Some(log))
-  if base_codec::json_stringify(raw) != base_codec::json_stringify(fresh) { panic("history diverged at " + log.entries.length().to_string()) }
+  let fresh = hv_json(present_history(live, cx, log=Some(log)))
+  let got = hv_json(present_history(live, cx, memo=Some(m), log=Some(log)))
+  if base_codec::json_stringify(got) != base_codec::json_stringify(fresh) { panic("history diverged at " + log.entries.length().to_string()) }
   let expected = as_shaped("HistoryView", fresh)
-  let got = m.shaped_history(raw)
-  if got is base_codec::Json::Null || base_codec::json_stringify(got) != base_codec::json_stringify(expected) { panic("shaped history") }
+  if got is base_codec::Json::Null || base_codec::json_stringify(got) != base_codec::json_stringify(expected) {
+    panic("shaped history:\ngot=" + base_codec::json_stringify(got) + "\nexp=" + base_codec::json_stringify(expected))
+  }
   for spec in [None, protocol::spec_for_topic("history")] {
     let ops = protocol::diff_keyed(before, got, spec)
     let ref_ops = protocol::diff_keyed(before, expected, spec)
@@ -59,10 +61,11 @@ test "history checkpoints stop at independent turns and recheck both directions 
       let _ = log.put(log.entries.length(), e)
       shown = hread_check(m, log, cx, shown)
     }
-    let same = hread_check(m, log, cx, shown)
-    if !physical_equal(hw_arr(shown, "items"), hw_arr(same, "items")) { panic("unchanged items walked twice") }
+    let same = present_history(base_codec::json_obj([("loaded", base_codec::json_bool(true))]), cx, memo=Some(m), log=Some(log))
+    let same2 = present_history(base_codec::json_obj([("loaded", base_codec::json_bool(true))]), cx, memo=Some(m), log=Some(log))
+    if !physical_equal(same.items.items, same2.items.items) { panic("unchanged items walked twice") }
     let _ = log.put(0, hi_index_entry("text", "", "", "corrected"))
-    shown = hread_check(m, log, cx, same)
+    shown = hread_check(m, log, cx, hv_json(same2))
     let _ = hread_check(m, log, HistoryContext::{ ..cx, turn_open: true, lang: "en", offset_min: 480 }, shown)
   }
 }
@@ -84,8 +87,6 @@ test "history prepends keep absolute dependencies and recompute the first visibl
   let made = m.made
   let grown = hread_check(m, full, cx, old)
   if m.made != made + 2 || m.prefix.is_none() { panic("unchanged tail rebuilt") }
-  let bad = cj_with(grown, "items", base_codec::json_arr([base_codec::json_int(1)]))
-  if !base_codec::json_eq(m.shaped_history(bad), as_shaped("HistoryView", bad)) { panic("invalid item accepted") }
   let _ = hread_check(m, tail, cx, grown)
 }
 
@@ -96,5 +97,5 @@ test "history does not depend on live activity" {
   let full = live_topic_value(0, [], 0, Some(v), None, true, [], "en")
   let lean = live_topic_value(0, [], 0, Some(v), None, true, [], "en", include_activity=false)
   if base_codec::json_get(full, "activity").is_none() || base_codec::json_get(lean, "activity").is_some() { panic("activity field") }
-  if base_codec::json_stringify(present_history(full, cx)) != base_codec::json_stringify(present_history(lean, cx)) { panic("activity changed history") }
+  if base_codec::json_stringify(hv_json(present_history(full, cx))) != base_codec::json_stringify(hv_json(present_history(lean, cx))) { panic("activity changed history") }
 }

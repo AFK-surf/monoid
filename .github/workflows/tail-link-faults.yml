@@ -1,0 +1,63 @@
+# Manual, read-only, time-bounded tail for fixed `monoid_link_fault` / `monoid_link_recovered` lines.
+# Security boundaries:
+# - Triggered strictly via manual `workflow_dispatch`.
+# - `CLOUDFLARE_API_TOKEN` is passed only to the final step.
+# - All wrangler stderr and non-matching stdout are discarded (never printed to workflow logs).
+# - `cloud/monoid-link/tail_faults.py` parses wrangler 4.x multi-line JSON objects with a streaming
+#   JSONDecoder and emits only regex-allowlisted fields plus fixed outcome summary counts.
+name: tail-link-faults
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: "How long to stream fault lines (30-600 seconds)"
+        required: false
+        type: number
+        default: 180
+
+permissions:
+  contents: read
+
+jobs:
+  tail:
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    # scripts/ci-timeouts.py LONGER: manual workflow_dispatch streams bounded 30-600s fault-only tail lines.
+    timeout-minutes: 15
+    steps:
+      - name: Validate duration_seconds
+        shell: bash
+        env:
+          DURATION: ${{ inputs.duration_seconds }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DURATION" =~ ^[0-9]+$ ]] || [ "$DURATION" -lt 30 ] || [ "$DURATION" -gt 600 ]; then
+            echo "::error::duration_seconds must be an integer between 30 and 600" >&2
+            exit 1
+          fi
+
+      - name: Checkout monoid (pinned wrangler and tail filter)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Run tail_faults unit tests
+        shell: bash
+        run: python3 -m unittest -v cloud/monoid-link/tail_faults_test.py
+
+      - name: Install pinned wrangler from cloud/
+        shell: bash
+        run: pnpm --dir cloud install --frozen-lockfile --prefer-offline
+
+      - name: Stream sanitized monoid_link_fault lines only
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          DURATION: ${{ inputs.duration_seconds }}
+        run: python3 cloud/monoid-link/tail_faults.py --duration "$DURATION"

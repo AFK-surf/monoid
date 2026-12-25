@@ -18,43 +18,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { READER_MODES } from "../../../../station/test/reader-modes.ts";
-import {
-  SCHEMA,
-  SCHEMA_VERSION,
-  addArchiveColumns,
-  addAutoTitleColumns,
-  addCardOutcomes,
-  addClientColumn,
-  addConvColumn,
-  addDefaultHidden,
-  addDeferredFileColumns,
-  addEditIndex,
-  addJobRanAtColumn,
-  addLedColumn,
-  addLeftColumn,
-  addLetterColumn,
-  addLetters,
-  addListState,
-  addOpenerTitle,
-  addPendingCards,
-  addPendingSystemCards,
-  addProjectColumns,
-  addQueueColumns,
-  addRuntimeSessionRuntime,
-  addSessionTurns,
-  addShareThreadColumn,
-  addSizeColumn,
-  addSmallJobColumn,
-  addTellIndexes,
-  addThreadIndexes,
-  addThreadLinksColumn,
-  addUsageColumns,
-  addUsageCompactions,
-  addUsageTotals,
-  addWaitWatchColumn,
-  addWatchColumn,
-  addWorkspaceColumns,
-} from "../../../../station/src/store/schema.ts";
+import { makeStore } from "./store-v13.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const PIPE_END = 0xfffffffe;
@@ -89,41 +53,7 @@ function initTemplateDb(dbPath: string): void {
   const db = new DatabaseSync(dbPath, { timeout: 5000 });
   try {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
-    db.exec(SCHEMA);
-    addWorkspaceColumns(db);
-    addArchiveColumns(db);
-    addAutoTitleColumns(db);
-    addClientColumn(db);
-    addConvColumn(db);
-    addDefaultHidden(db);
-    addDeferredFileColumns(db);
-    addEditIndex(db);
-    addJobRanAtColumn(db);
-    addLedColumn(db);
-    addLeftColumn(db);
-    addLetterColumn(db);
-    addLetters(db);
-    addListState(db);
-    addOpenerTitle(db);
-    addPendingCards(db);
-    addPendingSystemCards(db);
-    addProjectColumns(db);
-    addQueueColumns(db);
-    addRuntimeSessionRuntime(db);
-    addSessionTurns(db);
-    addShareThreadColumn(db);
-    addSizeColumn(db);
-    addSmallJobColumn(db);
-    addTellIndexes(db);
-    addThreadIndexes(db);
-    addThreadLinksColumn(db);
-    addUsageColumns(db);
-    addUsageCompactions(db);
-    addUsageTotals(db);
-    addWaitWatchColumn(db);
-    addWatchColumn(db);
-    addCardOutcomes(db);
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    makeStore(db);
     db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;");
   } finally {
     db.close();

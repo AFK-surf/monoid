@@ -1,0 +1,84 @@
+# Untrusted PR code runs only on disposable GitHub-hosted machines, never macos-ci/test station.
+name: contributions-cloud
+on:
+  pull_request:
+    # scripts/check.sh's cloud_inputs (a directory as `dir/**`), and this file: test/pipeline-gates.test.ts holds the
+    # two equal. check.sh itself is not one: the job runs none of it, and a change to cloud_inputs changes this file.
+    paths:
+      - 'cloud/**'
+      - 'client/i18n/brand.ts'
+      - 'client/i18n/catalog/zh/common.json'
+      - 'client/i18n/catalog/zh-TW/common.json'
+      - 'client/i18n/catalog/en/common.json'
+      - 'client/i18n/catalog/ja/common.json'
+      - 'client/i18n/catalog/ko/common.json'
+      - 'client/i18n/catalog/zh/cloud.json'
+      - 'client/i18n/catalog/zh-TW/cloud.json'
+      - 'client/i18n/catalog/en/cloud.json'
+      - 'client/i18n/catalog/ja/cloud.json'
+      - 'client/i18n/catalog/ko/cloud.json'
+      - 'client/i18n/catalog/zh/core-views.json'
+      - 'client/limits.ts'
+      - 'client/calendar.ts'
+      - 'client/format.ts'
+      - 'client/json.ts'
+      - 'client/whitespace.ts'
+      - 'test/admin-words.ts'
+      - 'web/admin-build.ts'
+      - 'web/ui/src/words.ts'
+      - 'web/src/channel.ts'
+      - 'web/src/admin/error.ts'
+      - 'web/src/admin/pages.ts'
+      - 'web/src/admin/views/**'
+      - 'shared/brotli-cache.ts'
+      - 'shared/lock-form.ts'
+      - 'shared/picture-relay.ts'
+      - 'shared/plain.ts'
+      - 'shared/whitespace.ts'
+      - 'shared/lock.ts'
+      - 'shared/log-keep.ts'
+      - 'shared/pq-sig.ts'
+      - 'shared/release-keys.ts'
+      - 'shared/release-signed.ts'
+      - 'shared/revocations.ts'
+      - 'shared/rig-form.ts'
+      - 'shared/rules-runtime.ts'
+      - 'pion/rules/js/**'
+      - 'bin/stillfail'
+      - 'bin/stillfail.ps1'
+      - 'station/test/notice-for-push-golden.json'
+      - '.github/workflows/contributions-cloud.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: contributions-cloud-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  cloud:
+    # A fork's pull request, or a run by hand: a branch of this repository has its push's pipeline.yml check the cloud
+    # (check-linux), and ran it here a second time on a runner of its own.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.fork == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@10.33.0
+      - name: Install cloud dependencies
+        working-directory: cloud
+        run: pnpm install --frozen-lockfile
+      - name: Generate Worker types
+        working-directory: cloud
+        run: pnpm run types
+      - name: Check cloud types
+        working-directory: cloud
+        run: pnpm run check
+      - name: Test cloud
+        working-directory: cloud
+        run: pnpm test

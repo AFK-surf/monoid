@@ -4,6 +4,7 @@
 // 2. O(1)-per-field key ranking for `hs_hint` and conservative MCP agent-tool precheck.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -182,40 +183,20 @@ fn hf_preparse_received(
 fn hf_render_prepped_msg(
   kind : HfMsgKind,
   m : Sourced,
-  k : Int,
   msg_count : Int,
   cx : HistoryContext,
   inputs : HistoryInputs,
-  from_of : (String, Option[String], Bool) -> base_codec::Json,
-  place : (Option[String], Option[String], Int) -> base_codec::Json,
-  md_only_of : (String) -> base_codec::Json,
-) -> Option[base_codec::Json] {
+  place : (Option[String], Option[String], Int) -> Option[core_bus::TypedPlace],
+  md_only_of : (String) -> core_bus::TypedMd,
+) -> Option[core_bus::TypedHistoryMessage] {
   match kind {
     HfMsgKind::EventSkip => None
     HfMsgKind::JobNotice(name, said) =>
-    Some(base_codec::json_obj([
-      ("key", base_codec::json_str(m.ts + "." + k.to_string())),
-      ("from", from_of(name, None, false)),
-      ("text", base_codec::json_str(said)),
-      ("place", base_codec::Json::Null),
-      ("notice", base_codec::json_str("job")),
-    ]))
+    Some(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name, slack_user: None, bound: false }, text: said, md: None, place: None, notice: Some("job") })
     HfMsgKind::StationNotice =>
-    Some(base_codec::json_obj([
-      ("key", base_codec::json_str(m.ts + "." + k.to_string())),
-      ("from", from_of(cx.brand, None, false)),
-      ("text", base_codec::json_str(m.text)),
-      ("place", base_codec::Json::Null),
-      ("notice", base_codec::json_str("stillfail")),
-    ]))
+    Some(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name: cx.brand, slack_user: None, bound: false }, text: m.text, md: None, place: None, notice: Some("stillfail") })
     HfMsgKind::AgentSent(title, said) =>
-    Some(base_codec::json_obj([
-      ("key", base_codec::json_str(m.ts)),
-      ("from", from_of(title, None, false)),
-      ("text", base_codec::json_str(said)),
-      ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, msg_count)),
-      ("md", md_only_of(said)),
-    ]))
+    Some(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name: title, slack_user: None, bound: false }, text: said, md: Some(md_only_of(said)), place: place(m.thread, if m.slack { Some(m.ts) } else { None }, msg_count), notice: None })
     HfMsgKind::Normal(said, agy_reads, is_agent) => {
       let from = if m.slack {
         let mut bound = false
@@ -223,25 +204,19 @@ fn hf_render_prepped_msg(
         let name = if bound {
           i18n::tr(cx.lang, "core-logic.history.you")
         } else {
-          match m.name { Some(n) => if n.length() > 0 { n } else { m.user }; None => m.user }
+          match m.name { Some(n) if n.length() > 0 => n; _ => m.user }
         }
-        from_of(name, Some(m.user), bound)
+        core_bus::TypedHistoryFrom::{ name, slack_user: Some(m.user), bound }
       } else {
         let name = match member_name(cx.members, m.user) {
           Some(n) => n
-          None => match m.name { Some(n) => if n.length() > 0 { n } else { m.user }; None => m.user }
+          None => match m.name { Some(n) if n.length() > 0 => n; _ => m.user }
         }
-        from_of(name, None, false)
+        core_bus::TypedHistoryFrom::{ name, slack_user: None, bound: false }
       }
       for ar in agy_reads { inputs.names.push((false, ar.0, ar.1)) }
-      let mfields : Array[(String, base_codec::Json)] = [
-        ("key", base_codec::json_str(m.ts)),
-        ("from", from),
-        ("text", base_codec::json_str(said)),
-        ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, msg_count)),
-      ]
-      if is_agent { mfields.push(("md", md_only_of(said))) }
-      Some(base_codec::json_obj(mfields))
+      let md = if is_agent { Some(md_only_of(said)) } else { None }
+      Some(core_bus::TypedHistoryMessage::{ from, text: said, md, place: place(m.thread, if m.slack { Some(m.ts) } else { None }, msg_count), notice: None })
     }
   }
 }
@@ -303,7 +278,7 @@ fn hf_inputs_rest_current(inputs : HistoryInputs, cx : HistoryContext) -> Bool {
   for dep in inputs.markdown {
     let (source, tree, line) = dep
     let (new_tree, new_line) = (cx.md_of)(source)
-    if new_line != line || !base_codec::json_eq(tree, new_tree) { return false }
+    if new_line != line || tree != new_tree { return false }
   }
   true
 }

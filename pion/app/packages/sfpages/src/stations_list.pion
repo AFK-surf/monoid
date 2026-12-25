@@ -471,9 +471,14 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
     e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
     match can {
       Some((_, true, _, _, false)) => {
-        e.gap(.Is(ui::Space::px(.S5)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-        first_station_l4es_node(e, core, here)
-        settings::first_station_steps_node(e, core, signals::untracked(here), has_cloud=true)
+        settings::first_station_steps_node(
+          e,
+          core,
+          signals::untracked(here),
+          cloud=fn(slot, connect_ink) { first_station_l4es_node(slot, core, here, connect_ink=connect_ink) },
+          cloud_bound=fn() { l4es_bound(core, here()) },
+          cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
+        )
       }
       Some((_, true, _, _, true)) => settings::first_station_steps_node(e, core, signals::untracked(here))
       Some((_, false, true, _, org)) => {

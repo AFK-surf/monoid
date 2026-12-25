@@ -4,6 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Store } from "../src/store/store.ts";
+import {
+  GONE_PRESET_PROJECTS_MOST,
+  PRESET_PROJECTS_MOST,
+  RecordRefusal,
+  mergePresetProjects,
+  presetProjectsOf,
+  type PresetProjects,
+} from "../../shared/preset-records.ts";
 import { routes as presetProjectRoutes } from "../src/api/routes/preset-projects.ts";
 import { routes as projectRoutes } from "../src/api/routes/projects.ts";
 import type { Request } from "../src/api/request.ts";
@@ -2659,4 +2667,79 @@ test("R18 Astra R17 edge regression: carried snapshot with ren watermark {Zulu, 
     await peerRig.close();
     await f.close();
   }
+});
+
+test("folder-only preset preferences count as active, survive round-trip with 500 tombstones, and enforce active cap", async () => {
+  // (a) 500 tombstones + 1 active project + 1 folder-only survives merge, parse, and GET/PUT without wiping.
+  const seed: Record<string, unknown> = {
+    "p-active": { project: "Alpha", rev: 1, at: 50 },
+  };
+  for (let i = 0; i < GONE_PRESET_PROJECTS_MOST; i++) {
+    seed[`g-${i}`] = { project: null, rev: 1, at: 100 + i };
+  }
+  const parsedSeed = presetProjectsOf(seed);
+  const folderOnly = presetProjectsOf({ "p-folder": { project: null, folder: "f_one", rev: 1, at: 900 } });
+  const merged = mergePresetProjects(parsedSeed, folderOnly);
+  assert.equal(Object.keys(merged).length, GONE_PRESET_PROJECTS_MOST + 2);
+  const reparsed = presetProjectsOf(JSON.parse(JSON.stringify(merged)));
+  assert.equal(Object.keys(reparsed).length, GONE_PRESET_PROJECTS_MOST + 2);
+  assert.deepEqual(reparsed["p-active"], { project: "Alpha", rev: 1, at: 50 });
+  assert.deepEqual(reparsed["p-folder"], { project: null, folder: "f_one", rev: 1, at: 900 });
+
+  // End-to-end route check: PUT seed -> PUT folder-only -> GET -> PUT another active must NOT wipe stored preferences.
+  const dir = mkdtempSync(join(tmpdir(), "preset-proj-folder-cap-"));
+  try {
+    const store = Store.open(join(dir, "stillfail.db"));
+    const routes = presetProjectRoutes({ kept: store });
+
+    const rSeed = await dispatch(routes, makeReq("PUT", "/preset-projects", { presetProjects: seed }));
+    assert.equal(rSeed.status, 200);
+    const rFolder = await dispatch(
+      routes,
+      makeReq("PUT", "/preset-projects", { presetProjects: { "p-folder": { project: null, folder: "f_one", rev: 1, at: 900 } } }),
+    );
+    assert.equal(rFolder.status, 200);
+    assert.equal(Object.keys(JSON.parse(rFolder.body.toString("utf8")).presetProjects).length, GONE_PRESET_PROJECTS_MOST + 2);
+
+    const rGet = await dispatch(routes, makeReq("GET", "/preset-projects", undefined));
+    assert.equal(rGet.status, 200);
+    const gotMap = JSON.parse(rGet.body.toString("utf8")).presetProjects as PresetProjects;
+    assert.equal(Object.keys(gotMap).length, GONE_PRESET_PROJECTS_MOST + 2);
+    assert.deepEqual(gotMap["p-active"], { project: "Alpha", rev: 1, at: 50 });
+    assert.deepEqual(gotMap["p-folder"], { project: null, folder: "f_one", rev: 1, at: 900 });
+
+    const rNext = await dispatch(
+      routes,
+      makeReq("PUT", "/preset-projects", { presetProjects: { "p-other": { project: "Beta", rev: 1, at: 950 } } }),
+    );
+    assert.equal(rNext.status, 200);
+    const nextMap = JSON.parse(rNext.body.toString("utf8")).presetProjects as PresetProjects;
+    assert.equal(Object.keys(nextMap).length, GONE_PRESET_PROJECTS_MOST + 3);
+    assert.deepEqual(nextMap["p-active"], { project: "Alpha", rev: 1, at: 50 });
+    assert.deepEqual(nextMap["p-folder"], { project: null, folder: "f_one", rev: 1, at: 900 });
+    assert.deepEqual(nextMap["p-other"], { project: "Beta", rev: 1, at: 950 });
+
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // (b) 501 folder-only presets pass (they are active, not cleared tombstones).
+  const manyFolders: Record<string, unknown> = {};
+  for (let i = 0; i <= GONE_PRESET_PROJECTS_MOST; i++) {
+    manyFolders[`f-${i}`] = { project: null, folder: "f_1", rev: 1, at: i };
+  }
+  const parsedMany = presetProjectsOf(manyFolders);
+  assert.equal(Object.keys(parsedMany).length, GONE_PRESET_PROJECTS_MOST + 1);
+
+  // (c) 2000 project + 1 folder-only is rejected as exceeding PRESET_PROJECTS_MOST (live > 2000).
+  const overActive: Record<string, unknown> = {};
+  for (let i = 0; i < PRESET_PROJECTS_MOST; i++) {
+    overActive[`p-${i}`] = { project: "Alpha", rev: 1, at: i };
+  }
+  overActive["p-folder-over"] = { project: null, folder: "f_over", rev: 1, at: 9999 };
+  assert.throws(
+    () => presetProjectsOf(overActive),
+    (err: unknown) => err instanceof RecordRefusal && err.message === `presetProjects: ${PRESET_PROJECTS_MOST} presets at most`,
+  );
 });

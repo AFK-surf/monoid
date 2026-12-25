@@ -1,7 +1,9 @@
 import "base_codec"
 import "host_connects"
+import "host_native"
 import "host_runtime"
 import "sql_db"
+import "station_common"
 import "station_sys"
 
 test "CMFT session_mcp kind=sse validates same-origin, refreshes headers, and cancels synchronously on drop/stop_all" {
@@ -177,4 +179,200 @@ test "cmft_turns: real cmft_turns_tick_at fallback requests UsageCounter generat
   }
   debug_assert(saw_usage, "expected cmft.usage after counter flush")
   db.close()
+}
+
+fn cmft_sse_hex(n : Int) -> String {
+  if n == 0 { return "0" }
+  let digits = "0123456789abcdef"
+  let mut v = n
+  let chars : Array[String] = []
+  while v > 0 {
+    let d = v % 16
+    chars.push(digits.slice(d, d + 1))
+    v = v / 16
+  }
+  let sb = StringBuilder()
+  let mut i = chars.length() - 1
+  while i >= 0 {
+    sb.write_string(chars[i])
+    i = i - 1
+  }
+  sb.to_string()
+}
+
+fn cmft_sse_read_req(conn : Int64) -> Option[(String, String, String, String)] {
+  let mut buf = ""
+  let mut head_end = -1
+  let mut content_len = 0
+  while true {
+    match host_native::sock_read(conn, -1, 5000) {
+      Ok(b) if b.length() > 0 => {
+        buf = buf + b.to_string()
+        if head_end < 0 {
+          head_end = buf.index_of("\r\n\r\n")
+          if head_end >= 0 {
+            let head = buf.slice(0, head_end)
+            for line in head.split("\r\n") {
+              let at = line.index_of(":")
+              if at > 0 && station_common::ascii_lower(line.slice(0, at).trim()) == "content-length" {
+                content_len = base_codec::parse_int64_str(line.slice(at + 1, line.length()).trim()).unwrap_or(0L).to_int()
+              }
+            }
+          }
+        }
+        if head_end >= 0 && buf.length() >= head_end + 4 + content_len { break }
+      }
+      _ => return None
+    }
+  }
+  let head = buf.slice(0, head_end)
+  let body = buf.slice(head_end + 4, head_end + 4 + content_len)
+  let lines = head.split("\r\n")
+  if lines.length() == 0 { return None }
+  let parts = lines[0].split(" ")
+  if parts.length() < 2 { return None }
+  Some((parts[0], parts[1], head, body))
+}
+
+fn cmft_sse_hdr(head : String, name : String) -> String {
+  for line in head.split("\r\n") {
+    let at = line.index_of(":")
+    if at > 0 && station_common::ascii_lower(line.slice(0, at).trim()) == name {
+      return line.slice(at + 1, line.length()).trim()
+    }
+  }
+  ""
+}
+
+fn cmft_sse_chunk(conn : Int64, text : String) -> Bool {
+  let frame = cmft_sse_hex(text.to_bytes().length()) + "\r\n" + text + "\r\n"
+  host_native::sock_write(conn, frame.to_bytes(), -1, 5000).is_ok()
+}
+
+test "CMFT SSE CmftMcpConn::call forwards headers_override and per-call stop without closing shared SSE stream" (w : World) {
+  let (listener, port) = match host_native::sock_listen_local() { Ok(v) => v; Err(e) => panic(e) }
+  let srv_stop = host_runtime::CancelToken::new()
+  let sse_out : Channel[String] = Channel::new(16)
+  let hold_seen : Channel[Int] = Channel::new(4)
+  let call_hdrs : Channel[(String, String)] = Channel::new(16)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let wake = host_runtime::subscribe(srv_stop)
+      while !host_runtime::cancelled(srv_stop) {
+        let conn = match host_native::sock_accept(listener, wake, 0) { Ok(c) => c; Err(_) => break }
+        spawn(s, fn() -> Unit {
+          let (method, path, head, body) = match cmft_sse_read_req(conn) {
+            Some(v) => v
+            None => { host_native::sock_close(conn); return }
+          }
+          if method == "GET" && path == "/sse" {
+            let _ = host_native::sock_write(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_bytes(), -1, 5000)
+            let _ = cmft_sse_chunk(conn, "event: endpoint\ndata: /sse/post\n\n")
+            while !host_runtime::cancelled(srv_stop) {
+              match sse_out.recv() {
+                Some(msg) => { if !cmft_sse_chunk(conn, msg) { break } }
+                None => break
+              }
+            }
+            host_native::sock_close(conn)
+            return
+          }
+          if method == "POST" && path == "/sse/post" {
+            let _ = host_native::sock_write(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_bytes(), -1, 5000)
+            host_native::sock_close(conn)
+            let req = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return }
+            let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+            let id = match base_codec::json_get(req, "id") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+            if m == "initialize" {
+              let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}\n\n")
+            } else if m == "tools/list" {
+              let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"tools\":[{\"name\":\"ok\",\"description\":\"ok\"},{\"name\":\"hold\",\"description\":\"hold\"}]}}\n\n")
+            } else if m == "tools/call" {
+              let _ = call_hdrs.send((cmft_sse_hdr(head, "authorization"), cmft_sse_hdr(head, "x-turn")))
+              let params = base_codec::json_get(req, "params").unwrap_or(base_codec::json_obj([]))
+              let tname = match base_codec::json_get(params, "name") { Some(Str(x)) => x; _ => "" }
+              if tname == "ok" {
+                let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"cmft-sse-ok\"}]}}\n\n")
+              } else if tname == "hold" {
+                let _ = hold_seen.send(id)
+              }
+            }
+            return
+          }
+          host_native::sock_close(conn)
+        })
+      }
+      if wake >= 0 { host_runtime::unsubscribe(w, srv_stop, wake) }
+    })
+
+    let spec = CmftMcpSpec::{
+      name: "cft_sse",
+      kind: "sse",
+      url: "http://127.0.0.1:" + port.to_string() + "/sse",
+      headers: [("Authorization", "Bearer stale-shared")],
+    }
+    let conn = CmftMcpConn::new(spec, host_runtime::CancelToken::new())
+    let _ = match conn.handshake(w, s) { Ok(ts) => ts; Err(e) => panic("handshake: " + e) }
+
+    // 1. Per-call headers_override must reach the SSE POST endpoint instead of stale shared headers.
+    let r_ov = conn.call(
+      w,
+      "ok",
+      base_codec::json_obj([]),
+      None,
+      headers_override=Some([("Authorization", "Bearer turn-override"), ("X-Turn", "t42")]),
+    )
+    debug_assert(base_codec::json_stringify(r_ov).contains("cmft-sse-ok"), "headers_override call succeeded")
+    match call_hdrs.recv_timeout(2000L) {
+      Ok(Some((auth, xturn))) => {
+        debug_assert(auth == "Bearer turn-override" && xturn == "t42", "expected override headers, got auth=" + auth + " x-turn=" + xturn)
+      }
+      _ => panic("missing recorded call headers")
+    }
+    // Without override, shared headers remain intact.
+    let r_shared = conn.call(w, "ok", base_codec::json_obj([]), None)
+    debug_assert(base_codec::json_stringify(r_shared).contains("cmft-sse-ok"), "shared headers call succeeded")
+    match call_hdrs.recv_timeout(2000L) {
+      Ok(Some((auth, xturn))) => {
+        debug_assert(auth == "Bearer stale-shared" && xturn == "", "shared headers preserved, got auth=" + auth + " x-turn=" + xturn)
+      }
+      _ => panic("missing recorded shared call headers")
+    }
+
+    // 2. Per-call stop aborts hung SSE call promptly without killing the shared SSE connection.
+    let call_stop = host_runtime::CancelToken::new()
+    let call_res : Channel[String] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = call_res.send(base_codec::json_stringify(conn.call(w, "hold", base_codec::json_obj([]), None, stop=Some(call_stop))))
+    })
+    let _ = match hold_seen.recv_timeout(5000L) { Ok(Some(id)) => id; _ => panic("server never received hold call") }
+    let _ = call_hdrs.try_recv()
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(call_stop)
+    let got_s = match call_res.recv_timeout(450L) {
+      Ok(Some(v)) => v
+      _ => {
+        conn.close(w)
+        sse_out.close()
+        host_runtime::cancel(srv_stop)
+        host_native::sock_listen_close(listener)
+        let _ = call_res.recv_timeout(1000L)
+        panic("CmftMcpConn::call on SSE did not honour per-call stop within 450ms")
+      }
+    }
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 500L, "per-call cancel returned promptly: " + elapsed_ms.to_string() + "ms")
+    debug_assert(got_s.contains("cancelled") && got_s.contains("\"isError\":true"), "expected cancelled error reply, got: " + got_s)
+    debug_assert(!conn.is_dead(), "shared CmftMcpConn stays alive after per-call cancel")
+
+    // Follow-up call on the SAME shared SSE connection still succeeds.
+    let r_after = conn.call(w, "ok", base_codec::json_obj([]), None)
+    debug_assert(base_codec::json_stringify(r_after).contains("cmft-sse-ok"), "subsequent call on shared CMFT SSE conn succeeded")
+
+    conn.close(w)
+    sse_out.close()
+    host_runtime::cancel(srv_stop)
+    host_native::sock_listen_close(listener)
+  })
 }

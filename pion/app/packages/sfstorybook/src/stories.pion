@@ -65,11 +65,10 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     }), ("忙 busy（按一下切换）· 不可用 disabled", fn(card) {
       let busy = kept(false)
       side_by_side(card, fn(r) {
-        sf::button_node(r, fn() { if busy.get() { "保存中" } else { "保存" } }, fn() { busy.set(!busy.get()) }, tone=.Primary, busy=fn() {
-          busy.get()
-        }, loc="src/sfstorybook/stories.mbt:90:15-92:17@stillfail")
-        |> ignore
+        sf::button_node(r, fn() { "保存" }, fn() { busy.set(!busy.get()) }, tone=.Primary, busy=fn() { busy.get() }, loc="src/sfstorybook/stories.mbt:90:15-92:17@stillfail") |> ignore
+        sf::button_node(r, fn() { if busy.get() { "正在安装 42%" } else { "安装" } }, fn() { busy.set(!busy.get()) }, busy=fn() { busy.get() }, busy_words=true, loc="src/sfstorybook/stories.mbt:90:15-92:17@stillfail") |> ignore
         sf::button_node(r, fn() { "不可用" }, fn() { }, disabled=fn() { true }, loc="src/sfstorybook/stories.mbt:94:15-94:84@stillfail") |> ignore
+        sf::button_node(r, fn() { "不可用" }, fn() { }, tone=.Primary, disabled=fn() { true }, loc="src/sfstorybook/stories.mbt:94:15-94:84@stillfail") |> ignore
       })
     }), ("撑满一栏 across", fn(card) { sf::button_node(card, fn() { "继续" }, fn() { }, tone=.Primary, across=true, loc="src/sfstorybook/stories.mbt:100:22-100:96@stillfail") |> ignore }), ("发布 → 发布中 → 已发布（按发布开始，按下一步往下走）", fn(card) {
       // (0 at rest, 1 at work, 2 done)
@@ -89,7 +88,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
           step.get() == 2
         }, loc="src/sfstorybook/stories.mbt:118:15-120:17@stillfail")
         |> ignore
-        sf::button_node(r, words, press, busy=fn() { step.get() == 1 }, done=fn() { step.get() == 2 }, loc="src/sfstorybook/stories.mbt:122:15-122:109@stillfail") |> ignore
+        sf::button_node(r, words, press, busy=fn() { step.get() == 1 }, busy_words=true, done=fn() { step.get() == 2 }, loc="src/sfstorybook/stories.mbt:122:15-122:109@stillfail") |> ignore
         sf::button_node(r, fn() { "下一步" }, fn() { step.set((step.get() + 1) % 3) }, tone=.Ghost, loc="src/sfstorybook/stories.mbt:123:15-123:102@stillfail") |> ignore
       })
     })],

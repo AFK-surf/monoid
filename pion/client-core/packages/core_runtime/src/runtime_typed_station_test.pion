@@ -193,7 +193,7 @@ test "runtime: stationPart types the six known parts and keeps null and unknown 
   }
   if !alerts_err { panic("unknown part must emit protocol Err frame") }
   let unk_topic = protocol::Topic::{ name: "stationPart", params: [("scope", base_codec::json_str(IT_WS1)), ("station", base_codec::json_str("ws1/st1")), ("part", base_codec::json_str("alerts"))] }
-  if bus_router_sub_said(sess.router_typed, sess.core.md_store.trees(), unk_topic, protocol::CoreEvent::Value(67L, unk_val[0], None), protocol::WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }) {
+  if bus_router_sub_said(sess.router_typed, unk_topic, protocol::CoreEvent::Value(67L, unk_val[0], None), protocol::WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }) {
     panic("bus_router_sub_said must return false for unknown part")
   }
   // Null value for a known part must pass through as JSON null

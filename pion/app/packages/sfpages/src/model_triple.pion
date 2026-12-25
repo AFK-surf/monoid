@@ -4370,8 +4370,6 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
     }, note=fn() { settings::text(v(), "autoNote") }, note_ink=fn() { if none_on() { sf::theme().p.warn_ink } else { sf::theme().p.muted } }, trail?=if of.starts_with("session:") {
       Some(fn(e) {
         e.show(fn() { settings::text(v(), "repick") != "" }, fn(r) {
-          r.row(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/model_triple.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          r.show(fn() { sfbase::doing(repicking) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
           sf::panel_button_node(r, fn() { settings::text(v(), "repick") }, fn() {
             if !sfbase::doing(repicking) && !pick_move_refused(src, station, of, contents.chat) {
               let label = settings::text(signals::untracked(v), "repick")
@@ -4382,7 +4380,7 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
                 }
               })
             }
-          }, loc="src/sfpages/model_triple.pion@stillfail")
+          }, busy=fn() { sfbase::doing(repicking) }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
       })
@@ -4526,7 +4524,6 @@ pub fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : 
     f.box(fn(r) {
       sf::style_node(r, fn() { confirm_foot() }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::button_node(r, fn() { sf::t("common.cancel") }, fn() { shut(); finish() }, tone=.Ghost, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      r.show(fn() { sfbase::doing(dkey) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::button_node(r, fn() { action }, fn() {
         if pick_move_refused(src, station, of, chat) { return }
         sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {

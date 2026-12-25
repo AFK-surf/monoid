@@ -200,8 +200,8 @@ fn scrolled_to(t : ui::Tester, w : Double, words : String) -> Unit {
 }
 
 ///|
-/// Presses `words` drawn whole and shown (the rightmost where several are: the page's, not its title's or a note's).
-fn tap_words(t : ui::Tester, words : String) -> Result[Unit, MbtFailure] {
+/// The middle of `words` drawn whole and shown (the rightmost where several are: the page's, not its title's or a note's).
+fn words_middle(t : ui::Tester, words : String) -> Result[(Double, Double), MbtFailure] {
   let shown = collections::arr_filter(t.words(), fn(w) { w.0 == words && w.5 > 0.5 })
   guard shown.length() > 0 else { return Err(.Failure("no \{words} drawn")) }
   let mut at = shown[0]
@@ -210,8 +210,19 @@ fn tap_words(t : ui::Tester, words : String) -> Result[Unit, MbtFailure] {
       at = w
     }
   }
-  t.tap(at.1 + at.3 / 2.0, at.2 + at.4 / 2.0)
-  Ok(())
+  Ok((at.1 + at.3 / 2.0, at.2 + at.4 / 2.0))
+}
+
+///|
+/// Presses `words` there.
+fn tap_words(t : ui::Tester, words : String) -> Result[Unit, MbtFailure] {
+  match words_middle(t, words) {
+    Ok(at) => {
+      t.tap(at.0, at.1)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
 }
 
 /// Audit the whole card grid without the desktop divider, which spans both panes.

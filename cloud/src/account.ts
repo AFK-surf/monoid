@@ -193,8 +193,10 @@ export class Account extends DurableObject<Env> {
   }
 
   /** What another cloud's moveExport said, in this one's place (what it does not say taken out). */
-  moveImport(kept: Record<string, unknown>): void {
+  async moveImport(kept: Record<string, unknown>): Promise<void> {
     this.#lastSeenAt = null;
+    this.#active.clear();
+    this.#betaTold++;
     for (const [key] of this.ctx.storage.kv.list({ prefix: REPLACED_ROOT_PREFIX })) {
       this.ctx.storage.kv.delete(key);
     }
@@ -213,6 +215,9 @@ export class Account extends DurableObject<Env> {
         if (Array.isArray(chain) && chain.length > 0) this.ctx.storage.kv.put(`${REPLACED_ROOT_PREFIX}${root}`, chain);
       }
     }
+    const data = this.data();
+    if (data && Array.isArray(data.sessions)) await this.schedule(data);
+    else await this.ctx.storage.deleteAlarm();
   }
 
   /** The person's own lock (personal-lock.ts): kept whole, read and written by themselves. */

@@ -934,9 +934,21 @@ pub fn connect_holds(w : World, data : String, here : String, home : String, ws 
 fn whole_account_entries(cfg : base_codec::Json, here : String, home : String, ws : String, used : Array[String], pending : Array[String]) -> Array[(String,String,String)] {
   let out : Array[(String,String,String)] = []
   let profiles = match jget(cfg,"profiles") { Arr(ps) => ps; _ => [] }
-  // (and the logins its connects are bound to: they go with them)
+  // (and the logins its connects are bound to: single, multi, auto tier, or workerBind)
   let bound : Array[String] = []
-  match jget(cfg,"connects") { Arr(cs) => { for c in cs { if connect_ws(c,home) == ws && jstr(jget(c,"bind"),"profile") != "" { bound.push(jstr(jget(c,"bind"),"profile")) } } }; _ => () }
+  match jget(cfg,"connects") {
+    Arr(cs) => {
+      for c in cs {
+        if connect_ws(c,home) != ws { continue }
+        let (single, multi) = connect_bound_profiles(c)
+        if single != "" && !bound.contains(single) { bound.push(single) }
+        for bp in multi {
+          if bp != "" && !bound.contains(bp) { bound.push(bp) }
+        }
+      }
+    }
+    _ => ()
+  }
   for p in profiles {
     let id = jstr(p,"id")
     if id == "" { continue }
