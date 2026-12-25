@@ -541,12 +541,171 @@ test("the monoid Windows installer goes on with the still.fail station already h
   }
 });
 
-test("the monoid Windows installer preserves still.fail task and command identity for ~/.stillfail", () => {
+test("the monoid Windows installer keeps still.fail's command for ~/.stillfail", () => {
   const script = windowsInstallScript("https://app.monoid.build", "beta", "zh");
   assert.match(script, /\$leafData -eq '\.stillfail'.*\$product = 'stillfail'; \$productName = 'still\.fail'/);
   assert.match(script, /\$leafData -eq '\.monoid'.*\$product = 'monoid'; \$productName = 'monoid'/);
   // Both pre-lock and in-lock task derivation use $productName after home-based ownership resolution.
-  assert.ok(script.indexOf("$leafData -eq '.stillfail'") < script.indexOf('else { $task = "$productName station" }'));
+  assert.ok(script.indexOf("$leafData -eq '.stillfail'") < script.indexOf("else { $task = DefaultTask }"));
+  // The tasks take the new name only once the station serves, and before rescue's is looked after by that name.
+  assert.equal(script.match(/^\s*CleanupOld\n\$task = RenameTasks\n\$rescueTask = "\$task rescue"\nEnsureRescue\nWriteServiceTemplateRev$/m)?.length, 1);
+  assert.equal(script.match(/\$task = RenameTasks\n/g)?.length, 2);
+});
+
+test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are, the old ones let go of last, or left as they were", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0];
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-rename-"));
+  try {
+    const xml = (name: string, more = "") => `<Task><RegistrationInfo><URI>\\${name}</URI></RegistrationInfo><RunLevel>HighestAvailable</RunLevel>${more}</Task>`;
+    type Case = { name: string; before?: string; after: Record<string, string>; task: string; left: boolean; json?: string | null };
+    const both = { "monoid station": xml("monoid station", "<Enabled>false</Enabled>"), "monoid station rescue": xml("monoid station rescue") };
+    const kept = { "still.fail station": xml("still.fail station", "<Enabled>false</Enabled>"), "still.fail station rescue": xml("still.fail station rescue") };
+    const cases: Case[] = [
+      { name: "renamed", after: both, task: "monoid station", left: false, json: "monoid station" },
+      { name: "no rescue", before: "$tasks.Remove('still.fail station rescue')", after: { "monoid station": both["monoid station"] }, task: "monoid station", left: false, json: "monoid station" },
+      { name: "its own cloud", before: "$cloudName = 'still.fail'", after: kept, task: "still.fail station", left: false },
+      { name: "a home of its own", before: "$product = 'monoid'", after: kept, task: "still.fail station", left: false },
+      { name: "named by a person", before: "$task = 'mine'", after: kept, task: "mine", left: false },
+      { name: "named by this run", before: "$env:STILLFAIL_TASK = 'still.fail station'", after: kept, task: "still.fail station", left: false },
+      { name: "another station's", before: "$tasks['still.fail station'].Arguments = 'run --data elsewhere'", after: kept, task: "still.fail station", left: false },
+      { name: "the name taken", before: "Put 'monoid station' 'theirs' ''", after: { ...kept, "monoid station": xml("monoid station") }, task: "still.fail station", left: false },
+      { name: "refused", before: "$refuse = 'register:monoid station'", after: kept, task: "still.fail station", left: false },
+      { name: "rescue's refused", before: "$refuse = 'register:monoid station rescue'", after: kept, task: "still.fail station", left: false },
+      { name: "directories written another way", before: "$tasks['still.fail station'].Arguments = 'run --app a/b --data \"C:\\d\\\\\"'; $arguments = 'run --app a\\b --data \"C:/d\"'; $tasks['still.fail station rescue'].Arguments = 'run --data \"' + $data.Replace('/', '\\') + '\\\"'", after: both, task: "monoid station", left: false, json: "monoid station" },
+      { name: "another station's directory, a longer one", before: "$tasks['still.fail station'].Arguments = 'run --app a --data d-b'", after: kept, task: "still.fail station", left: false },
+      { name: "elevation under way", before: `Put 'still.fail station elevation' 'x' ''`, after: { ...kept, "still.fail station elevation": xml("still.fail station elevation") }, task: "still.fail station", left: true },
+      { name: "elevation asked", before: `Set-Content (Join-Path $run 'elevation.json') '{"step":"asking"}'`, after: kept, task: "still.fail station", left: true },
+      { name: "elevation done", before: `Set-Content (Join-Path $run 'elevation.json') '{"step":""}'`, after: both, task: "monoid station", left: false, json: "monoid station" },
+      { name: "the old not let go", before: "$refuse = 'unregister:still.fail station'", after: { ...both, "still.fail station": kept["still.fail station"] }, task: "monoid station", left: true, json: "monoid station" },
+      // (cut off after windows.json said the name: the next update lets go of what is left, and of nothing else)
+      { name: "gone on with", before: "$task = 'monoid station'; Put 'monoid station' $launch $arguments", after: { ...both, "monoid station": xml("monoid station") }, task: "monoid station", left: false },
+      // (cut off before it said it)
+      { name: "gone on with, not said", before: "Put 'monoid station' $launch $arguments", after: { ...both, "monoid station": xml("monoid station") }, task: "monoid station", left: false, json: "monoid station" },
+    ];
+    const file = join(dir, "rename.ps1");
+    writeFileSync(
+      file,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "function Put([string]$name, [string]$execute, [string]$with, [string]$more = '') { $tasks[$name] = @{ Execute = $execute; Arguments = $with; Xml = '<Task><RegistrationInfo><URI>\\' + $name + '</URI></RegistrationInfo><RunLevel>HighestAvailable</RunLevel>' + $more + '</Task>' } }",
+          "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { return [pscustomobject]@{ TaskName = $TaskName; Actions = @([pscustomobject]$tasks[$TaskName]) } }; if ($ErrorAction -eq 'Stop') { throw 'no such task' } }",
+          "function Export-ScheduledTask { param($TaskName, $ErrorAction) return $tasks[$TaskName].Xml }",
+          // (what it runs is the XML's, which here says none: that of the task it was exported from)
+          "function Register-ScheduledTask { param($TaskName, $Xml, $ErrorAction) if ($refuse -eq ('register:' + $TaskName)) { throw 'Access is denied.' }; $from = $TaskName.Replace('monoid', 'still.fail'); $tasks[$TaskName] = @{ Execute = $tasks[$from].Execute; Arguments = $tasks[$from].Arguments; Xml = $Xml }; [void]$log.Add('+' + $TaskName); return 'registered' }",
+          "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) if ($refuse -eq ('unregister:' + $TaskName)) { return }; $tasks.Remove($TaskName); [void]$log.Add('-' + $TaskName) }",
+          fn("KeepApart"), fn("TaskRuns"), fn("RenameTasks"), fn("WriteServiceTemplateRev"),
+          ...cases.flatMap(({ before }, i) => [
+            "& {",
+            `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null`,
+            "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $task = 'still.fail station'; $env:STILLFAIL_TASK = $null; $binApart = 'C:\\its bin'; $adminRun = $true; $refuse = ''",
+            "$launch = 'station-w.exe'; $arguments = 'run --app a --data d'; $rescueBin = 'rescue.exe'; $rename = @{ left = $false }; $tasks = @{}; $log = New-Object Collections.ArrayList",
+            "Put 'still.fail station' $launch $arguments '<Enabled>false</Enabled>'; Put 'still.fail station rescue' $rescueBin ('run --data \"' + $data + '\"')",
+            before ?? "",
+            "$task = RenameTasks",
+            "WriteServiceTemplateRev",
+            "$after = @{}; foreach ($n in $tasks.Keys) { $after[$n] = $tasks[$n].Xml }",
+            "@{ task = $task; left = $rename.left; after = $after; log = @($log) } | ConvertTo-Json -Compress -Depth 4",
+            "}",
+          ]),
+        ].join("\n"),
+    );
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const said = ran.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line) as { task: string; left: boolean; after: Record<string, string>; log: string[] });
+    assert.equal(said.length, cases.length);
+    for (const [i, { name, after, task, left, json }] of cases.entries()) {
+      assert.deepEqual(said[i]!.after, after, name);
+      assert.equal(said[i]!.task, task, name);
+      assert.equal(said[i]!.left, left, name);
+      const windows = join(dir, String(i), "windows.json");
+      assert.deepEqual(existsSync(windows) ? JSON.parse(readFileSync(windows, "utf8")) : null, json ? { task: json, bin: "C:\\its bin", admin: true } : null, name);
+      // What is left to do is what makes a station's own update run this script again.
+      assert.equal(existsSync(join(dir, String(i), "run", "service-template-rev")), !left, name);
+    }
+    assert.deepEqual(said[0]!.log, ["+monoid station", "+monoid station rescue", "-still.fail station", "-still.fail station rescue"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("what an update keeps in windows.json is ASCII with no byte order mark: the station reads nothing past one, Windows PowerShell no other letters without one", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const keep = windowsInstallScript("https://app.monoid.build").match(/^function KeepApart.*?^\}$/ms)![0];
+  // (Windows PowerShell's Set-Content and Out-File write a mark with -Encoding UTF8, the PowerShell of other systems none)
+  assert.doesNotMatch(keep, /Set-Content|Out-File/);
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-keep-"));
+  try {
+    const file = join(dir, "keep.ps1");
+    writeFileSync(file, "\ufeff" + ["$ErrorActionPreference = 'Stop'", keep, `$data = '${q(dir)}'; $productName = 'still.fail'; $binApart = 'D:\\数据 é\\😀'; $adminRun = $true`, "KeepApart 'monoid station'"].join("\n"));
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const kept = readFileSync(join(dir, "windows.json"));
+    assert.ok(kept.every((byte) => byte < 0x80), kept.toString());
+    assert.deepEqual(JSON.parse(kept.toString()), { task: "monoid station", bin: "D:\\数据 é\\😀", admin: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("uninstall takes away the tasks a rename cut off left by the old name, none of another station", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const own = readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8").match(/^ {2}\$product = 'stillfail'.*?^ {2}foreach \(\$name in .*?^ {2}\}/ms)?.[0];
+  assert.ok(own);
+  const home = mkdtempSync(join(tmpdir(), "install-ps-olds-"));
+  try {
+    const all = ["still.fail station", "still.fail station rescue", "monoid station", "monoid station rescue", "monoid station update", "monoid station 2"];
+    // (what is left, by: the home, the task windows.json names, whose the still.fail ones are)
+    const cases: [string, string | null, string, string[]][] = [
+      [".stillfail", "monoid station", ".stillfail", ["monoid station 2"]],
+      [".stillfail", "monoid station", ".elsewhere", ["monoid station 2", "still.fail station", "still.fail station rescue"]],
+      [".stillfail", null, ".stillfail", ["monoid station", "monoid station 2", "monoid station rescue", "monoid station update"]],
+    ];
+    const file = join(home, "olds.ps1");
+    writeFileSync(
+      file,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { [pscustomobject]@{ Actions = @([pscustomobject]@{ Execute = 'w.exe'; Arguments = 'run --data \"' + $tasks[$TaskName] + '\"' }) } } }",
+          "function Stop-ScheduledTask { param($TaskName, $ErrorAction) }",
+          "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $tasks.Remove($TaskName) }",
+          ...cases.flatMap(([leaf, task, whose], i) => {
+            mkdirSync(join(home, String(i), leaf), { recursive: true });
+            if (task) writeFileSync(join(home, String(i), leaf, "windows.json"), JSON.stringify({ task }));
+            return [
+              "& {",
+              `$env:USERPROFILE = '${q(join(home, String(i)))}'; $full = Join-Path $env:USERPROFILE '${leaf}'; $tasks = @{}`,
+              ...all.map((name) => `$tasks['${name}'] = ${name.startsWith("still") ? `Join-Path $env:USERPROFILE '${whose}'` : name.endsWith("2") ? "'elsewhere'" : "$full"}`),
+              own,
+              "ConvertTo-Json -Compress @($tasks.Keys | Sort-Object)",
+              "}",
+            ];
+          }),
+        ].join("\n"),
+    );
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/).map((line) => (JSON.parse(line) as string[]).sort()), cases.map(([, , , left]) => left));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a station of ~/.monoid does not take the task the one of ~/.stillfail took its product's name for", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const fn = windowsInstallScript("https://app.monoid.build").match(/^function DefaultTask \{.*?^\}$/ms)![0];
+  const home = mkdtempSync(join(tmpdir(), "install-ps-default-"));
+  try {
+    mkdirSync(join(home, ".stillfail"));
+    const file = join(home, "default.ps1");
+    const ask = (product: string, name: string) => `$product = '${product}'; $productName = '${name}'; DefaultTask`;
+    const json = q(join(home, ".stillfail", "windows.json"));
+    writeFileSync(file, "\ufeff" + [`$env:USERPROFILE = '${q(home)}'`, fn, ask("monoid", "monoid"), `Set-Content '${json}' '{"task":"mine"}'`, ask("monoid", "monoid"), `Set-Content '${json}' '{"task":"monoid station"}'`, ask("monoid", "monoid"), ask("stillfail", "still.fail")].join("\n"));
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["monoid station", "monoid station", "monoid station 2", "still.fail station"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (!hasWinPowershell || !hasCmd) && "no PowerShell and cmd" }, async () => {
