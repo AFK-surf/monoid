@@ -18,6 +18,8 @@ let KIRO_STAGING : String = "kiro-cli-install-"
 /// The most an npm build fetched here may be.
 let NPM_BUILD_MOST : Int64 = 1073741824L
 let NPM_FETCH_MS : Int = 600000
+// What the directory a package's builds come into is called.
+let NPM_BUILDS : String = "stillfail-npm-"
 
 /// runtimes.ts `isNpmInstall`: npm (npm.cmd) installing a package.
 fn is_npm_install(plan : How) -> Bool {
@@ -225,10 +227,19 @@ fn range_total(head : String) -> Int64 {
   0L
 }
 
+/// The directories of a package's builds, in `tmp`, that a process ended before it was done with them left there, older
+/// than `age` (one still used is made or written to since), taken away.
+fn sweep_npm_builds(w : World, tmp : String, age : Int64) -> Unit {
+  for name in station_sys::read_dir(tmp).unwrap_or([]) {
+    let at = tmp + "/" + name
+    if name.starts_with(NPM_BUILDS) && station_sys::lstat_raw(at).unwrap_or("").starts_with("dir|") && older_than(w, at, age) { let _ = host_upkeep::remove_tree_under_root(tmp, at) }
+  }
+}
+
 /// updates.ts `fetchNpmBuilds`: the version of `kind`'s package whose builds (in the registry `plan`'s npm installs it
 /// from) this put in npm's cache, measured as they came; none where they were not (npm then downloads them itself,
 /// unmeasured, and nothing of this one is said any more).
-fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, kind : String, gen : Int, plan : How, path : String) -> Option[String] {
+fn fetch_npm_builds(w : World, loose : Scope, stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, kind : String, gen : Int, plan : How, path : String) -> Option[String] {
   let pkg = kind_package(kind)
   if pkg == "" || !is_npm_install(plan) { return None }
   let ask = How::{ program: plan.program, args: registry_ask(pkg).to_imm(), node: plan.node, no_update: None }
@@ -239,7 +250,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
     Some(b) => b
     None => return None
   }
-  let dir = station_sys::tmpdir() + "/stillfail-npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  let dir = station_sys::tmpdir() + "/" + NPM_BUILDS + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   if !station_sys::mkdir_p(dir) { return None }
   let files : Array[String] = []
   for i in 0..<tarballs.length() { files.push(dir + "/" + i.to_string() + ".tgz") }
@@ -267,7 +278,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   let measured = host_runtime::CancelToken::new()
   let looked : Channel[Bool] = Channel::new(1)
   let watched = files.to_imm()
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_download_sizes", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("updates_download_sizes", fn() -> Unit {
     let mut last = -1L
     while !host_runtime::cancelled(stop) && !host_runtime::cancelled(measured) {
       let mut got = 0L

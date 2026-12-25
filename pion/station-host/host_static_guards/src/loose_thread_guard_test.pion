@@ -18,12 +18,19 @@ let MAY_BE_LEFT : Array[(String, String)] = [
   ("memory_rosters", "passes on"), ("memory_watch", "reads"),
   ("cloud_back", "how far it came is in the store"), ("cloud_deletes", "noted before it is deleted"),
   ("garden_chat_sync", "how far it came is in the store"),
+  ("move_repo_clone", "a clone takes its name whole, what git had made of one is deleted by the tidy"),
+  ("move_step_heartbeat", "passes on"),
   ("move_retire", "reads: what would change anything is refused"),
   ("move_rosters", "passes on"), ("move_sizes", "a size not kept is measured again"),
   ("move_sizes_asked", "a size not kept is measured again"),
   ("read_index_builder", "how far it came is in the store"), ("remote_runs_backfill", "how far it came is in the store"),
   ("usage_maintenance", "how far it came is in the store"),
   ("updates_check", "reads; what an install left beside is taken away an hour later, or by the next look"),
+  ("updates_runtime_run", "one beside is put in place in one step or taken away later, one in place ends as on any stop"),
+  ("updates_codex_repair", "the command is exchanged in one step, what is not done is taken away by the next process"),
+  ("updates_repairs_left", "what is not taken away yet keeps its note, the next process goes on"),
+  ("updates_download_sizes", "reads"), ("updates_agy_download", "reads"),
+  ("updates_claude_download", "reads"), ("updates_kiro_download", "reads"),
   ("updates_old_codex_read", "reads"), ("updates_releases", "passes on"),
   ("updates_runtime_read", "reads"), ("updates_station_read", "reads"),
   ("follow_egress", "reads"), ("follow_shared_skills", "passes on"),
@@ -57,12 +64,14 @@ let LOOSE_GIVEN_TO : Array[(String, String, String)] = [
   ("DriveService::start(", "host_connects", "drive_peer.pion"),
   ("PluginsHandle::start(", "host_plugins", "plugins.pion"),
   ("MoveHandle::start(", "host_sessions", "move.pion"),
+  ("MoveItems::start(", "host_sessions", "move_items.pion"),
+  ("fetch_npm_builds(", "host_main", "updates_downloads.pion"),
   ("ReadIndexBuilder::start_with_gate(", "host_sessions", "read_index_builder.pion"),
 ]
 
 // Its other uses: the scope made and handed on (loose.pion), kept by the updates (`reads_in`), told and named as left.
 let LOOSE_ELSEWHERE : Array[String] = [
-  "given.send(loose)", "u.loose = Some(loose)", "self.loose.unwrap_or(s)", "loose: None", "loose.told()",
+  "given.send(loose)", "u.loose = Some(loose)", "self.loose.unwrap_or(s)", "loose: None", "loose: Some(loose)", "loose.told()",
 ]
 
 // The programs started where the end of a process that joins no thread does not end them (`host_runtime::spawn_held`
@@ -99,14 +108,17 @@ fn part_of_a_name(s : String, at : Int) -> Bool {
   c == 95 || c == 34 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 }
 
-// Whether `line` names the scope `loose` (no longer name, and no string).
-fn names_loose(line : String) -> Bool {
+// How often `line` names the scope `loose` (no longer name, and no string).
+fn times_loose(line : String) -> Int {
   let parts = line.split("loose")
+  let mut times = 0
   for i in 1..<parts.length() {
-    if !part_of_a_name(parts[i - 1], parts[i - 1].length() - 1) && !part_of_a_name(parts[i], 0) { return true }
+    if !part_of_a_name(parts[i - 1], parts[i - 1].length() - 1) && !part_of_a_name(parts[i], 0) { times = times + 1 }
   }
-  false
+  times
 }
+
+fn names_loose(line : String) -> Bool { times_loose(line) > 0 }
 
 fn started_loose(line : String) -> Bool { line.contains("spawn(loose") || line.contains("spawn(self.reads_in(") }
 
@@ -182,7 +194,12 @@ test "the leavable scope is given only to the starts listed, each calling it `lo
         if line.trim().starts_with("//") || !names_loose(line) { continue }
         let mut known = started_loose(line) || line.contains("loose : ")
         for x in LOOSE_ELSEWHERE { if line.contains(x) { known = true } }
-        for x in LOOSE_GIVEN_TO { if line.contains(x.0) && !line.contains("fn " + x.0) { known = true; given.set(x.0, true) } }
+        for x in LOOSE_GIVEN_TO { if line.contains(x.0) && !line.contains("fn " + x.0) {
+          known = true
+          given.set(x.0, true)
+          // (one given `owners` too starts there what a stop must wait for)
+          if times_loose(line.split(x.0)[1]) > 1 { wrong.push(file + ":" + (at + 1).to_string() + " given in the place of `owners` too: " + line.trim()) }
+        } }
         if !known { wrong.push(file + ":" + (at + 1).to_string() + " given to a start not listed: " + line.trim()) }
       }
       if takers.contains(file) || text.contains("spawn(loose") {

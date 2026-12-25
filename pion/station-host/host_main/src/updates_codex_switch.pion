@@ -65,3 +65,43 @@ fn codex_host_runs(w : World, stop : host_runtime::CancelToken, launcher : Strin
   let (ok, _, _) = run_lines(w, stop, How::{ program: host, args: ["--help"].to_imm(), node, no_update: None }, path, [], 20000L, fn(_line : String) -> Unit { () })
   ok && !host_runtime::cancelled(stop)
 }
+
+// A repair's directory (`<data>/runtimes/codex/npm-<rand>`) has a note beside it, the command it is to be put at, from
+// before anything is in it until it is that command or is gone: a process ended meanwhile leaves the note, and the next
+// one knows by it what to take away. One with no note is never touched: a command may lead to it.
+let CODEX_REPAIR_NOTE : String = ".part"
+
+fn note_codex_repair(data : String, prefix : String, on_path : String) -> Unit {
+  let _ = station_sys::mkdir_p(data + "/runtimes/codex")
+  let _ = station_sys::write_file_atomic(prefix + CODEX_REPAIR_NOTE, on_path.to_bytes())
+}
+
+fn codex_repair_done(prefix : String) -> Unit { let _ = station_sys::unlink(prefix + CODEX_REPAIR_NOTE) }
+
+/// A repair's directory taken away, its note only once it is gone.
+fn drop_codex_repair(data : String, prefix : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(data + "/runtimes/codex", prefix)
+  if station_sys::lstat_raw(prefix) is None { codex_repair_done(prefix) }
+}
+
+/// The directories of the repairs the process before was ended in, to be taken away. One the command leads to already
+/// stays, its note gone. Looked at before any repair of this process: a later one keeps the command as it is then.
+fn codex_repairs_left(data : String) -> Array[String] {
+  let root = data + "/runtimes/codex/"
+  let out : Array[String] = []
+  for name in station_sys::read_dir(root).unwrap_or([]) {
+    if !name.starts_with("npm-") || !name.ends_with(CODEX_REPAIR_NOTE) { continue }
+    let prefix = root + name.slice(0, name.length() - CODEX_REPAIR_NOTE.length())
+    let on_path = match station_sys::read_file_strict(prefix + CODEX_REPAIR_NOTE) { Ok(b) if b.length() > 0 => b.to_string(); _ => continue }
+    let launcher = prefix + "/bin/codex"
+    if station_sys::readlink(on_path) == Some(launcher) { codex_repair_done(prefix); continue }
+    // (ended before the two were exchanged, or as they were put back: a link beside the command leads to the new one)
+    let links = basename_of(on_path) + ".stillfail-"
+    for x in station_sys::read_dir(dirname_of(on_path)).unwrap_or([]) {
+      let at = dirname_of(on_path) + "/" + x
+      if x.starts_with(links) && station_sys::readlink(at) == Some(launcher) { let _ = station_sys::unlink(at) }
+    }
+    out.push(prefix)
+  }
+  out
+}
