@@ -535,9 +535,10 @@ fn pick_targeted_chat_update(
   Some((sql_chat_targeted_update(cols), params))
 }
 
-fn chat_row_volatile_top(k : String, ignore_last_active : Bool) -> Bool {
+fn chat_row_volatile_top(k : String, ignore_last_active : Bool, ignore_unread : Bool) -> Bool {
   match k {
-    "~openedDigest" | "digest" | "summary" | "updatedAt" | "unread" | "ord" => true
+    "~openedDigest" | "digest" | "summary" | "updatedAt" | "ord" => true
+    "unread" => ignore_unread
     "lastActiveAt" | "lastActive" => ignore_last_active
     _ => false
   }
@@ -654,12 +655,14 @@ fn chat_row_unchanged(
     (None, Some(_)) => true
     _ => false
   }
+  if !prev_la_in_col { return false }
   let next_la_in_col = match j_opt_int64(clean, "lastActiveAt") {
     Some(j) => j <= next_last_active
     None => true
   }
-  let ignore_last_active = !keep_state && !bool_pin_uses_la && prev_la_in_col && next_la_in_col
-  chat_row_obj_same(prev, clean, fn(k) { chat_row_volatile_top(k, ignore_last_active) }, fn(k, x, y) {
+  let ignore_last_active = !keep_state && !bool_pin_uses_la && next_la_in_col
+  let ignore_unread = prev_unread.is_some()
+  chat_row_obj_same(prev, clean, fn(k) { chat_row_volatile_top(k, ignore_last_active, ignore_unread) }, fn(k, x, y) {
     if k == "agents" {
       chat_row_agents_same(x, y)
     } else {
