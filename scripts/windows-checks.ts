@@ -34,6 +34,9 @@ test "$failed" = 0
   ["Command lookup", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
 "$RUNNER_TEMP/command_win_test.exe"`],
+  ["Shared wake", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/net_wake_win_test.exe" pion/station-host/host_native/native/net_wake_win_test.c -lws2_32 -lbcrypt
+"$RUNNER_TEMP/net_wake_win_test.exe"`],
   ["Memory watch", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # The shared memory's directories watched (ReadDirectoryChangesW told through a socket pair), under a Chinese name.
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/memory_watch_win_test.exe" pion/station-host/host_upkeep/native/memory_watch_win_test.c -lws2_32 -ladvapi32
