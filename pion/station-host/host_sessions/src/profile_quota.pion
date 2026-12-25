@@ -145,7 +145,8 @@ fn parse_quota_retry_after_ms(raw : String, now_ms : Int64) -> Option[Int64] {
 }
 
 fn parse_ascii_uint(s : String) -> Option[Int] {
-  if s == "" { return None }
+  // Used only for HTTP-date fields (day, year, hour, min, sec): cap at 4 digits to avoid 32-bit Int overflow.
+  if s == "" || s.length() > 4 { return None }
   let mut v = 0
   for i in 0..<s.length() {
     let ch = s.code_unit_at(i).to_int()
@@ -175,6 +176,7 @@ fn civil_days_since_epoch(year : Int, month : Int, day : Int) -> Int64 {
   era * 146097L + doe - 719468L
 }
 
+// Parses RFC 9110 IMF-fixdate ("GMT" only), e.g. "Fri, 25 Dec 2026 03:00:00 GMT".
 fn parse_http_date_ms(s : String) -> Option[Int64] {
   // Expected: "Dow, DD Mon YYYY HH:MM:SS GMT"
   let parts : Array[String] = []
@@ -829,7 +831,8 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         let usage_path = claude_usage_path(ver)
         let origin = anthropic_origin(w)
         let grove_home = if is_machine { "" } else { home }
-        let grove_key = claude_grove_cache_key(origin, grove_home)
+        let grove_fp = claude_grove_account_fingerprint(w, grove_home)
+        let grove_key = claude_grove_cache_key(origin, grove_home, fingerprint=grove_fp)
         return claude_quota_with_refresh_core(
           words,
           now,
@@ -843,7 +846,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
           }),
           on_ok_token=fn(tok : String) -> Unit {
             if !claude_grove_is_skipped(grove_key) {
-              if claude_grove_is_disabled_on_disk(grove_home, origin) {
+              if claude_grove_is_disabled_on_disk(grove_home, origin, grove_fp) {
                 claude_grove_record(grove_key, GroveDisabled)
               } else {
                 let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=pid)
@@ -851,7 +854,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
                   GroveRetry => ()
                   GroveDisabled => {
                     claude_grove_record(grove_key, outcome)
-                    claude_grove_mark_disabled_on_disk(grove_home, origin)
+                    claude_grove_mark_disabled_on_disk(grove_home, origin, grove_fp)
                   }
                   _ => claude_grove_record(grove_key, outcome)
                 }

@@ -321,12 +321,11 @@ test "share(pre-renew): a login an account pool's lease lends, shared with no st
   mesh.cleanup()
 }
 
-test "share(pre-renew): terminal profile_status (login, authRevoked, codexRevoked, blocked) skips pre-renew and lets the login go" (w : World) {
+test "share(pre-renew): terminal profile_status (login, codexRevoked, blocked) skips pre-renew and lets the login go" (w : World) {
   station_sys::set_world(w)
   let t0 = sh_now(None)
   let cases : Array[(String, String, String, String)] = [
     ("claude", "login", "{\"state\":\"login\"}", "null"),
-    ("claude", "auth-revoked", "{\"state\":\"ok\",\"authRevoked\":true}", "null"),
     ("codex", "revoked", "{\"state\":\"ok\",\"codexRevoked\":true}", "null"),
     ("agy", "blocked", "{\"state\":\"ok\"}", "{\"state\":\"blocked\",\"restricted\":true}"),
   ]

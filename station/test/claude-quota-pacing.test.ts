@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Accounts, type AccountsDeps } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
-import { isClaudeGroveDisabledOnDisk, markClaudeGroveDisabledOnDisk } from "../src/accounts/profiles.ts";
+import {
+  claudeGroveAccountFingerprint,
+  clearClaudeGroveDisabled,
+  isClaudeGroveDisabledOnDisk,
+  markClaudeGroveDisabledOnDisk,
+} from "../src/accounts/profiles.ts";
 import { parseQuotaRetryAfterMs } from "../src/accounts/quota.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
@@ -316,13 +321,117 @@ test("Claude signedOut on quota marks login directly without triggering a redund
   assert.deepEqual(accounts.health("cc").check?.models, ["claude-opus-5-5"], "kept models preserved");
 });
 
-test("disableClaudeGrove marker persists across restarts scoped by Anthropic origin", async () => {
+test("disableClaudeGrove marker is bound to account fingerprint, invalidates on swap, and clears on re-login", async () => {
   const home = temp("grove-marker");
   mkdirSync(home, { recursive: true });
   const origin = "https://api.anthropic.com";
-  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin), false);
-  await markClaudeGroveDisabledOnDisk(home, origin);
-  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin), true);
-  assert.equal(await isClaudeGroveDisabledOnDisk(home, "https://proxy.example.com"), false, "different origin does not match");
-  assert.equal(readFileSync(join(home, ".stillfail-grove-disabled"), "utf8").trim(), origin);
+
+  // Without credentials / accountUuid, fingerprint is null and disk marker misses (fail-closed).
+  assert.equal(await claudeGroveAccountFingerprint(home), null);
+  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, null), false);
+
+  // Account A writes credentials -> fingerprint A matches marker.
+  writeFileSync(join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: { refreshToken: "rt-account-A" } }));
+  const fpA = await claudeGroveAccountFingerprint(home);
+  assert.ok(fpA && !fpA.includes("rt-account-A"), "fingerprint is hashed, never raw token");
+  await markClaudeGroveDisabledOnDisk(home, origin, fpA);
+  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, fpA), true);
+  assert.equal(await isClaudeGroveDisabledOnDisk(home, "https://proxy.example.com", fpA), false, "different origin misses");
+  assert.equal(readFileSync(join(home, ".stillfail-grove-disabled"), "utf8").trim(), `${origin}\n${fpA}`);
+
+  // External credential replacement (Account A -> Account B) invalidates marker immediately.
+  writeFileSync(join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: { refreshToken: "rt-account-B" } }));
+  const fpB = await claudeGroveAccountFingerprint(home);
+  assert.ok(fpB && fpB !== fpA);
+  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, fpB), false, "account swap misses old marker");
+
+  // Re-login cleanup deletes marker file cleanly.
+  await markClaudeGroveDisabledOnDisk(home, origin, fpB);
+  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, fpB), true);
+  await clearClaudeGroveDisabled(home, origin);
+  assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, fpB), false, "cleared marker misses");
+});
+
+test("Claude standing TTL (2h) preserves ok reading on first 429/5xx at 45m, expires past 2h", async (t) => {
+  let mode: "ok" | "unanswered" = "ok";
+  const { accounts, time, now } = makeRig(t, {
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
+    random: () => 0.5,
+    quota: async () => {
+      if (mode === "unanswered") {
+        return { state: "unavailable", windows: [], detail: "429", checkedAt: now(), unanswered: true };
+      }
+      return { state: "ok", windows: [{ label: "5h", usedPercent: 22, resetsAt: null }], detail: null, checkedAt: now() };
+    },
+  });
+
+  await time.adjust(BASE);
+  await accounts.refreshQuota("cc");
+  assert.equal(accounts.health("cc").quota?.state, "ok");
+
+  // At +45m (> 30m default QUOTA_STANDS_MS, < 2h CLAUDE_QUOTA_STANDS_MS): first 429 keeps ok reading.
+  mode = "unanswered";
+  await time.adjust(45 * MIN);
+  await settle();
+  assert.equal(accounts.health("cc").quota?.state, "ok", "ok reading stands on first 429 at 45m");
+
+  // Past 2h (at +135m after 30m+60m backoff): transitions to unavailable.
+  await time.adjust(90 * MIN);
+  await settle();
+  assert.equal(accounts.health("cc").quota?.state, "unavailable", "expires past 2h CLAUDE_QUOTA_STANDS_MS");
+});
+
+test("following() === true sleep/DarkWake jump re-staggers due Claude accounts instead of bursting", async (t) => {
+  const hits: { id: string; atMin: number }[] = [];
+  const { accounts, time, now } = makeRig(t, {
+    profiles: Array.from({ length: 5 }, (_, i) => ({
+      id: `cc${i}`, name: `Claude ${i}`, runtime: "claude", home: `homes/cc${i}`, access: { kind: "subscription" },
+    })),
+    random: () => 0.25,
+    following: () => true,
+    quota: async (p) => {
+      hits.push({ id: p.id, atMin: (now() - BASE) / MIN });
+      return { state: "ok", windows: [], detail: null, checkedAt: now() };
+    },
+  });
+
+  await time.adjust(BASE);
+  accounts.followed();
+  await settle();
+  await time.adjust(45 * MIN);
+  await settle();
+  hits.length = 0;
+
+  // Simulate a 90m wall-clock jump (sleep/DarkWake) while following() stays true:
+  // at the moment of wakeup, only 1 account fires immediately; the rest re-stagger across 45m.
+  await time.adjust(90 * MIN);
+  await settle();
+  const atWake = hits.filter((h) => h.atMin === 135);
+  assert.ok(atWake.length <= 1, `expected at most 1 immediate hit on DarkWake jump, got ${atWake.length}`);
+});
+
+test("recheckProfile skips redundant check(recheck=true) when Claude readQuota already marked login", async (t) => {
+  let checkCalls = 0;
+  const { accounts, time, now } = makeRig(t, {
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
+    check: async () => {
+      checkCalls++;
+      return { state: "ok", detail: "ok", models: ["claude-opus-5-5"], checkedAt: now() };
+    },
+    quota: async () => ({
+      state: "unavailable",
+      windows: [],
+      detail: "refresh refused 400",
+      checkedAt: now(),
+      signedOut: true,
+    }),
+  });
+
+  await time.adjust(BASE);
+  await accounts.check("cc");
+  assert.equal(checkCalls, 1);
+
+  await accounts.recheckProfile("cc", false);
+  assert.equal(checkCalls, 1, "recheckProfile must not call check(recheck=true) after Claude quota signedOut");
+  assert.equal(accounts.health("cc").check?.state, "login");
 });

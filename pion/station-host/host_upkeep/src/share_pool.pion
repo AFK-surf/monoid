@@ -1971,7 +1971,7 @@ fn Sharing::pool_keep_delay(self : Sharing, now : Int64) -> Int64 {
 // Whether a profile's cached `profile_status` (check, quota) is in a terminal signed-out or blocked state
 // (accounts/index.ts `quotaPollingPaused`, host_sessions `profiles_member.pion` `quota_polling_paused`).
 fn profile_status_is_terminal(check : base_codec::Json, quota : base_codec::Json) -> Bool {
-  jstr(check, "state") == "login" || jtrue(check, "authRevoked") || jtrue(check, "codexRevoked") || jstr(quota, "state") == "blocked"
+  jstr(check, "state") == "login" || jtrue(check, "codexRevoked") || jstr(quota, "state") == "blocked"
 }
 
 // Reads `profile_status` for profile `id` on an already-open `stillfail.db` connection and reports `(is_terminal, ok)`.

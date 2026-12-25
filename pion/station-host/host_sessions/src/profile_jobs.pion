@@ -256,7 +256,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
       }
     }
     Check(id,home,then,ticket,generation,prev_check_json,rediscover_decision) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
-      let c0 = claude_subscription_check(w,self.stop,self.data,home,profile_id=id)
+      let c0 = claude_subscription_check(w,self.stop,self.data,home,profile_id=id,skip_grove_if_known=!then)
       match config_profile(w,self.data,id) {
         Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
         None => c0

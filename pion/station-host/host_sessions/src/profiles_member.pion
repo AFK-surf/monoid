@@ -27,6 +27,8 @@ let QUOTA_EVERY_MS : Int64 = 300000L
 
 // How long an `ok` allowance reading stands while its provider gives no answer (accounts/index.ts QUOTA_STANDS_MS).
 let QUOTA_STANDS_MS : Int64 = 1800000L
+// Extended standing TTL for Claude OAuth quotas (exceeds 45m ± 15m polling window).
+let CLAUDE_QUOTA_STANDS_MS : Int64 = 7200000L
 
 // A new Claude subscription's cap of chats at once (accounts/index.ts DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS).
 let NEW_SUBSCRIPTION_MOST : Int = 8
@@ -191,6 +193,7 @@ fn TokenQuotas::bump_login_generation(self : TokenQuotas, id : String) -> Int64 
   let _ = self.quotas.remove(id)
   let _ = self.quota_in_flight.remove(id)
   let _ = self.agy.due.remove(id)
+  let _ = self.claude_due.remove(id)
   let _ = self.quota_backoff.remove(id)
   let _ = self.borrowed.lent_gate.outside_verify_at.remove(id)
   let _ = self.borrowed.lent_gate.outside_verify_unanswered.remove(id)
@@ -853,7 +856,19 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   let due = self.tokens.agy.due
   let claude_due = self.tokens.claude_due
   self.tokens.plan_agy_round(ps,now,regular,random,skip=paused)
-  self.tokens.plan_claude_round(ps,now,regular,random,skip=paused)
+  self.tokens.plan_claude_round(
+    ps,
+    now,
+    regular,
+    random,
+    skip=paused,
+    last_checked_at=fn(id : String) -> Int64 {
+      phase(PHASE_ROUND_STORE)
+      let at = quota_checked_at(self.status_of_with_pending(db, id).1)
+      phase(PHASE_ROUND_QUOTAS)
+      at
+    },
+  )
   let mut any = false
   for p in ps {
     if prop(p,"enabled") is Bool(false) { continue }
@@ -869,12 +884,11 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     if local_claude_subscription(p) {
       if paused(id) { let _ = claude_due.remove(id); continue }
       if claude_due.get(id) == Some(now) {
-        let _ = claude_due.remove(id)
         if !(prop(p,"machine") is Bool(true)) {
           phase(PHASE_ROUND_FILES)
           let token = setup_token(w,home_of_profile(self.data,p))
           phase(PHASE_ROUND_QUOTAS)
-          match token { Ok(Some(_)) => { any = true; let _ = self.token_quota(w,db,owner,id,false,None); self.tokens.reschedule_claude_quota(id,now,false,random=random); continue }; _ => () }
+          match token { Ok(Some(_)) => { let _ = claude_due.remove(id); any = true; let _ = self.token_quota(w,db,owner,id,false,None); self.tokens.reschedule_claude_quota(id,now,false,random=random); continue }; _ => () }
         }
         if self.submit_quota(id,p,None) { any = true }
       }
@@ -985,7 +999,11 @@ fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Opt
   }
   match profile {
     // (a Claude subscription's sign-in as its own check reads it; any other as its runtime's: `CheckAny`)
-    Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => { let _ = self.check(id,home_of_profile(self.data,p),true,"") }
+    Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => {
+      let home = home_of_profile(self.data, p)
+      claude_grove_clear_for_home(home)
+      let _ = self.check(id, home, true, "")
+    }
     Some(p) => {
       let _ = self.submit_check_any(id, base_codec::json_stringify(p), false, "", "", from="profiles_member:638")
     }
@@ -1119,7 +1137,9 @@ fn ProfileDoor::check(self : ProfileDoor, id : String, home : String, then : Boo
 // Profile `id`'s allowance asked off-actor, stamped with a monotonic ticket (> 0) and logical login generation
 // so out-of-order or stale-credential results cannot overwrite a fresh sign-in while routine OAuth refresh succeeds.
 fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Json, ask : Option[host_mesh::MemberAsk]) -> Bool {
-  let paced = local_agy_subscription(p)
+  let is_agy = local_agy_subscription(p)
+  let is_claude = local_claude_subscription(p)
+  let paced = is_agy || is_claude
   if paced && ask.is_none() {
     match self.tokens.quota_in_flight.get(id) {
       Some(t) if self.tokens.quota_current(id,t) => return true
@@ -1129,7 +1149,7 @@ fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Js
   match ask {
     Some(a) => match self.tokens.quota_in_flight.get(id) {
       Some(t) if self.tokens.quota_current(id,t) => {
-        if paced { self.tokens.agy.promote(id) }
+        if is_agy { self.tokens.agy.promote(id) }
         match self.tokens.quota_waiters.get(t) {
           Some(ws) => ws.push(a)
           None => self.tokens.quota_waiters.set(t,[a])
@@ -1149,7 +1169,8 @@ fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Js
     None => { let _ = self.tokens.quota_in_flight.remove(id) }
   }
   if self.submit(QuotaAny(id,base_codec::json_stringify(p),ticket,login_gen),ask) {
-    if paced { let _ = self.tokens.agy.due.remove(id) }
+    if is_agy { let _ = self.tokens.agy.due.remove(id) }
+    if is_claude { let _ = self.tokens.claude_due.remove(id) }
     return true
   }
   match prev_in_flight { Some(t) => self.tokens.quota_in_flight.set(id,t); None => { let _ = self.tokens.quota_in_flight.remove(id) } }

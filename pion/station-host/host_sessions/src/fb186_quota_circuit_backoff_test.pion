@@ -54,10 +54,10 @@ test "FB-186: signedOut login and blocked profiles pause routine round polling a
     match j.work {
       QuotaAny(id, _, t, g) => {
         if id == "cc" {
-          let _ = door.apply_quota_checked(
-            db, id,
-            "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"refused 400\",\"signedOut\":true}",
-            now, t, g, Some(cc), None, words,
+          let _ = door.done(
+            w, db, owner,
+            QuotaChecked(j.ask, id, "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"refused 400\",\"signedOut\":true}", t, g),
+            overview,
           )
         } else if id == "ag" {
           let _ = door.done(
@@ -104,11 +104,10 @@ test "FB-186: signedOut login and blocked profiles pause routine round polling a
   debug_assert(manual_jobs.length() == 1, "one manual job")
   match manual_jobs[0].work {
     QuotaAny(_, _, t, g) => {
-      let _ = door.tokens.quota_in_flight.remove("cc")
-      let _ = door.apply_quota_checked(
-        db, "cc",
-        "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":" + now.to_string() + "}",
-        now, t, g, Some(cc), None, words, stands=false, random=random,
+      let _ = door.done(
+        w, db, owner,
+        QuotaChecked(manual_jobs[0].ask, "cc", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":" + now.to_string() + "}", t, g),
+        overview,
       )
       // Simulate check recovering to ok after manual refresh (and drain the follow-up CheckAny triggered by ok quota).
       let _ = ajq_drain_pool_jobs(pool)
@@ -118,7 +117,8 @@ test "FB-186: signedOut login and blocked profiles pause routine round polling a
   }
   debug_assert(!door.quota_polling_paused(db, "cc"), "cc unpaused after ok recovery")
 
-  now += CLAUDE_QUOTA_EVERY_MS
+  // `door.done` uses wall_ms for rescheduling; advance past the max 60m Claude pacing window so `cc` is due.
+  now += CLAUDE_QUOTA_EVERY_MS + CLAUDE_QUOTA_JITTER_MS
   debug_assert(door.round(w, db, owner, now, true, random=random), "recovered cc resumes routine round")
   // (the allowances alone: its check, kept at the world's clock an hour before this test's, has its models asked
   // again beside them, models_refresh.pion)

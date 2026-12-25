@@ -63,11 +63,11 @@ fn claude_next_due_with(now : Int64, unit : Double) -> Int64 {
 // Claude 429/5xx exponential backoff: 30m -> 60m -> 120m -> 240m -> 360m (6h cap), ±20% uniform jitter.
 fn claude_backoff_delay_ms(streak : Int, unit : Double) -> Int64 {
   let step =
-    if streak <= 1 { 1800000L }
-    else if streak == 2 { 3600000L }
-    else if streak == 3 { 7200000L }
-    else if streak == 4 { 14400000L }
-    else { CLAUDE_QUOTA_BACKOFF_CAP_MS }
+  if streak <= 1 { 1800000L }
+  else if streak == 2 { 3600000L }
+  else if streak == 3 { 7200000L }
+  else if streak == 4 { 14400000L }
+  else { CLAUDE_QUOTA_BACKOFF_CAP_MS }
   let spread = step / 5L
   let jitter = agy_sample(unit, 2L * spread + 1L) - spread
   let v = step + jitter
@@ -207,10 +207,10 @@ fn agy_sample(unit : Double, limit : Int64) -> Int64 {
   if value >= limit { limit - 1L } else { value }
 }
 
-fn agy_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random : () -> Double) -> Unit {
+fn stagger_due_window(due : Map[String,Int64], ids : Array[String], now : Int64, window_ms : Int64, random : () -> Double) -> Unit {
   let n = ids.length()
   if n == 0 { return }
-  let slot = if n.to_int64() > QUOTA_EVERY_MS { 1L } else { QUOTA_EVERY_MS / n.to_int64() }
+  let slot = if n.to_int64() > window_ms { 1L } else { window_ms / n.to_int64() }
   for i in 0..<n {
     let j = i + agy_sample(random(),(n - i).to_int64()).to_int()
     let id = ids[j]
@@ -221,18 +221,12 @@ fn agy_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random
   }
 }
 
+fn agy_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random : () -> Double) -> Unit {
+  stagger_due_window(due,ids,now,QUOTA_EVERY_MS,random)
+}
+
 fn claude_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random : () -> Double) -> Unit {
-  let n = ids.length()
-  if n == 0 { return }
-  let slot = if n.to_int64() > CLAUDE_QUOTA_EVERY_MS { 1L } else { CLAUDE_QUOTA_EVERY_MS / n.to_int64() }
-  for i in 0..<n {
-    let j = i + agy_sample(random(),(n - i).to_int64()).to_int()
-    let id = ids[j]
-    ids[j] = ids[i]
-    ids[i] = id
-    let offset = if i == 0 { 0L } else { slot * i.to_int64() + agy_sample(random(),slot) }
-    due.set(id,now + offset)
-  }
+  stagger_due_window(due,ids,now,CLAUDE_QUOTA_EVERY_MS,random)
 }
 
 fn TokenQuotas::claude_earliest(self : TokenQuotas, limit : Int64) -> Int64 {
@@ -254,7 +248,17 @@ fn TokenQuotas::reschedule_claude_quota(self : TokenQuotas, id : String, now : I
 
 // Spread due/unscheduled local Claude OAuth subscriptions across a 45m window (Fisher-Yates + jitter),
 // mirroring `plan_agy_round` so startup, first-follow, and sleep wakes never fire all Claude accounts at once.
-fn TokenQuotas::plan_claude_round(self : TokenQuotas, ps : Array[base_codec::Json], now : Int64, regular : Bool, random : () -> Double, skip~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Unit {
+// When `claude_due` has no entry yet (e.g. after restart), honor persisted SQLite `checkedAt` if still within
+// `CLAUDE_QUOTA_MIN_MS` instead of probing immediately.
+fn TokenQuotas::plan_claude_round(
+  self : TokenQuotas,
+  ps : Array[base_codec::Json],
+  now : Int64,
+  regular : Bool,
+  random : () -> Double,
+  skip~ : (String) -> Bool = fn(_ : String) -> Bool { false },
+  last_checked_at~ : (String) -> Int64 = fn(_ : String) -> Int64 { 0L },
+) -> Unit {
   let due = self.claude_due
   let enabled : Map[String,Bool] = Map::new()
   for p in ps {
@@ -266,13 +270,23 @@ fn TokenQuotas::plan_claude_round(self : TokenQuotas, ps : Array[base_codec::Jso
   for id in gone { let _ = due.remove(id) }
   let batch : Array[String] = []
   for id in enabled.keys() {
-    let ready = match due.get(id) {
-      Some(at) => at <= now && !self.quota_backed_off(id, now)
-      None => regular && !self.quota_backed_off(id, now)
-    }
-    if ready {
-      let _ = due.remove(id)
-      if !self.quota_in_flight.contains(id) { batch.push(id) }
+    match due.get(id) {
+      Some(at) => {
+        if at <= now && !self.quota_backed_off(id, now) {
+          let _ = due.remove(id)
+          if !self.quota_in_flight.contains(id) { batch.push(id) }
+        }
+      }
+      None => {
+        if regular && !self.quota_backed_off(id, now) {
+          let last = last_checked_at(id)
+          if last > 0L && now - last < CLAUDE_QUOTA_MIN_MS {
+            due.set(id, claude_next_due_with(last, random()))
+          } else if !self.quota_in_flight.contains(id) {
+            batch.push(id)
+          }
+        }
+      }
     }
   }
   if batch.length() == 1 { due.set(batch[0], now) }

@@ -23,7 +23,7 @@ import { kimiApiBase, readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
-import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveDisabledOnDisk, isClaudeGroveSkipped, markClaudeGroveDisabledOnDisk, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { claudeAuthStatus, claudeGroveAccountFingerprint, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveDisabledOnDisk, isClaudeGroveSkipped, markClaudeGroveDisabledOnDisk, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
 import { wall } from "../ops/fibers.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
@@ -217,14 +217,15 @@ export async function claudeWithRefresh(env: Env, home: string | null, urls: Url
     activeToken = renewed;
   }
   if (result.state === "ok") {
-    const key = claudeGroveCacheKey(urls.anthropic, home);
+    const fp = await claudeGroveAccountFingerprint(home);
+    const key = claudeGroveCacheKey(urls.anthropic, home, fp);
     if (!isClaudeGroveSkipped(key)) {
-      if (await isClaudeGroveDisabledOnDisk(home, urls.anthropic)) {
+      if (await isClaudeGroveDisabledOnDisk(home, urls.anthropic, fp)) {
         recordClaudeGroveOutcome(key, "disabled");
       } else {
         const outcome = await disableClaudeGrove(urls, activeToken, version);
         if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
-        if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(home, urls.anthropic);
+        if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(home, urls.anthropic, fp);
       }
     }
   }
