@@ -287,6 +287,49 @@ test "overview tag: a chat's machines say when their account was last read, held
   otg_must(after == want, "as a row of it says\n got: " + after + "\nwant: " + want)
 }
 
+test "overview tag: a chat's machines are told anew by their chat's workspace, whichever is in view" {
+  let fields = fn(at : String) -> Array[(String, base_codec::Json)] {
+    match base_codec::json_parse(cgk_overview(1, 1, at)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+      _ => panic("overview tag: colab fields")
+    }
+  }
+  for viewed in [CGK_WS2, OPS_WS] {
+    let r = cgk_rig(1, 1)
+    let core = r.core
+    core.events.rd.on_profiles_changed = fn(st : String) -> Unit { core.overview_profile_readings_changed(st) }
+    let sent : Array[String] = []
+    core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { sent.push(j) })
+    owf_whole(core, fields("1797107500000"))
+    core.workspace = viewed
+    for page in [(61, r.addrs[0], "vm-1-0-0"), (62, r.addrs2[0], "vm-21-0-0")] {
+      let (id, st, machine) = page
+      let first = core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chatGpus\",\"station\":\"" + st + "\",\"session\":\"s-0\"}}")
+      otg_must(match first { Some((v, _)) => v.contains(machine); None => false }, viewed + ": " + st + "'s chat shows its machines")
+    }
+    let turns = fn() -> Unit {
+      for _ in 0..<8 {
+        core.rt.advance(60)
+        let _ = core.rt.run_ready()
+      }
+    }
+    turns()
+    sent.clear()
+    let at = r.sh.ran.length()
+    core.db.clear_wal_dirty_writes()
+    owf_whole(core, fields("1797110000000"))
+    otg_must(och_writes(r.sh, at) == 0 && core.db.wal_dirty_bytes() == 0L, viewed + ": nothing written")
+    turns()
+    let mut told = 0
+    for j in sent {
+      otg_must(!j.starts_with("{\"id\":62,"), viewed + ": the other workspace's told: " + j)
+      if j.starts_with("{\"id\":61,") { told += 1 }
+    }
+    otg_must(told == 1, viewed + ": its own told once, got " + told.to_string())
+    core.stop()
+  }
+}
+
 test "overview tag: an account moved and moved back in one batch is told, and shown as it came back" {
   let (o, s) = otg_open("acct-otg-aba", 6)
   s.ps[2] = opr_profile(2, 40, OTG_AT + 60000L, OTG_AT + 60000L)

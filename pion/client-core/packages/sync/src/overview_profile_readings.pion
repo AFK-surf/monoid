@@ -834,8 +834,13 @@ pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : Str
       let part = topic_text(t, "part")
       return part.length() == 0 || part == "profiles"
     }
-    // (its machines' time is said to when its quota was read: `chat_gpus_checked_at`)
-    if t.name == "profileDetail" || t.name == "profilePlaces" || (gpus && t.name == "chatGpus") {
+    // (its machines' time is said to when its quota was read: `chat_gpus_checked_at`; a page of a chat, it names its
+    // station and no scope, whatever workspace is in view)
+    if gpus && t.name == "chatGpus" {
+      let tst = topic_text(t, "station")
+      return ws.length() == 0 || present::choose_scope_of(if tst.length() > 0 { tst } else { self.station }) == ws
+    }
+    if t.name == "profileDetail" || t.name == "profilePlaces" {
       return scope_matches(t)
     }
     if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "usage" || t.name == "fleet" {

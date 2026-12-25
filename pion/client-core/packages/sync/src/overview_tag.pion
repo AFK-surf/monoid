@@ -24,7 +24,9 @@ struct OverviewTagHeld {
   readings : Array[(String, base_codec::Json)]
 }
 
-/// Whether a tag says the reading `key`: all but the machine's, which a station leaves out of it.
+/// Whether a tag says the reading `key`: all but the machine's, which a station leaves out of it. (Of the others it
+/// leaves out or rounds some fields, a process's memory, free disk, when a copy or a quota was read, so one tag may
+/// stand for readings that differ in those alone.)
 fn overview_tag_says(key : String) -> Bool {
   key != "machine"
 }
