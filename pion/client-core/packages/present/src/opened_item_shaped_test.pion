@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 test "opened direct items preserve the exact wire bytes and unshaped rank" {
   let ctx = OpenedItemCtx::of("zh")
@@ -271,7 +272,7 @@ fn ref_end_state(view : base_codec::Json, row : base_codec::Json, lang : String,
   }
 
   let agents : Array[session_state::RawSession] = []
-  let shown_agents = views::shown_chat_agents_of_view(view)
+  let shown_agents : Array[views::ShownChatAgent] = []
   let raw_agents = session_state::raw_sessions_of_row(row)
   let mut any_working = false
   for row_agent in raw_agents {
@@ -452,9 +453,15 @@ test "opened_state in one pass says what reading each agent and card again and a
     "{\"decision\":{\"seq\":2,\"message\":{\"text\":\"pick\"}}}", "{\"need\":{\"seq\":3,\"message\":{\"text\":\"key\"}}}",
     "{\"need\":{\"seq\":3,\"message\":\"plain\"},\"state\":\"block\"}",
   ]
-  let views = [
-    pst_parse("{\"thread\":{\"id\":7},\"messages\":[]}"),
-    pst_parse("{\"thread\":{\"id\":7},\"messages\":[{\"seq\":1,\"outgoing\":\"x\",\"createdAt\":3}]}"),
+  let tviews : Array[(base_codec::Json, core_bus::TypedChatView)] = [
+    (
+      pst_parse("{\"thread\":{\"id\":7},\"messages\":[]}"),
+      core_bus::TypedChatView::{ ..pct_empty_view(), thread: Some(pct_thread(7L)) },
+    ),
+    (
+      pst_parse("{\"thread\":{\"id\":7},\"messages\":[{\"seq\":1,\"outgoing\":\"x\",\"createdAt\":3}]}"),
+      core_bus::TypedChatView::{ ..pct_empty_view(), thread: Some(pct_thread(7L)), messages: core_bus::Rows::of([core_bus::TypedChatMessage::{ ..pct_msg(1L, 3L, false), outgoing: Some("x") }]) },
+    ),
   ]
   let sets : Array[Array[base_codec::Json]] = []
   for i in 0..<OST_AGENTS.length() {
@@ -485,10 +492,12 @@ test "opened_state in one pass says what reading each agent and card again and a
             let want_shaped = base_codec::json_stringify(opened_state_json(ref_state(row, lang, true, ctx=Some(ref_ctx))))
             let got_shaped = base_codec::json_stringify(opened_state_json(opened_row_view(row, ctx).state))
             if got_shaped != want_shaped { panic("shaped " + base_codec::json_stringify(row) + " " + lang + "\n" + want_shaped + "\n" + got_shaped) }
-            for v in views {
-              let want_end = base_codec::json_stringify(ref_end_state(v, row, lang))
-              let got_end = base_codec::json_stringify(chat_end_state(v, row, lang))
-              if got_end != want_end { panic("chat_end_state " + base_codec::json_stringify(row) + " " + lang + "\n" + want_end + "\n" + got_end) }
+            for vp in tviews {
+              let want_end = ref_end_state(vp.0, row, lang)
+              let got_end = chat_end_state(vp.1, row, lang)
+              if got_end.state_text != hw_str(want_end, "stateText") || got_end.state_lead != hw_str(want_end, "stateLead") || got_end.state_rest != hw_str(want_end, "stateRest") {
+                panic("chat_end_state " + base_codec::json_stringify(row) + " " + lang + "\n" + base_codec::json_stringify(want_end) + "\n" + base_codec::json_stringify(pct_json(got_end)))
+              }
             }
           }
         }

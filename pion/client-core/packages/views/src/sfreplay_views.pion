@@ -3,6 +3,8 @@
 // - `parse_link_target` (`asks.ts` `linkTarget` + `linkNow` with replaced-station `copies.formerly` + multi-hop `moved`)
 
 import "base_codec"
+import "core_bus"
+import "json"
 import "session_state"
 import "i18n"
 import "sql"
@@ -140,24 +142,6 @@ pub fn row_record_taken(row : core_bus::TypedChatItem, raw : base_codec::Json) -
   let muted = match j_opt_bool(raw, "muted") { Some(b) => Some(b); None => row.muted }
   let mentioned_seq = match j_opt_int64(raw, "mentionedSeq") { Some(n) => Some(n); None => row.mentioned_seq }
   core_bus::TypedChatItem::{ ..row, kept, muted, mentioned_seq }
-}
-
-fn typed_decision_options(options : Option[Array[base_codec::Json]]) -> core_bus::Rows[core_bus::TypedDecisionOption] {
-  let out : Array[core_bus::TypedDecisionOption] = []
-  match options {
-    Some(xs) => {
-      for x in xs {
-        out.push(core_bus::TypedDecisionOption::{
-          label: j_str(x, "label"),
-          detail: j_opt_str_any(x, "detail"),
-          recommended: j_opt_bool(x, "recommended"),
-          closes: j_opt_bool(x, "closes"),
-        })
-      }
-    }
-    None => ()
-  }
-  core_bus::Rows::of(out)
 }
 
 fn typed_row_watch(agents : Array[session_state::RawSession], fallback : Option[base_codec::Json], lang : String) -> Option[core_bus::TypedRowWatch] {
@@ -397,8 +381,8 @@ pub fn project_chat_row_of_record(
       let text = if dismissed.is_some() { None } else { Some(decision_line(j_str(message, "text"), lang)) }
       Some(core_bus::TypedRowDecision::{
         seq: j_opt_int64(waiting, "seq").unwrap_or(0L),
-        options: typed_decision_options(options),
-        card: Some(core_bus::from_base(card)),
+        options: match options { Some(rs) => rs; None => core_bus::Rows::of([]) },
+        card: Some(core_bus::from_base(parse_json_or_null(core_bus::strip_null_fields(json::to_string(card))))),
         dismissed,
         text,
       })

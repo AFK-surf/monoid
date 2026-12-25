@@ -87,7 +87,7 @@ test "opened pack restores without child reads and keeps link agents and changes
   om_must(pack_show(cold, raw, draw=Some(memo)) == expected, "cold bytes")
   om_must(co_ran(s, start, "FROM chat_opened_pack") == 1 && co_ran(s, start, "opened_path") == 0 && co_ran(s, start, "FROM moved") == 0 && co_ran(s, start, "chat_opened_named") == 0, "only the pack")
   om_must(memo.opened_cache_id == 0L && memo.opened_chat_gen == -1L && memo.opened.keys().length() == 0, "no incomplete link facts")
-  let links = laa_chats(cold.draw_files_and_links(laa_view(["sub-2"]), CO_ST, memo, "en"))
+  let links = laa_chats(st_view_json(cold.draw_files_and_links(st_view_of(laa_view(["sub-2"])), CO_ST, memo, "en")))
   om_must(links.contains("sub-2:listed=[{"), "linked agents " + links)
   raw[1] = pack_child(1, title="New", led=true)
   om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "hot metadata keeps state")

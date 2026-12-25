@@ -139,7 +139,7 @@ test "a chat's page reads ahead the Markdown its view draws, no more, and the vi
   let read : Array[String] = []
   for t in page.texts { if md.key_preloaded(t, false) { read.push(t) } }
   let mark = s.ran.length()
-  let v = cab_ok(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(raw)))
+  let v = cab_ok(ct_view_res(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(raw))))
   cab_must(mp_md_reads(s.ran, mark) == 0, "the view reads md_kept no more: " + mp_md_reads(s.ran, mark).to_string())
   let drawn = mp_drawn(v)
   // (15 agents' replies but two deleted and one emptied; 3 later ones; 3 notices)

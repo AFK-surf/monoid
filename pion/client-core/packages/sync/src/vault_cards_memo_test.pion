@@ -34,15 +34,15 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
       st.requests.push(req)
       core.station_memory_told(vt_addr(), "vault-request", req)
     }
-    let ask = views::vault_ask_of("zh", if is_save { save_raw } else { use_raw }).unwrap_or(base_codec::json_null())
+    let ask = match views::vault_ask_of("zh", if is_save { save_raw } else { use_raw }) { Some(a) => st_json(a); None => base_codec::json_null() }
     messages.push(base_codec::json_obj([
       ("card", base_codec::json_obj([("vault", base_codec::json_str(rid)), ("vaultAsk", ask)])),
     ]))
   }
-  let view = base_codec::json_obj([("messages", base_codec::json_arr(messages))])
+  let view = st_view_of(base_codec::json_obj([("messages", base_codec::json_arr(messages))]))
 
   // 1. Cold call populates VaultAskMemo in one batched pass.
-  let first = core.with_vault_cards(view, vt_addr())
+  let first = st_view_json(core.with_vault_cards(view, vt_addr()))
   let first_s = base_codec::json_stringify(first)
   let first_msgs = vj_arr(base_codec::json_get(first, "messages"))
   let ask0 = base_codec::json_get(base_codec::json_get(first_msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
@@ -58,7 +58,7 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
   let sql_reads = [0]
   core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { sql_reads[0] += 1 })
   for _ in 0..<5 {
-    let warm = core.with_vault_cards(view, vt_addr())
+    let warm = st_view_json(core.with_vault_cards(view, vt_addr()))
     vt_must(base_codec::json_stringify(warm) == first_s, "warm memoized with_vault_cards must match cold output bit-for-bit")
   }
   core.db.trace_reads = None
@@ -69,7 +69,7 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
     "\",\"id\":\"" + item + "\",\"plain\":{\"kind\":\"token\",\"name\":\"GH\",\"fields\":{\"value\":\"tok-1\"}}," +
     "\"listing\":{\"name\":\"GH\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.github.com\"],\"lasts\":\"once\"}}"))
   vt_must(store::vault_pref_gen(core.db) != pref_gen_before, "vaultItems write must advance vault_pref_gen")
-  let after_item = core.with_vault_cards(view, vt_addr())
+  let after_item = st_view_json(core.with_vault_cards(view, vt_addr()))
   let after_msgs = vj_arr(base_codec::json_get(after_item, "messages"))
   let ask0_after = base_codec::json_get(base_codec::json_get(after_msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
   vt_must(vj_text(ask0_after, "lasts") == "once", "updated item lasts must be reflected immediately, got " + vj_text(ask0_after, "lasts"))
@@ -87,7 +87,7 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
   let _ = core.with_vault_cards(view, "other-ws/st-other")
   let alt_reads = [0]
   core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { alt_reads[0] += 1 })
-  let warm_after_other = core.with_vault_cards(view, vt_addr())
+  let warm_after_other = st_view_json(core.with_vault_cards(view, vt_addr()))
   core.db.trace_reads = None
   vt_must(alt_reads[0] == 0, "alternating another workspace must not evict first workspace ask_memo, got " + alt_reads[0].to_string())
   let warm_msgs = vj_arr(base_codec::json_get(warm_after_other, "messages"))
@@ -96,7 +96,7 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
 
   // 6. Local decision (`vault.approve`) reflects immediately even on cached card.
   let _ = vt_ok(vt_call(core, 83, "vault.approve", args + ",\"request\":\"r_memo_0\",\"scope\":\"once\"}"))
-  let after_approve = core.with_vault_cards(view, vt_addr())
+  let after_approve = st_view_json(core.with_vault_cards(view, vt_addr()))
   let app_msgs = vj_arr(base_codec::json_get(after_approve, "messages"))
   let ask0_app = base_codec::json_get(base_codec::json_get(app_msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
   vt_must(vj_text(ask0_app, "status") == "granted" && vj_text(ask0_app, "scope") == "once", "local approval must show immediately")
@@ -123,16 +123,16 @@ test "vault_cards_memo: decided cards (including browse) return original view wi
   }
   let browse_raw = parse_card("{\"name\":\"Browse\",\"mode\":\"proxy\",\"reason\":\"browse\",\"browse\":{},\"outcome\":{\"status\":\"granted\"}}")
   let use_raw = parse_card("{\"name\":\"GH\",\"mode\":\"proxy\",\"reason\":\"use\",\"hosts\":[\"api.github.com\"],\"outcome\":{\"status\":\"granted\",\"scope\":\"once\"}}")
-  let browse_ask = views::vault_ask_of("zh", browse_raw).unwrap_or(base_codec::json_null())
-  let use_ask = views::vault_ask_of("zh", use_raw).unwrap_or(base_codec::json_null())
+  let browse_ask = match views::vault_ask_of("zh", browse_raw) { Some(a) => st_json(a); None => base_codec::json_null() }
+  let use_ask = match views::vault_ask_of("zh", use_raw) { Some(a) => st_json(a); None => base_codec::json_null() }
   vt_must(vj_text(browse_ask, "status") == "granted", "decided browse fixture must carry status=granted")
   vt_must(vj_text(use_ask, "status") == "granted", "decided use fixture must carry status=granted")
-  let view = base_codec::json_obj([
+  let view = st_view_of(base_codec::json_obj([
     ("messages", base_codec::json_arr([
       base_codec::json_obj([("card", base_codec::json_obj([("vault", base_codec::json_str("r_decided_browse")), ("vaultAsk", browse_ask)]))]),
       base_codec::json_obj([("card", base_codec::json_obj([("vault", base_codec::json_str("r_decided_use")), ("vaultAsk", use_ask)]))]),
     ])),
-  ])
+  ]))
 
   core.vault.ask_memo.clear()
   core.vault.personal_lock_cache.clear()
@@ -175,20 +175,20 @@ test "vault_cards_memo: locally approved card reflects status/scope immediately 
     }
   }
   let raw = parse_card("{\"name\":\"GH\",\"mode\":\"proxy\",\"reason\":\"use\",\"hosts\":[\"api.github.com\"]}")
-  let ask = views::vault_ask_of("zh", raw).unwrap_or(base_codec::json_null())
+  let ask = match views::vault_ask_of("zh", raw) { Some(a) => st_json(a); None => base_codec::json_null() }
   vt_must(vj_text(ask, "status") == "", "message ask has no server status yet")
-  let view = base_codec::json_obj([
+  let view = st_view_of(base_codec::json_obj([
     ("messages", base_codec::json_arr([
       base_codec::json_obj([("card", base_codec::json_obj([("vault", base_codec::json_str("r_local_0")), ("vaultAsk", ask)]))]),
     ])),
-  ])
+  ]))
 
   core.vault.ask_memo.clear()
   core.vault.personal_lock_cache.clear()
   core.vault.browse_read.clear()
   let sql_reads = [0]
   core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { sql_reads[0] += 1 })
-  let out = core.with_vault_cards(view, vt_addr())
+  let out = st_view_json(core.with_vault_cards(view, vt_addr()))
   core.db.trace_reads = None
   let msgs = vj_arr(base_codec::json_get(out, "messages"))
   let shown_ask = base_codec::json_get(base_codec::json_get(msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
@@ -256,12 +256,12 @@ test "vault_cards_memo: personal lock cache survives heard/place workspace_pref 
 test "vault settlement: local outcome resolves only its own ask immediately" {
   let core = vt_core(effect::Runtime::new(), "vault-local-settled", VtStation::new(), VtHost::new(), box_ready=false)
   let view = match base_codec::json_parse("{\"decision\":{\"seq\":7},\"asks\":[{\"seq\":7}],\"messages\":[{\"seq\":7,\"asked\":true,\"decision\":{\"resolved\":false},\"card\":{\"vault\":\"r1\",\"vaultAsk\":{\"name\":\"GH\"}}}]}") {
-    Ok(j) => j
+    Ok(j) => st_view_of(j)
     Err(e) => panic(e)
   }
   let _ = core.take_device_touched()
   core.vault_settled(LW_WS, "r1", base_codec::json_obj([("status", base_codec::json_str("granted"))]))
-  let shown = core.with_vault_cards(view, vt_addr())
+  let shown = st_view_json(core.with_vault_cards(view, vt_addr()))
   let text = base_codec::json_stringify(shown)
   vt_must(text.contains("\"status\":\"granted\"") && text.contains("\"resolved\":true") && !text.contains("\"asked\"") && text.contains("\"asks\":[]") && base_codec::json_get(shown, "decision").is_none(), text)
   vt_must(core.take_device_touched().contains("workspaceMarks"), "local marks")

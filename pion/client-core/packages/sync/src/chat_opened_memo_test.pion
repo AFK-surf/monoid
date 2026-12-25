@@ -107,7 +107,7 @@ fn com_opened_find(items : Array[base_codec::Json], session : String) -> Option[
   None
 }
 
-fn com_answer_chat(core : ClientCore, st : String, lang : String) -> base_codec::Json {
+fn com_answer_chat_typed(core : ClientCore, st : String, lang : String) -> core_bus::TypedChatView {
   let topic = protocol::Topic::{
     name: "chat",
     params: [
@@ -125,9 +125,13 @@ fn com_answer_chat(core : ClientCore, st : String, lang : String) -> base_codec:
   // (the chat's view as made, before it is shaped to go out (`chat_shown_out`, `output.ts` `shape`, which makes the
   // value sent anew and keeps what is equal by its keys): its `#opened` is what this holds)
   match core.answer_chat_view(1L, topic, host) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
     other => panic("expected chat value, got " + (match other { Some(_) => "non-value"; None => "none" }))
   }
+}
+
+fn com_answer_chat(core : ClientCore, st : String, lang : String) -> base_codec::Json {
+  st_json(com_answer_chat_typed(core, st, lang))
 }
 
 fn com_setup() -> (effect::Runtime, SimAccountDb, ClientCore, Array[base_codec::Json], Array[base_codec::Json]) {
@@ -199,15 +203,8 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
   let st = "ws/a"
   let st2 = "ws/b"
   let now = 1_790_000_000_000L
-  let first_view = com_answer_chat(core, st, "zh")
-  let first_opened_j = match base_codec::json_get(first_view, "opened") {
-    Some(v) => v
-    None => panic("missing opened in initial chat view")
-  }
-  let first_opened = match first_opened_j {
-    base_codec::Json::Arr(xs) => xs
-    _ => panic("opened must be array")
-  }
+  let first_view_t = com_answer_chat_typed(core, st, "zh")
+  let first_opened = first_view_t.opened.items
   com_must(first_opened.length() == 60, "expected 60 opened chats, got " + first_opened.length().to_string())
   let init_named = com_count_sql(sim, store::sql_chat_named_many())
   let init_moved = com_count_sql(sim, "WITH RECURSIVE opened_path(")
@@ -234,12 +231,8 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
       sql::SqlResult::Ok(_) => ()
       sql::SqlResult::Err(e) => panic("stream parent snapshot failed: " + e.to_string())
     }
-    let streamed_view = com_answer_chat(core, st, "zh")
-    let streamed_opened_j = match base_codec::json_get(streamed_view, "opened") {
-      Some(v) => v
-      None => panic("missing opened after stream step " + k.to_string())
-    }
-    com_must(physical_equal(streamed_opened_j, first_opened_j), "unchanged opened list preserves exact array reference at step " + k.to_string())
+    let streamed_view_t = com_answer_chat_typed(core, st, "zh")
+    com_must(physical_equal(streamed_view_t.opened.items, first_opened), "unchanged opened list preserves exact array reference at step " + k.to_string())
   }
   let after_named = com_count_sql(sim, store::sql_chat_named_many())
   let after_moved = com_count_sql(sim, "WITH RECURSIVE opened_path(")

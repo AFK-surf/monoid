@@ -577,7 +577,7 @@ test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200"
   let g50_w = w196_chat_val_str(s50, 62L)
   let st50 = match s50.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("stamp 50") }
   let sub50 = match s50.runtime_subs.get(62L) { Some(s) => s; None => panic("sub 50") }
-  let v50 = match sub50.last_val { Some(v) => v; None => panic("val 50") }
+  let v50 = match sub50.last_view { Some(core_bus::TypedView::Chat(v)) => v; _ => panic("val 50") }
   let h50 = runtime_topic_host(s50)
   let pw50 = s50.db.write_generation()
   must_hold(s50.core.local_outbox.send_message(s50.core.rt, 43, "ck-g50-u", "lin@example.com", "u", h50.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit 50")
@@ -601,7 +601,7 @@ test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200"
   let g200_w = w196_chat_val_str(s200, 62L)
   let st200 = match s200.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("stamp 200") }
   let sub200 = match s200.runtime_subs.get(62L) { Some(s) => s; None => panic("sub 200") }
-  let v200 = match sub200.last_val { Some(v) => v; None => panic("val 200") }
+  let v200 = match sub200.last_view { Some(core_bus::TypedView::Chat(v)) => v; _ => panic("val 200") }
   let h200 = runtime_topic_host(s200)
   let pw200 = s200.db.write_generation()
   must_hold(s200.core.local_outbox.send_message(s200.core.rt, 43, "ck-g200-u", "lin@example.com", "u", h200.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit 200")
@@ -731,18 +731,16 @@ test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fai
   let (s_unit, _, _) = w196_scene()
   w196_open_standard_subs(s_unit)
   let base_sub = match s_unit.runtime_subs.get(62L) { Some(s) => s; None => panic("sub 62") }
-  let base_val = match base_sub.last_val { Some(v) => v; None => panic("val 62") }
+  let base_val = match base_sub.last_view { Some(core_bus::TypedView::Chat(v)) => v; _ => panic("val 62") }
   let base_stamp = match s_unit.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("stamp 62") }
   let host = runtime_topic_host(s_unit)
   let pre_w = s_unit.db.write_generation()
   must_hold(s_unit.core.local_outbox.send_message(s_unit.core.rt, 43, "ck-unit", "lin@example.com", "hi", host.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit send")
-  let with_kv = fn(v : base_codec::Json, k : String, j : base_codec::Json) -> base_codec::Json {
-    match v { base_codec::Json::Obj(fs) => { let c = fs.copy(); base_codec::json_obj_set(c, k, j); base_codec::json_obj(c) }; _ => v }
-  }
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "stateLead", base_codec::json_str("need")), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=need guard")
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "stateLead", base_codec::json_str("dismissed")), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=dismissed guard")
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "newer", base_codec::json_bool(true)), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "newer guard")
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "asks", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(1))])])), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "asks guard")
+  let ask0 = core_bus::TypedChatAsk::{ seq: 1L, card: false, mine: false, text: "" }
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("need") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=need guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("dismissed") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=dismissed guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, newer: true }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "newer guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, asks: core_bus::Rows::of([ask0]) }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "asks guard")
   let jobs_stamp = sync::ChatRenderStamp::{ ..base_stamp, has_agent_jobs: true }
   must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, base_val, jobs_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "has_agent_jobs guard")
   w196_cleanup(s_unit)
@@ -753,7 +751,7 @@ test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fai
   s_fs.core.local_outbox.switch_db(s_fs.db)
   w196_open_standard_subs(s_fs)
   let fs_sub = match s_fs.runtime_subs.get(62L) { Some(s) => s; None => panic("fs sub 62") }
-  let fs_val = match fs_sub.last_val { Some(v) => v; None => panic("fs val 62") }
+  let fs_val = match fs_sub.last_view { Some(core_bus::TypedView::Chat(v)) => v; _ => panic("fs val 62") }
   let fs_stamp = match s_fs.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("fs stamp 62") }
   let fs_host = runtime_topic_host(s_fs)
   let fs_pre_w = s_fs.db.write_generation()

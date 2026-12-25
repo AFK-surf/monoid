@@ -37,7 +37,7 @@ test "project_chat: a phone request's card is the phone's ask and waits for its 
   fake.entries.set(station + ":7", [e1, e2])
   fake.outbox.set(station + ":7", "[{\"id\":\"ob-1\",\"clientKey\":\"ck-1\",\"text\":\"拒绝\",\"state\":\"sending\"}]")
   let row = cph_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\",\"runtime\":\"claude\"}],\"card\":{\"seq\":2,\"card\":" + card + ",\"message\":{\"seq\":2,\"text\":\"phone\"},\"before\":[]}}")
-  let v = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+  let v = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }

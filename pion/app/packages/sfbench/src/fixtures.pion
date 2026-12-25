@@ -137,17 +137,29 @@ fn md_of(text : String) -> codec::Json {
 }
 
 fn bench_msg(seq : Int, kind : String, author : codec::Json, text : String, mine : Bool) -> codec::Json {
+  let author_name = match author {
+    codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "name") {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
   let pairs : Array[(String, codec::Json)] = [
     ("seq", jnum(seq.to_double())),
+    ("thread", jnum(9.0)),
     ("ts", jstr("bench-\{seq}")),
     ("authorKind", jstr(kind)),
-    ("author", author),
+    ("author", jstr(author_name)),
+    ("by", author),
     ("text", jstr(text)),
-    ("time", jstr("10:24")),
+    ("attachments", jarr([])),
+    ("quotes", jarr([])),
+    ("createdAt", jnum((1797000 + seq).to_double())),
+    ("mine", if mine { codec::Json::True } else { codec::Json::False }),
+    ("system", codec::Json::False),
+    ("waiting", codec::Json::False),
+    ("time", jobj([("said", jobj([("ago", jstr("10:24")), ("full", jstr("10:24"))]))])),
   ]
-  if mine {
-    pairs.push(("mine", codec::Json::True))
-  }
   if kind == "agent" {
     pairs.push(("md", md_of(text)))
   }
@@ -158,6 +170,20 @@ fn bench_msg(seq : Int, kind : String, author : codec::Json, text : String, mine
 pub fn rich_100_turn_chat(stream_tail : String) -> codec::Json {
   let lin = jobj([("name", jstr("林")), ("email", jstr("lin@example.com"))])
   let ana = jobj([("name", jstr("Ana")), ("email", jstr("ana@example.com"))])
+  let lin_person = jobj([
+    ("id", jstr("p-lin")),
+    ("name", jstr("林")),
+    ("email", jstr("lin@example.com")),
+    ("via", jstr("web")),
+    ("shown", jobj([("name", jstr("林")), ("display", jstr("林")), ("mine", codec::Json::True)])),
+  ])
+  let ana_person = jobj([
+    ("id", jstr("p-ana")),
+    ("name", jstr("Ana")),
+    ("email", jstr("ana@example.com")),
+    ("via", jstr("web")),
+    ("shown", jobj([("name", jstr("Ana")), ("display", jstr("Ana")), ("mine", codec::Json::False)])),
+  ])
   let agent = jobj([
     ("name", jstr("Assistant")),
     ("maker", jobj([("id", jstr("acme")), ("name", jstr("Acme"))])),
@@ -186,25 +212,33 @@ pub fn rich_100_turn_chat(stream_tail : String) -> codec::Json {
   }
   jobj([
     ("me", jobj([("email", jstr("lin@example.com"))])),
-    ("thread", jobj([("id", jnum(9.0)), ("unread", jnum(0.0))])),
+    ("thread", jobj([("id", jnum(9.0)), ("surface", jstr("chat")), ("unread", jnum(0.0))])),
     ("title", jstr("长对话渲染基准")),
-    ("people", jarr([lin, ana])),
+    ("people", jarr([lin_person, ana_person])),
     ("agents", jarr([
       jobj([
         ("session", jobj([
           ("key", jstr("s-c1")),
           ("runtime", jstr("claude")),
+          ("process", jstr("idle")),
+          ("pending", jnum(0.0)),
           ("maker", jobj([("id", jstr("acme")), ("name", jstr("Acme"))])),
+          ("titleText", jstr("Assistant")),
           ("agentText", jstr("Assistant")),
+          ("runtimeText", jstr("Claude Code")),
           ("statusText", jstr("运行中")),
           ("tone", jstr("neutral")),
+          ("efforts", jarr([])),
         ])),
         ("status", jstr("idle")),
+        ("attention", jarr([])),
+        ("jobs", jarr([])),
       ]),
     ])),
     ("messages", jarr(msgs)),
     ("more", codec::Json::False),
     ("outbox", jarr([])),
+    ("link", jobj([("state", jstr("live"))])),
     ("offline", codec::Json::False),
   ])
 }

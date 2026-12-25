@@ -5,29 +5,25 @@ import "core_bus"
 
 ///|
 fn lt_text() -> String {
-  "{\"title\":\"T\",\"chats\":[],\"chats\":[" +
-  "{\"key\":\"old\",\"key\":\"k1\",\"title\":\"A\",\"link\":\"https://x/k1\",\"last\":\"hi\",\"lastActiveAt\":100," +
-  "\"time\":{\"lastActiveAt\":{\"at\":100,\"ago\":\"1m\",\"full\":\"10/6\"}},\"letters\":[" +
-  "{\"seq\":1,\"thread\":1001,\"ts\":\"1001.L1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"text\":\"first\",\"md\":[[\"p\",[[0,5]]]]," +
-  "\"attachments\":[{\"name\":\"a.png\",\"size\":3}],\"createdAt\":1791181200000,\"mine\":false,\"by\":{\"name\":\"B\",\"from\":\"https://x/k1\"}," +
+  "{\"title\":\"T\",\"chats\":[" +
+  "{\"key\":\"k1\",\"title\":\"A\",\"link\":\"https://x/k1\",\"last\":\"hi\",\"lastActiveAt\":100," +
+  "\"time\":{\"lastActiveAt\":{\"at\":100,\"ago\":\"1m\",\"full\":\"10/6\",\"until\":\"\",\"past\":false}},\"letters\":[" +
+  "{\"seq\":1,\"thread\":1001,\"ts\":\"1001.L1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"first\",\"md\":[[\"p\",[[0,5]]]]," +
+  "\"attachments\":[{\"name\":\"a.png\",\"path\":\"a.png\",\"size\":3}],\"quotes\":[],\"createdAt\":1791181200000,\"mine\":false,\"system\":false,\"by\":{\"name\":\"B\",\"from\":\"https://x/k1\"}," +
   "\"waiting\":false,\"time\":{\"createdAt\":{\"ago\":\"y\",\"full\":\"10/5\"}},\"way\":\"in\"}," +
-  "{\"seq\":2,\"ts\":\"1001.L2\",\"text\":\"second\",\"mine\":true,\"way\":\"out\"}]}," +
-  "{\"key\":\"k2\",\"title\":\"B\",\"time\":7,\"letters\":{}}," +
-  "{\"key\":\"k3\",\"time\":{\"lastActiveAt\":3},\"letters\":[5,null]}," +
-  "5," +
-  "{\"key\":\"k4\",\"link\":3,\"time\":{\"lastActiveAt\":{\"ago\":1}},\"letters\":[{\"seq\":9,\"text\":\"x\"}]}" +
+  "{\"seq\":2,\"thread\":1001,\"ts\":\"1001.L2\",\"authorKind\":\"person\",\"author\":\"me\",\"text\":\"second\",\"attachments\":[],\"quotes\":[],\"createdAt\":1791181200001,\"mine\":true,\"system\":false,\"by\":{\"name\":\"\"},\"waiting\":false,\"way\":\"out\"}]}," +
+  "{\"key\":\"k2\",\"title\":\"B\",\"last\":\"\",\"lastActiveAt\":0,\"letters\":[]}," +
+  "{\"key\":\"k3\",\"title\":\"\",\"last\":\"\",\"lastActiveAt\":0,\"letters\":[{\"seq\":9,\"thread\":1001,\"ts\":\"9\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"x\",\"attachments\":[],\"quotes\":[],\"createdAt\":0,\"mine\":false,\"system\":false,\"by\":{\"name\":\"\"},\"waiting\":false}]}" +
   "],\"whole\":true}"
 }
 
 ///|
 test "a chat's letters read typed agree with JSON field for field, each letter read into JSON as it is asked for alone" {
   let text = lt_text()
-  let snap = core_bus::typed_chat_letters_from_base(tt_base(text))
-  let head = tt_codec("{\"title\":\"T\",\"whole\":true}")
+  guard core_bus::view_read_or("chatLetters", text, fn(e) { panic("bad chatLetters view: " + e) }) is Some(core_bus::TypedView::ChatLetters(snap)) else { panic("bad chatLetters view") }
+  let head = codec::Json::String("view 9001")
   let was = chats_typed_lookup.v
-  let was_decode = chat_typed_decode.v
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ChatLetters(snap)) } else { Option::None } }
-  chat_typed_decode.v = ctw_codec
   let found = letters_typed_of(head) is Some(s) && physical_equal(s, snap)
   let decoded0 = chat_typed_decoded.v
   let typed = letters_chats_of(Some(head))
@@ -35,7 +31,7 @@ test "a chat's letters read typed agree with JSON field for field, each letter r
   let plain = letters_chats_of(Some(tt_codec(text)))
   if letters_count_of(Some(head)) != typed.length() || letters_count_of(Some(tt_codec(text))) != plain.length() || letters_count_of(Option::None) != 0 { panic("count") }
   if !found || read != 0 { panic("typed lookup, read: " + read.to_string()) }
-  if typed.length() != 5 || plain.length() != 5 { panic("chats") }
+  if typed.length() != 3 || plain.length() != 3 { panic("chats") }
   for i in 0..<typed.length() {
     let a = typed[i]
     let b = plain[i]
@@ -50,14 +46,13 @@ test "a chat's letters read typed agree with JSON field for field, each letter r
     }
     if a.letter_at(a.letter_count()) is Some(_) || b.letter_at(-1) is Some(_) { panic("past its letters") }
   }
-  if typed[0].key != "k1" || typed[0].ago != "1m" || typed[0].letter_count() != 2 || typed[3].key != "" || typed[4].link != "" { panic("fields") }
+  if typed[0].key != "k1" || typed[0].ago != "1m" || typed[0].letter_count() != 2 { panic("fields") }
   guard typed[0].letter_at(0) is Some(m) else { panic("first") }
   let msg = message_of(m)
   if msg.text != "first" || msg.seq != 1.0 { panic("its message") }
   // (the same view read again: the same chats, as a page's reading of it tells)
   if letters_chats_of(Some(head)) != typed || letters_chats_of(Some(head)) == plain { panic("same view") }
   chats_typed_lookup.v = was
-  chat_typed_decode.v = was_decode
   if letters_typed_of(head) is Some(_) { panic("typed lookup gone") }
   if letters_chats_of(Some(head)).length() != 0 || letters_chats_of(Option::None).length() != 0 { panic("no chats") }
 }

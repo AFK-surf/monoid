@@ -1,6 +1,7 @@
-// Message byline projection, including historical agent model identity and maker metadata.
+// Message byline projection returning `core_bus::TypedMessageBy` directly.
 
 import "base_codec"
+import "core_bus"
 
 fn build_message_by(
   fields : EntryFields,
@@ -10,7 +11,7 @@ fn build_message_by(
   legacy_sender : Option[String] = None,
   session : Option[(String, String, Option[String], base_codec::Json, Option[(String, String)])] = None,
   model_display : (base_codec::Json) -> Option[AgentModelDisplay] = fn(_) { None },
-) -> base_codec::Json {
+) -> core_bus::TypedMessageBy {
   if author_kind == "agent" {
     return message_agent_by(fields, author, session, lang, model_display)
   }
@@ -30,9 +31,14 @@ fn build_message_by(
       }
     }
   }
-  let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
-  push_opt_str(out, "picture", fields.author_picture)
-  base_codec::json_obj(out)
+  core_bus::TypedMessageBy::{
+    name,
+    agent: None,
+    maker: None,
+    runtime: None,
+    picture: fields.author_picture,
+    from: None,
+  }
 }
 
 /// `shownMessage` reads an entry's own identity before the session's current model and runtime.
@@ -42,7 +48,7 @@ fn message_agent_by(
   session : Option[(String, String, Option[String], base_codec::Json, Option[(String, String)])],
   lang : String,
   model_display : (base_codec::Json) -> Option[AgentModelDisplay],
-) -> base_codec::Json {
+) -> core_bus::TypedMessageBy {
   let (session_name, session_runtime, session_model, session_raw, session_maker) = session.unwrap_or(("", "", None, base_codec::Json::Null, None))
   let identity = fields.agent_identity
   let historical = match identity { base_codec::Json::Null => false; _ => true }
@@ -50,7 +56,7 @@ fn message_agent_by(
   let said_runtime = fields.author_runtime
   let said_name = fields.author_name
   let runtime = j_opt_str(identity, "runtime").unwrap_or(said_runtime.unwrap_or(session_runtime))
-  let has_session = match session { Some(_) => true; None => false }
+  let has_session = session.is_some()
   let other_runtime = has_session && said_runtime.is_some() && said_runtime.unwrap_or("") != session_runtime
   let (name, model, resolved_maker) = if historical {
     let model = j_opt_str(identity, "model")
@@ -92,15 +98,19 @@ fn message_agent_by(
   } else {
     (said_name.unwrap_or("agent"), said_model, None)
   }
-  let by = [("name", base_codec::json_str(name))]
-  if has_session { by.push(("agent", base_codec::json_str(author))) }
-  match resolved_maker {
-    Some((id, _)) => by.push(("maker", base_codec::json_obj([("id", base_codec::json_str(id))])))
+  let maker = match resolved_maker {
+    Some((id, _)) => Some(core_bus::TypedMaker::{ id })
     None => match maker_of_model(model.unwrap_or(""), lang=lang) {
-      Some((id, _)) => by.push(("maker", base_codec::json_obj([("id", base_codec::json_str(id))])))
-      None => ()
+      Some((id, _)) => Some(core_bus::TypedMaker::{ id })
+      None => None
     }
   }
-  if runtime.length() > 0 { by.push(("runtime", base_codec::json_str(runtime))) }
-  base_codec::json_obj(by)
+  core_bus::TypedMessageBy::{
+    name,
+    agent: if has_session { Some(author) } else { None },
+    maker,
+    runtime: if runtime.length() > 0 { Some(runtime) } else { None },
+    picture: None,
+    from: None,
+  }
 }

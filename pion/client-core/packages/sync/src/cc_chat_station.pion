@@ -180,29 +180,25 @@ fn ClientCore::move_failed_dismissed_all(self : ClientCore) -> Array[(String, St
 /// now), asked by `session` where by its key, its outbox kept beside as `kept` and its row's agents `row_agents`.
 fn ClientCore::with_chat_station(
   self : ClientCore,
-  v : base_codec::Json,
+  v : core_bus::TypedChatView,
   station : String,
   session : Option[String],
   kept : views::OutboxKept,
   row_agents : Array[base_codec::Json],
   host : TopicHost,
   overview : base_codec::Json,
-) -> base_codec::Json {
+  live_handoff : Array[base_codec::Json] = [],
+) -> core_bus::TypedChatView {
   self.transcripts.chat_accounts.reading.clear()
   let lang = host.lang
   let name = self.chat_station_name(station)
   let ws = choose_scope_of(station)
-  // (its link as its stream said it last, `views.ts` `link`: its state, why in words, coming back or tried again, why
-  // it is down; as the chat says it where no link of it is kept)
-  // (one being opened said as such, `connecting`: never up nor down before its stream says, `station_link_shown`)
   let host_up = host_link_up(host, station)
   let opening = self.station_link_told(station).is_none() && self.station_link_shown(station, host_up).state == "connecting"
   let link = match self.station_link_json(station, untold=opening) {
     Some(l) => l
     None => {
-      // (as the chat says it, with why it is down as its stream's state said: `link`'s `cause`)
-      let said_link = match base_codec::json_get(v, "link") { Some(l) => l; None => base_codec::Json::Null }
-      // (and which side is too old for the other, as its stream's open was answered: `link`'s `old`, as the pill's)
+      let said_link = present::typed_to_json(v.link)
       match self.station_links.get(station) {
         Some(seen) => {
           let caused = match seen.cause {
@@ -218,11 +214,16 @@ fn ClientCore::with_chat_station(
       }
     }
   }
-  // (sent as `Link`'s shape has it: its state, its words, tried again)
-  let mut out = present::cj_with(v, "link", link_shaped(link))
-  match views::link_shown(link, name, lang) {
-    Some(c) => out = present::cj_with(out, "connection", c)
-    None => ()
+  let shaped_link = core_bus::TypedLink::{
+    state: cj_string(link, "state").unwrap_or("connecting"),
+    message: cj_string(link, "message"),
+    retrying: if present::cj_true(link, "retrying") { Some(true) } else { None },
+    old: cj_string(link, "old"),
+    cause: cj_string(link, "cause"),
+  }
+  let connection : Option[core_bus::TypedLinkShown] = match views::link_shown(link, name, lang) {
+    Some(c) => present::typed_from_json(c)
+    None => None
   }
   let role = self.ws_view_role(ws, false)
   let manager = role == "owner" || role == "admin"
@@ -231,125 +232,138 @@ fn ClientCore::with_chat_station(
     sql::SqlResult::Err(_) => None
   }
   let open = self.device_pages.notices_open.get(station).is_some()
-  let update = views::station_update(overview, out, dismissed, open, manager, name, lang, kept=kept)
-  match update {
-    Some(u) => out = present::cj_with(out, "stationUpdate", u)
-    None => ()
+  let mut outbox_j : Array[base_codec::Json] = []
+  if v.outbox.items.length() > 0 {
+    for o in v.outbox.items { outbox_j.push(present::typed_to_json(o)) }
   }
-  let outbox = present::cj_arr(out, "outbox")
-  out = present::cj_with(out, "outbox", base_codec::json_arr(views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox, kept), update, kept, lang), kept, lang)))
-  // (the screens of the machine it runs on, a press away from its bar, as the `screens` topic has them: its own
-  // display first, each marked while an agent drives it)
-  // (shown down or not, `offline`; what is done over it only where it is reached, `station_link_usable`)
-  let offline = present::cj_true(out, "offline")
+  let update = views::station_update(
+    overview,
+    base_codec::json_obj([("link", link), ("outbox", base_codec::json_arr(outbox_j))]),
+    dismissed, open, manager, name, lang, kept=kept,
+  )
+  let station_update : Option[core_bus::TypedStationUpdateNotice] = match update {
+    Some(u) => present::typed_from_json(u)
+    None => None
+  }
+  if outbox_j.length() > 0 {
+    outbox_j = views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox_j, kept), update, kept, lang), kept, lang)
+  }
+  let offline = v.offline
   let usable = !offline && self.station_link_usable(station, host_up)
   let screens_held = match self.evaluate_station_memory_topic(0L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(station))] }) {
     Some(protocol::CoreEvent::Value(_, j, _)) => j
     _ => base_codec::Json::Null
   }
-  let screens : Array[base_codec::Json] = []
+  let screens : Array[core_bus::TypedChatScreen] = []
   for s in present::cj_arr(screens_held, "screens") {
-    let fs : Array[(String, base_codec::Json)] = []
-    for k in ["id", "kind", "title", "line"] {
-      fs.push((k, present::cj_get(s, k).unwrap_or(base_codec::Json::Null)))
+    match (cj_string(s, "id"), cj_string(s, "kind"), cj_string(s, "title"), cj_string(s, "line")) {
+      (Some(sid), Some(kind), Some(title), Some(line)) =>
+      screens.push(core_bus::TypedChatScreen::{ id: sid, kind, title, line, agent: present::cj_true(s, "agent") })
+      _ => ()
     }
-    if present::cj_true(s, "agent") {
-      fs.push(("agent", base_codec::json_bool(true)))
-    }
-    screens.push(base_codec::json_obj(fs))
   }
-  if screens.length() > 0 {
-    out = present::cj_with(out, "screens", base_codec::json_arr(screens))
-  }
-  if usable && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") {
-    out = present::cj_with(out, "canBrowser", base_codec::json_bool(true))
-  }
+  let can_browser : Option[Bool] = if usable && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") { Some(true) } else { v.can_browser }
   let terminal = store::station_has_capability(overview, "terminal")
-  if store::station_has_capability(overview,"folders") { out = present::cj_with(out,"folders",base_codec::json_bool(true)) }
-  let projects = store::station_has_capability(overview, "projects")
-  if usable && terminal && role != "viewer" {
-    out = present::cj_with(out, "canTerminal", base_codec::json_bool(true))
-  }
-  if projects {
-    out = present::cj_with(out, "projects", base_codec::json_bool(true))
-  }
-  if usable && projects && role != "viewer" {
-    out = present::cj_with(out, "projectsWritable", base_codec::json_bool(true))
-  }
-  let has_thread = base_codec::json_get(out, "thread") is Some(base_codec::Json::Obj(_))
-  if has_thread {
-    out = present::cj_with(out, "publish", base_codec::json_obj([("may", base_codec::json_bool(role != "viewer"))]))
-    if base_codec::json_get(out, "unreadAbove").is_none() {
-      out = present::cj_with(out, "unreadAbove", base_codec::json_bool(false))
-    }
-  }
+  let folders : Option[Bool] = if store::station_has_capability(overview, "folders") { Some(true) } else { v.folders }
+  let projects_flag = store::station_has_capability(overview, "projects")
+  let can_terminal : Option[Bool] = if usable && terminal && role != "viewer" { Some(true) } else { v.can_terminal }
+  let projects : Option[Bool] = if projects_flag { Some(true) } else { v.projects }
+  let projects_writable : Option[Bool] = if usable && projects_flag && role != "viewer" { Some(true) } else { v.projects_writable }
+  let has_thread = v.thread.is_some()
+  let publish : Option[core_bus::TypedChatPublish] = if has_thread { Some(core_bus::TypedChatPublish::{ may: role != "viewer" }) } else { v.publish }
+  let unread_above : Option[Bool] = if has_thread && v.unread_above.is_none() { Some(false) } else { v.unread_above }
+  let mut offline_note = v.offline_note
+  let mut updating = v.updating
   if offline {
-    let cached = has_thread || present::cj_true(out, "pending")
-    out = present::cj_with(out, "offlineNote", base_codec::json_str(views::offline_note(link, name, lang, cached=cached)))
+    let cached = has_thread || v.pending
+    offline_note = Some(views::offline_note(link, name, lang, cached=cached))
     if cj_string(link, "cause") == Some("updating") {
-      out = present::cj_with(out, "updating", base_codec::json_bool(true))
+      updating = Some(true)
     }
-    out = present::cj_with(out, "outbox", base_codec::json_arr(views::outbox_held(present::cj_arr(out, "outbox"), kept, lang)))
+    if outbox_j.length() > 0 {
+      outbox_j = views::outbox_held(outbox_j, kept, lang)
+    }
   }
-  // (going to another station now, as its overview's `move.chats` says: its composer shut, saying where)
+  let outbox_rows : core_bus::Rows[core_bus::TypedOutgoing] = if outbox_j.length() == 0 {
+    v.outbox
+  } else {
+    let typed_obs : Array[core_bus::TypedOutgoing] = []
+    for o in outbox_j {
+      let to : Option[core_bus::TypedOutgoing] = present::typed_from_json(o)
+      if let Some(to) = to { typed_obs.push(to) }
+    }
+    core_bus::Rows::of(typed_obs)
+  }
   let move_keys : Array[String] = []
   match session {
     Some(s) => move_keys.push(s)
     None => ()
   }
-  for a in present::cj_arr(out, "agents") {
-    move_keys.push(match cj_string(present::cj_get(a, "session").unwrap_or(base_codec::Json::Null), "key") { Some(k) => k; None => "" })
+  for a in v.agents.items {
+    move_keys.push(a.session.key)
   }
   let mv = present::cj_get(overview, "move").unwrap_or(base_codec::Json::Null)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
-  let handoff_stage = handoff_stage_of(out, row_agents)
-  out = without_handoff_stage(out)
+  let handoff_stage = handoff_stage_of(live_handoff, row_agents)
   let handoff_activating = match handoff_stage {
-    Some(st) => if cj_string(st, "stage") == Some("activating") { Some(st) } else { None }
+    Some(st) => if st.stage == "activating" { Some(st) } else { None }
     None => None
   }
-  // (or a move of it asked here its station took and has not said yet: cc_moving_gate.pion `moving_now`)
+  let mut moving = v.moving
+  let mut move_failed = v.move_failed
   match self.moving_now(station, mv, move_keys, if offline { "offline" } else { self.move_unconfirmed(station) }, false, lang) {
-    Some(m) => out = present::cj_with(out, "moving", search_decode(core_bus::chat_moving_to_json(m)))
+    Some(m) => moving = Some(m)
     None => match handoff_activating {
-      Some(st) => out = present::cj_with(out, "moving", handoff_activating_moving(st, lang))
+      Some(st) => moving = Some(handoff_activating_moving(st, lang))
       None => if present::cj_arr(mv, "failed").length() > 0 {
         let gone = self.move_failed_dismissed(station)
         let failed = views::move_failed_of(present::cj_get(mv, "failed").unwrap_or(base_codec::Json::Null), move_keys, named, fn(k : String) -> Double {
           match gone.get(k) { Some(at) => at; None => 0.0 }
         })
         match failed {
-          Some(f) => out = present::cj_with(out, "moveFailed", search_decode(core_bus::move_failed_to_json(f)))
+          Some(f) => move_failed = Some(f)
           None => ()
         }
       }
     }
   }
-  match handoff_stage {
-    Some(st) => out = present::cj_with(out, "handoffStage", st)
-    None => ()
+  let mut out = core_bus::TypedChatView::{
+    ..v,
+    link: shaped_link,
+    connection,
+    station_update,
+    outbox: outbox_rows,
+    screens: if screens.length() > 0 { core_bus::Rows::of(screens) } else { v.screens },
+    can_browser,
+    folders,
+    can_terminal,
+    projects,
+    projects_writable,
+    publish,
+    unread_above,
+    offline_note,
+    updating,
+    moving,
+    move_failed,
+    handoff_stage,
   }
-  // (stuck on this station alone: the card that switches it, only where its station can)
   if store::station_switches_chats(overview) {
     let (next_out, sw_opt) = self.switch_station_apply(station, out, row_agents, host, auth_actions=store::station_acts_on_auth(overview))
-    out = next_out
-    match sw_opt {
-      Some(sw) => out = present::cj_with(out, "switchStation", sw)
-      None => ()
+    out = match sw_opt {
+      Some(sw) => core_bus::TypedChatView::{ ..next_out, switch_station: Some(sw) }
+      None => next_out
     }
   } else {
     out = without_station_auto(out)
   }
-  // (stuck on its quota: when it is given again, made again then)
   match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double()) {
     Some(at) => {
-      out = present::cj_with(out, "refillsAt", base_codec::json_num(at))
+      out = core_bus::TypedChatView::{ ..out, refills_at: Some(at.to_int64()) }
       self.chat_again_in(at - host.now_ms.to_double(), host.now_ms)
     }
     None => ()
   }
-  // (its agent's prompt cache over: said over the composer, made again as the next one's is over)
-  if !present::cj_true(out, "archived") {
+  if !out.archived {
     let context = present::cj_get(overview, "context").unwrap_or(base_codec::Json::Null)
     let above = match present::cj_get(context, "afreshAbove") {
       Some(base_codec::Json::Num(n, _)) => Some(n)
@@ -357,43 +371,20 @@ fn ClientCore::with_chat_station(
     }
     let (cold, cold_in) = present::cache_cold(cold_agents(views::shown_chat_agents_of_view(out), row_agents), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
     match cold {
-      base_codec::Json::Obj(_) => out = present::cj_with(out, "cacheCold", cold)
+      base_codec::Json::Obj(_) => out = core_bus::TypedChatView::{ ..out, cache_cold: present::typed_from_json(cold) }
       _ => ()
     }
     self.chat_again_in(cold_in, host.now_ms)
   }
-  match cj_string(out, "pinFolder") {
-    Some(fid) if fid.length() > 0 => {
-      let folders = shared_field(self.folder_doc(ws), "folders")
-      match base_codec::json_get(folders, fid) {
-        Some(f) if cj_string(f, "name").is_some() && !present::cj_true(f, "gone") => out
-        _ => present::cj_without(present::cj_without(out, "pinFolder"), "pinFolderAt")
-      }
+  if out.pin_folder is Some(fid) {
+    let folders_doc = shared_field(self.folder_doc(ws), "folders")
+    match base_codec::json_get(folders_doc, fid) {
+      Some(f) if j_opt_str(f, "name").is_some() && !j_bool(f, "gone") => out
+      _ => core_bus::TypedChatView::{ ..out, pin_folder: None, pin_folder_at: None }
     }
-    _ => out
+  } else {
+    out
   }
-}
-
-/// A link as `Link`'s shape sends it (`conform.ts`): `state`, `message` where said, `retrying` where so, `old` and why it
-/// is down (`cause`, the page's way to tell this device off the network from the station not reached) where said.
-fn link_shaped(link : base_codec::Json) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(cj_string(link, "state").unwrap_or("connecting")))]
-  match cj_string(link, "message") {
-    Some(m) => fs.push(("message", base_codec::json_str(m)))
-    None => ()
-  }
-  if present::cj_true(link, "retrying") {
-    fs.push(("retrying", base_codec::json_bool(true)))
-  }
-  match cj_string(link, "old") {
-    Some(o) => fs.push(("old", base_codec::json_str(o)))
-    None => ()
-  }
-  match cj_string(link, "cause") {
-    Some(c) => fs.push(("cause", base_codec::json_str(c)))
-    None => ()
-  }
-  base_codec::json_obj(fs)
 }
 
 /// A chat's agents as `cacheCold` reads them (`#rowAgent`'s, before they are shaped): each one's status as shown, its
@@ -401,16 +392,16 @@ fn link_shaped(link : base_codec::Json) -> base_codec::Json {
 fn cold_agents(shown : Array[views::ShownChatAgent], row : Array[base_codec::Json]) -> Array[present::ColdAgent] {
   let out : Array[present::ColdAgent] = []
   for i in 0..<shown.length() {
-    let key = cj_string(present::cj_get(shown[i].as_json(), "session").unwrap_or(base_codec::Json::Null), "key")
+    let key = shown[i].key()
     let mut session = base_codec::Json::Null
     for r in row {
-      if key.is_some() && cj_string(r, "key") == key {
+      if key.length() > 0 && cj_string(r, "key") == Some(key) {
         session = r
         break
       }
     }
     match session {
-      base_codec::Json::Null => if key.is_none() && i < row.length() { session = row[i] }
+      base_codec::Json::Null => if key.length() == 0 && i < row.length() { session = row[i] }
       _ => ()
     }
     out.push(present::ColdAgent::{ status: shown[i].status(), session: session_state::raw_session(session) })
@@ -1032,7 +1023,7 @@ fn ClientCore::emit_pending_chat_view(
     project=match op.ask { Some(ask) => present::cj_string(ask, "project"); None => None },
     title=if op.ask.is_none() { Some(op.title) } else { None },
   )
-  Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)))))
 }
 
 /// Fallback for an in-memory `op.made` pending chat while cold fetch is still in flight: enforces

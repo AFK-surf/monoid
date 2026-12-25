@@ -421,18 +421,26 @@ fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {
   ba_same_keys(ba_keys(first),ba_keys(asked),"first")?
   for f in fields(first) {
     let name = f.0
-    // (made as a struct, never put to a shape: its shape is held by `sync`'s and `present`'s own tests)
-    if core_bus::is_view_topic(j_s(ba_get(asked,name),"topic")) { continue }
+    let topic = ba_get(asked,name)
+    let topic_name = j_s(topic,"topic")
+    // (made as a struct, never put to a shape: its shape is held by `sync`'s and `present`'s own tests; `chat` stays checked below)
+    if topic_name != "chat" && core_bus::is_view_topic(topic_name) { continue }
     let ty = j_get(j_get(c,"types"),name)
     let once = ba_output(name,ty,ba_restore(j_get(c,"shapes"),ty,values[ba_int(f.1)]))?
     ba_shape(c,name,once)?
     ba_eq(ba_output(name,ty,once)?,once,name)?
-    let topic = ba_get(asked,name)
-    if j_s(topic,"topic") == "chat" && j_b(topic,"compact") {
+    if topic_name == "chat" && j_b(topic,"compact") {
       let mut jobs = false
       for agent in ba_arr(once,"agents") { if j_b(agent,"hasJobs") { jobs = true } }
       ensure(jobs,name+" jobs")?
-      ba_eq(views::compact_chat_json(once),once,name)?
+      match core_bus::view_read("chat", base_codec::json_stringify(once)) {
+        Some(core_bus::TypedView::Chat(tv)) => {
+          let compacted = views::compact_chat_view(tv)
+          let (_, text) = core_bus::view_text(core_bus::TypedView::Chat(compacted))
+          ba_eq(decoded(text)?, once, name)?
+        }
+        _ => return Err(name + " failed TypedChatView read")
+      }
     }
   }
   let addresses : Array[String] = []

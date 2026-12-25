@@ -37,6 +37,8 @@ fn lsp_eval_value(core : ClientCore, id : Int64, topic : protocol::Topic) -> bas
   match core.evaluate_view_topic(id, topic) {
     Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => st_json(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatLetters(v))) => st_json(v)
     Some(protocol::CoreEvent::Err(_, e)) => panic("topic err: " + e.code + " " + e.message)
     Some(protocol::CoreEvent::Waiting(_)) => panic("topic waiting")
     _ => panic("topic returned none")

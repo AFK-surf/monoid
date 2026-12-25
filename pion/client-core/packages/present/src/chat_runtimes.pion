@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 /// RuntimeKind is open. Drop newer runtimes only from output, leaving the station's
 /// row and digest intact so a later build can read the agents already on disk.
@@ -38,4 +39,19 @@ pub fn runtime_words() -> Array[String] {
 
 pub fn chat_known_runtime_agents(chat : base_codec::Json) -> base_codec::Json {
   known_runtime_agents(chat, runtime_words(), [])
+}
+
+/// Filter agents whose `session.runtime` is outside the known `RuntimeKind` set.
+pub fn chat_known_runtime_agents_typed(chat : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let known = runtime_words()
+  let mut drop_any = false
+  for a in chat.agents.items {
+    if !known.contains(a.session.runtime) { drop_any = true; break }
+  }
+  if !drop_any { return chat }
+  let kept : Array[core_bus::TypedChatAgent] = []
+  for a in chat.agents.items {
+    if known.contains(a.session.runtime) { kept.push(a) }
+  }
+  core_bus::TypedChatView::{ ..chat, agents: core_bus::Rows::of(kept) }
 }

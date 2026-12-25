@@ -634,6 +634,22 @@ pub fn AttendState::gone(self : AttendState, client : String) -> Unit {
   }
 }
 
+fn is_non_unread_notice_json(m : base_codec::Json) -> Bool {
+  if !cl_is_true(m, "system") || cl_is_true(m, "asked") { return false }
+  let notice = match cl_get(m, "notice") { Some(n) => n; None => return false }
+  if cl_is_true(notice, "failed") { return false }
+  if cl_str(notice, "short").unwrap_or("") != "" { return true }
+  if cl_is_true(notice, "openedChat") { return false }
+  if cl_get(m, "install") is Some(iv) && cl_str(iv, "action").unwrap_or("") != "" { return false }
+  if cl_get(notice, "software") is Some(sw) && cl_str(sw, "action").unwrap_or("") != "" { return false }
+  if cl_str(notice, "retrySession").unwrap_or("") != "" ||
+  cl_str(notice, "againSession").unwrap_or("") != "" ||
+  cl_str(notice, "continueSession").unwrap_or("") != "" ||
+  cl_str(notice, "reassignSession").unwrap_or("") != "" { return false }
+  if cl_str(m, "profile").unwrap_or("") != "" && cl_str(notice, "profileAction").unwrap_or("") != "" { return false }
+  true
+}
+
 /// `attend.ts` `chat(station, session, value, stream)`: decorates `unreadAbove`, `unreadLine`, `messages[].said`,
 /// `agents[].started`, and returns `(due, decorated_value)`.
 pub fn AttendState::chat(
@@ -718,7 +734,7 @@ pub fn AttendState::chat(
       let m = messages[i]
       if end_seq_of(m) > read {
         match parse_attend_i64(m, "createdAt") {
-          Some(cat) => if cat <= opened && !cl_is_true(m, "mine") && !is_non_unread_notice(m) {
+          Some(cat) => if cat <= opened && !cl_is_true(m, "mine") && !is_non_unread_notice_json(m) {
             return Some(seq_of(m))
           }
           None => ()

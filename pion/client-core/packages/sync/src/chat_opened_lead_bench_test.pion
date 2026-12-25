@@ -193,7 +193,7 @@ test "opened bench: unread writes on a lead of 450 sub-chats" {
     } else { None }
     let from = s.ran.length()
     let t = clock_monotonic_us()
-    let doc = core.with_opened(base_codec::json_obj([]), CO_ST, Some(7), None, "zh", draw=Some(page.draw), held=h)
+    let doc = st_view_json(core.with_opened(st_view_of(base_codec::json_obj([])), CO_ST, Some(7), None, "zh", draw=Some(page.draw), held=h))
     let elapsed = clock_monotonic_us() - t
     let mut steps = 0L
     for j in from..<s.ran_steps.length() { steps += s.ran_steps[j] }

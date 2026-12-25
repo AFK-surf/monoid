@@ -52,7 +52,7 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  let view = match project_chat(
+  let view = match ct_view_res(project_chat(
     db,
     store::MdStore::new(db, station),
     station,
@@ -63,7 +63,7 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
     lang=lang,
     chat_meta=Some(base_codec::json_obj([("agents", base_codec::json_arr([]))])),
     notices=Some(NoticeContext::new(ov, false, "still.fail")),
-  ) {
+  )) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }

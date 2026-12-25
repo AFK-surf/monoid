@@ -83,7 +83,7 @@ fn osp_read(c : ClientCore, sh : sqlite_shell::SqliteShell, row : base_codec::Js
   let was = c.spent_counts()
   let start = sh.ran.length()
   let draw = DrawReads::new()
-  let got = summary_bytes(c.with_opened_summary(base_codec::json_obj([]), CO_ST, row, c.lang, Some(draw)))
+  let got = summary_bytes(st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, row, c.lang, Some(draw))))
   let end = sh.ran.length()
   let mut children = 0
   let mut lists = 0

@@ -170,13 +170,13 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     // its bar's "…" pressed on a phone (chat_bar_node's), its project and tags offered
     "projects-chat-more" => {
       sf::set_words(sfbase::fill)
-      let chat = src.topic("chat", sfbase::chat_params(r)).get().value
+      let chat = sfbase::chat_head_json(src, r)
       sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, chat), from=sf::at_point(370.0, 60.0), along=.End, lead=chat_more_lead(r, chat))
     }
     "chat-actions" => {
       // (before the app says its words as it starts: the menu's are said here)
       sf::set_words(sfbase::fill)
-      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, src.topic("chat", sfbase::chat_params(r)).get().value), from=sf::at_point(195.0, 800.0))
+      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, sfbase::chat_head_json(src, r)), from=sf::at_point(195.0, 800.0))
     }
     // its station away, gone on with on another (sfpages chat_handoff.mbt): its "…" with 在其他 station 接着做; the
     // stations picked among; what it means on Maple; that asked, at work (-busy) or refused (-refused)
@@ -184,7 +184,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     // stations picked among; what it means on Maple; that asked, at work (-busy) or refused (-refused)
     "chat-handoff" => {
       sf::set_words(sfbase::fill)
-      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, src.topic("chat", sfbase::chat_params(r)).get().value), from=sf::at_point(195.0, 800.0))
+      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, sfbase::chat_head_json(src, r)), from=sf::at_point(195.0, 800.0))
     }
     "chat-handoff-pick" => {
       sf::set_words(sfbase::fill)

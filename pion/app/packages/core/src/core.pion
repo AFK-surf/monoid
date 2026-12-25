@@ -1317,7 +1317,7 @@ pub fn keyed_of(topic : String, params : collections::OrderedMap[String, codec::
 ///|
 /// The messages of the chat whose keyed list of `messages` is `list` (keyed_of's) where they come typed
 /// (Client::typed_messages_beside): none where no subscription holds that list.
-pub fn typed_messages_beside(list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]] {
+pub fn typed_messages_beside(list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMessage]] {
   // (none where the app reads no view typed: a browser's, a trace's, a printing app's)
   if !core_bus::typed_enabled() {
     return Option::None

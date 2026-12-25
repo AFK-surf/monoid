@@ -76,7 +76,7 @@ test "chat entries append: old and separate logs stay stable across edits, rollb
       None => panic("summary")
     }
     tcc_must(whole && letters.length() == 1, "both logs")
-    let page = present::chat_letters_value(st, summary, [], old, letters, whole, core.page_people(TCC_ST, [], summary), fn(_) { base_codec::json_null() }, core.lang, core.cloud_origin)
+    let page = st_json(present::chat_letters_value(TCC_ST, summary, [], old, letters, whole, core.page_people(TCC_ST, [], summary), fn(_) { base_codec::json_null() }, core.lang, core.cloud_origin))
     present::cj_arr(page, "chats")
   }
   let chats = read()

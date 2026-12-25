@@ -109,11 +109,11 @@ fn w207s_seed_chat(
   w207s_must(ev.apply_thread_entries(43, payload) is sql::SqlResult::Ok(_), "entries")
 }
 
-fn w207s_render(core : ClientCore, host : TopicHost, raw_md_bus : Bool = false) -> (base_codec::Json, ChatRenderStamp, Int64) {
+fn w207s_render(core : ClientCore, host : TopicHost, raw_md_bus : Bool = false) -> (core_bus::TypedChatView, ChatRenderStamp, Int64) {
   let topic = w207s_topic()
   let rendered_val = match core.answer_chat_topic(1L, topic, host, raw_md_bus~) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("expected chat value")
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("expected TypedView::Chat")
   }
   let wg = core.db.write_generation()
   let stamp = match core.make_chat_render_stamp(topic, rendered_val, host, raw_md_bus, wg, Some((W207S_ST, Some(43)))) {
@@ -177,7 +177,8 @@ fn w207s_check_parity(
   let row_card = "{\"seq\":" + card_seq.to_string() + ",\"card\":" + inner_card + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"" + card_ts + "\"}}"
   w207s_seed_chat(core, agents_json, row_card, entries, row_extra=row_extra, sessions_json=sessions_json)
   let h0 = w207s_host(core, W207S_NOW)
-  let (prev_val, stamp, pre_wg) = w207s_render(core, h0, raw_md_bus~)
+  let (prev_typed, stamp, pre_wg) = w207s_render(core, h0, raw_md_bus~)
+  let prev_val = st_view_json(prev_typed)
   match expect_prev_state_lead {
     Some(want_lead) => {
       let prev_s = base_codec::json_stringify(prev_val)
@@ -191,7 +192,7 @@ fn w207s_check_parity(
   let sql0 = s.ran.length()
   let patched = match core.try_patch_chat_send(
     w207s_topic(),
-    prev_val,
+    prev_typed,
     stamp,
     W207S_ST,
     43,
@@ -202,14 +203,11 @@ fn w207s_check_parity(
     check_moving=false,
     allow_decision_answer=true,
   ) {
-    Some((v, _)) => v
+    Some((v, _)) => st_view_json(v)
     None => panic(name + ": expected fast decision.answer patch")
   }
   w207s_must(s.ran.length() == sql0, name + ": patch must run 0 SQL, got " + (s.ran.length() - sql0).to_string())
-  let full = match core.answer_chat_topic(2L, w207s_topic(), h1, raw_md_bus~) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic(name + ": expected full value")
-  }
+  let full = b5cj_event_val(core.answer_chat_topic(2L, w207s_topic(), h1, raw_md_bus~))
   let patched_s = base_codec::json_stringify(patched)
   w207s_eq(patched_s, base_codec::json_stringify(full), name)
   match expect_archivable {
@@ -284,14 +282,11 @@ test "w207 patch parity: single, multi-1, multi-2, old-card, time_moved, raw_md_
     let row_card = "{\"seq\":2,\"card\":" + inner + ",\"message\":{\"text\":\"Pick?\",\"author\":\"chat:c-43\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
     w207s_seed_chat(core, need_help_agent, row_card, entries)
     let h0 = w207s_host(core, W207S_NOW)
-    let (prev_val, stamp, pre_wg) = w207s_render(core, h0)
+    let (prev_typed, stamp, pre_wg) = w207s_render(core, h0)
     w207s_must(stamp.block_asker_row_fallback, "case A: expected block_asker_row_fallback=true")
     w207s_answer_msg(core, rt, 2, "10", "Alpha", "ck-nh-a", W207S_NOW)
-    w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-nh-a", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "case A: must fail open")
-    let full = match core.answer_chat_topic(2L, w207s_topic(), h0) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
-      _ => panic("case A: expected full value")
-    }
+    w207s_must(core.try_patch_chat_send(w207s_topic(), prev_typed, stamp, W207S_ST, 43, "ck-nh-a", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "case A: must fail open")
+    let full = b5cj_event_val(core.answer_chat_topic(2L, w207s_topic(), h0))
     let full_s = base_codec::json_stringify(full)
     w207s_must(full_s.contains("\"pending\":1") && full_s.contains("\"badge\":\"run\"") && full_s.contains("\"waiting\":true"), "case A: expected pending=1, badge=run, waiting=true in " + full_s)
     s.dispose()
@@ -328,22 +323,19 @@ test "w207 patch parity: single, multi-1, multi-2, old-card, time_moved, raw_md_
     let (core, s, rt) = seed_nh_b("need-help-author-sess-sub")
     let h0 = w207s_host(core, W207S_NOW)
     s.ran.clear()
-    let (prev_val, stamp, pre_wg) = w207s_render(core, h0)
+    let (prev_typed, stamp, pre_wg) = w207s_render(core, h0)
     let sub_session_sql = count_session_sql(s.ran)
     w207s_must(sub_session_sql == nosub_session_sql, "case B: set_chat_answer_flags must add 0 session SQL (sub=" + sub_session_sql.to_string() + " nosub=" + nosub_session_sql.to_string() + ")")
     w207s_must(!stamp.block_asker_row_fallback, "case B: expected block_asker_row_fallback=false")
-    w207s_must(base_codec::json_get(prev_val, "stateLead") is Some(base_codec::Json::Str("need")), "case B: expected prev stateLead=need")
+    w207s_must(prev_typed.state_lead == Some("need"), "case B: expected prev stateLead=need")
     w207s_answer_msg(core, rt, 2, "10", "Alpha", "ck-nh-b", W207S_NOW)
     let sql0 = s.ran.length()
-    let patched = match core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-nh-b", pre_wg, h0, false, check_moving=false, allow_decision_answer=true) {
-      Some((v, _)) => v
+    let patched = match core.try_patch_chat_send(w207s_topic(), prev_typed, stamp, W207S_ST, 43, "ck-nh-b", pre_wg, h0, false, check_moving=false, allow_decision_answer=true) {
+      Some((v, _)) => st_view_json(v)
       None => panic("case B: expected fast decision.answer patch")
     }
     w207s_must(s.ran.length() == sql0, "case B: patch must run 0 SQL")
-    let full = match core.answer_chat_topic(2L, w207s_topic(), h0) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
-      _ => panic("case B: expected full value")
-    }
+    let full = b5cj_event_val(core.answer_chat_topic(2L, w207s_topic(), h0))
     let patched_s = base_codec::json_stringify(patched)
     w207s_eq(patched_s, base_codec::json_stringify(full), "need-help-author-sess-sub")
     w207s_must(!patched_s.contains("\"stateLead\"") && !patched_s.contains("\"archivable\"") && !patched_s.contains("\"waiting\":true"), "case B: clean footer and no waiting/archivable in " + patched_s)
@@ -357,13 +349,13 @@ test "w207 patch parity: single, multi-1, multi-2, old-card, time_moved, raw_md_
   w207s_seed_chat(f_core, failed_agent, f_row_card, [f_entry])
   let f_h0 = w207s_host(f_core, W207S_NOW)
   let (f_prev, f_stamp, f_wg) = w207s_render(f_core, f_h0)
-  w207s_must(base_codec::json_get(f_prev, "stateText").is_some() && base_codec::json_get(f_prev, "stateLead").is_none(), "fail2q has stateText without stateLead")
+  w207s_must(f_prev.state_text.is_some() && f_prev.state_lead.is_none(), "fail2q has stateText without stateLead")
   w207s_answer_msg(f_core, f_rt, 1, "10", "Alpha", "ck-fail2q", W207S_NOW)
   w207s_must(f_core.try_patch_chat_send(w207s_topic(), f_prev, f_stamp, W207S_ST, 43, "ck-fail2q", f_wg, f_h0, false, check_moving=false, allow_decision_answer=true).is_none(), "fail2q fails open")
   f_s.dispose()
 }
 
-test "w207 patch fail-open guards: chat.send, outbox, system card, asks, window, person-after, raw_chat, dup ck, second call, standalone approval" {
+test "w207 patch fail-open guards: chat.send, outbox, system card, asks, window, person-after, row_card_info, dup ck, second call, standalone approval" {
   // Base pending card fixture
   let (core, s, rt) = w207s_open("guards")
   let inner_card = "{\"type\":\"options\",\"question\":\"Pick?\",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"}]}"
@@ -371,49 +363,50 @@ test "w207 patch fail-open guards: chat.send, outbox, system card, asks, window,
   let row_card = "{\"seq\":1,\"card\":" + inner_card + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
   w207s_seed_chat(core, "[{\"key\":\"chat:c-43\",\"status\":\"idle\"}]", row_card, [entry1])
   let h0 = w207s_host(core, W207S_NOW)
-  let (prev_val, stamp, pre_wg) = w207s_render(core, h0)
+  let (prev_typed, stamp, pre_wg) = w207s_render(core, h0)
+  let prev_val = st_view_json(prev_typed)
   w207s_answer_msg(core, rt, 1, "10", "Alpha", "ck-g1", W207S_NOW)
 
   // 1. allow_decision_answer=false (`chat.send` must still fail open when card is pending)
-  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=false).is_none(), "allow_decision_answer=false")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_typed, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=false).is_none(), "allow_decision_answer=false")
   // 2. prev_outbox non-empty
-  let with_ob = w207s_with_kv(prev_val, "outbox", base_codec::json_arr([w207s_json("{\"id\":\"old\"}")]))
+  let with_ob = st_view_of(w207s_with_kv(prev_val, "outbox", base_codec::json_arr([w207s_json("{\"id\":\"old\"}")])))
   w207s_must(core.try_patch_chat_send(w207s_topic(), with_ob, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "non-empty outbox")
   // 3. Multi-item asks
   let two_asks = base_codec::json_arr([w207s_json("{\"seq\":1,\"card\":true}"), w207s_json("{\"seq\":2,\"card\":false}")])
-  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "asks", two_asks), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "multi asks")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), st_view_of(w207s_with_kv(prev_val, "asks", two_asks)), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "multi asks")
   // 4. Card missing from prev_msgs window
-  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "messages", base_codec::json_arr([])), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "card outside window")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), st_view_of(w207s_with_kv(prev_val, "messages", base_codec::json_arr([]))), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "card outside window")
   // 5. Person message after card
   let msgs_with_person = base_codec::json_arr([
     match base_codec::json_get(prev_val, "messages") { Some(base_codec::Json::Arr(xs)) => xs[0]; _ => panic("msg") },
     w207s_json("{\"seq\":2,\"ts\":\"20\",\"authorKind\":\"person\",\"mine\":true,\"text\":\"hi\"}"),
   ])
-  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "messages", msgs_with_person), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "person after card")
-  // 6. stamp.raw_chat missing
-  let no_raw = ChatRenderStamp::{ ..stamp, raw_chat: None }
-  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, no_raw, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "missing raw_chat")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), st_view_of(w207s_with_kv(prev_val, "messages", msgs_with_person)), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "person after card")
+  // 6. stamp.row_card_info missing
+  let no_raw = ChatRenderStamp::{ ..stamp, row_card_info: None }
+  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_typed, no_raw, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "missing row_card_info")
   // 7. Duplicate clientKey
   let dup_cks : Map[String, Bool] = Map::new()
   dup_cks.set("ck-g1", true)
   let dup_stamp = ChatRenderStamp::{ ..stamp, known_cks: dup_cks }
-  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, dup_stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "dup ck")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_typed, dup_stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "dup ck")
   // 8. System card in decision
   let sys_dec = w207s_json("{\"seq\":1,\"card\":{\"type\":\"login\",\"login\":\"l1\",\"station\":\"" + W207S_ST + "\"},\"options\":[]}")
-  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "decision", sys_dec), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "system card")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), st_view_of(w207s_with_kv(prev_val, "decision", sys_dec)), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "system card")
   // 9. Standalone approval card in prev_msgs
   let msgs_with_approval = base_codec::json_arr([
     w207s_json("{\"seq\":0,\"ts\":\"5\",\"authorKind\":\"agent\",\"card\":{\"vaultAsk\":{\"request\":\"v1\",\"status\":\"pending\"}}}"),
     match base_codec::json_get(prev_val, "messages") { Some(base_codec::Json::Arr(xs)) => xs[0]; _ => panic("msg") },
   ])
-  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "messages", msgs_with_approval), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "standalone approval")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), st_view_of(w207s_with_kv(prev_val, "messages", msgs_with_approval)), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "standalone approval")
   // 10. time_moved with non-empty agent attention
   let prev_agents = match base_codec::json_get(prev_val, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
   let att_agent = w207s_with_kv(prev_agents[0], "attention", base_codec::json_arr([w207s_json("{\"kind\":\"quota\",\"text\":\"low\"}")]))
   let h_moved = w207s_host(core, W207S_NOW + 5000L)
-  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "agents", base_codec::json_arr([att_agent])), stamp, W207S_ST, 43, "ck-g1", pre_wg, h_moved, false, check_moving=false, allow_decision_answer=true).is_none(), "time_moved attention")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), st_view_of(w207s_with_kv(prev_val, "agents", base_codec::json_arr([att_agent]))), stamp, W207S_ST, 43, "ck-g1", pre_wg, h_moved, false, check_moving=false, allow_decision_answer=true).is_none(), "time_moved attention")
   // 11. Consecutive second call after first patch succeeds fails open
-  let (patched, next_wg) = match core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true) {
+  let (patched, next_wg) = match core.try_patch_chat_send(w207s_topic(), prev_typed, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true) {
     Some(pair) => pair
     None => panic("first patch must succeed")
   }

@@ -3,6 +3,7 @@
 
 import "account_rules"
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -112,16 +113,17 @@ fn switch_gone_on(row : base_codec::Json) -> Bool {
 
 /// `ChatView.refillsAt`: when the quota a chat's one agent is stuck on is given again. Its own account's, or, left to the
 /// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota, or gone on.
-fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_codec::Json, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[Double] {
-  if present::cj_true(out, "archived") {
+fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_bus::TypedChatView, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[Double] {
+  if out.archived {
     return None
   }
-  let agents = present::cj_arr(out, "agents")
+  let agents = out.agents.items
   if agents.length() > 1 || row_agents.length() == 0 || (agents.length() == 0 && row_agents.length() > 1) {
     return None
   }
-  let sess = if agents.length() == 1 { present::cj_at(agents[0], "session") } else { row_agents[0] }
-  let row = match switch_find_row_agent(row_agents, cj_string(sess, "key").unwrap_or("")) {
+  let sess_opt = if agents.length() == 1 { Some(agents[0].session) } else { None }
+  let sess_key = match sess_opt { Some(s) => s.key; None => cj_string(row_agents[0], "key").unwrap_or("") }
+  let row = match switch_find_row_agent(row_agents, sess_key) {
     Some(r) => r
     None => return None
   }
@@ -133,13 +135,10 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
     Some("rate_limit") | Some("limit") => ()
     _ => return None
   }
-  let said = fn(key : String) -> String {
-    match cj_string(sess, key) {
-      Some(s) if s != "" => s
-      _ => cj_string(row, key).unwrap_or("")
-    }
+  let own = match sess_opt {
+    Some(s) => match s.profile { Some(p) if p != "" => p; _ => cj_string(row, "profile").unwrap_or("") }
+    None => cj_string(row, "profile").unwrap_or("")
   }
-  let own = said("profile")
   if own == "" {
     return None
   }
@@ -148,18 +147,28 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
     Some(ps) => ps
     None => return None
   }
-  let runtime = said("runtime")
-  let model = said("model")
+  let runtime = match sess_opt {
+    Some(s) if s.runtime != "" => s.runtime
+    _ => cj_string(row, "runtime").unwrap_or("")
+  }
+  let model = match sess_opt {
+    Some(s) => match s.model { Some(m) if m != "" => m; _ => cj_string(row, "model").unwrap_or("") }
+    None => cj_string(row, "model").unwrap_or("")
+  }
   let mut at : Option[Double] = None
   for p in profiles {
     if cj_string(p, "id") == Some(own) {
       at = account_rules::quota_refill_at(present::profile_quota(p), model, now_ms)
     }
   }
-  if at.is_none() || present::cj_true(sess, "profilePinned") || present::cj_true(row, "profilePinned") {
+  let pinned = (match sess_opt { Some(s) => s.profile_pinned == Some(true); None => false }) || present::cj_true(row, "profilePinned")
+  if at.is_none() || pinned {
     return at
   }
-  let kept = present::ch_strings(present::cj_arr(sess, "profiles"))
+  let kept = match sess_opt {
+    Some(s) => match s.profiles { Some(ps) => ps.items.to_array(); None => [] }
+    None => present::ch_strings(present::cj_arr(row, "profiles"))
+  }
   for p in profiles {
     let id = cj_string(p, "id").unwrap_or("")
     if id == own || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
@@ -201,106 +210,85 @@ fn switch_obj_or_none(j : base_codec::Json, key : String) -> Option[base_codec::
 
 /// The chat page `out` with no agent saying `stationAuto`, for a station that cannot switch a chat
 /// (`store::station_switches_chats`): the app's chat menu offers the switch wherever an agent says it.
-fn without_station_auto(out : base_codec::Json) -> base_codec::Json {
-  let agents = present::cj_arr(out, "agents")
+fn without_station_auto(out : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let agents = out.agents.items
   let mut said = false
   for a in agents {
-    if base_codec::json_get(a, "stationAuto").is_some() {
+    if a.station_auto.is_some() {
       said = true
+      break
     }
   }
   if !said {
     return out
   }
-  let kept : Array[base_codec::Json] = []
+  let kept : Array[core_bus::TypedChatAgent] = []
   for a in agents {
-    kept.push(present::cj_without(a, "stationAuto"))
+    kept.push(core_bus::TypedChatAgent::{ ..a, station_auto: None })
   }
-  present::cj_with(out, "agents", base_codec::json_arr(kept))
+  core_bus::TypedChatView::{ ..out, agents: core_bus::Rows::of(kept) }
 }
 
 /// Attach `againSession` (retry) and/or `reassignSession` (switch account) to the matching failed
 /// `auth:` notice in `out.messages` when the current station already has a usable account, so
 /// suppressing `switchStation` never leaves the notice without an actionable button.
 fn mark_auth_local_notice(
-  out : base_codec::Json,
+  out : core_bus::TypedChatView,
   sess_key : String,
   about : base_codec::Json,
   own_ok : Bool,
   other_ok : Bool,
-) -> base_codec::Json {
+) -> core_bus::TypedChatView {
   if !own_ok && !other_ok {
     return out
   }
   let about_seq = match present::cj_num(about, "seq") {
-    Some(n) if n > 0.0 => n
+    Some(n) if n > 0.0 => n.to_int64()
     _ => return out
   }
   let about_ts = cj_string(about, "ts").unwrap_or("")
   let about_thread = present::cj_num(about, "thread")
-  let view_thread = present::cj_num(present::cj_at(out, "thread"), "id")
+  let view_thread = match out.thread { Some(th) => Some(th.id.to_double()); None => None }
   match (view_thread, about_thread) {
     (Some(t1), Some(t2)) if t1 != t2 => return out
     (_, None) => return out
     _ => ()
   }
-  let msgs = present::cj_arr(out, "messages")
+  let msgs = out.messages.items
   if msgs.length() == 0 {
     return out
   }
   let mut changed = false
-  let next_msgs : Array[base_codec::Json] = []
+  let next_msgs : Array[core_bus::TypedChatMessage] = []
   for m in msgs {
-    if !changed && present::cj_true(m, "system") {
-      let notice = present::cj_get(m, "notice").unwrap_or(base_codec::Json::Null)
-      if present::cj_is_obj(notice) && present::cj_true(notice, "failed") {
-        let m_seq = present::cj_num(m, "seq").unwrap_or(-1.0)
-        let m_ts = cj_string(m, "ts").unwrap_or("")
-        let last_seq = present::cj_num(notice, "lastSeq").unwrap_or(-1.0)
-        let hit = (m_seq == about_seq && (about_ts == "" || m_ts == about_ts)) || (last_seq == about_seq)
-        if hit {
-          let mut n2 = notice
-          if own_ok {
-            n2 = present::cj_with(n2, "againSession", base_codec::json_str(sess_key))
+    if !changed && m.system {
+      match m.notice {
+        Some(notice) if notice.failed => {
+          let last_seq = notice.last_seq.unwrap_or(-1L)
+          let hit = (m.seq == about_seq && (about_ts == "" || m.ts == about_ts)) || (last_seq == about_seq)
+          if hit {
+            let n2 = core_bus::TypedNoticeShown::{
+              ..notice,
+              again_session: if own_ok { Some(sess_key) } else { notice.again_session },
+              reassign_session: if other_ok { Some(sess_key) } else { notice.reassign_session },
+            }
+            next_msgs.push(core_bus::TypedChatMessage::{ ..m, notice: Some(n2) })
+            changed = true
+            continue
           }
-          if other_ok {
-            n2 = present::cj_with(n2, "reassignSession", base_codec::json_str(sess_key))
-          }
-          next_msgs.push(present::cj_with(m, "notice", n2))
-          changed = true
-          continue
         }
+        _ => ()
       }
     }
     next_msgs.push(m)
   }
-  if changed { present::cj_with(out, "messages", base_codec::json_arr(next_msgs)) } else { out }
+  if changed { core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next_msgs) } } else { out }
 }
 
-/// Strip the internal `handoffStage` carrier from `out.agents[]` after `with_chat_station` projects it
-/// onto `ChatView.handoffStage` (zero allocation when no agent carries it).
-fn without_handoff_stage(out : base_codec::Json) -> base_codec::Json {
-  let agents = present::cj_arr(out, "agents")
-  let mut said = false
-  for a in agents {
-    if base_codec::json_get(a, "handoffStage").is_some() {
-      said = true
-    }
-  }
-  if !said {
-    return out
-  }
-  let kept : Array[base_codec::Json] = []
-  for a in agents {
-    kept.push(present::cj_without(a, "handoffStage"))
-  }
-  present::cj_with(out, "agents", base_codec::json_arr(kept))
-}
-
-/// Normalize a raw `handoffStage` object carried on `out.agents[]` or `row_agents[]` (zero SQL reads).
+/// Normalize a raw `handoffStage` object carried on `row_agents[]` (zero SQL reads).
 /// Pre-commit stages (`preparing | contacting | transferring`) stay separate from `moving`; `activating`
 /// (post-Fence-2 202 window) is mapped to `ChatMoving` by `cc_chat_station.pion` so writes stay locked.
-fn normalize_handoff_stage(src : base_codec::Json) -> Option[base_codec::Json] {
+fn normalize_handoff_stage(src : base_codec::Json) -> Option[core_bus::TypedChatHandoffStage] {
   let hs = match switch_obj_or_none(src, "handoffStage") {
     Some(j) => j
     None => return None
@@ -309,21 +297,16 @@ fn normalize_handoff_stage(src : base_codec::Json) -> Option[base_codec::Json] {
   if stage != "preparing" && stage != "contacting" && stage != "transferring" && stage != "activating" {
     return None
   }
-  let done = present::cj_num(hs, "done").unwrap_or(0.0)
-  let total = present::cj_num(hs, "total").unwrap_or(0.0)
+  let done = present::cj_num(hs, "done").unwrap_or(0.0).to_int64()
+  let total = present::cj_num(hs, "total").unwrap_or(0.0).to_int64()
   let to_name = cj_string(hs, "toName").unwrap_or("")
-  Some(base_codec::json_obj([
-    ("stage", base_codec::json_str(stage)),
-    ("done", base_codec::json_num(done)),
-    ("total", base_codec::json_num(total)),
-    ("toName", base_codec::json_str(to_name)),
-  ]))
+  Some(core_bus::TypedChatHandoffStage::{ stage, done, total, to_name })
 }
 
-/// Project an in-flight native chat handoff stage from the already-loaded `out.agents` (or `row_agents`).
-fn handoff_stage_of(out : base_codec::Json, row_agents : Array[base_codec::Json]) -> Option[base_codec::Json] {
-  for a in present::cj_arr(out, "agents") {
-    match normalize_handoff_stage(a) {
+/// Project an in-flight native chat handoff stage from the live agent records or `row_agents`.
+fn handoff_stage_of(live_handoff : Array[base_codec::Json], row_agents : Array[base_codec::Json]) -> Option[core_bus::TypedChatHandoffStage] {
+  for hs in live_handoff {
+    match normalize_handoff_stage(base_codec::json_obj([("handoffStage", hs)])) {
       Some(st) => return Some(st)
       None => ()
     }
@@ -339,14 +322,19 @@ fn handoff_stage_of(out : base_codec::Json, row_agents : Array[base_codec::Json]
 
 /// Build a `ChatMoving` payload for a native chat in post-Fence-2 `activating` stage,
 /// reusing existing `ChatMoving` fields and `core-logic.looks.moving*` copy.
-fn handoff_activating_moving(stage : base_codec::Json, lang : String) -> base_codec::Json {
-  let to = cj_string(stage, "toName").unwrap_or("")
-  base_codec::json_obj([
-    ("to", base_codec::json_str(to)),
-    ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
-    ("held", base_codec::json_bool(false)),
-    ("detail", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving.stage.show"))),
-  ])
+fn handoff_activating_moving(stage : core_bus::TypedChatHandoffStage, lang : String) -> core_bus::TypedChatMoving {
+  let to = stage.to_name
+  core_bus::TypedChatMoving::{
+    paused: None,
+    stopping: None,
+    can_move: None,
+    can_pause: None,
+    to,
+    text: i18n::tr(lang, "core-logic.looks.moving", [("station", to)]),
+    held: false,
+    detail: Some(i18n::tr(lang, "core-logic.looks.moving.stage.show")),
+    progress: None,
+  }
 }
 
 /// Derive `ChatView.switchStation` when all preconditions hold (the caller asks only where the station can switch,
@@ -359,30 +347,26 @@ fn handoff_activating_moving(stage : base_codec::Json, lang : String) -> base_co
 fn ClientCore::switch_station_view(
   self : ClientCore,
   station : String,
-  out : base_codec::Json,
+  out : core_bus::TypedChatView,
   row_agents : Array[base_codec::Json],
   host : TopicHost,
-) -> Option[base_codec::Json] {
+) -> Option[core_bus::TypedChatSwitchStation] {
   self.switch_station_apply(station, out, row_agents, host).1
 }
 
 fn ClientCore::switch_station_apply(
   self : ClientCore,
   station : String,
-  out : base_codec::Json,
+  out : core_bus::TypedChatView,
   row_agents : Array[base_codec::Json],
   host : TopicHost,
   auth_actions~ : Bool = false,
-) -> (base_codec::Json, Option[base_codec::Json]) {
-  if present::cj_true(out, "archived") || present::cj_true(out, "offline") {
+) -> (core_bus::TypedChatView, Option[core_bus::TypedChatSwitchStation]) {
+  if out.archived || out.offline || out.moving.is_some() {
     return (out, None)
   }
-  if base_codec::json_get(out, "moving").is_some() {
-    return (out, None)
-  }
-  let chat_connect = cj_string(out, "connect").unwrap_or("")
-  let thread_surface = cj_string(present::cj_at(out, "thread"), "surface").unwrap_or("")
-  let out_agents = present::cj_arr(out, "agents")
+  let thread_surface = match out.thread { Some(th) => th.surface; None => "" }
+  let out_agents = out.agents.items
   if out_agents.length() > 1 || (out_agents.length() == 0 && row_agents.length() > 1) {
     return (out, None)
   }
@@ -400,9 +384,8 @@ fn ClientCore::switch_station_apply(
     for x in xs { if x != "" { return x } }
     ""
   }
-  let first_kept = fn(a : base_codec::Json, b : base_codec::Json, c : base_codec::Json) -> Array[String] {
-    let k1 = present::ch_strings(present::cj_arr(a, "profiles"))
-    if k1.length() > 0 { return k1 }
+  let first_kept = fn(a : Array[String], b : base_codec::Json, c : base_codec::Json) -> Array[String] {
+    if a.length() > 0 { return a }
     let k2 = present::ch_strings(present::cj_arr(b, "profiles"))
     if k2.length() > 0 { return k2 }
     present::ch_strings(present::cj_arr(c, "profiles"))
@@ -449,8 +432,8 @@ fn ClientCore::switch_station_apply(
   }
   if out_agents.length() > 0 {
     for a in out_agents {
-      let sess = present::cj_at(a, "session")
-      let a_key = cj_string(sess, "key").unwrap_or("")
+      let sess = a.session
+      let a_key = sess.key
       if a_key == "" {
         continue
       }
@@ -460,7 +443,7 @@ fn ClientCore::switch_station_apply(
         continue
       }
       // Read `stationAuto` from shown agent first, then row agent.
-      let mut st_auto = match switch_opt_bool(a, "stationAuto") {
+      let mut st_auto = match a.station_auto {
         Some(b) => Some(b)
         None => switch_opt_bool(row_j, "stationAuto")
       }
@@ -492,24 +475,22 @@ fn ClientCore::switch_station_apply(
       if st_auto != Some(false) {
         continue
       }
-      // Native check: sess.connect -> r.connect -> fb_src.connect -> out.connect;
+      // Native check: sess.connect -> r.connect -> fb_src.connect;
       // when empty/null require thread.surface native.
       let fb_conn = match fb_src {
         Some(src) => cj_string(src, "connect").unwrap_or("")
         None => ""
       }
       let conn = {
-        let c1 = cj_string(sess, "connect").unwrap_or("")
+        let c1 = sess.connect.unwrap_or("")
         if c1 != "" {
           c1
         } else {
           let c2 = cj_string(row_j, "connect").unwrap_or("")
           if c2 != "" {
             c2
-          } else if fb_conn != "" {
-            fb_conn
           } else {
-            chat_connect
+            fb_conn
           }
         }
       }
@@ -521,19 +502,19 @@ fn ClientCore::switch_station_apply(
       if !is_native {
         continue
       }
-      let rt0 = cj_string(sess, "runtime").unwrap_or(cj_string(row_j, "runtime").unwrap_or(""))
-      let md0 = cj_string(sess, "model").unwrap_or(cj_string(row_j, "model").unwrap_or(""))
+      let rt0 = if sess.runtime != "" { sess.runtime } else { cj_string(row_j, "runtime").unwrap_or("") }
+      let md0 = match sess.model { Some(m) if m != "" => m; _ => cj_string(row_j, "model").unwrap_or("") }
       match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
         Some((r, at, rt, md, about)) => {
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = a_key
           own_profile = first_non_empty([
-            cj_string(sess, "profile").unwrap_or(""),
+            sess.profile.unwrap_or(""),
             cj_string(row_j, "profile").unwrap_or(""),
             cj_string(fb_j, "profile").unwrap_or(""),
           ])
-          profile_pinned = present::cj_true(sess, "profilePinned") || present::cj_true(row_j, "profilePinned") || present::cj_true(fb_j, "profilePinned")
-          kept = first_kept(sess, row_j, fb_j)
+          profile_pinned = sess.profile_pinned == Some(true) || present::cj_true(row_j, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          kept = first_kept(match sess.profiles { Some(ps) => ps.items.to_array(); None => [] }, row_j, fb_j)
           reason = r
           last_turn_at = at
           last_turn_about = about
@@ -584,7 +565,7 @@ fn ClientCore::switch_station_apply(
       }
       let c_r = {
         let c1 = cj_string(r, "connect").unwrap_or("")
-        if c1 != "" { c1 } else if fb_conn != "" { fb_conn } else { chat_connect }
+        if c1 != "" { c1 } else { fb_conn }
       }
       let is_native = if c_r != "" {
         account_rules::is_native_connect(c_r)
@@ -605,7 +586,7 @@ fn ClientCore::switch_station_apply(
             cj_string(fb_j, "profile").unwrap_or(""),
           ])
           profile_pinned = present::cj_true(r, "profilePinned") || present::cj_true(fb_j, "profilePinned")
-          kept = first_kept(r, fb_j, base_codec::Json::Null)
+          kept = first_kept([], r, fb_j)
           reason = rs
           last_turn_at = at
           last_turn_about = about
@@ -700,30 +681,24 @@ fn ClientCore::switch_station_apply(
     }
     ranked[j] = cur
   }
-  let targets : Array[base_codec::Json] = []
+  let targets : Array[core_bus::TypedChatSwitchStationTarget] = []
   for t in ranked {
-    let fs : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(t.1)),
-      ("name", base_codec::json_str(t.0)),
-      ("fit", base_codec::json_str(t.2.fit)),
-    ]
-    if t.2.profile != "" {
-      fs.push(("profile", base_codec::json_str(t.2.profile)))
-    }
-    match t.2.left {
-      Some(l) => fs.push(("left", base_codec::json_num(l)))
-      None => ()
-    }
-    targets.push(base_codec::json_obj(fs))
+    targets.push(core_bus::TypedChatSwitchStationTarget::{
+      id: t.1,
+      name: t.0,
+      fit: t.2.fit,
+      profile: if t.2.profile != "" { Some(t.2.profile) } else { None },
+      left: match t.2.left { Some(l) => Some(l.to_int64()); None => None },
+    })
   }
   (
     out,
-    Some(base_codec::json_obj([
-      ("session", base_codec::json_str(sess_key)),
-      ("reason", base_codec::json_str(reason)),
-      ("at", base_codec::json_num(last_turn_at)),
-      ("targets", base_codec::json_arr(targets)),
-    ])),
+    Some(core_bus::TypedChatSwitchStation::{
+      session: sess_key,
+      reason,
+      at: last_turn_at.to_int64(),
+      targets: core_bus::Rows::of(targets),
+    }),
   )
 }
 

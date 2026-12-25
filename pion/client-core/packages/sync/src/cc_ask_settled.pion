@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "views"
 
 fn collect_ask_settlement(events : Array[(String, base_codec::Json, Bool)], entry : base_codec::Json) -> Unit {
@@ -34,25 +35,27 @@ fn ClientCore::ask_answered(self : ClientCore, station : String, key : String, s
 }
 
 // The local answer may be visible before the station sends the edit and the shared row.
-fn resolved_ask_message(m : base_codec::Json, updated : base_codec::Json, settled : Array[Int64]) -> base_codec::Json {
-  if vj_has_num(m, "seq") { settled.push(vj_num(m, "seq")) }
-  let decision = base_codec::json_get(m, "decision").unwrap_or(base_codec::json_null())
-  let resolved = vault_merge(decision, [("resolved", base_codec::json_bool(true))])
-  let message = base_codec::json_obj(vh_without(vj_fields(Some(m)), "asked"))
-  vault_merge(message, [("card", updated), ("decision", resolved)])
+fn resolved_ask_message(m : core_bus::TypedChatMessage, updated : core_bus::TypedMessageCard, settled : Array[Int64]) -> core_bus::TypedChatMessage {
+  settled.push(m.seq)
+  let decision = match m.decision {
+    Some(d) => core_bus::TypedMessageDecision::{ ..d, resolved: true }
+    None => core_bus::TypedMessageDecision::{ resolved: true, dismissed: None, chosen: None, chosen_options: None, text: None }
+  }
+  core_bus::TypedChatMessage::{ ..m, asked: None, card: Some(updated), decision: Some(decision) }
 }
 
-fn without_settled_asks(view : base_codec::Json, out : Array[base_codec::Json], settled : Array[Int64]) -> base_codec::Json {
-  let result = vault_merge(view, [("messages", base_codec::json_arr(out))])
-  if settled.length() == 0 { return result }
-  let fields = vj_fields(Some(result)).copy()
-  let asks : Array[base_codec::Json] = []
-  for ask in vj_arr(base_codec::json_get(view, "asks")) {
-    if !settled.contains(vj_num(ask, "seq")) { asks.push(ask) }
+fn without_settled_asks(view : core_bus::TypedChatView, out : Array[core_bus::TypedChatMessage], settled : Array[Int64]) -> core_bus::TypedChatView {
+  let messages = core_bus::Rows::of(out)
+  if settled.length() == 0 {
+    return core_bus::TypedChatView::{ ..view, messages }
   }
-  base_codec::json_obj_set(fields, "asks", base_codec::json_arr(asks))
-  if let Some(d) = base_codec::json_get(view, "decision") {
-    if settled.contains(vj_num(d, "seq")) { return base_codec::json_obj(vh_without(fields, "decision")) }
+  let asks : Array[core_bus::TypedChatAsk] = []
+  for ask in view.asks.items {
+    if !settled.contains(ask.seq) { asks.push(ask) }
   }
-  base_codec::json_obj(fields)
+  let decision = match view.decision {
+    Some(d) if settled.contains(d.seq) => None
+    other => other
+  }
+  core_bus::TypedChatView::{ ..view, messages, asks: core_bus::Rows::of(asks), decision }
 }

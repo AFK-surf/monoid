@@ -17,10 +17,10 @@ fn cet_notice(seq : Int) -> base_codec::Json {
 }
 
 test "fold_notices: not across what was said elsewhere after one of a run" {
-  let run = [cet_notice(1), cet_notice(2), cet_notice(3)]
+  let run = ct_msgs_of([cet_notice(1), cet_notice(2), cet_notice(3)])
   cet_must(fold_notices(run).length() == 1, "folded whole with nothing between")
   let parted = fold_notices(run, after=[2L])
   cet_must(parted.length() == 2, "parted after the one something followed: " + parted.length().to_string())
-  cet_must(base_codec::json_stringify(parted[0]).contains("\"count\":2") && !base_codec::json_stringify(parted[1]).contains("\"count\""), "the first two folded, the last alone")
+  cet_must(base_codec::json_stringify(ct_json(parted[0])).contains("\"count\":2") && !base_codec::json_stringify(ct_json(parted[1])).contains("\"count\""), "the first two folded, the last alone")
   cet_must(fold_notices(run, after=[3L]).length() == 1, "something after the last parts nothing")
 }
