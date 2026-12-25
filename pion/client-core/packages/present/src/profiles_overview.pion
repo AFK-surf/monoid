@@ -104,18 +104,43 @@ struct OvTank {
   short_of_long : Double
 }
 
+/// Wrap `r` into `(0, cycle]` in O(1) by adding or subtracting whole multiples of `cycle`.
+/// Falls back to `cycle` when `r` is non-finite or too large in magnitude for `r - k * cycle`
+/// to resolve within `(0, cycle]` under IEEE-754 double precision.
+fn ov_wrap_cycle(r : Double, cycle : Double) -> Double {
+  if !(cycle > 0.0) || !cycle.is_finite() {
+    return 168.0
+  }
+  if !r.is_finite() {
+    return cycle
+  }
+  if r > 0.0 && r <= cycle {
+    return r
+  }
+  let k = (r / cycle).ceil() - 1.0
+  let mut out = r - k * cycle
+  if out <= 0.0 {
+    out += cycle
+  } else if out > cycle {
+    out -= cycle
+  }
+  if out > 0.0 && out <= cycle { out } else { cycle }
+}
+
 /// `tanksOf`.
 fn ov_tanks_of(slots : Array[OvSlot], shares : Array[Double], now : Double) -> Array[OvTank] {
   let out : Array[OvTank] = []
   for i, s in slots {
     let share = shares[i]
     let cycle = match s.long { Some(l) => ov_cycle_of(l); None => 168.0 }
-    let mut reset_in = match s.long {
+    let raw_reset_in = match s.long {
       Some(l) => match l.resets_at { Some(at) => (at - now) / OV_HOUR_MS; None => cycle / 2.0 }
       None => cycle / 2.0
     }
-    while reset_in <= 0.0 {
-      reset_in += cycle
+    let reset_in = if raw_reset_in > 0.0 && raw_reset_in.is_finite() {
+      raw_reset_in
+    } else {
+      ov_wrap_cycle(raw_reset_in, cycle)
     }
     let used = match s.long {
       None => 0.0
@@ -716,13 +741,7 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> core_bus::Ty
       Some(l) => {
         let cycle = ov_cycle_of(l)
         let r = match l.resets_at { Some(at) => (at - now) / OV_HOUR_MS; None => cycle / 2.0 }
-        let mut left = r
-        while left <= 0.0 {
-          left += cycle
-        }
-        while left > cycle {
-          left -= cycle
-        }
+        let left = ov_wrap_cycle(r, cycle)
         let elapsed = ov_max(1.0, cycle - left)
         cycle_avg += shares[i] * l.used / 100.0 / elapsed
       }
