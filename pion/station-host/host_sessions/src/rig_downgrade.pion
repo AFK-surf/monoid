@@ -616,19 +616,16 @@ fn apply_rig_downgrade_in_actor(
       stop_warm_runner_hard(owner, key, wait_chs)
     }
     wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
-    // Whole-station downgrade uses disk `<data>/runners/` as single source of truth (fail-closed on unreadable dir),
-    // unioned with `owner.left` so no detached/unconfirmed runner can ever escape cleanup.
+    // All runners there may be (`host_upkeep::runner_ids`, fail-closed on unreadable dir), unioned with `owner.left`, so
+    // no detached/unconfirmed runner can ever escape cleanup.
     let disk_names = read_runners_dir_strict(runners)?
     let seen : Map[String, Bool] = Map::new()
     let all_left : Array[String] = []
     for id in owner.left.keys() {
       if !seen.contains(id) { seen.set(id, true); all_left.push(id) }
     }
-    for name in disk_names {
-      match host_upkeep::runner_file_id(name) {
-        Some(id) if runner_kind_of_id(id).is_some() && !seen.contains(id) => { seen.set(id, true); all_left.push(id) }
-        _ => ()
-      }
+    for id in host_upkeep::runner_ids(runners, disk_names) {
+      if runner_kind_of_id(id).is_some() && !seen.contains(id) { all_left.push(id) }
     }
     for id in all_left {
       end_left_for_downgrade(owner, runners, id)?

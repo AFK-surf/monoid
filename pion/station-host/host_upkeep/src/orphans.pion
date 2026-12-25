@@ -234,6 +234,7 @@ fn runner_file_cut(dir : String, id : String) -> Bool {
 // Periodic runner directory sweep (`station/src/agents/runner.ts` `sweepRunners`):
 // removes files of dead or PID-reused runners, and orphan `.out`/`.err`/`.sock`/`.tmp` files
 // all older than `RUNNER_LEFT_MS` that have no `.json`, or one cut short, once no runner of their id runs (`unnamed_over`).
+// Looks again at those with no file whose end was not seen. Returns the ids it saw to be over.
 // Never deletes untrusted `info.socket` targets:
 // only unlinks the deterministically derived `S_IFSOCK` short socket in `/tmp/sf-r-<euid>`.
 pub fn sweep_runners(
@@ -260,7 +261,11 @@ pub fn sweep_runners(
   }
   if cancelled_now() { return [] }
   let dir = station_drivers::runners_dir(data, "/")
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return [] }
+  let names = match station_sys::read_dir(dir) {
+    Some(ns) => ns
+    // (one with no file may run where the directory is gone too: ENOENT alone, else its files are not known)
+    None => if station_sys::lstat_raw_err(dir) == Err(-2) { [] } else { return [] }
+  }
   let has_json : Map[String, Bool] = Map::new()
   let json_ids : Array[String] = []
   let orphan_files : Map[String, Array[String]] = Map::new()
@@ -317,13 +322,8 @@ pub fn sweep_runners(
       // (another of its id may still run, whose end this station did not see)
       if still_same && runner_end_seen(dir, id) {
         match during_remove { Some(f) => f(id); None => () }
-        let _ = station_sys::unlink(dir + "/" + id + ".out")
-        let _ = station_sys::unlink(dir + "/" + id + ".err")
-        let _ = station_sys::unlink(dir + "/" + id + ".sock")
-        unlink_derived_short_socket_upkeep(dir, id)
-        let _ = station_sys::unlink(dir + "/" + id + ".who")
         let _ = station_sys::unlink(dir + "/" + id + ".scope")
-        let _ = station_sys::unlink(info_path)
+        remove_runner_files(dir, id)
         gone.push(id)
       }
       runner_sweep_end(sweep_key)
@@ -362,6 +362,15 @@ pub fn sweep_runners(
       }
       _ => ()
     }
+    runner_sweep_end(sweep_key)
+  }
+  // Those with no file, whose end was asked and not seen: looked at again, and ended where no station is connected.
+  for id in runner_ids(dir, names) {
+    if cancelled_now() { return gone }
+    if has_json.contains(id) || orphan_files.contains(id) || owned_now(id) || runner_is_starting(dir, id) { continue }
+    match before_remove { Some(f) => f(id); None => () }
+    let sweep_key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => continue }
+    if !owned_now(id) && !runner_left_files(dir, id) && runner_end_seen(dir, id) { gone.push(id) }
     runner_sweep_end(sweep_key)
   }
   gone

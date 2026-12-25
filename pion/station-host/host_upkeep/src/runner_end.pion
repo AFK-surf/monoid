@@ -26,6 +26,27 @@ pub fn runner_unended(dir : String, id : String) -> Bool {
   RUNNERS_UNENDED.with_lock(fn(m) -> Bool { m.contains(key) })
 }
 
+/// The ids of the runners of `dir` whose end was asked and not seen yet: one may have left no file at all.
+pub fn unended_runners(dir : String) -> Array[String] {
+  let of = runner_coord_key(dir, "")
+  RUNNERS_UNENDED.with_lock(fn(m) -> Array[String] {
+    let ids : Array[String] = []
+    for key in m.keys() { if key.starts_with(of) { ids.push(key.slice(of.length(), key.length())) } }
+    ids
+  })
+}
+
+/// The ids of all runners there may be of `dir`, each once: those its files `names` are of (`runner_file_id`), and those
+/// whose end was not seen, their files or none. A downgrade and the sweep go by these.
+pub fn runner_ids(dir : String, names : Array[String]) -> Array[String] {
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(id : String) -> Unit { if !seen.contains(id) { seen.set(id, true); ids.push(id) } }
+  for name in names { match runner_file_id(name) { Some(id) => add(id); None => () } }
+  for id in unended_runners(dir) { add(id) }
+  ids
+}
+
 /// Whether no runner `id` of `dir` is left whose end was asked and not seen: one is looked at again.
 pub fn runner_end_seen(dir : String, id : String) -> Bool { !runner_unended(dir, id) || end_runner_processes(dir, id).is_ok() }
 

@@ -360,15 +360,11 @@ fn downgrade_disk_runner_keys(
   let parts : Array[String] = []
   let mut has_disk = false
   let names = read_runners_dir_strict(runners)?
-  for name in names {
-    match host_upkeep::runner_file_id(name) {
-      Some(id) if warm_kind_of_id(id).is_some() => {
-        has_disk = true
-        match runner_key_part_of(id) {
-          Some(p) if !parts.contains(p) => parts.push(p)
-          _ => ()
-        }
-      }
+  for id in host_upkeep::runner_ids(runners, names) {
+    if warm_kind_of_id(id).is_none() { continue }
+    has_disk = true
+    match runner_key_part_of(id) {
+      Some(p) if !parts.contains(p) => parts.push(p)
       _ => ()
     }
   }
