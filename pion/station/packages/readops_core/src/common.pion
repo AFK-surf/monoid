@@ -445,7 +445,7 @@ pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Jso
     _ => ()
   }
   match builders_core::json_get_last(p, "via") {
-    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) => {
+    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) | Some(base_codec::Json::Str("lark")) => {
       let tail = match str_rev_find_byte(pid, 58) {
         Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
         None => pid

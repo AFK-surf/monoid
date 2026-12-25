@@ -960,8 +960,9 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
   true
 }
 
-// A person's 重试, as `retry_failed_checked` takes it (retry_now.pion: what it gives, and the station's own try).
-fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key : Option[(station_store::HubInboxScope, Int, String)], replayed : Bool) -> Result[RetryFailedOutcome, RetryFailedErr] {
+// A person's 重试 (retry_now.pion: what it gives, and the station's own try). `replayed`: one kept for its login, asked
+// again as that came (`replay_parked`).
+fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[RetryFailedOutcome, RetryFailedErr] {
   if owner.leaving() { return Err(RetryFailedErr::RetryTransient(503, STATION_STOPPING)) }
   let (thread, srow, last, cmft_prep) = retry_failed_preflight_checked(db, owner, key, raw_body)?
   let outcome = optional(text_column(last, "outcome"))
@@ -969,14 +970,19 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   let declared = optional(text_column(last, "declared"))
   let cap_paused = station_sessions::is_cap_paused(outcome, detail)
   let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
-  let waits = is_retrying_wait(last)
+  hold_now(db, owner, key)
+  // (tried again by itself: a person's press makes that try now. A Hub card's press is settled by the turn it starts or
+  // a login it waits for, neither of which this is: given what is held below, else refused as before)
+  if is_retrying_wait(last) && hub_action_key.is_none() {
+    retry_wait_now(owner, key, srow, owner.mono_ms())
+    return Ok(RetryFailedOutcome::Waiting)
+  }
   // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
   if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
-  hold_now(db, owner, key)
-  if waits || (!cap_paused && owner.failed_input.contains(key) && !held_unanswered(owner, key)) {
+  if !cap_paused && owner.failed_input.contains(key) && !held_unanswered(owner, key) {
     match give_held_now(w, s, e, db, owner, key) { Some(given) => return given; None => () }
   }
-  if !waits && !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
+  if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
     return Err(RetryFailedErr::RetryStale(409, "turn is not retryable"))
   }
   let has_pending = match station_store::has_pending_db(db, key) {
@@ -985,7 +991,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   }
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
   // `should_deliver_after_turn_ack`)
-  if !waits && !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
+  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
   // (at its account's cap: what waits is given, notices alone too where a turn that read nothing put them back)
@@ -1003,12 +1009,9 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     return Err(RetryFailedErr::RetryBusy(409, "the account's login is being lent by its station; retry again in a moment"))
   }
   let _ = owner.nudging.remove(key)
-  // (a person asks for it: what that turn may have read is handed again. One that waits lets go of both only as this
-  // one began, below: the station's own try takes the turn up as this press would have)
-  if !waits {
-    let _ = owner.failover.held_said.remove(key)
-    own_try_over(owner, key)
-  }
+  // (a person asks for it: what that turn may have read is handed again)
+  let _ = owner.failover.held_said.remove(key)
+  own_try_over(owner, key)
   if gives {
     owner.release_slot(key)
     owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
@@ -1037,12 +1040,8 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
     None => None
   }
-  let prompt = if waits { kept_prompt(owner, key, text_column(last, "id")) } else { None }
-  let asked = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep, park_item=Some(park_item), settle_action~, prompt~)
-  if waits && asked is Ok(ResumeTurnOutcome::Started) {
-    let _ = owner.failover.held_said.remove(key)
-    own_try_over(owner, key)
-  }
+  let asked = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep, park_item=Some(park_item), settle_action~)
+  keep_own_try(db, owner, key)
   match asked {
     Ok(ResumeTurnOutcome::Started) => Ok(RetryFailedOutcome::Started)
     Ok(ResumeTurnOutcome::TerminalNotice) => Ok(RetryFailedOutcome::TerminalNotice)
@@ -1060,8 +1059,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", prompt~ : Option[String] = None) -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~, prompt~)
+fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~)
   match result {
     Err(_) | Ok(ResumeTurnOutcome::TerminalNotice) => owner.release_slot(key)
     Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
@@ -1070,7 +1069,7 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   result
 }
 
-fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", prompt~ : Option[String] = None) -> Result[ResumeTurnOutcome, (Int, String)] {
+fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
   // (its process may still act on messages it holds, which begin the next turn once it is over: written_held.pion)
   if owner.failover.held_runners.contains(key) { return Err((409, "session is busy")) }
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
@@ -1241,7 +1240,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       return Err((500, err))
     }
   }
-  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, prompt.unwrap_or(user_line(words)), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep) {
+  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep) {
     Err(err) => {
       let now = owner.wall_ms(w)
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])

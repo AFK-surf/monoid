@@ -90,7 +90,11 @@ export function peerSource(ask: (station: string, request: Json) => Promise<Json
       const bytes = bytesOf(got);
       if (bytes === null) {
         if (typeof got.data !== "string") throw new Error(`${station} answered no part of ${path}`);
-        return { bytes: Buffer.from(got.data, "base64"), size: got.size, mtime };
+        const clean = got.data.replace(/[\t\n\f\r ]+/g, "");
+        if (clean.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || (clean.includes("=") && clean.length % 4 !== 0)) {
+          throw new Error(`${station} returned invalid data for ${path}`);
+        }
+        return { bytes: Buffer.from(clean, "base64"), size: got.size, mtime };
       }
       coming = { path, at: offset, size: got.size, mtime, bytes: bytes[Symbol.asyncIterator](), carry: Buffer.alloc(0) };
     }

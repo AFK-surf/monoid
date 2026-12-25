@@ -727,3 +727,120 @@ test "w200 person_said_after_many EQP, dedup and semantics across spanned, index
   sh.dispose()
   w200_wal_cleanup(dir, path)
 }
+
+test "w200 R16-4a: explicit transaction and nested savepoint rollbacks after chat_marks_sum install do not poison verified_tables" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-tx-rb")
+  w200_roster(db, 1)
+  let st = w200_st(1)
+  let big = w200_opened_blob(512)
+  for k in 0..<4 { w200_put_chat(db, st, "c" + k.to_string(), 100 + k, k, "T" + k.to_string(), big) }
+  let _ = w200_ok(store::derive_chat_step_in(db, 64))
+  w200_must(store::marks_sum_ready(db) == Some(false), "initial chat_marks_sum absent")
+
+  // Queue a sum before installing chat_marks_sum, then flush inside an explicit transaction that rolls back.
+  let memo_tx = MarksMemo::new()
+  let _ = w200_project(db, memo_tx, true)
+  let _ = w200_ok(db.exec("BEGIN IMMEDIATE"))
+  w200_must(!db.has_soon_open() && !db.confirmed_autocommit(), "explicit transaction active")
+  let _ = w200_ok(memo_tx.flush_marks_rows(db))
+  w200_must(store::marks_sum_ready(db) == Some(true), "table visible inside open explicit transaction")
+  let _ = w200_ok(db.exec("ROLLBACK"))
+  w200_must(db.confirmed_autocommit(), "back in autocommit after explicit rollback")
+  let exists_after_tx = w200_ok(db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_marks_sum'"))
+  w200_must(exists_after_tx.length() == 0, "SQLite rolled back chat_marks_sum table")
+  w200_must(store::marks_sum_ready(db) == Some(false), "marks_sum_ready must not stay poisoned true after explicit tx rollback")
+
+  // Uncommitted schema observed by marks_sum_ready inside a rolled-back Burst::in_tx must not poison verified_tables either.
+  let rolled_read = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w200_ok(b.exec("DROP TRIGGER IF EXISTS chat_marks_row_drop_ins; DROP TRIGGER IF EXISTS chat_marks_row_drop_upd; DROP TRIGGER IF EXISTS chat_marks_row_drop_del; DROP TABLE IF EXISTS chat_marks_sum; " + store::MARKS_SUM_TABLE))
+    db.verified_tables.remove("chat_marks_sum")
+    let _ = store::marks_sum_ready(db)
+    match b.run("INSERT INTO no_such_table_w200_4a_read VALUES (1)") {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => panic("expected read tx abort")
+    }
+  })
+  w200_must(rolled_read is sql::SqlResult::Err(_), "read tx rolled back")
+  w200_must(db.verified_tables.get("chat_marks_sum").is_none(), "uncommitted read did not cache chat_marks_sum")
+  w200_must(store::marks_sum_ready(db) == Some(false), "autocommit check sees absence after rolled-back read tx")
+
+  // Nested savepoint rollback inside an open soon_tx must also leave chat_marks_sum unpoisoned.
+  let memo_sp = MarksMemo::new()
+  let _ = w200_project(db, memo_sp, true)
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let outer = db.in_soon_tx(schedule, fn(b_outer : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w200_ok(b_outer.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('w200_r16_4a', '1')"))
+    let inner = sql::Burst::new(db).in_tx(fn(b_inner : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = w200_ok(b_inner.begin())
+      let _ = w200_ok(memo_sp.flush_marks_rows(db))
+      w200_must(store::marks_sum_ready(db) == Some(true), "table visible inside nested savepoint")
+      match b_inner.run("INSERT INTO no_such_table_w200_4a VALUES (1)") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected savepoint abort")
+      }
+    })
+    w200_must(inner is sql::SqlResult::Err(_), "nested savepoint rolled back")
+    sql::SqlResult::Ok(())
+  })
+  w200_must(outer is sql::SqlResult::Ok(()) && db.has_soon_open(), "outer soon_tx stayed open")
+  w200_must(store::marks_sum_ready(db) == Some(false), "marks_sum_ready sees absence after nested savepoint rollback")
+  let _ = w200_ok(db.flush_soon())
+  w200_must(store::marks_sum_ready(db) == Some(false), "still absent after outer soon_tx commit")
+
+  // Subsequent autocommit projection + flush must cleanly install chat_marks_sum and serve cold reopens.
+  let memo_ok = MarksMemo::new()
+  let out = w200_project(db, memo_ok, true)
+  let _ = w200_ok(memo_ok.flush_marks_rows(db))
+  w200_must(store::marks_sum_ready(db) == Some(true), "chat_marks_sum installed and cached in autocommit")
+  w200_must(w200_sum_row(db, st).is_some(), "chat_marks_sum persisted after recovery")
+  let from = sh.ran.length()
+  let reopen = w200_project(db, MarksMemo::new(), true)
+  w200_must(w200_count_sql(sh, from, MARKS_MANY) == 0 && w200_count_sql(sh, from, MARKS_ONE) == 0 && w200_count_sql(sh, from, MARKS_MISSES) == 0, "clean cold reopen after recovery")
+  let oracle = w200_cold_oracle(db)
+  w200_must(out == oracle && reopen == oracle && w200_fnv1a64(reopen) == w200_fnv1a64(oracle), "oracle parity after recovery")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w200 R16-4b: back-to-back MarksRowPending::flush after in_soon_tx install preserves and persists sums without marks_sum_ready" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-soon-seq")
+  w200_roster(db, 3)
+  let st1 = w200_st(1)
+  let st2 = w200_st(2)
+  let st3 = w200_st(3)
+  let viewer = "[\"" + W200_VIEWER + "\",\"" + W200_EMAIL + "\"]"
+  w200_must(store::marks_sum_ready(db) == Some(false), "initial chat_marks_sum absent")
+
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let in_batch = db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w200_ok(b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('w200_r16_4b', '1')"))
+    // First flush installs chat_marks_sum and writes st1 inside the open soon_tx (nesting keeps soon_tx open).
+    let p1 = store::MarksRowPending::new()
+    p1.hold_sum(db, st1, viewer, 1, "1,0,0,0,0,0")
+    let _ = w200_ok(p1.flush(db))
+    w200_must(db.has_soon_open() && db.verified_tables.get("chat_marks_sum").is_none(), "install stays uncached inside open soon_tx")
+
+    // Second flush still inside the open soon_tx (no intervening marks_sum_ready) must write st2 without wiping st1.
+    let p2 = store::MarksRowPending::new()
+    p2.hold_sum(db, st2, viewer, 1, "2,0,0,0,0,0")
+    let _ = w200_ok(p2.flush(db))
+    sql::SqlResult::Ok(())
+  })
+  w200_must(in_batch is sql::SqlResult::Ok(()) && db.has_soon_open(), "outer soon_tx still open after nested flushes")
+  let _ = w200_ok(db.flush_soon())
+  w200_must(db.confirmed_autocommit(), "autocommit restored after flush_soon")
+
+  // Third flush in autocommit (still without intervening marks_sum_ready) must persist st3 instead of dropping sums.
+  let p3 = store::MarksRowPending::new()
+  p3.hold_sum(db, st3, viewer, 1, "3,0,0,0,0,0")
+  let _ = w200_ok(p3.flush(db))
+
+  w200_must(w200_sum_row(db, st1) == Some((1, "1,0,0,0,0,0")), "st1 sum preserved across second in-batch flush")
+  w200_must(w200_sum_row(db, st2) == Some((1, "2,0,0,0,0,0")), "st2 sum persisted by second in-batch flush")
+  w200_must(w200_sum_row(db, st3) == Some((1, "3,0,0,0,0,0")), "st3 sum persisted after flush_soon without marks_sum_ready")
+  w200_must(db.verified_tables.get("chat_marks_sum") == Some(true), "chat_marks_sum cached true once confirmed in autocommit")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}

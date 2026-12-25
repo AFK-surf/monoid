@@ -26,6 +26,6 @@ Run integration tests with a local control plane and a disposable station, not a
 
 ## CI and review
 
-External pull requests run the `contributions` workflow on GitHub-hosted runners with a read-only token and no deployment secrets. Its cloud checks are only part of validation; maintainers run the relevant full checks before merging. The separate `pipeline` workflow is for trusted pushes to this repository and uses maintainer infrastructure. Do not add fork pull-request triggers to it or run unreviewed contributions on those machines.
+External pull requests run the `contributions` workflow, and `contributions-cloud` when they change what the cloud's tests read, on GitHub-hosted runners with a read-only token and no deployment secrets. These checks are only part of validation; maintainers run the relevant full checks before merging. The separate `pipeline` workflow is for trusted pushes to this repository and uses maintainer infrastructure. Do not add fork pull-request triggers to it or run unreviewed contributions on those machines.
 
 Contributions must be yours to submit and are provided under this repository's MIT license, except material explicitly retaining a compatible third-party license. Preserve third-party attribution when copying code or assets.

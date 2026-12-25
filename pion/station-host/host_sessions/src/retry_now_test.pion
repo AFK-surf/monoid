@@ -1,9 +1,10 @@
 import "base_codec"
 import "sql_db"
 import "station_drivers"
+import "station_store"
 import "station_sys"
 
-// A person's 重试 where messages are held, or on a turn the station tries again by itself (retry_now.pion).
+// What is held for a person's 重试, and the station's own try of a turn that waits (retry_now.pion).
 
 fn rn_unreached() -> String { "API Error: Can't reach the API server (EAI_AGAIN)" }
 
@@ -67,6 +68,16 @@ fn rn_own_try(owner : TurnOwner) -> Bool {
   owner.waiting.contains("s1") || net_redeliver_held(owner, "s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
 }
 
+// How often the station tried s1 again by itself, its model not reached or full (`tries`: as if that often).
+fn rn_tried(owner : TurnOwner, tries~ : Int = -1) -> Int {
+  if tries >= 0 {
+    owner.retries.set_count(RetryCountKind::NetRetries, "s1", tries)
+    owner.retries.set_count(RetryCountKind::NetStarts, "s1", tries)
+    owner.failover.overloaded_retries.set("s1", tries)
+  }
+  owner.retries.count_of(RetryCountKind::NetRetries, "s1") + owner.retries.count_of(RetryCountKind::NetStarts, "s1") + owner.failover.overloaded_retries.get("s1").unwrap_or(0)
+}
+
 // The store takes no new turn until `rn_store_mended`.
 fn rn_store_full(db : sql_db::Db) -> Unit { jno_must_run(db, "CREATE TRIGGER rn_full BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END", []) }
 
@@ -114,71 +125,54 @@ fn rn_notice(db : sql_db::Db) -> String {
   "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"
 }
 
-// 重试 on `notice`: "" where it was taken, else why not.
+// 重试 on `notice`, and the actor's next round, which makes the try it brought forward (`retry_wait_now`): "" where it was
+// taken, else why not.
 fn rn_press(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, notice : String) -> String {
-  match retry_failed(w, s, engine, db, owner, "s1", notice) { Ok(_) => ""; Err((code, why)) => code.to_string() + " " + why }
+  match retry_failed(w, s, engine, db, owner, "s1", notice) {
+    Ok(_) => { fire_due_waiting(w, s, engine, db, owner, owner.mono_ms()); "" }
+    Err((code, why)) => code.to_string() + " " + why
+  }
 }
 
-test "retry now: what a start holds for the station's own try is given by the press, once, its counts begun anew" (w : World) {
-  for why in ["network", "overloaded", "borrow"] {
-    bpr_run(w, "now-held-" + why, ["s1"], fn(s, engine, db, base, told) {
+test "retry now: what a start holds for the station's own try is given by the press, once" (w : World) {
+  // ("hub": on a Monoid Hub card, settled by the turn that begins, so what is held is given in the press itself)
+  for by in ["app", "hub"] { for why in ["network", "overloaded", "borrow"] {
+    bpr_run(w, "now-held-" + by + "-" + why, ["s1"], fn(s, engine, db, base, told) {
       let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let at = by + ", " + why
       rn_hold(w, s, engine, db, owner, why)
-      debug_assert(is_retrying_wait(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'")) && owner.failed_input.contains("s1"), why + ": held, its turn waits")
+      debug_assert(is_retrying_wait(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'")) && owner.failed_input.contains("s1"), at + ": held, its turn waits")
       let notice = rn_notice(db)
       br_ready(owner)
-      let said = rn_press(w, s, engine, db, owner, notice)
-      debug_assert(said == "", why + ": refused: " + said)
-      debug_assert(!rn_own_try(owner), why + ": the station's own try let go of")
-      debug_assert(owner.retries.count_of(RetryCountKind::NetStarts, "s1") == 0 && owner.retries.count_of(RetryCountKind::BorrowStarts, "s1") == 0 && !owner.failover.overloaded_retries.contains("s1"), why + ": its counts begin anew")
+      if by == "app" {
+        let said = rn_press(w, s, engine, db, owner, notice)
+        debug_assert(said == "", at + ": refused: " + said)
+      } else {
+        let card = station_store::HubInboxScope::{ hub_id: "hub", station_id: "st", workspace_id: "ws", seq: 1L, msg_id: "m1" }
+        let given = retry_failed_checked(w, s, engine, db, owner, "s1", notice, hub_action_key=Some((card, 0, "t-s1")))
+        debug_assert(given is Ok(RetryFailedOutcome::ViaDeliverPending), at + ": given")
+      }
+      debug_assert(!rn_own_try(owner), at + ": it is the station's own try, made now")
       let again = rn_press(w, s, engine, db, owner, notice)
-      debug_assert(again == "409 session is busy", why + ": pressed again while its turn is under way: " + again)
+      debug_assert(again == "409 session is busy", at + ": pressed again while its turn is under way: " + again)
       br_received(w, db, owner, told)
     })
-  }
+  } }
 }
 
-test "retry now: a turn the station tries again by itself is tried by the press, whatever holds the station's own try back" (w : World) {
-  for detail in ["network: " + rn_unreached(), "overloaded: server_overloaded", "borrow_not_lent: its station did not answer"] {
-    bpr_run(w, "now-turn", ["s1", "s2"], fn(s, engine, db, owner, told) {
-      rn_waits(db, owner, detail)
-      owner.retries.set_count(RetryCountKind::NetRetries, "s1", 4)
-      owner.failover.overloaded_retries.set("s1", 4)
-      // (another chat tries that model now: the station's own try would wait for it)
-      let other = r2_make_run(BPR_PROFILE, "t-other", [BPR_PROFILE])
-      owner.active.set("s2", other)
-      owner.retries.net_probes.set("codex", "s2")
-      br_ready(owner)
-      let said = rn_press(w, s, engine, db, owner, bpr_body(1L))
-      debug_assert(said == "", detail + ": refused: " + said)
-      let sent = bpr_launched(told)
-      debug_assert(sent.length() == 1 && sent[0].contains(station_drivers::GO_ON_AFTER_FAILED), detail + ": told to go on: " + sent.join("|"))
-      debug_assert(!owner.waiting.contains("s1") && net_failures_of(owner, "s1") == 0 && !owner.failover.overloaded_retries.contains("s1"), detail + ": the station's own try let go of, its counts begun anew")
-      owner.active["s1"].input.release(w)
-      other.input.release(w)
-    })
-  }
-}
-
-test "retry now: a turn of the station's own whose prompt never went is told it by the press" (w : World) {
-  bpr_run(w, "now-kept", ["s1"], fn(s, engine, db, owner, told) {
-    rn_waits(db, owner, "network: " + rn_unreached())
-    owner.failover.turn_ends.starts.set("s1", KeptStart::{ turn: "t-s1", kind: "nudge", prompt: "say how the job went" })
+test "retry now: a press on a turn that waits for its allowance and begins none leaves the station's own try to come" (w : World) {
+  bpr_run(w, "now-unwritten", ["s1"], fn(s, engine, db, base, told) {
+    let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+    rn_waits(db, owner, "rate_limit: spent")
     br_ready(owner)
-    let said = rn_press(w, s, engine, db, owner, bpr_body(1L))
-    debug_assert(said == "", "refused: " + said)
-    let sent = bpr_launched(told)
-    debug_assert(sent.length() == 1 && sent[0].contains("say how the job went") && !sent[0].contains(station_drivers::GO_ON_AFTER_FAILED), "its own words: " + sent.join("|"))
-    debug_assert(!owner.failover.turn_ends.starts.contains("s1"), "once")
-    owner.active["s1"].input.release(w)
+    rn_store_full(db)
+    let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+    debug_assert(said == "500 disk full" && bpr_launched(told).length() == 0 && owner.waiting["s1"].due_mono_ms == 30000L, "its turn not written: " + said)
   })
-}
-
-test "retry now: a press that begins no turn leaves the station's own try to come" (w : World) {
   bpr_run(w, "now-refused", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
     let owner = br_clock_owner(base, clock)
-    rn_waits(db, owner, "borrow_not_lent: its station did not answer")
+    rn_waits(db, owner, "rate_limit: spent")
     let stale = rn_press(w, s, engine, db, owner, "{\"thread\":1,\"seq\":9}")
     debug_assert(stale == "409 notice is not the latest failed turn" && owner.waiting["s1"].due_mono_ms == 30000L, "an older notice: " + stale)
 
@@ -199,11 +193,12 @@ test "retry now: a press that begins no turn leaves the station's own try to com
     bpr_answered(w, s, engine, db, owner, Err("the host did not lend it"))
     debug_assert(bpr_launched(told).length() == 0 && owner.waiting["s1"].due_mono_ms == 60000L, "armed again")
 
-    // The press after it goes through.
+    // The press after it goes through, the station's tries counted anew after it.
+    let _ = rn_tried(owner, tries=5)
     debug_assert(rn_press(w, s, engine, db, owner, rn_notice(db)) == "" && bpr_kept(owner, "s1"), "a third press")
     bpr_answered(w, s, engine, db, owner, Ok(""))
     let sent = bpr_launched(told)
-    debug_assert(sent.length() == 1 && sent[0].contains(station_drivers::GO_ON_AFTER_FAILED) && !owner.waiting.contains("s1"), "begun, the station's own try let go of: " + sent.join("|"))
+    debug_assert(sent.length() == 1 && sent[0].contains(station_drivers::GO_ON_AFTER_CONTINUE) && !owner.waiting.contains("s1") && rn_tried(owner) == 0, "begun, the station's own try let go of: " + sent.join("|"))
   })
 }
 
@@ -211,7 +206,7 @@ test "retry now: a press kept for its login and refused as that comes leaves the
   bpr_run(w, "now-kept-refused", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
     let owner = br_clock_owner(base, clock)
-    rn_waits(db, owner, "borrow_not_lent: its station did not answer")
+    rn_waits(db, owner, "rate_limit: spent")
     debug_assert(rn_press(w, s, engine, db, owner, rn_notice(db)) == "" && bpr_kept(owner, "s1"), "kept for its loan")
     clock.advance(30000L)
     fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
@@ -233,7 +228,8 @@ test "retry now: a press that gives what is held and begins no turn leaves the s
       rn_hold(w, s, engine, db, owner, why)
       if how == "store" { br_ready(owner); rn_store_full(db) }
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
-      debug_assert(said == (if how == "store" { "500 disk full" } else { "" }) && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": none begun: " + said)
+      // (a turn that waits for its allowance is pressed as one that ended: told why at once)
+      debug_assert(said == (if how == "store" && why == "allowance" { "500 disk full" } else { "" }) && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": none begun: " + said)
       debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && !net_redeliver_held(owner, "s1") && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one try of its own to come")
       if how == "store" { rn_store_mended(db) }
       br_ready(owner)
@@ -247,7 +243,7 @@ test "retry now: a press that gives what is held and begins no turn leaves the s
 
 test "retry now: a press asks anew for a login that was not lent a moment ago; one kept for the answer takes it" (w : World) {
   bpr_run(w, "now-asks-anew", ["s1"], fn(s, engine, db, owner, told) {
-    rn_waits(db, owner, "borrow_not_lent: its station did not answer")
+    rn_waits(db, owner, "rate_limit: spent")
     for press in ["first", "second"] {
       debug_assert(rn_press(w, s, engine, db, owner, rn_notice(db)) == "" && bpr_kept(owner, "s1") && bpr_asks(owner) == 1, press + ": its host is asked")
       bpr_answered(w, s, engine, db, owner, Err(br_outage()))
@@ -258,22 +254,45 @@ test "retry now: a press asks anew for a login that was not lent a moment ago; o
 }
 
 test "retry now: at a full account the press queues what is held, and the queue's own notice starts it" (w : World) {
-  bpr_run(w, "now-full", ["s1", "s2"], fn(s, engine, db, base, told) {
+  for why in ["network", "allowance"] { bpr_run(w, "now-full-" + why, ["s1", "s2"], fn(s, engine, db, base, told) {
     let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
-    rn_hold(w, s, engine, db, owner, "network")
+    rn_hold(w, s, engine, db, owner, why)
     let other = rn_fill(owner)
     let before = bpr_said(db, 1L).length()
     br_ready(owner)
     let queued = rn_press(w, s, engine, db, owner, rn_notice(db))
-    debug_assert(queued == "" && bpr_launched(told).length() == 0 && owner.failover.cap_queue.is_queued("s1") && !rn_own_try(owner), "queued, no try of its own beside: " + queued)
-    debug_assert(bpr_said(db, 1L).length() == before + 1 && text_column(ma_row(db, "SELECT detail FROM turns WHERE session_key='s1' ORDER BY started_at DESC,rowid DESC LIMIT 1"), "detail") == "other: session_cap", "told so in its chat")
+    debug_assert(queued == "" && bpr_launched(told).length() == 0 && owner.failover.cap_queue.is_queued("s1") && !rn_own_try(owner), why + ": queued, no try of its own beside: " + queued)
+    debug_assert(bpr_said(db, 1L).length() == before + 1 && text_column(ma_row(db, "SELECT detail FROM turns WHERE session_key='s1' ORDER BY started_at DESC,rowid DESC LIMIT 1"), "detail") == "other: session_cap", why + ": told so in its chat")
     br_ready(owner)
     let past = rn_press(w, s, engine, db, owner, rn_notice(db))
-    debug_assert(past == "" && !owner.failover.cap_queue.is_queued("s1") && !owner.waiting.contains("s1"), "let past the cap: " + past)
+    debug_assert(past == "" && !owner.failover.cap_queue.is_queued("s1") && !owner.waiting.contains("s1"), why + ": let past the cap: " + past)
     // (its place was let go of as it was queued: its login is asked for once more, and it starts as that comes)
     br_ready(owner)
-    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "its login came")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), why + ": its login came")
     br_received(w, db, owner, told)
+    other.input.release(w)
+  }) }
+  // (a notice alone, put back by a turn that read nothing of it, whose allowance came back at the full account)
+  bpr_run(w, "now-full-notice", ["s1", "s2"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rn_waits(db, owner, "rate_limit: spent")
+    debug_assert(owner.notices.push(db, "s1", "the late job ended", owner.wall_ms(w)) is Ok(true), "told")
+    fail_input(owner, "s1", match pending_batches(db, owner.notices) { Ok(rows) => rows[0].newest(); Err(e) => panic(e.message) })
+    owner.failover.allowance_reset_turns.set("s1", "t-s1")
+    let other = rn_fill(owner)
+    br_ready(owner)
+    clock.advance(30000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(owner.failover.cap_queue.is_queued("s1") && bpr_launched(told).length() == 0, "notice: queued as it came due")
+    br_ready(owner)
+    let past = rn_press(w, s, engine, db, owner, rn_notice(db))
+    debug_assert(past == "" && !owner.failover.cap_queue.is_queued("s1"), "notice: let past the cap: " + past)
+    br_ready(owner)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "notice: its login came")
+    let sent = bpr_launched(told)
+    debug_assert(sent.length() == 1 && sent[0].contains("the late job ended"), "notice: what starts the turn: " + sent.join("|"))
+    owner.active["s1"].input.release(w)
     other.input.release(w)
   })
 }
@@ -391,15 +410,16 @@ test "retry now: a message held as its turn was left for a person is given by th
       debug_assert(none == "500 disk full" && owner.failed_input.contains("s1") && !rn_own_try(owner), declared + ": held as it was: " + none)
       rn_store_mended(db)
       br_ready(owner)
+      let _ = rn_tried(owner, tries=5)
       let said = rn_press(w, s, engine, db, owner, bpr_body(1L))
-      debug_assert(said == "", declared + ": refused: " + said)
+      debug_assert(said == "" && rn_tried(owner) == 0, declared + ": taken, its tries counted anew: " + said)
       br_received(w, db, owner, told)
     })
   }
 }
 
-test "retry now: what a turn given up on left goes into the turn the station's own try takes up, after a press that failed too" (w : World) {
-  // (`read`: that turn may have read it, so only a person's word gives it again)
+test "retry now: what a turn given up on left goes into the turn the press takes up, begun later too" (w : World) {
+  // (`read`: that turn may have read it, so only a person's word gives it again: the press was that)
   for read in [false, true] {
     bpr_run(w, "now-unanswered-" + read.to_string(), ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
@@ -409,13 +429,13 @@ test "retry now: what a turn given up on left goes into the turn the station's o
       br_ready(owner)
       rn_store_full(db)
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
-      debug_assert(said.starts_with("500 ") && bpr_launched(told).length() == 0, at + ": none begun: " + said)
-      debug_assert(held_unanswered(owner, "s1") && owner.failover.held_said.contains("s1") == read && owner.waiting["s1"].due_mono_ms == 30000L, at + ": all as it was before the press")
+      debug_assert(said == "" && bpr_launched(told).length() == 0, at + ": none begun: " + said)
+      debug_assert(held_unanswered(owner, "s1") && owner.waiting["s1"].due_mono_ms == ORPHAN_RETRY_MS, at + ": held still, that try to come")
       rn_store_mended(db)
       br_ready(owner)
-      clock.advance(30000L)
+      clock.advance(ORPHAN_RETRY_MS)
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      rn_took_up(w, s, engine, db, owner, told, read, at)
+      rn_took_up(w, s, engine, db, owner, told, false, at)
     })
   }
 }

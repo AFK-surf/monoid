@@ -1,128 +1,315 @@
-// An agent's history (`history`) as it crosses typed (`CoreFrameKind::Typed`): what sfpages' steps read of every item,
-// shown or not, read once on the core's thread (a key said twice by its last value, of any type), the item kept as said
-// (`raw`, read into the app's JSON only as its row shows), beside the value without `items` (`head`). An item the same
-// JSON as the first of its key that went last is that one (`physical_equal`), so a page sees only what changed.
+// An agent's execution history (`history`) as a view struct (`shared/shapes/history.ts`): made directly by
+// `present`/`sync`, sent whole as `CoreEvent::View` to native hosts, and normalized in `protocol` via
+// `Slice1Router::wire_view` to `CoreEvent::Value` + `diff_keyed` on JSON wires. Markdown ASTs ride in `TypedMd.raw`
+// verbatim without re-parsing or double-escaping; `view_text` strips `Option::None` `null` fields via
+// `json_compact::strip_null_fields` (preserving required `"md"` on `thought`/`text`/`post`), and `view_read_or`
+// checks `I54` bounds via `validate_history_i54`.
 
-import "base_codec"
+import "json"
 
-/// What the steps read of an item: `body_kind` its `body.kind`, `body_messages` whether its `body.content.messages` holds any.
+let HJ_I54_MIN : Int64 = -9007199254740991L
+let HJ_I54_MAX : Int64 = 9007199254740991L
+
+/// Pre-encoded JSON value for a Markdown AST (emitted verbatim on the wire, validated on decode).
 #derive(Eq)
-pub struct TypedHistoryItem {
-  pub key : String, pub work : Bool, pub has_turn : Bool, pub turn_time : String
-  pub has_entries : Bool, pub entries_from : Int, pub entries_to : Int, pub body_kind : String, pub body_messages : Bool
-  pub raw : BusJson
+pub struct TypedMd {
+  pub raw : String
 }
 
-pub struct TypedHistoryView { pub items : ImmArray[TypedHistoryItem], pub head : BusJson }
+pub impl json::WriteJson for TypedMd {
+  fn write_json(self : TypedMd, sb : StringBuilder) -> Unit {
+    if self.raw.length() == 0 { sb.write_string("null") } else { sb.write_string(self.raw) }
+  }
+}
 
-fn history_item(j : base_codec::Json, raw : BusJson) -> TypedHistoryItem {
-  let mut key = ""; let mut work = false; let mut turn : Option[base_codec::Json] = None
-  let mut body : Option[base_codec::Json] = None; let mut entries : Option[base_codec::Json] = None
-  for f in bfields(j) {
-    let (k, v) = (f.0, Some(f.1))
-    match k.length() {
-      3 => if k == "key" { key = jtext(v) }
-      4 => if k == "work" { work = jflag(v) } else if k == "turn" { turn = v } else if k == "body" { body = v }
-      7 => if k == "entries" { entries = v }
+pub impl json::FromJson for TypedMd {
+  fn read_json(r : json::Reader) -> Result[TypedMd, json::DecodeError] {
+    Ok(TypedMd::{ raw: json::stringify(json::JsonValue::read_json(r)?) })
+  }
+}
+
+/// `shared/shapes/common.ts` `Place`.
+#derive(Eq, Json)
+pub struct TypedPlace {
+  pub name : String
+  pub surface : String
+  pub session : Option[String]
+  pub url : Option[String]
+  pub app : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedUsageLine {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryLive {
+  pub text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryPhase {
+  pub phase : String
+  pub text : String
+  pub since : Int64
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryTurn {
+  pub time : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryWait {
+  pub since : Int64
+  pub until : Option[Int64]
+  pub seconds : Option[Int64]
+  pub what : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedHistoryFrom {
+  pub name : String
+  pub slack_user : Option[String]
+  pub bound : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryMessage {
+  pub from : TypedHistoryFrom
+  pub text : String
+  pub md : Option[TypedMd]
+  pub place : Option[TypedPlace]
+  pub notice : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryTask {
+  pub text : String
+  pub agent : Bool
+  pub failed : Bool
+  pub result : Option[String]
+  pub md : Option[TypedMd]
+  pub line : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryThought {
+  pub text : String
+  pub md : TypedMd
+  pub first : String
+  pub entries : Rows[Int64]
+  pub brief : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryStep {
+  pub said : Option[String]
+  pub name : String
+  pub hint : String
+  pub meta : String
+  pub failed : Bool
+  pub call : String
+  pub result : Option[String]
+  pub entries : Rows[Int64]
+  pub brief : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryReceived {
+  pub note : Option[String]
+  pub tasks : Rows[TypedHistoryTask]
+  pub messages : Rows[TypedHistoryMessage]
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryText {
+  pub text : String
+  pub md : TypedMd
+  pub line : String
+  pub subagent : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryPost {
+  pub text : String
+  pub md : TypedMd
+  pub place : Option[TypedPlace]
+  pub block : Bool
+  pub failed : Bool
+  pub unsent : Bool
+  pub ends : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryMark {
+  pub text : String
+  pub wait : Option[TypedHistoryWait]
+  pub ends : Option[String]
+}
+
+fn write_tagged[T : json::WriteJson](kind : String, v : T, sb : StringBuilder) -> Unit {
+  sb.write_string("{\"kind\":\"" + kind + "\",\"content\":")
+  v.write_json(sb)
+  sb.write_char('}')
+}
+
+fn read_tagged[T](r : json::Reader, f : (String, json::Reader) -> Result[T, json::DecodeError]) -> Result[T, json::DecodeError] {
+  let tag = r.peek_object_tag("kind")?
+  r.begin_object()?
+  let mut out : Option[T] = None
+  while r.next_key()? {
+    let k = r.key()
+    if k == "content" { out = Some(json::at_key(f(tag, r), k)?) } else { r.skip_value()? }
+  }
+  match out { Some(v) => Ok(v); None => Err(r.missing_key("content")) }
+}
+
+#derive(Eq)
+pub enum TypedHistoryRow {
+  Thought(TypedHistoryThought)
+  Step(TypedHistoryStep)
+}
+
+pub impl json::WriteJson for TypedHistoryRow {
+  fn write_json(self : TypedHistoryRow, sb : StringBuilder) -> Unit {
+    match self { Thought(v) => write_tagged("thought", v, sb); Step(v) => write_tagged("step", v, sb) }
+  }
+}
+
+pub impl json::FromJson for TypedHistoryRow {
+  fn read_json(r : json::Reader) -> Result[TypedHistoryRow, json::DecodeError] {
+    read_tagged(r, fn(tag, rd) {
+      match tag {
+        "thought" => Ok(TypedHistoryRow::Thought(TypedHistoryThought::read_json(rd)?))
+        "step" => Ok(TypedHistoryRow::Step(TypedHistoryStep::read_json(rd)?))
+        _ => Err(rd.unknown_variant_named(tag, "thought|step"))
+      }
+    })
+  }
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryGroup {
+  pub summary : String
+  pub title : String
+  pub failures : Int64
+  pub pending : Int64
+  pub rows : Rows[TypedHistoryRow]
+}
+
+#derive(Eq)
+pub enum TypedHistoryBody {
+  Received(TypedHistoryReceived)
+  Text(TypedHistoryText)
+  Post(TypedHistoryPost)
+  Mark(TypedHistoryMark)
+  Group(TypedHistoryGroup)
+}
+
+pub impl json::WriteJson for TypedHistoryBody {
+  fn write_json(self : TypedHistoryBody, sb : StringBuilder) -> Unit {
+    match self {
+      Received(v) => write_tagged("received", v, sb)
+      Text(v) => write_tagged("text", v, sb)
+      Post(v) => write_tagged("post", v, sb)
+      Mark(v) => write_tagged("mark", v, sb)
+      Group(v) => write_tagged("group", v, sb)
+    }
+  }
+}
+
+pub impl json::FromJson for TypedHistoryBody {
+  fn read_json(r : json::Reader) -> Result[TypedHistoryBody, json::DecodeError] {
+    read_tagged(r, fn(tag, rd) {
+      match tag {
+        "received" => Ok(TypedHistoryBody::Received(TypedHistoryReceived::read_json(rd)?))
+        "text" => Ok(TypedHistoryBody::Text(TypedHistoryText::read_json(rd)?))
+        "post" => Ok(TypedHistoryBody::Post(TypedHistoryPost::read_json(rd)?))
+        "mark" => Ok(TypedHistoryBody::Mark(TypedHistoryMark::read_json(rd)?))
+        "group" => Ok(TypedHistoryBody::Group(TypedHistoryGroup::read_json(rd)?))
+        _ => Err(rd.unknown_variant_named(tag, "received|text|post|mark|group"))
+      }
+    })
+  }
+}
+
+#derive(Eq, Json)
+pub struct TypedHistoryItem {
+  pub key : String
+  pub entries : Rows[Int64]
+  pub body : TypedHistoryBody
+  pub turn : Option[TypedHistoryTurn]
+  pub work : Option[Bool]
+}
+
+/// `shared/shapes/history.ts` `HistoryView` (no `BusJson` head).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedHistoryView {
+  pub items : Rows[TypedHistoryItem]
+  pub live : Rows[TypedHistoryLive]
+  pub phase : Option[TypedHistoryPhase]
+  pub usage : Option[Rows[TypedUsageLine]]
+  pub usage_line : Option[String]
+  pub edge : String
+  pub empty : Bool
+  pub loaded : Bool
+  pub more : Option[Bool]
+  pub failed : Option[String]
+  pub older : Option[String]
+}
+
+fn hj_i54(n : Int64, field : String) -> Result[Unit, String] {
+  if n < HJ_I54_MIN || n > HJ_I54_MAX { Err(field + " out of I54 range") } else { Ok(()) }
+}
+
+fn hj_i54s(xs : Rows[Int64], field : String) -> Result[Unit, String] {
+  for n in xs.items { hj_i54(n, field)? }
+  Ok(())
+}
+
+/// Enforce `shared/shapes/history.ts` `I54` bounds across all `Int64` fields decoded by `#derive(Json)`.
+pub fn validate_history_i54(v : TypedHistoryView) -> Result[TypedHistoryView, String] {
+  if v.phase is Some(p) { hj_i54(p.since, "phase.since")? }
+  for it in v.items.items {
+    hj_i54s(it.entries, "items.entries")?
+    match it.body {
+      TypedHistoryBody::Mark(m) => if m.wait is Some(w) {
+        hj_i54(w.since, "wait.since")?
+        if w.until is Some(u) { hj_i54(u, "wait.until")? }
+        if w.seconds is Some(s) { hj_i54(s, "wait.seconds")? }
+      }
+      TypedHistoryBody::Group(g) => {
+        hj_i54(g.failures, "group.failures")?
+        hj_i54(g.pending, "group.pending")?
+        for row in g.rows.items {
+          match row {
+            TypedHistoryRow::Thought(th) => hj_i54s(th.entries, "thought.entries")?
+            TypedHistoryRow::Step(st) => hj_i54s(st.entries, "step.entries")?
+          }
+        }
+      }
       _ => ()
     }
   }
-  let xs = jitems(entries)
-  // (a number that is no number, NaN or infinite, as none: as the app reads `null` written for it)
-  let (has_entries, from, to) = match (if xs.length() == 2 { (bnum_of(Some(xs[0])), bnum_of(Some(xs[1]))) } else { (None, None) }) {
-    (Some(a), Some(b)) => (true, a.to_int(), b.to_int())
-    _ => (false, 0, 0)
-  }
-  TypedHistoryItem::{ key, work, has_turn: bis_obj(turn), turn_time: if bis_obj(turn) { btext(turn, "time") } else { "" }, has_entries,
-    entries_from: from, entries_to: to, body_kind: btext(body, "kind"), body_messages: bitems(bfield(body, "content"), "messages").length() > 0, raw }
+  Ok(v)
 }
 
-// Conversion and equality follow the same paths. Only a task takes its
-// Markdown from result. Other rows in a group have no Markdown.
-fn history_child(path : String, parent : base_codec::Json, key : String) -> String {
-  match (path, key) {
-    ("item", "body") => "body"
-    ("body", "content") => match btext(Some(parent), "kind") {
-      "text" | "post" => "text"
-      "received" => "received"
-      "group" => "group"
-      _ => ""
-    }
-    ("received", "messages") => "text"
-    ("received", "tasks") => "result"
-    ("group", "rows") => "row"
-    ("row", "content") if btext(Some(parent), "kind") == "thought" => "text"
-    ("text", "md") | ("result", "md") => "md"
-    _ => ""
-  }
+pub fn typed_history_same(a : TypedHistoryView, b : TypedHistoryView) -> Bool {
+  physical_equal(a, b) ||
+  (rows_same(a.items.items, b.items.items) &&
+    rows_same(a.live.items, b.live.items) &&
+    a.phase == b.phase &&
+    a.usage == b.usage &&
+    a.usage_line == b.usage_line &&
+    a.edge == b.edge &&
+    a.empty == b.empty &&
+    a.loaded == b.loaded &&
+    a.more == b.more &&
+    a.failed == b.failed &&
+    a.older == b.older)
 }
-
-fn history_bus(j : base_codec::Json, path : String, raw : (String, base_codec::Json) -> Option[String]) -> BusJson {
-  if path == "" { return from_base(j) }
-  match j {
-    base_codec::Json::Arr(xs) => {
-      let out : Array[BusJson] = Array::with_capacity(xs.length())
-      for x in xs { out.push(history_bus(x, path, raw)) }
-      BusJson::Arr(out.take_imm())
-    }
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, BusJson)] = Array::with_capacity(fs.length())
-      for f in fs {
-        let child = history_child(path, j, f.0)
-        let value = if child == "md" {
-          match raw(btext(Some(j), path), f.1) {
-            Some(s) => BusJson::RawJson(s, raw_json_bus_len(s))
-            None => from_base(f.1)
-          }
-        } else { history_bus(f.1, child, raw) }
-        out.push((f.0, value))
-      }
-      BusJson::Obj(out.take_imm())
-    }
-    _ => from_base(j)
-  }
-}
-
-fn bus_base_equal(a : BusJson, b : base_codec::Json, path : String, md_raw : Option[(String, base_codec::Json) -> Option[String]]) -> Bool {
-  match (a, b) {
-    (BusJson::Null, base_codec::Json::Null) => true
-    (BusJson::Bool(x), base_codec::Json::Bool(y)) => x == y
-    (BusJson::Num(x, rx), base_codec::Json::Num(y, ry)) => rx == ry && bdouble_eq(x, y)
-    (BusJson::Str(x), base_codec::Json::Str(y)) => x == y
-    (BusJson::Arr(xs), base_codec::Json::Arr(ys)) => {
-      if xs.length() != ys.length() { return false }
-      for i in 0..<xs.length() { if !bus_base_equal(xs[i], ys[i], path, md_raw) { return false } }
-      true
-    }
-    (BusJson::Obj(xs), base_codec::Json::Obj(ys)) => {
-      if xs.length() != ys.length() { return false }
-      for i in 0..<xs.length() {
-        if xs[i].0 != ys[i].0 { return false }
-        let child = if path == "" || md_raw.is_none() { "" } else { history_child(path, b, ys[i].0) }
-        if child == "md" && md_raw is Some(raw) && raw(btext(Some(b), path), ys[i].1) is Some(s) {
-          if !(xs[i].1 is BusJson::RawJson(old, _) && old == s) { return false }
-        } else if !bus_base_equal(xs[i].1, ys[i].1, child, md_raw) { return false }
-      }
-      true
-    }
-    _ => false
-  }
-}
-
-/// The `history` value `j` read typed, each item the same JSON as the first of its key in `prev` taken as that one: at
-/// once where it is the item of `was` (the value `prev` was read of, as the router shares what did not change) there.
-pub fn typed_history_from_base(j : base_codec::Json, prev : Option[TypedHistoryView], was? : base_codec::Json, md_raw : Option[(String, base_codec::Json) -> Option[String]] = None) -> TypedHistoryView {
-  let olds = match prev { Some(p) => p.items; None => [] }; let at : Map[String, Int] = Map::new()
-  for k in 0..<olds.length() { if !at.contains(olds[k].key) { at.set(olds[k].key, k) } }
-  let said = bitems(was, "items"); let rows = bitems(Some(j), "items")
-  let items : Array[TypedHistoryItem] = Array::with_capacity(rows.length())
-  for it in rows {
-    match at.get(btext(Some(it), "key")) {
-      Some(k) if (k < said.length() && physical_equal(said[k], it)) || bus_base_equal(olds[k].raw, it, "item", md_raw) => items.push(olds[k])
-      _ => items.push(history_item(it, match md_raw { Some(raw) => history_bus(it, "item", raw); None => from_base(it) }))
-    }
-  }
-  TypedHistoryView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
-}
-
-pub fn typed_history_same(a : TypedHistoryView, b : TypedHistoryView) -> Bool { rows_same(a.items, b.items) && a.head == b.head }

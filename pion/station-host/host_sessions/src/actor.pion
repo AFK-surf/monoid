@@ -1437,7 +1437,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if answered_now(ask,link_route(w,db,jobs,owner,profiles,remoting,connects,passwords,devices,ask)) { return }
                 if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
                 if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews,share=profiles.share)) { return }
-                if answered_now(ask,connects_door.route(w,s,engine,db,owner,ask,profiles.pending_overviews)) { return }
+                if answered_now(ask,connects_door.route(w,s,engine,db,owner,ask,profiles.pending_overviews,member_events=Some(remoting.events))) { return }
                 if answered_now(ask,machine.route(w,owner,waits,ask)) { return }
                 let shared_etags : Array[String] = []
                 let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews),etag_out=Some(shared_etags),lengths=Some(lengths)) { Some(x) => x; None => return }
@@ -1836,7 +1836,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let done = match command { Mcp(_,_) | McpScoped(_,_,_) => done.followed(owner.notices.bell); _ => done }
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {
-                  Connects(method,path,query,lang,body) => { connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
+                  Connects(method,path,query,lang,body) => { connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews,member_events=Some(remoting.events)); continue }
                   Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,submit_settings=Some(submit_settings),on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),updates=ops.updates) { Some(r) => r; None => continue }
                   McpScoped(auth,body,mcp_scope) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,submit_settings=Some(submit_settings),on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),mcp_scope=mcp_scope,updates=ops.updates) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
@@ -1912,7 +1912,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   PutConnect(cid, body) => {
                     let path = "/connects/" + cid
                     if connects_door.hub_enable_route(w,"PUT",path,body) {
-                      connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),"PUT",path,"",body,"",done,profiles.pending_overviews)
+                      connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),"PUT",path,"",body,"",done,profiles.pending_overviews,member_events=Some(remoting.events))
                       continue
                     }
                     let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins,pending=Some(profiles.pending_overviews),elevation=ops.elevation)

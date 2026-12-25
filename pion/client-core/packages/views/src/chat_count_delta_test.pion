@@ -63,7 +63,8 @@ test "chat count deltas preserve other stations and validate repeated keys, filt
   let q = store::ChatWindowQuery::{ stations: ["s","other"], mine: false, hidden: 2, watching: false, apart_threads: [], apart_sessions: [], limit: 3 }
   let f = store::chat_list_filter_none()
   let dirty = [("s","a")]
-  let doc = Some(parse_json_or_null("{\"id\":\"a\"}"))
+  let doc = Some(tv_dummy_chats())
+  let raw = Some(parse_json_or_null("{\"id\":\"a\"}"))
   let row = ListCountRow::{ pinned_at: None, ord: 0.0, project: None, thread: None, session: None, unread: false, mine: false, hidden: false, led: false, watched: false, run: true, waiting: false, old_tags: None, group_run: true, ask: false, done: false, alert: false, active: true, latest: 2L }
   let stop = ListCountRow::{ ..row, run: false, group_run: false, active: false }
   let delta = Some(ListCountDelta::{ old: Some(row), next: Some(stop) })
@@ -72,17 +73,17 @@ test "chat count deltas preserve other stations and validate repeated keys, filt
   list.counts.set("other", (5,2))
   list.window = Some([store::ChatWindowRow::{ station: "s", id: "b", archived: 0, ord: 0.0, pinned_at: None, last_active: 2L }])
   list.body = doc
-  memo.row_told("s", "a", doc, doc, counts=Some(ListCountDelta::{ old: Some(row), next: Some(ListCountRow::{ ..row, ord: -2.0 }) }))
+  memo.row_told("s", "a", raw, raw, counts=Some(ListCountDelta::{ old: Some(row), next: Some(ListCountRow::{ ..row, ord: -2.0 }) }))
   assert(list.window.is_none() && list.body.is_none())
   assert_eq(list.counts.get("s"), Some((1,1)))
   memo.count_commit(Some((10L,11L)))
-  memo.row_told("s", "a", doc, doc, counts=delta)
+  memo.row_told("s", "a", raw, raw, counts=delta)
   list.begin(q, f, Some(dirty), gen=11L)
   list.clear_told()
   list.begin(q, f, Some(dirty), gen=11L)
   assert_eq(list.counts.get("s"), Some((1,0)))
   memo.count_commit(Some((11L,12L)))
-  memo.row_told("other", "a", doc, doc, counts=delta)
+  memo.row_told("other", "a", raw, raw, counts=delta)
   assert_eq(list.counts.get("other"), Some((5,1)))
   assert_eq(list.counts.get("s"), Some((1,0)))
   list.clear_told()
@@ -97,21 +98,21 @@ test "chat count deltas preserve other stations and validate repeated keys, filt
   assert_eq(list.counts.length(), 0)
   list.counts.set("other", (5,1))
   list.counts.set("s", (0,0))
-  memo.row_told("s", "a", doc, doc, counts=delta)
+  memo.row_told("s", "a", raw, raw, counts=delta)
   assert(!list.counts.contains("s"))
   list.counts.set("s", (2147483647,0))
-  memo.row_told("s", "a", None, doc, counts=Some(ListCountDelta::{ old: None, next: Some(row) }))
+  memo.row_told("s", "a", None, raw, counts=Some(ListCountDelta::{ old: None, next: Some(row) }))
   assert(!list.counts.contains("s"))
   list.counts.set("s", (1,1))
   list.told_overflow = true
-  memo.row_told("s", "a", doc, doc, counts=delta)
+  memo.row_told("s", "a", raw, raw, counts=delta)
   assert(!list.counts.contains("s") && list.counts.contains("other"))
   list.begin(q, f, None, gen=13L)
   assert(list.counts.length() == 0)
   let tag = store::ChatListFilter::{ ..f, tag: Some("x") }
   list.begin(q, tag, None, gen=13L, tag_gen=1L)
   list.counts.set("s", (1,1))
-  memo.row_told("s", "a", doc, doc, counts=delta)
+  memo.row_told("s", "a", raw, raw, counts=delta)
   assert(!list.counts.contains("s"))
   list.clear_told()
   list.tags_ready = true
@@ -144,8 +145,10 @@ test "chat count deltas use inherited mine for a title change and refresh overla
   let q = store::ChatWindowQuery::{ stations: ["s"], mine: true, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 1 }
   let mine = memo.list_for("mine")
   let overlay = memo.list_for("apart")
-  let title = Some(parse_json_or_null("{\"id\":\"a\",\"mine\":null,\"title\":\"old\"}"))
-  let renamed = Some(parse_json_or_null("{\"id\":\"a\",\"mine\":null,\"title\":\"new\"}"))
+  let title = Some(tv_dummy_chats())
+  let renamed = Some(tv_dummy_chats())
+  let raw_t = Some(parse_json_or_null("{\"id\":\"a\",\"title\":\"t\"}"))
+  let raw_r = Some(parse_json_or_null("{\"id\":\"a\",\"title\":\"r\"}"))
   let cols = ListCountRow::{ mine: true, session: Some("key"), thread: None, project: None, hidden: false, led: false, watched: false, unread: false, run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, active: false, latest: 1L, pinned_at: None, ord: 1.0 }
   mine.begin(q, store::chat_list_filter_none(), None)
   mine.counts.set("s", (1,0))
@@ -155,7 +158,7 @@ test "chat count deltas use inherited mine for a title change and refresh overla
   overlay.counts.set("s", (0,0))
   overlay.body = title
   overlay.window = Some([])
-  memo.row_told("s", "a", title, renamed, counts=Some(ListCountDelta::{ old: Some(cols), next: Some(cols) }))
+  memo.row_told("s", "a", raw_t, raw_r, counts=Some(ListCountDelta::{ old: Some(cols), next: Some(cols) }))
   if mine.body.is_some() { panic("stale inherited mine title") }
   assert(mine.window.is_some())
   assert_eq(mine.counts.get("s"), Some((1,0)))
@@ -248,7 +251,7 @@ test "chat count deltas separate exclusions by station and key kind" {
       list.group_sums.set(st, [])
       let _ = list.group_positions(st, [])
     }
-    list.body = Some(base_codec::Json::Null)
+    list.body = Some(tv_dummy_chats())
     list.window = Some([])
     list.told_seen.set("b\u{1}7", true)
   }
@@ -290,7 +293,7 @@ test "chat count deltas never reuse the same malformed exclusion" {
   let warm = fn() -> Unit {
     list.counts.set("b", (1,0))
     list.group_sums.set("b", [])
-    list.body = Some(base_codec::Json::Null)
+    list.body = Some(tv_dummy_chats())
     list.window = Some([])
   }
   list.begin(q, f, None, gen=10L)

@@ -280,7 +280,17 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
       slack_bot_token: j_str(slack, "botToken"),
       feishu_app_id: j_str(feishu, "appId"),
       feishu_app_secret: j_str(feishu, "appSecret"),
-      feishu_domain: j_str(feishu, "domain"),
+      feishu_domain: {
+        let raw = j_str(feishu, "domain").trim()
+        if kind != "feishu" {
+          raw
+        } else if raw == "" {
+          "feishu"
+        } else {
+          let low = http::ascii_lower(raw)
+          if low == "feishu" || low == "lark" { low } else { raw }
+        }
+      },
       feishu_threads: j_bool(feishu, "threads", false),
       feishu_direct_threads: j_bool(feishu, "directThreads", false),
       feishu_bot_open_id: j_str(feishu, "botOpenId").trim(),

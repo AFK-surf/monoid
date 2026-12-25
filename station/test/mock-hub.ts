@@ -11,7 +11,8 @@
 import { decodeHubStream, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, HUB_RESET, STREAMS_V1, type HubStreamFrame } from "../../shared/hub-stream-frame.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { HUB_PROTOCOL, HUB_RECORDS, decodeToHub, encode, hubHelloSignMessage, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
-import { verifyHubPqSignature, type HubDial, type HubSocket, type HubSocketEvents } from "../src/mesh/hub-client.ts";
+import type { HubDial, HubSocket, HubSocketEvents } from "../src/mesh/hub-client.ts";
+import { verifyHubPqSignature } from "./support/mesh/hub-hello.ts";
 
 type Json = any;
 type Kept = StateItem & { workspace: string };

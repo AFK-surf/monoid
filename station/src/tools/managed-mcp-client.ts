@@ -511,7 +511,7 @@ export class RemoteMcpClient implements McpClient {
     headersOverride?: Record<string, string>,
     maxResultBytes?: number,
   ): Promise<ToolReply> {
-    const snap = this.cfg.type === "http" && headersOverride ? { ...headersOverride } : undefined;
+    const snap = headersOverride ? { ...headersOverride } : undefined;
     const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal, true, snap);
     return parseCallResult(result, maxResultBytes);
   }
@@ -674,6 +674,10 @@ export class RemoteMcpClient implements McpClient {
     if (this.cfg.type === "sse") {
       if (!this.sseEndpoint) throw new Error(`SSE server ${this.name} has no endpoint`);
       const { signal, dispose } = combineSignals(timeoutMs, caller);
+      if (signal.aborted) {
+        dispose();
+        throw signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted"));
+      }
       const reply = new Promise<unknown>((resolve, reject) => {
         const onAbort = () => {
           if (!this.ssePending.has(id)) return;
@@ -691,18 +695,28 @@ export class RemoteMcpClient implements McpClient {
           },
         });
       });
-      const res = await this.fetchImpl(this.sseEndpoint, {
-        method: "POST",
-        headers: this.baseHeaders(),
-        body,
-        signal,
-      });
-      if (!res.ok) {
+      // Prevent unhandledRejection if `reply` rejects (abort, timeout, SSE drop, or close) before `await reply`.
+      reply.catch(() => {});
+      const cancelPending = () => {
         const pending = this.ssePending.get(id);
-        if (pending) {
-          this.ssePending.delete(id);
-          pending.dispose();
-        }
+        if (!pending) return;
+        this.ssePending.delete(id);
+        pending.dispose();
+      };
+      let res: Response;
+      try {
+        res = await this.fetchImpl(this.sseEndpoint, {
+          method: "POST",
+          headers: this.baseHeaders(headersOverride),
+          body,
+          signal,
+        });
+      } catch (err) {
+        cancelPending();
+        throw err;
+      }
+      if (!res.ok) {
+        cancelPending();
         throw new Error(`HTTP ${res.status} from ${this.name}`);
       }
       return await reply;

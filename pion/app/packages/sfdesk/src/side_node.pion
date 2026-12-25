@@ -499,7 +499,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           }
         }
         let folders_on = fn() {
-          collections::opt_map(workspace(), fn(w) { w.id != "" && (settings::flag(sfbase::chats_topic(src, w.id).value, "folders") || sfbase::workspace_projects_on(src, w.id)) }).unwrap_or(false)
+          collections::opt_map(workspace(), fn(w) { w.id != "" && (sfbase::chats_folders_of(sfbase::chats_topic(src, w.id).value) || sfbase::workspace_projects_on(src, w.id)) }).unwrap_or(false)
         }
         let archive_panel_on = fn() {
           shown() == "archive"

@@ -412,3 +412,42 @@ test "stt: the hub's close answers every session still waiting and takes no more
   }
   ck(hub.take() is None, "the pool let go")
 }
+
+test "stt: cancel while flushing a committed stream closes immediately and duplicate commit stays a no-op" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: 1000L }
+  // Before start (phase 0), neither cancel nor commit emits ended or dials sockets.
+  let f0 = FakeWire::new()
+  let told0 : Array[SttEvent] = []
+  let d0 = stream_driver("stt-before-start", f0, c, told0)
+  d0.end("cancel", "")
+  d0.end("commit", "")
+  ck(stt_ended(told0) == "" && !d0.ended() && f0.socks.length() == 0, "phase 0 end is a no-op")
+
+  let f = FakeWire::new()
+  let told : Array[SttEvent] = []
+  let d = stream_driver("stt-cancel-flush", f, c, told)
+  ck(d.start(stt_ask("pcm_s16le")) == Ok("stream"), "begun")
+  d.end("commit", "")
+  let flush_due = c.now + STT_FLUSH_MS
+  ck(stt_sock(f, 1L).got == ["{\"type\":\"finalize\"}"] && stt_sock(f, 1L).open && !d.ended() && d.next_due() == flush_due, "committed and flushing")
+
+  // Duplicate commit while flushing must remain a safe no-op without re-finalizing or pushing flush_until.
+  c.now = c.now + 1000L
+  d.end("commit", "")
+  ck(stt_sock(f, 1L).got == ["{\"type\":\"finalize\"}"] && stt_sock(f, 1L).open && !d.ended() && d.next_due() == flush_due, "duplicate commit while flushing is a no-op")
+
+  // Cancel while flushing closes the socket immediately and ends with reason cancel.
+  d.end("cancel", "")
+  ck(!stt_sock(f, 1L).open && d.conns().length() == 0 && d.ended() && d.next_due() == -1L, "cancelled during flush closes at once")
+  ck(stt_ended(told) == "cancel", "ended reason is cancel: " + stt_ended(told))
+
+  // Late frames, socket drops, flush timeout, and duplicate ends produce no further transcripts or double-end.
+  service_says(d, 1L, websocket::Message::Text("{\"type\":\"final\",\"segment\":1,\"text\":\"late\"}"))
+  d.dropped(1L, "closed")
+  c.now = flush_due + 1000L
+  d.fire_due()
+  d.end("cancel", "")
+  d.end("commit", "")
+  ck(stt_said(told) == "" && stt_ended(told) == "cancel", "no late transcript or double-end after cancel")
+}

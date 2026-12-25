@@ -2,6 +2,7 @@
 // instead of breaking the whole workspace `row_span` across all stations.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -68,12 +69,12 @@ fn rm181_read(
   memo : views::RowsMemo,
   marks : views::ViewerMarks,
   limit : Int,
-  row_openers : Option[(Array[base_codec::Json]) -> Array[base_codec::Json]] = None,
+  row_openers : Option[(Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem]] = None,
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
 ) -> String {
   match views::project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=limit, changed_keys=changed_keys, header_only=header_only, row_openers=row_openers) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
     sql::SqlResult::Err(e) => panic("w181-rows-memo: read: " + e.message)
   }
 }
@@ -185,18 +186,15 @@ test "w181-rows-memo: single archived SSE touches only that key, preserves peers
   // Archived opener row referenced by active chat c-0-9.
   rm181_put_row(db, st_a, "arch-op", 1, 9001, 40000L, "OldOpener")
   let opener_title = ["OldOpener"]
-  let openers = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let openers = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
     for i in 0..<rows.length() {
-      match base_codec::json_get(rows[i], "id") {
-        Some(base_codec::Json::Str(id)) if id == "c-0-9" => rows[i] = base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("opener", base_codec::json_obj([
-            ("station", base_codec::json_str(st_a)),
-            ("session", base_codec::json_str("arch-op")),
-            ("title", base_codec::json_str(opener_title[0])),
-          ])),
-        ])
-        _ => ()
+      if rows[i].id == "c-0-9" {
+        rows[i] = core_bus::TypedChatItem::{
+          ..rows[i],
+          opener: Some(core_bus::TypedOpener::{
+            station: st_a, session: "arch-op", title: opener_title[0], archived: None, note: None, text: "", led: None,
+          }),
+        }
       }
     }
     rows
@@ -354,34 +352,21 @@ test "w181-rows-memo: real apply_sse_batch archive, delete, and cross-station op
   let arch_op_title = ["OldArchOpener"]
   let act_op_title = ["Init c-0-9"]
   let del_op_title = ["Init c-0-5"]
-  let openers = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let openers = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
     for i in 0..<rows.length() {
-      match base_codec::json_get(rows[i], "id") {
-        Some(base_codec::Json::Str(id)) if id == "c-1-0" => rows[i] = base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("opener", base_codec::json_obj([
-            ("station", base_codec::json_str(st_a)),
-            ("session", base_codec::json_str("arch-op")),
-            ("title", base_codec::json_str(arch_op_title[0])),
-          ])),
-        ])
-        Some(base_codec::Json::Str(id)) if id == "c-1-1" => rows[i] = base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("opener", base_codec::json_obj([
-            ("station", base_codec::json_str(st_a)),
-            ("session", base_codec::json_str("c-0-9")),
-            ("title", base_codec::json_str(act_op_title[0])),
-          ])),
-        ])
-        Some(base_codec::Json::Str(id)) if id == "c-1-2" => rows[i] = base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("opener", base_codec::json_obj([
-            ("station", base_codec::json_str(st_a)),
-            ("session", base_codec::json_str("c-0-5")),
-            ("title", base_codec::json_str(del_op_title[0])),
-          ])),
-        ])
-        _ => ()
+      let target = match rows[i].id {
+        "c-1-0" => Some(("arch-op", arch_op_title[0]))
+        "c-1-1" => Some(("c-0-9", act_op_title[0]))
+        "c-1-2" => Some(("c-0-5", del_op_title[0]))
+        _ => None
+      }
+      if target is Some((session, title)) {
+        rows[i] = core_bus::TypedChatItem::{
+          ..rows[i],
+          opener: Some(core_bus::TypedOpener::{
+            station: st_a, session, title, archived: None, note: None, text: "", led: None,
+          }),
+        }
       }
     }
     rows

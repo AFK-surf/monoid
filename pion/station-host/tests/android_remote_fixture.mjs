@@ -8,7 +8,7 @@ import { createServer } from "node:tls";
 import {
   FrameReader, decodePairingMessage, decodeRemoteMessage, frameMessage,
   pbBytes, pbMessage, pbString, pbVarint,
-} from "../../../station/src/devices/android-tv/proto.ts";
+} from "../../../station/test/support/devices/android-tv/proto.ts";
 import { adminCall } from "./e2e/member-door.ts";
 
 async function certificate(dir) {

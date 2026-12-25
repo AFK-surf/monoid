@@ -138,7 +138,8 @@ fn valid_live(e : j::JValue) -> Bool {
 
 // The boolean routes the original frame to the RPC waiter. The same phase
 // that announces a new model request wakes the host to check its read mark.
-pub fn Session::line(self : Session, v : j::JValue) -> (Array[j::JValue], Bool) {
+// Hosts that acknowledge inputs separately can forward the phase in wire order.
+pub fn Session::line(self : Session, v : j::JValue, separate_receipts~ : Bool = false) -> (Array[j::JValue], Bool) {
   if self.closed { return ([], false) }
   if v.get("id").is_some() {
     if v.get("result").is_some() == v.get("error").is_some() { return self.fault() }
@@ -161,9 +162,9 @@ pub fn Session::line(self : Session, v : j::JValue) -> (Array[j::JValue], Bool) 
           if self.host == "" { return self.fault() }
           self.busy = true
           self.aborting = word(active, "phase") == "cancelling"
-          // A requesting phase is also the station's read receipt. A
-          // steer accepted after StepStarted belongs to a later request.
-          if advanced {
+          // The legacy actor uses requesting as a read receipt. A steer
+          // accepted after StepStarted belongs to a later request.
+          if advanced && !separate_receipts {
             return ([w::live(w::obj([("kind", w::jstr("phase")), ("phase", w::jstr("requesting"))]))], true)
           }
         } else if result.get("last_turn_outcome") is Some(last) {
@@ -202,8 +203,9 @@ pub fn Session::line(self : Session, v : j::JValue) -> (Array[j::JValue], Bool) 
     "live" => {
       let e = v.get("live").unwrap_or(j::JValue::Null)
       if !valid_live(e) { return self.fault() }
-      if word(e, "kind") == "phase" && word(e, "phase") == "requesting" { return ([], true) }
-      ([w::live(e)], false)
+      let requesting = word(e, "kind") == "phase" && word(e, "phase") == "requesting"
+      if requesting && !separate_receipts { return ([], true) }
+      ([w::live(e)], requesting)
     }
     "usage" => ([], false)
     "compacted" => ([w::obj([("type", w::jstr("compacted"))])], false)

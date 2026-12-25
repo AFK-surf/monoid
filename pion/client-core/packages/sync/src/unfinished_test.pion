@@ -19,7 +19,8 @@ test "history: a steps snapshot from an older station can have eight unfinished 
   station.push("live", "{\"key\":\"k1\",\"type\":\"steps\",\"steps\":[" + steps.join(",") + "],\"phase\":{\"phase\":\"requesting\",\"elapsedMs\":10}}")
   let _ = rt.run_ready()
   let rows = present::hw_arr(core.history_value(tr_st(), "k1"), "live")
-  tr_must(rows.length() == 1 && present::hw_s(rows[0], "id") == "rs_7", "only the current step: " + base_codec::json_stringify(base_codec::json_arr(rows)))
+  let pushed = present::history_pushed(core.live_fields(tr_st(), "k1", core.live_timeline_of(tr_st(), "k1"), include_activity=false), "claude", "en").0
+  tr_must(rows.length() == 1 && pushed.length() == 1 && pushed[0].0 == "rs_7", "only the current step: " + base_codec::json_stringify(base_codec::json_arr(rows)))
   station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}}")
   let _ = rt.run_ready()
   tr_must(tr_field(tr_value(core, "history", "k1"), "live") == "[]", "the next request retires the current step")

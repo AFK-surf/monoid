@@ -446,10 +446,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     group("web-main.chat.title", "edit", titles)
   }
   let can_file = !src.read_only && item.session != "" && signals::untracked(fn() {
-    let chats = sfbase::chats_topic(src, settings::workspace_of(item.station)).value
-    collections::arr_iter(settings::items(chats, "stations")).find_first(fn(s) {
-      settings::text(Some(s), "station") == item.station && settings::flag(Some(s), "folders")
-    }).is_some()
+    sfbase::chats_station_folders_of(sfbase::chats_topic(src, settings::workspace_of(item.station)).value, item.station)
   })
   let can_tag = !src.read_only && item.thread is Some(_) && signals::untracked(fn() {
     chat_tags_shown(item.station) && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station))

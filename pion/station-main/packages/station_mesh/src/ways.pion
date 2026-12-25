@@ -243,7 +243,7 @@ pub fn ways_record_from_json(raw : base_codec::Json) -> Option[WaysRecord] {
     }
     match validate_relay_url(raw_url, insecure=true) {
       Some(url) => {
-        if !station_common::str_array_contains(seen_urls, url) {
+        if !has_url(seen_urls, url) {
           seen_urls.push(url)
           relays.push(OwnRelay::{ url: url, by: by_opt })
         }
@@ -328,10 +328,10 @@ pub fn WaysStore::take(self : WaysStore, ws : String, rec : WaysRecord) -> Bool 
 }
 
 fn is_relay_off_in(ours : Array[String], off : Array[String], url : String) -> Bool {
-  if station_common::str_array_contains(off, url) {
+  if has_url(off, url) {
     return true
   }
-  station_common::str_array_contains(off, "ours") && station_common::str_array_contains(ours, url)
+  station_common::str_array_contains(off, "ours") && has_url(ours, url)
 }
 
 fn keep_relay_on(ours : Array[String], relays : Array[OwnRelay], off : Array[String]) -> Array[String] {
@@ -358,21 +358,21 @@ fn keep_relay_on(ours : Array[String], relays : Array[OwnRelay], off : Array[Str
   }
   let out : Array[String] = []
   for i in 0..<off.length() {
-    if off[i] != "ours" && !station_common::str_array_contains(ours, off[i]) {
+    if off[i] != "ours" && !has_url(ours, off[i]) {
       out.push(off[i])
     }
   }
   out
 }
 
-pub fn WaysStore::workspace_relays(self : WaysStore, ws : String) -> Array[String] {
+fn WaysStore::relays_of(self : WaysStore, ws : String) -> (Array[String], Array[String]) {
   let v = self.view(ws)
   let all : Array[String] = []
   for i in 0..<self.stillfail_relays.length() {
     all.push(self.stillfail_relays[i])
   }
   for i in 0..<v.relays.length() {
-    if !station_common::str_array_contains(all, v.relays[i].url) {
+    if !has_url(all, v.relays[i].url) {
       all.push(v.relays[i].url)
     }
   }
@@ -382,27 +382,22 @@ pub fn WaysStore::workspace_relays(self : WaysStore, ws : String) -> Array[Strin
       on.push(all[i])
     }
   }
+  (all, on)
+}
+
+pub fn WaysStore::workspace_relays(self : WaysStore, ws : String) -> Array[String] {
+  let (all, on) = self.relays_of(ws)
   if on.length() > 0 { on } else { all }
 }
 
 pub fn WaysStore::off_relays(self : WaysStore, ws : String) -> Array[String] {
-  let v = self.view(ws)
-  let all : Array[String] = []
-  for i in 0..<self.stillfail_relays.length() {
-    all.push(self.stillfail_relays[i])
-  }
-  for i in 0..<v.relays.length() {
-    if !station_common::str_array_contains(all, v.relays[i].url) {
-      all.push(v.relays[i].url)
-    }
-  }
-  let on = self.workspace_relays(ws)
-  if on.length() == all.length() {
+  let (all, on) = self.relays_of(ws)
+  if on.length() == 0 || on.length() == all.length() {
     return []
   }
   let out : Array[String] = []
   for i in 0..<all.length() {
-    if !station_common::str_array_contains(on, all[i]) {
+    if !has_url(on, all[i]) {
       out.push(all[i])
     }
   }
@@ -438,7 +433,7 @@ pub fn WaysStore::set_relays(
       Some(u) => u
       None => return Err("not a relay's URL: https://host[:port][/path], with no account, query or fragment")
     }
-    if !station_common::str_array_contains(self.stillfail_relays, url) && !station_common::str_array_contains(urls, url) {
+    if !has_url(self.stillfail_relays, url) && !has_url(urls, url) {
       urls.push(url)
     }
   }
@@ -466,8 +461,8 @@ pub fn WaysStore::set_relays(
     let w = was.off[i]
     let keep = is_mesh_relay_id(w) ||
     (parse_strict_url(w, true) is None) ||
-    station_common::str_array_contains(urls, w) ||
-    station_common::str_array_contains(self.stillfail_relays, w)
+    has_url(urls, w) ||
+    has_url(self.stillfail_relays, w)
     if keep {
       filtered_off.push(w)
     }
@@ -513,7 +508,7 @@ pub fn WaysStore::set_way(
   for i in 0..<was.off.length() {
     let w = was.off[i]
     let drop = if id == "ours" {
-      w == "ours" || station_common::str_array_contains(self.stillfail_relays, w) ||
+      w == "ours" || has_url(self.stillfail_relays, w) ||
       (enabled && (w == "lan" || w == "tailnet" || w == "direct"))
     } else if is_kind || is_mesh {
       w == id

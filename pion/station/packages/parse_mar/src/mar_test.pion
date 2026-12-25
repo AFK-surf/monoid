@@ -47,3 +47,50 @@ test "MAR status reconciles a missing terminal notification without leaking raw 
   let result = done[0].get("outcome").unwrap_or(j::JValue::Null)
   if !node || done.length() != 1 || s.busy || word(result, "message").contains("private") || !yes(result, "silent") { panic("incorrect reconciliation") }
 }
+
+test "MAR with separate read receipts forwards each model request once across a tool call" {
+  let s = Session::new(None, None)
+  let _ = s.prompted()
+  let phases : Array[String] = []
+  let feed = fn(v : j::JValue) -> Bool {
+    let (events, wake) = s.line(v, separate_receipts=true)
+    for event in events {
+      let live = event.get("event").unwrap_or(j::JValue::Null)
+      if word(live, "kind") == "phase" { phases.push(word(live, "phase")) }
+    }
+    wake
+  }
+  let live = fn(seq : Int, body : String) -> Bool {
+    feed(frame("{\"session_id\":\"s\",\"host_turn_id\":\"t\",\"event\":\"live\",\"seq\":" + seq.to_string() + ",\"live\":" + body + "}"))
+  }
+  let status = fn(seq : Int) -> Unit {
+    let _ = feed(frame("{\"id\":\"q\",\"result\":{\"protocol_version\":1,\"session_id\":\"s\",\"active_turn\":{\"host_turn_id\":\"t\"},\"last_event_seq\":" + seq.to_string() + ",\"last_consumed_input_id\":\"1\",\"last_input_receipt\":{\"input_id\":\"1\"}}}"))
+  }
+  let request = "{\"kind\":\"phase\",\"phase\":\"requesting\"}"
+  let _ = feed(frame("{\"event\":\"turn_started\",\"session_id\":\"s\",\"host_turn_id\":\"t\",\"seq\":1}"))
+  if !live(2, request) { panic("first request did not wake the read check") }
+  status(2)
+  let _ = live(4, "{\"kind\":\"phase\",\"phase\":\"working\"}")
+  let _ = live(5, "{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"a\",\"tool\":\"tool.help\"}")
+  let _ = live(6, "{\"kind\":\"end\",\"id\":\"a\"}")
+  let _ = live(7, "{\"kind\":\"tasks\",\"tasks\":[]}")
+  if !live(8, request) || live(8, request) { panic("expected one read check after tool completion") }
+  status(8)
+  if phases.join(",") != "requesting,working,requesting" { panic("model phases: " + phases.join(",")) }
+}
+
+test "MAR with separate read receipts does not replay a request when status catches up" {
+  let s = Session::new(None, None)
+  let _ = s.prompted()
+  let feed = fn(text : String) -> (Array[j::JValue], Bool) {
+    s.line(frame(text), separate_receipts=true)
+  }
+  let request = "{\"session_id\":\"s\",\"host_turn_id\":\"t\",\"event\":\"live\",\"seq\":1,\"live\":{\"kind\":\"phase\",\"phase\":\"requesting\"}}"
+  let (events, wake) = feed(request)
+  if !wake || events.length() != 1 || word(s.state(), "consumed") != "" { panic("request advanced read mark") }
+  let _ = feed("{\"session_id\":\"s\",\"host_turn_id\":\"t\",\"event\":\"live\",\"seq\":2,\"live\":{\"kind\":\"phase\",\"phase\":\"responding\"}}")
+  let read = "{\"id\":\"q\",\"result\":{\"protocol_version\":1,\"session_id\":\"s\",\"active_turn\":{\"host_turn_id\":\"t\"},\"last_event_seq\":2,\"last_consumed_input_id\":\"1\",\"last_input_receipt\":{\"input_id\":\"1\"}}}"
+  if feed(read).0.length() != 0 || word(s.state(), "consumed") != "1" { panic("receipt interrupted response") }
+  let (again, check) = feed(request)
+  if again.length() != 0 || check || word(s.state(), "consumed") != "1" { panic("request replay") }
+}

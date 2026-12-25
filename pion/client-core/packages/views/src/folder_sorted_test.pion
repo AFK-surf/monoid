@@ -2,20 +2,26 @@ import "base_codec"
 
 fn fs_ids(sort : String, manual : String, collapsed~ : String = "", memo~ : Option[PersonalArcMemo] = None) -> String {
   let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}},\"order\":{\"byFolder\":{\"f\":" + manual + "}}}")
-  let row = fn(id : String, created : Int, active : Int, more : String) -> String {
-    "{\"id\":\"" + id + "\",\"station\":\"s\",\"pinFolder\":\"f\",\"createdAt\":" + created.to_string() + ",\"lastActiveAt\":" + active.to_string() + more + "}"
+  let row = fn(id : String, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"" + id + "\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"f\"" + more + "}"
   }
-  let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[" +
-    row("busy", 1, 50, ",\"tone\":\"busy\"") + "," + row("waiting", 2, 40, ",\"tone\":\"busy\",\"stateLead\":\"wait\"") + "," +
-    row("done", 3, 30, ",\"tone\":\"done\"") + "," + row("ask", 4, 20, ",\"tone\":\"wait\"") + "," +
-    row("ask2", 5, 60, ",\"tone\":\"wait\"") + "," + row("failed", 6, 10, ",\"tone\":\"alert\"") + "," + row("quiet", 7, 70, "") + "," +
-    row("ended", 8, 80, ",\"settled\":true,\"stateLead\":\"done\"") + "," + row("watched", 9, 5, ",\"stateLead\":\"watch\"") +
-    ",{\"id\":\"loose1\",\"station\":\"s\",\"lastActiveAt\":1,\"tone\":\"busy\"},{\"id\":\"loose2\",\"station\":\"s\",\"lastActiveAt\":9}]}]}")
+  let created = Map::new()
+  let active = Map::new()
+  for e in [("busy", 1L, 50L), ("waiting", 2L, 40L), ("done", 3L, 30L), ("ask", 4L, 20L), ("ask2", 5L, 60L), ("failed", 6L, 10L), ("quiet", 7L, 70L), ("ended", 8L, 80L), ("watched", 9L, 5L), ("loose1", 0L, 1L), ("loose2", 0L, 9L)] {
+    created.set("s/" + e.0, e.1)
+    active.set("s/" + e.0, e.2)
+  }
+  let body = tv_chats_from_json(parse_json_or_null("{\"stations\":[],\"days\":[{\"daysAgo\":0,\"label\":\"D\",\"items\":[" +
+    row("busy", ",\"tone\":\"busy\"") + "," + row("waiting", ",\"tone\":\"busy\",\"stateLead\":\"wait\"") + "," +
+    row("done", ",\"tone\":\"done\"") + "," + row("ask", ",\"tone\":\"wait\"") + "," +
+    row("ask2", ",\"tone\":\"wait\"") + "," + row("failed", ",\"tone\":\"alert\"") + "," + row("quiet", "") + "," +
+    row("ended", ",\"settled\":true,\"stateLead\":\"done\"") + "," + row("watched", ",\"stateLead\":\"watch\"") +
+    ",{\"id\":\"loose1\",\"session\":\"loose1\",\"title\":\"l1\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"tone\":\"busy\"},{\"id\":\"loose2\",\"session\":\"loose2\",\"title\":\"l2\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"tone\":\"busy\"}]}]}"))
   let pg = group_paging_of(collapsed, None, Map::new(), folder_sort=sort)
-  let made = match memo {
-    Some(m) => personal_arc_kept(m, body, doc, pg, "en", false, 40, Map::new(), None)
-    None => personal_arc(body, doc, pg, "en", false, 40, Map::new())
-  }
+  let made = tv_chats_json(match memo {
+    Some(m) => personal_arc_kept(m, body, doc, pg, "en", false, 40, created, None, active~)
+    None => personal_arc(body, doc, pg, "en", false, 40, created, active~)
+  })
   let out : Array[String] = []
   for g in j_arr(made, "groups") { for it in j_arr(g, "items") { out.push(j_str(it, "id")) } }
   out.join(",")
@@ -49,7 +55,7 @@ test "a list kept is made again as its folders' sort changes" {
 }
 
 test "a folder's sort goes by the times read beside its rows, one only just made here the newest" {
-  let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"a\",\"station\":\"s\",\"pinFolder\":\"f\"},{\"id\":\"b\",\"station\":\"s\",\"pinFolder\":\"f\"},{\"id\":\"new\",\"station\":\"s\",\"pinFolder\":\"f\"}]}]}")
+  let body = tv_chats_from_json(parse_json_or_null("{\"stations\":[],\"days\":[{\"daysAgo\":0,\"label\":\"D\",\"items\":[{\"id\":\"a\",\"session\":\"a\",\"title\":\"a\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"f\"},{\"id\":\"b\",\"session\":\"b\",\"title\":\"b\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"f\"},{\"id\":\"new\",\"session\":\"new\",\"title\":\"n\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"f\"}]}]}"))
   let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}}}")
   let created = Map::new()
   created.set("s/a", 2L)
@@ -59,7 +65,7 @@ test "a folder's sort goes by the times read beside its rows, one only just made
   active.set("s/b", 2L)
   for c in [("updated:desc", "new,b,a"), ("updated:asc", "a,b,new"), ("created:desc", "new,a,b"), ("created:asc", "b,a,new"), ("status:busy", "new,b,a")] {
     let pg = group_paging_of("", None, Map::new(), folder_sort=c.0)
-    let made = personal_arc(body, doc, pg, "en", false, 40, created, active~)
+    let made = tv_chats_json(personal_arc(body, doc, pg, "en", false, 40, created, active~))
     let ids : Array[String] = []
     for it in j_arr(j_arr(made, "groups")[0], "items") { ids.push(j_str(it, "id")) }
     assert_eq(ids.join(","), c.1)

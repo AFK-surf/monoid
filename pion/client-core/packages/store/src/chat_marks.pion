@@ -47,9 +47,15 @@ pub fn marks_sum_ready(db : sql::Sql) -> Option[Bool] {
   match db.all("SELECT 1 FROM sqlite_master WHERE name IN ('chat_marks_sum','chat_marks_row_drop_ins','chat_marks_row_drop_upd','chat_marks_row_drop_del') AND sql IN (?,?,?,?) ORDER BY rowid DESC LIMIT 1 OFFSET 3", params~) {
     sql::SqlResult::Ok(rows) => {
       let ready = rows.length() == 1
-      // Only a schema installed inside a still-open batch can disappear on rollback.
-      if !ready || !db.has_soon_open() { db.verified_tables.remove("chat_marks_sum_provisional") }
-      if !db.verified_tables.contains("chat_marks_sum_provisional") { db.verified_tables.set("chat_marks_sum", ready) }
+      if db.confirmed_autocommit() {
+        db.verified_tables.remove("chat_marks_sum_provisional")
+        db.verified_tables.set("chat_marks_sum", ready)
+      } else if db.has_soon_open() {
+        // An unrelated deferred write may reuse an already-committed schema once,
+        // while a schema installed inside this open batch stays provisional until commit.
+        if !ready { db.verified_tables.remove("chat_marks_sum_provisional") }
+        if !db.verified_tables.contains("chat_marks_sum_provisional") { db.verified_tables.set("chat_marks_sum", ready) }
+      }
       Some(ready)
     }
     _ => None
@@ -65,7 +71,9 @@ fn install_marks_sum() -> String {
 
 fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
   let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(sql_ensure_chat_marks_row()) })
-  if made is sql::SqlResult::Ok(_) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+  // `Burst::in_tx` runs `BEGIN IMMEDIATE ... COMMIT` when no deferred batch is open,
+  // so `Ok` already confirms a top-level commit without an extra `sql.inTransaction` ask.
+  if made is sql::SqlResult::Ok(_) && !db.has_soon_open() { db.verified_tables.set(CHAT_MARKS_ROW, true) }
 }
 
 /// The record's `MARKS_ROW_KEYS` alone, in its order (a key said twice: where first, as last said), or the text as it
@@ -228,11 +236,13 @@ fn marks_row_params(fill : MarksRowFill) -> Array[sql::SqlParam] {
 pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
   if self.fills.length() == 0 && self.sums.length() == 0 { return sql::SqlResult::Ok(0) }
   let valid = !db.is_closed() && !db.is_read_only() && db.verified_tables.contains(CHAT_MARKS_ROW) && self.current(db)
-  let sum_state = db.verified_tables.get("chat_marks_sum")
-  let sums = if sum_state.is_some() { self.sums } else { [] }
+  let raw_sums = self.sums
   let fills = self.fills
   self.clear()
   if !valid { return sql::SqlResult::Ok(0) }
+  let sum_state = if raw_sums.length() > 0 { marks_sum_ready(db) } else { None }
+  let sums = if sum_state.is_some() { raw_sums } else { [] }
+  if fills.length() == 0 && sums.length() == 0 { return sql::SqlResult::Ok(0) }
   let install = sums.length() > 0 && sum_state == Some(false)
   let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
@@ -258,18 +268,24 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql, in_soon : O
     }
     sql::SqlResult::Ok(n)
   }
+  let mut in_host = false
   let result = match in_soon {
     Some(defer_write) if !install => defer_write(write)
-    _ => sql::Burst::new(db).in_tx(write)
+    _ => if !db.has_soon_open() && db.in_transaction() is sql::SqlResult::Ok(true) {
+      in_host = true
+      sql::Burst::in_host_tx(db, write)
+    } else {
+      sql::Burst::new(db).in_tx(write)
+    }
   }
   if install && result is sql::SqlResult::Ok(_) {
     // RELEASE alone cannot confirm the schema until the outer transaction commits.
-    if db.has_soon_open() {
-      db.verified_tables.remove("chat_marks_sum")
-      db.verified_tables.set("chat_marks_sum_provisional", true)
-    } else {
+    if !in_host && db.confirmed_autocommit() {
       db.verified_tables.remove("chat_marks_sum_provisional")
       db.verified_tables.set("chat_marks_sum", true)
+    } else {
+      db.verified_tables.remove("chat_marks_sum")
+      if db.has_soon_open() { db.verified_tables.set("chat_marks_sum_provisional", true) }
     }
   }
   result

@@ -169,14 +169,16 @@ pub fn way_in_note_node(body : view::View, note : () -> String, loc~ : String = 
 ///|
 /// A way-in page's button in `body` (way_in_button's): 50 high, a pill across a touch screen's page (420 at most), 300
 /// on a desktop's; `solid` the ink's, the one thing to do, a step towards the page under the pointer or pressed, else
-/// the quiet ground of the words' colour, a step darker so; `busy` while what it does is under way: a spinner's room
-/// opening before its words (a Move, as a button's), the spinner turning in it, not pressed. A press's ripple from
-/// where it went down, the pill sinking under it. Its words changed, they go to their new place (moves_for, by
-/// its words). `press` done as it is pressed. Read out a button. The node.
+/// the quiet ground of the words' colour, a step darker so; `busy` while what it does is under way, not pressed: a
+/// spinner where its words were (words_at_work_node), or with `busy_words` (its words say how it goes: 正在登录) in a
+/// room opened before them (a Move), as button_node's. A press's ripple from where it went down, the pill sinking under
+/// it. Its words changed, they go to their new place (moves_for, by its words). `press` done as it is pressed. Read out
+/// a button. The node.
 
-pub fn way_in_button_node(body : view::View, label : () -> String, press : () -> Unit, solid? : Bool, busy? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn way_in_button_node(body : view::View, label : () -> String, press : () -> Unit, solid? : Bool, busy? : () -> Bool, busy_words? : Bool, loc~ : String = "") -> view::View {
   let solid = match solid { Some(x) => x, None => true }
   let busy = match busy { Some(x) => x, None => fn() { false } }
+  let busy_words = match busy_words { Some(x) => x, None => false }
 
   let bare = native_input() is .Mouse
   let rippled : signals::Ref[Option[PressLook]] = signals::ref_new(Option::None)
@@ -195,12 +197,6 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
       }
     }
     let ink = fn() { theme().color(if solid { .Bg } else { .Fg }) }
-    let turning = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
-    let open = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
-    v.reacts(busy, fn(on) {
-      turning.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/way_in_node.pion@ui")
-      open.go(v, if on { 1.0 } else { 0.0 }, button_reshape, loc="src/controls/way_in_node.pion@ui")
-    })
     v
     .row(.Is(true), loc="src/controls/way_in_node.pion@ui")
     .width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
@@ -222,24 +218,23 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
     // long labels still wrap onto two lines at 1.3x)
     let lead = v.box(fn(lv) {
       lv.row(.Is(true), loc="src/controls/way_in_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/way_in_node.pion@ui").shrink(.Is(1.0), loc="src/controls/way_in_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/way_in_node.pion@ui") |> ignore
-      lv.show(fn() { busy() || open.shown(v) > 0.0 }, fn(room) {
-        spin_room_node(room, fn() { sign_in_spin_gap }, fn() { open.shown(v) })
-        // (in the library's palette's ink and accent, as the old one's spinner is: way_in_button's p.bg, p.text)
-        let spun_ink = fn() {
-          let p = library_theme().p
-          if solid {
-            p.bg
-          } else {
-            p.text
-          }
-        }
-        spinner_shown_node(room, fn() { alpha(spun_ink(), 0.3) }, fn() { if solid { spun_ink() } else { library_theme().p.accent } }, fn() { turning.shown(v) }, fn() { open.shown(v) }, view::Pivot::At(0.0, 0.5))
-        |> ignore
-      }, loc="src/controls/way_in_node.pion@ui")
+      // (its words' look as the theme has it as it is made, as button_node's words' is)
+      let look = signals::untracked(fn() { way_in_words(ui::TextSize::Title, 600, Some(.Font), true) })
+      let words_size = fn() { look.size }
+      if busy_words {
+        let turning = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
+        let open = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
+        v.reacts(busy, fn(on) {
+          turning.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/way_in_node.pion@ui")
+          open.go(v, if on { 1.0 } else { 0.0 }, button_reshape, loc="src/controls/way_in_node.pion@ui")
+        })
+        lv.show(fn() { busy() || open.shown(v) > 0.0 }, fn(room) {
+          spin_room_node(room, words_size, fn() { sign_in_spin_gap }, fn() { open.shown(v) })
+          spinner_shown_node(room, words_size, ink, fn() { turning.shown(v) }, fn() { open.shown(v) }, view::Pivot::At(0.0, 0.5)) |> ignore
+        }, loc="src/controls/way_in_node.pion@ui")
+      }
       // (giving way in the row where it is wider than the pill's room, its lines in their middle)
-      lv.box(fn(w) {
-        // (its look as the theme has it as it is made, as button_node's words' is)
-        let look = signals::untracked(fn() { way_in_words(ui::TextSize::Title, 600, Some(.Font), true) })
+      let words = lv.box(fn(w) {
         w
         .shrink(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
         .min_width(.Is(Some(0.0)), loc="src/controls/way_in_node.pion@ui")
@@ -248,7 +243,9 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
         .ink(.By(ink), loc="src/controls/way_in_node.pion@ui")
         |> ignore
       }, loc="src/controls/way_in_node.pion@ui")
-      |> ignore
+      if !busy_words {
+        words_give_way_node(lv, words, busy, words_size, ink, loc="src/controls/way_in_node.pion@ui")
+      }
     }, loc="src/controls/way_in_node.pion@ui")
     // (a press's ripple from where it went down, the pill sinking under it: SignIn.kt's clip(CircleShape).clickable)
     // (handed it by the headless button's hold: ripple_hold)
@@ -277,7 +274,7 @@ pub fn way_in_node(parent : view::View, art : () -> String, title : () -> String
       way_in_note_node(col, note, loc="src/controls/way_in_node.pion@ui") |> ignore
     }
     col.box(fn(g) { g.height(.Is(Some(ui::Space::px(.S1_5))), loc="src/controls/way_in_node.pion@ui") |> ignore }, loc="src/controls/way_in_node.pion@ui") |> ignore
-    way_in_button_node(col, label, press, busy=busy, loc="src/controls/way_in_node.pion@ui") |> ignore
+    way_in_button_node(col, label, press, busy=busy, busy_words=true, loc="src/controls/way_in_node.pion@ui") |> ignore
     // (the page's middle held, a keyboard and mouse's: what is said under the button opens in the room the page leaves
     // under it, as tall with the column's gap as the room over the picture, so the picture and the button stay where
     // they are as a line of it opens and closes; taller than that room, it takes what it needs)

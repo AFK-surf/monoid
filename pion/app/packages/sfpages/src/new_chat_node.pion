@@ -1277,7 +1277,7 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
           let sub = sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))])
           // (read as these words are made, not followed: a workspace's members change seldom, and a line that ran
           // again with every change of the list would cost each of them a binding)
-          if signals::untracked(fn() { settings::number(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value, "members") }) > 1.0 {
+          if signals::untracked(fn() { sfbase::chats_members_of(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value) }) > 1.0 {
             sub + "\n" + sf::t("web-main.newChat.visibleToAll")
           } else {
             sub

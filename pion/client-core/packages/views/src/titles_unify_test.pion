@@ -111,7 +111,7 @@ fn tu_brief() -> StationBrief {
 }
 
 fn tu_listed(raw : String, overlay : ChatChangeOverlay = empty_change_overlay()) -> base_codec::Json {
-  build_listed_chat(tu_brief(), false, "c-1", tu_json(raw), None, 1000L, overlay, ViewerMarks::new("lin@example.com"), lang="zh").0
+  tv_item_json(build_listed_chat(tu_brief(), false, "c-1", tu_json(raw), None, 1000L, overlay, ViewerMarks::new("lin@example.com"), lang="zh").0)
 }
 
 test "titles_unify: a list's row says untitled only where no one named it" {
@@ -124,7 +124,7 @@ test "titles_unify: a list's row says untitled only where no one named it" {
   let renamed = tu_listed("{\"id\":\"c-1\",\"title\":\"\"}", overlay=ChatChangeOverlay::{ ..empty_change_overlay(), rename_title: Some("Named here") })
   tu_must(j_str(renamed, "title") == "Named here" && base_codec::json_get(renamed, "untitled").is_none(), "a rename asked here titles it")
   // (a chat asked for here, not made yet)
-  let row = fn(pj : String) -> base_codec::Json { pending_list_row(tu_brief(), false, "key-1", tu_json(pj), None, "zh", 1000L).3 }
+  let row = fn(pj : String) -> base_codec::Json { tv_item_json(pending_list_row(tu_brief(), false, "key-1", tu_json(pj), None, "zh", 1000L).3) }
   let pending = row("{\"title\":\" \"}")
   tu_must(j_str(pending, "title") == TU_NEW && tu_is_true(base_codec::json_get(pending, "untitled")), "a pending chat no one named")
   let given = row("{\"title\":\"新对话\"}")
@@ -153,7 +153,7 @@ fn tu_is_true(v : Option[base_codec::Json]) -> Bool {
 }
 
 test "titles_unify: a search's chat item is titled and says untitled as a list's row" {
-  let item = fn(raw : String) -> base_codec::Json { search_chat_item("ws/st-1", "st-1", "c-1", Some(1), 1000L, tu_json(raw), "zh") }
+  let item = fn(raw : String) -> base_codec::Json { tv_item_json(search_chat_item("ws/st-1", "st-1", "c-1", Some(1), 1000L, tu_json(raw), "zh")) }
   let none = item("{\"title\":\"\"}")
   tu_must(j_str(none, "title") == TU_NEW && tu_is_true(base_codec::json_get(none, "untitled")), "no one named it: " + base_codec::json_stringify(none))
   let hand = item("{\"title\":\"新对话\"}")

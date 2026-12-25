@@ -92,6 +92,7 @@ pub fn core_schema_ddl() -> String {
   SESSION_STATIONS_DDL +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
+  "CREATE INDEX IF NOT EXISTS sessions_live_workspace ON sessions (workspace, key) WHERE archived_at IS NULL AND workspace <> '';" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
   "CREATE TABLE IF NOT EXISTS threads (" +
   "  id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +

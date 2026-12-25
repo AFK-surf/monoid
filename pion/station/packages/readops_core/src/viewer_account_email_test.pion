@@ -1,0 +1,30 @@
+// Pure-Pion unit tests for `viewer_email_and_sub` and `names_account` gating `account_emails` reads.
+
+import "base_codec"
+
+test "readops_core: viewer_email_and_sub gates account_emails lookup on non-email sub" {
+  let no_sub = base_codec::json_obj([("email", base_codec::json_str("alice@example.com"))])
+  let (e1, s1) = viewer_email_and_sub(no_sub)
+  assert(e1 == "alice@example.com" && !names_account(s1))
+
+  let blank_sub = base_codec::json_obj([
+    ("email", base_codec::json_str("alice@example.com")),
+    ("sub", base_codec::json_str("   ")),
+  ])
+  let (e2, s2) = viewer_email_and_sub(blank_sub)
+  assert(e2 == "alice@example.com" && !names_account(s2))
+
+  let email_sub = base_codec::json_obj([
+    ("email", base_codec::json_str("alice@example.com")),
+    ("sub", base_codec::json_str("alice@example.com")),
+  ])
+  let (e3, s3) = viewer_email_and_sub(email_sub)
+  assert(e3 == "alice@example.com" && !names_account(s3))
+
+  let real_sub = base_codec::json_obj([
+    ("email", base_codec::json_str("alice@example.com")),
+    ("sub", base_codec::json_str("  sub-123  ")),
+  ])
+  let (e4, s4) = viewer_email_and_sub(real_sub)
+  assert(e4 == "alice@example.com" && s4 == "sub-123" && names_account(s4))
+}

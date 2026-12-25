@@ -49,7 +49,7 @@ test "a chat list with past moves: refresh, a departure and groups" {
   let read = fn(mine : Bool, groups : Bool) -> base_codec::Json {
     let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: groups }
     match views::project_chats(db, "ws", stations, rt.now(), core.rows_memo, core.viewer_marks, window_limit=50, mine_only=mine, filter~) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic("moved bench: " + e.message)
     }
   }

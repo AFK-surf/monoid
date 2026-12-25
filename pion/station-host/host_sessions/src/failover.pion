@@ -284,6 +284,8 @@ fn select_profile_with_config(
   snap~ : Option[ProfileStatusSnapshot] = None,
   // (accounts the chat's automatic retry was refused by already; none given: those of session `exclude_key`)
   refused~ : Array[RefusedAccount] = [],
+  // (optional collector for concise, PII-free refusal reasons per runtime; never given on hot paths)
+  note_pass~ : Option[(String, String) -> Unit] = None,
 ) -> Result[station_drivers::Profile, String] {
   let refused = if refused.length() > 0 { refused } else { refused_for(owner, exclude_key, now_ms) }
   let eff_speed = if speed.trim() != "" { speed.trim() } else if require_ultrafast { "ultrafast" } else { "" }
@@ -342,17 +344,21 @@ fn select_profile_with_config(
   let listed_ids : Map[String, Bool] = Map::new()
   for id in tried { tried_ids.set(id, true) }
   for id in listed { listed_ids.set(id, true) }
+  let note_skip = fn(why : String) -> Unit { match note_pass { Some(f) => f(runtime, why); None => () } }
   let eligible = fn(entry : base_codec::Json) -> Option[station_drivers::Profile] {
     let id = field(entry, "id")
     if id == "" || tried_ids.contains(id) || (listed.length() > 0 && !listed_ids.contains(id)) { return None }
     let prof_raw = match parse_profile_config(cfg, owner.data, id, runtime, positions~) { Ok(p) => p; Err(_) => return None }
-    if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { return None }
-    if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
-    if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { return None }
-    if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { return None }
+    if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { note_skip("not allowed for this workspace"); return None }
+    if only_paid && station_drivers::billed_per_use(prof_raw) { note_skip("billed per use"); return None }
+    if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { note_skip("does not support ultrafast"); return None }
+    if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { note_skip("refused earlier"); return None }
     Some(prof_raw)
   }
-  let pass = fn(id : String, why : String) -> Unit { if moving { owner.failover.passed.note(runtime, id, why) } }
+  let pass = fn(id : String, why : String) -> Unit {
+    if moving { owner.failover.passed.note(runtime, id, why) }
+    note_skip(why)
+  }
   let mut serving_strict = false
   if serving_first && !strict {
     for entry in raw {
@@ -607,10 +613,11 @@ fn select_profile_across_with_config(
   snap~ : Option[ProfileStatusSnapshot] = None,
   speed~ : String = "", require_ultrafast~ : Bool = false,
   refused~ : Array[RefusedAccount] = [],
+  note_pass~ : Option[(String, String) -> Unit] = None,
 ) -> Result[(String, station_drivers::Profile), String] {
   // (one read of the profiles' checks for the pick on its own runtime and on every other it tries)
   let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~, note_pass~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
@@ -625,7 +632,7 @@ fn select_profile_across_with_config(
         for other_rt in rts {
           if other_rt == "" || other_rt == "acp" || !speed_allows_runtime(other_rt, speed.trim(), require_ultrafast) || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~, note_pass~) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }

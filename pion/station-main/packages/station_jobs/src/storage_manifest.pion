@@ -55,6 +55,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("comma-stats.db-*", StorageClass::Authoritative, "Comma's statistics' log and shared memory"),
     manifest_entry("comma-indexes", StorageClass::Authoritative, "Comma's indexes"),
     manifest_entry("feishu-threads.json", StorageClass::Authoritative, "Feishu's threads"),
+    manifest_entry("feishu-unions.json", StorageClass::BoundedEphemeral, "bounded local Feishu/Lark cross-app union_id mapping scoped by domain and tenant_key (host_connects/feishu_unions.pion)", max_bytes=Some(2L * MIB), reclaim=Some("capped at 4096 entries in host_connects/feishu_unions.pion")),
     manifest_entry("feishu-registrations.json", StorageClass::Authoritative, "Feishu's registrations"),
     manifest_entry("group-threads.json", StorageClass::Authoritative, "what the group connects heard of their IM servers"),
     manifest_entry("weixin-state.json", StorageClass::Authoritative, "WeChat connects' sync cursors and context tokens"),

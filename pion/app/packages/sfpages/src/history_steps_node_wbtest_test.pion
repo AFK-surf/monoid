@@ -1456,14 +1456,55 @@ test "history toLatest glide interrupted by notched mouse wheel restores the jum
 ///|
 test "a group's row shape is read of its kind alone, never of its JSON" {
   let t = core_bus::TypedHistoryItem::{
-    key: "g1", work: false, has_turn: true, turn_time: "", has_entries: false, entries_from: 0, entries_to: 0,
-    body_kind: "group", body_messages: false, raw: core_bus::BusJson::Null,
+    key: "g1",
+    entries: core_bus::Rows::of([]),
+    body: core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+      summary: "", title: "", failures: 0L, pending: 0L, rows: core_bus::Rows::of([]),
+    }),
+    turn: Some(core_bus::TypedHistoryTurn::{ time: Option::None }),
+    work: Option::None,
   }
   let decoded = sfbase::chat_typed_decoded.v
   let j = sfpages_parse_json("{\"key\":\"g1\",\"turn\":{},\"body\":{\"kind\":\"group\",\"content\":{\"rows\":[]}}}")
   let typed = steps_row_shape(Some(.Item(sfbase::HistoryItem::Typed(t), true)), "ws/st1", "group-shape")
   if typed != Some(1) || steps_row_shape(Some(.Item(sfbase::HistoryItem::Json(j), true)), "ws/st1", "group-shape") != typed { panic("group shape") }
   if sfbase::chat_typed_decoded.v != decoded { panic("read into JSON") }
+}
+
+///|
+test "steps_head_of, steps_rows_of, history_usage and history_usage_line read real view_mark string heads" {
+  steps_reset()
+  let snap = core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "k1", entries: core_bus::Rows::of([0L, 0L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: "hi", md: core_bus::TypedMd::{ raw: "null" }, line: "hi", subagent: false }),
+        turn: Option::None, work: Option::None,
+      },
+    ]),
+    live: core_bus::Rows::of([core_bus::TypedHistoryLive::{ text: "Thinking" }]),
+    phase: Some(core_bus::TypedHistoryPhase::{ phase: "requesting", text: "Requesting", since: 100L }),
+    usage: Some(core_bus::Rows::of([core_bus::TypedUsageLine::{ label: "In", value: "42" }])),
+    usage_line: Some("42 in"),
+    edge: "start", empty: false, loaded: true, more: Some(true), failed: Option::None, older: Some("old"),
+  }
+  let head = codec::Json::String("view 9")
+  let was_lookup = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::History(snap)) } else { Option::None } }
+  let base_src = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base_src, topic_read: fn(name, _) {
+    if name == "history" { sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 } }
+    else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  } }
+  let sh = steps_head_of(src, history_ask("ws/st1", "vm-test").1, "vm-test")
+  let (_, rows) = steps_rows_of(Some(head), sfbase::history_items_of(Some(head)), false)
+  let ul = history_usage_line(src, "ws/st1", "vm-test")
+  let u = history_usage(src, "ws/st1", "vm-test")
+  sfbase::chats_typed_lookup.v = was_lookup
+  if sh.waiting || sh.empty || !sh.more || sh.edge != "start" || sh.older != "old" || sh.first != "k1" || sh.rows != 4 { panic("steps_head_of on view_mark head") }
+  if rows.length() != 4 { panic("steps_rows_of count: " + rows.length().to_string()) }
+  if ul != "42 in" || u.length() != 1 || u[0].label != "In" || u[0].value != "42" { panic("usage on view_mark head") }
+  steps_reset()
 }
 
 ///|

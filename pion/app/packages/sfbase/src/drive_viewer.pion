@@ -150,7 +150,7 @@ pub fn drive_read_all(src : Source, station : String, root : String, path : Stri
   let progress = match progress { Some(v) => v, None => fn(_) { } }
 
   let parts : Array[Bytes] = []
-  let got : signals::Ref[Int] = signals::ref_new(0)
+  let got : signals::Ref[Int64] = signals::ref_new(0L)
   let known_total : signals::Ref[Double] = signals::ref_new(match listed {
     Some((_, size)) if size > 0.0 => size
     _ => 0.0
@@ -307,9 +307,10 @@ fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : 
 pub fn reader_left(at : DriveAt) -> Unit {
   sf::reader_let_go(reader_key(at))
 }
-fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int], keep : String, known_total : signals::Ref[Double], limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String, want_progress : Bool) -> Unit {
-  let left = if limit < 0 { drive_part } else { limit - got.v }
-  let want = if left < drive_part { left } else { drive_part }
+fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int64], keep : String, known_total : signals::Ref[Double], limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String, want_progress : Bool) -> Unit {
+  let limit64 = limit.to_int64()
+  let left = if limit < 0 { drive_part.to_int64() } else { limit64 - got.v }
+  let want = if left <= 0L { 0 } else if left < drive_part.to_int64() { left.to_int() } else { drive_part }
   let p = drive_params(station, root, path)
   p.set("offset", codec::Json::Number(got.v.to_double(), Option::None))
   p.set("length", codec::Json::Number(want.to_double(), Option::None))
@@ -325,18 +326,20 @@ fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signal
     chunk_done.v = true
     match r {
       Ok((answer, bytes)) => {
-        let total = match settings::field(Some(answer), "total") {
-          Some(codec::Json::Number(n, _)) => n.to_int()
-          _ => got.v + bytes.length()
-        }
-        if total > 0 {
+        let next_got = got.v + bytes.length().to_int64()
+        let total = drive_total_bytes(answer, next_got)
+        if total > 0L {
           known_total.v = total.to_double()
         }
         parts.push(bytes)
-        got.v += bytes.length()
+        got.v = next_got
         progress(sf::Got::{ loaded: got.v.to_double(), total: total.to_double() })
-        if bytes.length() == 0 || got.v >= total || (limit >= 0 && got.v >= limit) {
-          let all = collections::bytes_buf_new_with_capacity(got.v)
+        if bytes.length() == 0 || got.v >= total || (limit >= 0 && got.v >= limit64) {
+          let mut cap = 0
+          for b in parts {
+            cap += b.length()
+          }
+          let all = collections::bytes_buf_new_with_capacity(cap)
           for b in parts {
             all.write_bytesview(b)
           }

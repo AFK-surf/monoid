@@ -404,10 +404,10 @@ test "window growth: the runtime evaluates only the union of the grown lists and
     match sess.runtime_subs.get(i.to_int64()) { Some(s) => s; None => panic("missing reader") }
   }
   // An evaluation must fill an empty last value, even when a normal refresh would send no delta.
-  let clear = fn() -> Unit { for i in 30..<35 { sub(i).last_val = None } }
+  let clear = fn() -> Unit { for i in 30..<35 { sub(i).last_val = None; sub(i).last_view = None } }
   let check = fn(want : Array[Int]) -> Unit {
     let _ = drain_and_emit(sess)
-    for i in 30..<35 { r7w_must(sub(i).last_val.is_some() == want.contains(i), "reader " + i.to_string()) }
+    for i in 30..<35 { r7w_must((sub(i).last_val.is_some() || sub(i).last_view.is_some()) == want.contains(i), "reader " + i.to_string()) }
   }
   clear()
   sess.core.set_chats_window(sub(30).topic, 55)

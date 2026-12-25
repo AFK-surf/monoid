@@ -649,19 +649,28 @@ export class DirectorySockets {
       for (const ws of open) this.drop(ws, CLOSE.removed, "station_removed");
       return;
     }
+    const kept: WebSocket[] = [];
     for (const ws of open) {
       const caps = (ws.deserializeAttachment() as { caps?: string }).caps;
-      if ((requiresOneway(frame) && !hasCap(caps, CAP_ORG_ONEWAY)) || (requiresOnewayCtrl(frame) && !hasCap(caps, CAP_ORG_ONEWAY_CTRL))) this.drop(ws, CLOSE.replaced, "station capabilities changed");
-      else ws.send(frame);
+      if ((requiresOneway(frame) && !hasCap(caps, CAP_ORG_ONEWAY)) || (requiresOnewayCtrl(frame) && !hasCap(caps, CAP_ORG_ONEWAY_CTRL))) {
+        this.drop(ws, CLOSE.replaced, "station capabilities changed");
+        continue;
+      }
+      try {
+        ws.send(frame);
+        kept.push(ws);
+      } catch {
+        // Closing already; station syncs on reconnect.
+      }
     }
-    for (const ws of open) void this.#member(ws, station, frame);
+    for (const ws of kept) void this.#member(ws, station, frame);
   }
 
   /** A station's membership token (membership.ts `giveMembership`) for state frame `frame`, its state as it is now, as
    * station.ts `#member` does on its object. */
   async #member(ws: WebSocket, station: string, frame: string | null): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
-    if (!("station" in attachment) || attachment.station !== station) return;
+    if (!("station" in attachment) || attachment.station !== station || attachment.dropped || ws.readyState !== WebSocket.OPEN) return;
     await giveMembership(this.#db.env, ws, frame, Date.now());
   }
 

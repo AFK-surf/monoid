@@ -1360,7 +1360,9 @@ pub fn project_chat(
     let note = i18n::tr(lang, "core-views.station.offline", [("name", sname)])
     out.push(("offlineNote", base_codec::json_str(note)))
   }
-  project_pin_folder(out,chat_doc,chat_row_ov)
+  let (pin_folder, pin_folder_at) = project_pin_folder(chat_doc, chat_row_ov)
+  push_opt_str(out, "pinFolder", pin_folder)
+  push_opt_int64(out, "pinFolderAt", pin_folder_at)
   match chat_row_ov.pin_override {
     Some(pb) => out.push(("pinned", base_codec::json_bool(pb)))
     None => match base_codec::json_get(chat_doc, "pinned") {

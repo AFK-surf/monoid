@@ -214,6 +214,10 @@ fn JobLog::lines(self : JobLog) -> Array[codec::Json] {
   out
 }
 
+fn JobLog::start(self : JobLog, tail : Int) -> Int {
+  if self.follow { tail } else { min(self.cursor, tail) }
+}
+
 pub fn JobLog::handle(self : JobLog, event : input::Event, height : Int) -> Array[SurfaceEffect] {
   let (code, mod) = key(event)
   if self.confirm_stop {
@@ -232,17 +236,22 @@ pub fn JobLog::handle(self : JobLog, event : input::Event, height : Int) -> Arra
   match code {
     27 => return [SurfaceEffect::Back]
     47 => self.editing = true
-    102 => self.follow = !self.follow
     120 if !self.read_only => self.confirm_stop = true
     111 => {
       let url = self.link()
       if url != "" { return [SurfaceEffect::OpenLink(url)] }
     }
-    106 | 107 | 103 | 71 | 57352 | 57353 | 57354 | 57355 | 57356 | 57357 => {
+    102 | 106 | 107 | 103 | 71 | 57352 | 57353 | 57354 | 57355 | 57356 | 57357 => {
       let log_top = if self.link() == "" { 1 } else { 2 }
       let cap = max(0, self.lines().length() - max(0, height - 3 - log_top))
-      self.cursor = choose(if self.follow { cap } else { self.cursor }, cap + 1, code, max(1, height - 5))
-      self.follow = false
+      let start = self.start(cap)
+      if code == 102 {
+        self.cursor = start
+        self.follow = !self.follow
+      } else {
+        self.cursor = choose(start, cap + 1, code, max(1, height - 5))
+        self.follow = false
+      }
     }
     _ => ()
   }
@@ -268,7 +277,7 @@ pub fn JobLog::render(self : JobLog, buf : cellbuf::ScreenBuf, area : cellbuf::R
   }
   let count = max(0, body.h - log_top)
   let tail = max(0, lines.length() - count)
-  let start = if self.follow { tail } else { min(self.cursor, tail) }
+  let start = self.start(tail)
   if lines.is_empty() { row(buf, body, log_top, tui_words::tr("tui.ui.jobs.noLines"), muted, light=light) }
   for y in 0..<min(count, lines.length() - start) {
     let line = lines[start + y]

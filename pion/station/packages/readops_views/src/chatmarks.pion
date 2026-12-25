@@ -918,11 +918,15 @@ pub fn chat_marks(
   }
   // store.ts `dismissed` and `keptChats` of these chats, the viewer's: read by each chat's id (never the viewer's
   // whole history), "thread:n" for each dismissed, in the order of the chats.
+  let mine_email = match readops_core::viewer_account_email(db, viewer) {
+    Ok(e) => e
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
   let (kept_list, dismissed_list, dismissed) = match dismissed_kept(db, email, ids) {
     Ok(dk) => dk
     Err(e) => return Err(e)
   }
-  let selves = match readops_core::viewer_slack_users(db, email) {
+  let selves = match readops_core::viewer_slack_users_as(db, mine_email) {
     Ok(v) => v
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
@@ -1381,18 +1385,13 @@ pub fn chat_marks(
     Err(e) => return Err(e)
   }
   let answered : Map[String, Array[base_codec::Json]] = Map::new()
-  // (whose the emails are is read only where there is one to tell)
-  let mine_email = if answers.length() > 0 { known.accounts()?.viewer(viewer) } else { "" }
-  let mine_selves = if answers.length() == 0 || mine_email == email { selves } else {
-    match readops_core::viewer_slack_users_as(db, mine_email) { Ok(v) => v; Err(e) => return Err(readops_core::ReadError::Sql(e)) }
-  }
   for i in 0..<answers.length() {
     let a = answers[i]
     let creator = match known.creator_at(a.by, a.at) {
       Ok(c) => c
       Err(e) => return Err(e)
     }
-    if !readops_core::is_mine(mine_email, mine_selves, creator) {
+    if !readops_core::is_mine(mine_email, selves, creator) {
       continue
     }
     let k = readops_core::js_text(readops_core::json_val_or_null(a.question, "thread"))

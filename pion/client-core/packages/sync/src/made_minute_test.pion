@@ -229,15 +229,30 @@ test "made: chatThings, said of the moment they went out while made the same in 
 }
 
 /// A search's message found, its words of time `ago`, its chat's `chat_ago`.
-fn mm_found(ago : String, chat_ago : String, text : String) -> base_codec::Json {
-  am_json("{\"messages\":[{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":3,\"text\":\"" + text + "\",\"time\":{\"createdAt\":{\"ago\":\"" + ago + "\"}},\"chat\":{\"station\":\"" + ch_st("st1") + "\",\"id\":\"c\",\"time\":{\"lastActiveAt\":{\"ago\":\"" + chat_ago + "\"}}}}]}")
+fn mm_found(ago : String, chat_ago : String, text : String) -> core_bus::TypedSearchView {
+  let msg = core_bus::TypedFoundMessage::{
+    station: ch_st("st1"), thread: 7L, seq: 3L,
+    chat: core_bus::TypedChatItem::{
+      ..core_bus::TypedChatItem::empty("c", "c", ch_st("st1"), "S", "t", false),
+      time: Some(core_bus::TypedRowTime::{ last_active_at: Some(core_bus::TypedRowStamp::{ ago: chat_ago, full: chat_ago }) }),
+    },
+    by: "", text, marks: core_bus::Rows::of([]), created_at: None,
+    time: Some(core_bus::TypedItemTime::{ created_at: Some(core_bus::TypedStamp::{ at: (MM_MINUTE - 30000L).to_double(), ago, full: ago, until: "", past: false }) }),
+    more_in_chat: None, more_in_chat_at_least: None,
+  }
+  core_bus::TypedSearchView::{
+    items: core_bus::Rows::of([]), chats_more: false, words: core_bus::Rows::of([]),
+    messages: core_bus::Rows::of([msg]), messages_more: false, groups: core_bus::Rows::of([]),
+    wait: core_bus::TypedListNote::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false },
+    note: None, local_reading: None, recent_queries: None,
+  }
 }
 
 test "made: search, a message found as it went out in its minute but for its words, of now as it or who said it changes" {
   let now = [MM_MINUTE + 1000L]
   let core = mm_core(now)
   let _ = ch_topic(core, 1, "{\"topic\":\"search\",\"scope\":\"" + CH_WS + "\",\"query\":\"hi\"}")
-  let ago = fn(v : base_codec::Json) -> String { ch_text(present::cj_arr(v, "messages")[0], ["time", "createdAt", "ago"]) }
+  let ago = fn(v : core_bus::TypedSearchView) -> String { ch_text(present::cj_arr(stv_search_json(v), "messages")[0], ["time", "createdAt", "ago"]) }
   let active : Map[String, Int64] = Map::new()
   let _ = core.search_out(1L, mm_found("15", "1", "hi"), active)
   now[0] = MM_MINUTE + 40000L
@@ -260,11 +275,11 @@ test "made: search, a message's chat's words of time said again with the minute"
   active.set(ch_st("st1") + "\u{1}c", MM_MINUTE - 30000L)
   let value = mm_found("15", "刚刚", "hi")
   let lists : Array[SearchTimeList] = []
-  track_search_list(lists, value, "messages", None, active, c0)
+  track_msg_times(lists, value.messages, active, c0)
   ch_must(lists.length() == 1, "its times followed")
   let c1 = present::PresentClock::{ ..c0, now: MM_MINUTE + 61000L }
-  match core.search_time_list_edits(present::cj_arr(value, "messages"), lists[0].deadlines, c1) {
-    Ok(Some(rows)) => ch_must(ch_text(rows[0], ["chat", "time", "lastActiveAt", "ago"]) == views::format_relative_time(MM_MINUTE - 30000L, c1.now, 0, "zh"), "its chat's said again: " + base_codec::json_stringify(rows[0]))
+  match core.search_msg_time_edits(value.messages, lists[0].deadlines, c1) {
+    Ok(Some(rows)) => ch_must(ch_text(present::cj_arr(stv_search_json(core_bus::TypedSearchView::{ ..value, messages: rows }), "messages")[0], ["chat", "time", "lastActiveAt", "ago"]) == views::format_relative_time(MM_MINUTE - 30000L, c1.now, 0, "zh"), "its chat's said again")
     _ => ch_must(false, "its chat's words said again with the minute")
   }
 }

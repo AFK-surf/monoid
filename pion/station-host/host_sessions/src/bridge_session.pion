@@ -116,3 +116,12 @@ fn BridgeSteers::answered(self : BridgeSteers, line : String, input : RunnerInpu
   let _ = input.receipt(seq, BatchReceipt::Through)
   Ok(true)
 }
+
+// Whether an oversized bridge line answered one of them: drop it and reject so it waits for the next turn.
+fn BridgeSteers::skipped(self : BridgeSteers, id : String, input : RunnerInput) -> Bool {
+  if id == "" || self.asked.length() == 0 { return false }
+  let seq = match self.asked.get(id) { Some(n) => n; None => return false }
+  let _ = self.asked.remove(id)
+  let _ = input.receipt(seq, BatchReceipt::Rejected)
+  true
+}
