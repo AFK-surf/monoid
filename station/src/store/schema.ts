@@ -598,6 +598,14 @@ CREATE TABLE IF NOT EXISTS progress_prefs (
   PRIMARY KEY (ws, sub)
 );
 CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);
+-- Whether a person is offered reply suggestions in chats, carried across devices and workspaces as progress_prefs is
+-- (api/routes/reply-suggest.ts): one row per person per workspace.
+CREATE TABLE IF NOT EXISTS reply_suggest_prefs (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 -- Per-person inbox triage state (dismissed alerts/failures and snoozed items) carried across devices
 -- (api/routes/inbox-state.ts; InboxState JSON of core-ts/src/inbox-state.ts): one row per person per workspace.
 CREATE TABLE IF NOT EXISTS inbox_state (

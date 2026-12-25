@@ -314,6 +314,7 @@ fn v13_legacy_baseline_ddl() -> String {
     "CREATE TABLE IF NOT EXISTS device_builds_since ( one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS model_stars ( ws TEXT NOT NULL, sub TEXT NOT NULL, stars TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS progress_prefs ( ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
+    "CREATE TABLE IF NOT EXISTS reply_suggest_prefs ( ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS inbox_state ( ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS workspace_settings ( ws TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS scheduling_policy ( ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL)",

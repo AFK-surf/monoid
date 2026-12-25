@@ -51,7 +51,7 @@ const STATION_LOCAL = [
   "profile_quota_hours", "profile_spent", "profile_status", "progress_last_post", "progress_prefs",
   "project_rename_events", "project_rename_op_keys", "relayed_to", "remote_run_by_job", "remote_run_by_time",
   "remote_run_counts", "remote_run_lookup", "remote_run_progress", "remote_run_total", "remote_runs",
-  "replica_retire_old_gens", "said_state_guard", "session_awake_wait_meta", "session_binding_meta",
+  "replica_retire_old_gens", "reply_suggest_prefs", "said_state_guard", "session_awake_wait_meta", "session_binding_meta",
   "session_binding_replaced", "session_binding_rows", "session_chat_meta", "session_chat_rows",
   "session_chat_scopes", "session_count_groups", "session_count_meta", "session_count_replaced",
   "session_count_seen", "session_count_totals", "session_first", "session_list_meta", "session_list_replaced",

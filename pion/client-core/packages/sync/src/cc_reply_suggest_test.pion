@@ -1,0 +1,69 @@
+// `replySuggest.set` (`cc_reply_suggest.pion`) through `handle_wire`: kept at once, carried to reached stations, owed to
+// unreached ones, merged by `(rev, at)` opting out on tie, projected onto `settings`, and ignored on older stations.
+
+import "base_codec"
+import "effect"
+
+test "replySuggest.set: kept at once, carried across stations, merged by rev/at, shown in settings" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  bp_must(bp_call(core, 1, "replySuggest.set", "{\"workspace\":\"" + OPS_WS + "\",\"enabled\":\"no\"}").contains("invalid_params"), "non-bool refused")
+  bp_must(bp_call(core, 2, "replySuggest.set", "{\"workspace\":\"other-ws\",\"enabled\":false}").contains("invalid_params"), "foreign workspace refused")
+  // Default is true: setting true again sends nothing and keeps seq at 1.
+  bp_must(bp_call(core, 3, "replySuggest.set", "{\"workspace\":\"" + OPS_WS + "\",\"enabled\":true}").contains("\"seq\":1"), "unchanged default: seq 1")
+  let _ = rt.run_ready()
+  bp_must(st.seen.length() == 0, "nothing asked: " + st.seen.join(" | "))
+  let initial = sr_sub(core, 4, "settings", "\"scope\":\"" + OPS_WS + "\"")
+  bp_must(initial.contains("\"replySuggest\":true") && initial.contains("\"replySuggestSeq\":1"), "default settings: " + initial)
+
+  let off = bp_call(core, 5, "replySuggest.set", "{\"workspace\":\"" + OPS_WS + "\",\"enabled\":false}")
+  bp_must(off.contains("\"ok\":true") && off.contains("\"seq\":2"), "set off answered with seq 2: " + off)
+  let kept = bp_pref(core, "replySuggestPrefs")
+  bp_must(kept.contains("\"sub\":\"u-alice\"") && kept.contains("\"enabled\":false") && kept.contains("\"owed\":[\"st2\"]"), "kept off, st2 owed: " + kept)
+  let _ = rt.run_ready()
+  bp_must(st.seen == ["GET /reply-suggest"], "station read first: " + st.seen.join(" | "))
+  st.answer("GET /reply-suggest", 200, "{\"replySuggest\":null}")
+  let _ = rt.run_ready()
+  bp_must(st.seen.length() == 2 && st.seen[1] == "PUT /reply-suggest" && st.body_of("PUT /reply-suggest").contains("\"enabled\":false"), "put off: " + st.body_of("PUT /reply-suggest"))
+  st.answer("PUT /reply-suggest", 200, st.body_of("PUT /reply-suggest"))
+  let _ = rt.run_ready()
+  let after = bp_pref(core, "replySuggestPrefs")
+  bp_must(after.contains("\"met\":[\"st1\"]") && after.contains("\"owed\":[\"st2\"]"), "st1 met, st2 owed: " + after)
+  let settings = sr_sub(core, 6, "settings", "\"scope\":\"" + OPS_WS + "\"")
+  bp_must(settings.contains("\"replySuggest\":false") && settings.contains("\"replySuggestSeq\":2"), "settings updated: " + settings)
+
+  // Station tells a newer choice for its workspace; other workspace event ignored.
+  core.station_memory_told(OPS_WS + "/st1", "replySuggest", base_codec::json_obj([("workspace", base_codec::json_str("other"))]))
+  let _ = rt.run_ready()
+  bp_must(st.seen.length() == 2, "other workspace ignored")
+  core.station_memory_told(OPS_WS + "/st1", "replySuggest", base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  let _ = rt.run_ready()
+  st.answer("GET /reply-suggest", 200, "{\"replySuggest\":{\"enabled\":true,\"rev\":9999999999999,\"at\":5}}")
+  let _ = rt.run_ready()
+  bp_must(st.seen.length() == 3, "newer from station not echoed back")
+  let again = sr_sub(core, 7, "settings", "\"scope\":\"" + OPS_WS + "\"")
+  bp_must(again.contains("\"replySuggest\":true") && again.contains("\"replySuggestSeq\":3"), "newer on applied: " + again)
+}
+
+test "replySuggest: older station (404 no route) is owed nothing; failed write stays owed" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let _ = bp_call(core, 1, "replySuggest.set", "{\"workspace\":\"" + OPS_WS + "\",\"enabled\":false}")
+  let _ = rt.run_ready()
+  st.answer("GET /reply-suggest", 404, "{\"error\":\"no route GET /reply-suggest\"}")
+  let _ = rt.run_ready()
+  let old_kept = bp_pref(core, "replySuggestPrefs")
+  bp_must(old_kept.contains("\"met\":[\"st1\"]") && !old_kept.contains("\"owed\":[\"st1\""), "older station owed nothing: " + old_kept)
+
+  core.station_memory_told(OPS_WS + "/st1", "replySuggest", base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  let _ = rt.run_ready()
+  st.answer("GET /reply-suggest", 200, "{\"replySuggest\":null}")
+  let _ = rt.run_ready()
+  st.answer("PUT /reply-suggest", 500, "{\"error\":\"down\"}")
+  let _ = rt.run_ready()
+  let failed_kept = bp_pref(core, "replySuggestPrefs")
+  bp_must(failed_kept.contains("\"owed\":[\"st1\"") || failed_kept.contains("\"st1\""), "failed put remains owed: " + failed_kept)
+  bp_must(newer_reply_suggest(ReplySuggestPref::{ enabled: true, rev: 5L, at: 10L }, ReplySuggestPref::{ enabled: false, rev: 5L, at: 10L }).enabled == false, "tie keeps opt-out")
+}

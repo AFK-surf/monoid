@@ -1420,8 +1420,6 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.relay" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
     "chat.suggest" => Some(Ok(fixture_suggested(f.mode)))
-    "suggest.preference" => Some(Ok(settings::obj([("available", codec::Json::True), ("enabled", codec::Json::True)])))
-    "suggest.setPreference" => Some(Ok(settings::obj([("available", codec::Json::True), ("enabled", if settings::flag(p, "enabled") { codec::Json::True } else { codec::Json::False })])))
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     "chat.cc" => {

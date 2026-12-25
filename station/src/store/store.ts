@@ -1746,6 +1746,19 @@ export class Store {
     );
   }
 
+  /// Whether `sub` is offered reply suggestions in chats (api/routes/reply-suggest.ts), as JSON; null before any.
+  replySuggestPrefs(ws: string, sub: string): string | null {
+    const row = this.#one("SELECT json FROM reply_suggest_prefs WHERE ws = ?1 AND sub = ?2", ws, sub);
+    return row === undefined || row === null ? null : String(row.json);
+  }
+
+  putReplySuggestPrefs(ws: string, sub: string, json: string): void {
+    this.#run(
+      "INSERT INTO reply_suggest_prefs (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",
+      ws, sub, json,
+    );
+  }
+
   /// Per-person inbox triage state as kept (api/routes/inbox-state.ts), as JSON; null before any.
   inboxState(ws: string, sub: string): string | null {
     const row = this.#one("SELECT json FROM inbox_state WHERE ws = ?1 AND sub = ?2", ws, sub);
