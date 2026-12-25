@@ -91,7 +91,7 @@ test "a light move holds, sends and lets go in order, and an answer lost is sett
       fn() -> Result[Unit, String] { did.push("hold"); held },
       fn() -> Unit { did.push("held") },
       fn() -> Result[host_http::Reply, String] { did.push("send"); sent },
-      fn() -> Bool { left },
+      fn() -> Option[Bool] { Some(!left) },
       fn() -> Unit { did.push("release") },
     )
   }
@@ -246,20 +246,36 @@ test "light move stop and timeout send CancelHandoff pre-commit, preserve Unknow
     fn() -> Result[Unit, String] { Ok(()) },
     fn() -> Unit { () },
     fn() -> LightMoveSendResult { LightMoveSendResult::Unknown("outcome is still unknown") },
-    fn() -> Bool { false },
+    fn() -> Option[Bool] { Some(true) },
     fn() -> Unit { () },
   )
-  debug_assert(out_unknown is LightMoveOutcome::Unknown(_), "unknown stays Unknown when !left()")
+  debug_assert(out_unknown is LightMoveOutcome::Unknown(_), "unknown stays Unknown while the chat is still here")
   let out_moved = run_light_move_outcome(
     lang,
     fn() -> Result[Unit, String] { Ok(()) },
     fn() -> Result[Unit, String] { Ok(()) },
     fn() -> Unit { () },
     fn() -> LightMoveSendResult { LightMoveSendResult::Unknown("outcome is still unknown") },
-    fn() -> Bool { true },
+    fn() -> Option[Bool] { Some(false) },
     fn() -> Unit { () },
   )
-  debug_assert(out_moved is LightMoveOutcome::Moved, "unknown resolves to Moved when left() confirms commit")
+  debug_assert(out_moved is LightMoveOutcome::Moved, "unknown resolves to Moved once the chat is not here")
+  // A store that cannot be read says neither that it went nor that it stayed.
+  debug_assert(session_still_here(dir, "s-live") == Some(true) && session_still_here(dir, "s-p1") == Some(false), "read")
+  debug_assert(session_still_here(dir + "/none", "s-live") is None, "not read")
+  let stopping = host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }
+  for sent in [LightMoveSendResult::Replied(stopping), LightMoveSendResult::Failed("station is stopping"), LightMoveSendResult::Unknown("outcome is still unknown")] {
+    let out = run_light_move_outcome(
+      lang,
+      fn() -> Result[Unit, String] { Ok(()) },
+      fn() -> Result[Unit, String] { Ok(()) },
+      fn() -> Unit { () },
+      fn() -> LightMoveSendResult { sent },
+      fn() -> Option[Bool] { None },
+      fn() -> Unit { () },
+    )
+    debug_assert(out is LightMoveOutcome::Unknown(_), "neither moved nor failed where the store is not read")
+  }
 
   // cancel_in_flight_handoff cancels pre-commit token and is a no-op once cleared post-commit.
   let owner = wt_test_owner(dir)

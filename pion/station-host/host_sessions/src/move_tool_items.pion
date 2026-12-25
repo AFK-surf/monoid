@@ -463,16 +463,24 @@ fn keep_jobs_for_chat(w : World, data : String, box : host_runtime::Mailbox[Requ
 }
 
 fn handover_left_session_here(data : String, session : String) -> Bool {
+  session_still_here(data, session) == Some(true)
+}
+
+/// Whether `session` is a chat of this station still; None where the store could not be read, which says neither.
+fn session_still_here(data : String, session : String) -> Option[Bool] {
   match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
-      let stayed = db.first(
+      let stayed = match db.first(
         "SELECT 1 FROM sessions s WHERE s.key=?1 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",
         [base_codec::json_str(session)],
-      ) is Ok(Some(_))
+      ) {
+        Ok(row) => Some(row is Some(_))
+        Err(_) => None
+      }
       db.close()
       stayed
     }
-    Err(_) => false
+    Err(_) => None
   }
 }
 
