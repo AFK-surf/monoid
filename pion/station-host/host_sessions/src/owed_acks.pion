@@ -177,6 +177,7 @@ fn retry_owed_ack(db : sql_db::Db, owner : TurnOwner, o : OwedAck, r : Running) 
         commit_written_prefix(db, owner, o.key, r, r.queue.read, o.at_ms)?
         if r.queue.read > r.queue.declared_read {
           r.queue.declared_read = r.queue.read
+          if r.queue.read > 0 { r.clear_legacy_unread() }
           r.refresh_unread()
           undeclare_read(db, owner, o.key, o.turn)
         }

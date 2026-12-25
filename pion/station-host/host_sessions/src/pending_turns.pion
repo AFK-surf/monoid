@@ -511,6 +511,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
+        r.clear_legacy_unread()
         r.clear_unread()
         undeclare_read(db, owner, key, turn)
       }
@@ -536,8 +537,8 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
         r.direct_ack = 0
       } else {
         r.pending = None
-        r.clear_unread()
         r.clear_steer_written()
+        r.refresh_unread()
       }
       r.steerable = false
     }

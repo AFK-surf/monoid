@@ -418,3 +418,124 @@ test "batch steer hold: Codex pairs numbered RPCs and user echoes in either orde
 test "batch failed turn: unsteered input already waiting can still reopen the session" (w : World) {
   batch_failed_turn(w, true, true)
 }
+
+test "batch steer hold: legacy Node->Pion Vibe handover keeps thread unread across rejected later steer until Read" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/batch-vibe-legacy-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,401,'100.401','message','person','lin@example.com','handed correction',2000)").is_ok())
+
+  // 1. Node -> Pion Vibe handover snapshot: 1 pending read for thread 1, no `vibeWrittenInputs`.
+  let node_snap = sched_j("{\"key\":\"" + key + "\",\"vibeSteerBatches\":[[{\"thread\":1,\"n\":401,\"apart\":false,\"ts\":\"100.401\"}]],\"agent\":{\"runtime\":\"vibe\",\"vibePendingReads\":[{\"id\":\"vibe:legacy-1\",\"read\":false}]}}")
+  let agent = sched_j(handed_agents([node_snap])[key])
+  let (adopted_pending, adopted_direct_ack, adopted_unread, adopted_marks) = restore_vibe_handover_refs(agent, "turn-1")
+  let run = Running::{ ..hpa_make_run("turn-1", 1L), queue: steer_queue("vibe"), pending: adopted_pending, direct_ack: adopted_direct_ack, unread: adopted_unread, unread_threads: Map::new() }
+  if adopted_marks.length() > 0 { run.mark_unread_deliveries(adopted_marks) }
+  match adopted_pending { Some(pi) if pi.deliveries.length() > 0 => run.mark_unread_deliveries(pi.deliveries); _ => () }
+  restore_vibe_queue(run, agent)
+  owner.active.set(key, run)
+  debug_assert(run.has_unread_in(1L) && !run.has_unread_in(2L), "precondition: thread 1 unread from handover")
+
+  // Send later numbered steer B (seq=1) on thread 2, then reject it.
+  let mark_b = InputMark::{ letter: false, thread: base_codec::json_int(2), n: base_codec::json_int(402) }
+  debug_assert(run.send_batch(user_line("later steer B"), 2050L), "queue steer B")
+  run.pending = Some(PendingInput::{ deliveries: [mark_b], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "b" })
+  run.mark_unread_deliveries([mark_b])
+  debug_assert(run.has_unread_in(1L) && run.has_unread_in(2L), "both threads marked unread while steer B is in flight")
+
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Rejected, 2100L).is_ok())
+  debug_assert(!run.steerable && run.pending.is_none(), "rejected steer B clears pending and disables steering")
+  debug_assert(!run.has_unread_in(2L), "rejected steer B thread must clear")
+  debug_assert(run.has_unread_in(1L), "handed-over thread 1 unread must survive rejected steer B")
+  let post_t1 = base_codec::json_obj([("to", base_codec::json_str("CHAT/100.1")), ("text", base_codec::json_str("reply before read"))])
+  debug_assert(hold_or_resolve_post(db, owner, key, post_t1) is Immediate(_), "chat_post on thread 1 must stay held until Read")
+
+  // Handed-over steer A finally drains via Request::Read -> handle_turn_read.
+  debug_assert(handle_turn_read(db, owner, key, "turn-1", at_ms=2200L).is_ok())
+  debug_assert(!run.unread && !run.has_unread_in(1L), "handle_turn_read clears handed-over unread mark")
+  debug_assert(hold_or_resolve_post(db, owner, key, post_t1) is Dispatch(_, _), "chat_post on thread 1 dispatches after Read")
+
+  // 2. Legacy handover with BOTH vibePendingReads (thread 1) and unnumbered vibeInFlight (thread 2):
+  // rejecting vibeInFlight via handle_turn_steer_rejected clears thread 2 while preserving thread 1.
+  let node_both = sched_j("{\"key\":\"" + key + "\",\"vibeSteerBatches\":[[{\"thread\":1,\"n\":401,\"apart\":false,\"ts\":\"100.401\"}]],\"agent\":{\"runtime\":\"vibe\",\"vibePendingReads\":[{\"id\":\"vibe:legacy-2\",\"read\":false}],\"vibeInFlight\":{\"id\":\"vibe:inflight-2\",\"steered\":false,\"deliveries\":[{\"thread\":2,\"n\":403,\"letter\":false}]}}}")
+  let agent_both = sched_j(handed_agents([node_both])[key])
+  let (p2, d2, u2, m2) = restore_vibe_handover_refs(agent_both, "turn-1")
+  let run2 = Running::{ ..hpa_make_run("turn-1", 1L), queue: steer_queue("vibe"), pending: p2, direct_ack: d2, unread: u2, unread_threads: Map::new() }
+  if m2.length() > 0 { run2.mark_unread_deliveries(m2) }
+  match p2 { Some(pi) if pi.deliveries.length() > 0 => run2.mark_unread_deliveries(pi.deliveries); _ => () }
+  restore_vibe_queue(run2, agent_both)
+  owner.active.set(key, run2)
+  debug_assert(run2.has_unread_in(1L) && run2.has_unread_in(2L), "both handed-over pending read and in-flight steer marked unread")
+  handle_turn_steer_rejected(owner, key, "turn-1")
+  debug_assert(run2.pending.is_none() && !run2.has_unread_in(2L), "rejected vibeInFlight thread clears")
+  debug_assert(run2.has_unread_in(1L), "handed-over vibePendingReads thread survives vibeInFlight rejection")
+  debug_assert(handle_turn_read(db, owner, key, "turn-1", at_ms=2300L).is_ok())
+  debug_assert(!run2.unread && !run2.has_unread_in(1L), "handle_turn_read clears remaining handed-over unread")
+
+  // 3. When a later numbered steer succeeds and drains via BatchReceipt::Through (FIFO after legacy A),
+  // both the legacy unread mark and the numbered batch clear together.
+  let run3 = Running::{ ..hpa_make_run("turn-1", 1L), queue: steer_queue("vibe"), pending: None, direct_ack: 0, unread: adopted_unread, unread_threads: Map::new() }
+  if adopted_marks.length() > 0 { run3.mark_unread_deliveries(adopted_marks) }
+  restore_vibe_queue(run3, agent)
+  owner.active.set(key, run3)
+  let mark_c = InputMark::{ letter: false, thread: base_codec::json_int(2), n: base_codec::json_int(404) }
+  debug_assert(run3.send_batch(user_line("later steer C"), 2350L), "queue steer C")
+  run3.pending = Some(PendingInput::{ deliveries: [mark_c], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "c" })
+  run3.mark_unread_deliveries([mark_c])
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Wrote, 2360L).is_ok())
+  debug_assert(run3.has_unread_in(1L) && run3.has_unread_in(2L), "both legacy and written steer stay unread before Through")
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Through, 2400L).is_ok())
+  debug_assert(!run3.unread && !run3.has_unread_in(1L) && !run3.has_unread_in(2L), "Through(1) clears FIFO-prior legacy unread and batch 1")
+
+  run.input.release(w)
+  run2.input.release(w)
+  run3.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "batch steer hold: unnumbered Read before Written on numbered queue clears unread and wakes successor" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/batch-read-before-written-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude") }
+  owner.active.set(key, run)
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,1,'1701.1','message','person','lin@example.com','steer-A',2000); INSERT INTO deliveries(thread,n,session) VALUES(2,1,'" + key + "')").is_ok())
+  debug_assert(pt_deliver(db, owner, key, [], [], 2050L).is_ok())
+  match run.input.try_recv() {
+    Ok(Some(line)) => debug_assert(line.contains("steer-A"), "steer A sent")
+    _ => panic("missing steer A")
+  }
+  debug_assert(run.queue.seq == 1 && run.queue.read == 0 && run.pending.is_some() && run.unread && run.has_unread_in(2L))
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,2,'1701.2','message','person','lin@example.com','steer-B',2060); INSERT INTO deliveries(thread,n,session) VALUES(2,2,'" + key + "')").is_ok())
+  debug_assert(handle_turn_read(db, owner, key, "turn-1", at_ms=2100L) is Ok(false))
+  debug_assert(!run.unread && !run.has_unread_in(2L) && run.pending.is_some(), "unnumbered Read clears unread even when queue.seq > queue.read")
+  let before_written = match db.first("SELECT delivered_at FROM deliveries WHERE thread=2 AND n=1 AND session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => int_column(r, "delivered_at")
+    _ => panic("missing delivery A")
+  }
+  debug_assert(before_written == -1L, "delivery A stays uncommitted until Written")
+  debug_assert(handle_turn_written(db, owner, key, "turn-1", 2200L) is Ok(true), "Written commits A and wakes queued B")
+  debug_assert(run.pending.is_none() && !run.unread)
+  let after_written = match db.first("SELECT delivered_at FROM deliveries WHERE thread=2 AND n=1 AND session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => int_column(r, "delivered_at")
+    _ => panic("missing delivery A after Written")
+  }
+  debug_assert(after_written == 2200L, "delivery A committed at Written")
+  debug_assert(pt_deliver(db, owner, key, [], [], 2250L).is_ok())
+  match run.input.try_recv() {
+    Ok(Some(line)) => debug_assert(line.contains("steer-B") && !line.contains("steer-A"), "steer B delivered after A committed")
+    _ => panic("missing steer B")
+  }
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

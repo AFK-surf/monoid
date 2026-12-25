@@ -125,33 +125,36 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
   enriched
 }
 
+fn vibe_handover_batch_marks(said_json : base_codec::Json) -> Array[InputMark] {
+  let unread_marks : Array[InputMark] = []
+  match prop(said_json, "vibeSteerBatches") {
+    Arr(batches) => {
+      for b in batches {
+        match b {
+          Arr(entries) => {
+            for e in entries {
+              let th = prop(e, "thread")
+              let n = prop(e, "n")
+              if !matches_null(th) && !matches_null(n) {
+                unread_marks.push(InputMark::{ thread: th, n: n, letter: prop(e, "apart") is Bool(true) })
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  unread_marks
+}
+
 // Restores exact Vibe handover references (`vibePendingReads` + `vibeSteerBatches`, and `vibeInFlight`)
 // from the handed agent JSON (carrying top-level `vibeSteerBatches` forwarded by `handed_agents`).
 // Never queries SQLite deliveries, and never sets `unread` from batches without matching `vibePendingReads`.
 fn restore_vibe_handover_refs(said_json : base_codec::Json, turn : String) -> (Option[PendingInput], Int, Bool, Array[InputMark]) {
   let has_vpr = match prop(said_json, "vibePendingReads") { Arr(xs) => xs.length() > 0; _ => false }
-  let unread_marks : Array[InputMark] = []
-  if has_vpr {
-    match prop(said_json, "vibeSteerBatches") {
-      Arr(batches) => {
-        for b in batches {
-          match b {
-            Arr(entries) => {
-              for e in entries {
-                let th = prop(e, "thread")
-                let n = prop(e, "n")
-                if !matches_null(th) && !matches_null(n) {
-                  unread_marks.push(InputMark::{ thread: th, n: n, letter: prop(e, "apart") is Bool(true) })
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-  }
+  let unread_marks = if has_vpr { vibe_handover_batch_marks(said_json) } else { [] }
   let vif = prop(said_json, "vibeInFlight")
   if !(vif is Obj(_)) || !field(vif, "id").starts_with("vibe:") {
     return (None, 0, has_vpr, unread_marks)
@@ -246,12 +249,26 @@ fn vibe_pending_from_fields(vif : base_codec::Json, turn : String) -> PendingInp
 fn restore_vibe_queue(run : Running, agent : base_codec::Json) -> Unit {
   match (prop(agent, "vibePendingReads"), prop(agent, "vibeWrittenInputs")) {
     (Arr(ids), Arr(refs)) if refs.length() > 0 && ids.length() == refs.length() => {
+      run.clear_legacy_unread()
       for ref in refs {
         run.queue.seq += 1
         run.queue.written.push(WrittenInput::{ seq: run.queue.seq, pending: vibe_pending_from_fields(ref, run.turn), text: "" })
       }
       if run.pending.is_some() { run.queue.seq += 1 }
       run.refresh_unread()
+    }
+    (Arr(ids), _) if ids.length() > 0 => {
+      let marks = vibe_handover_batch_marks(agent)
+      run.queue.legacy_unread = true
+      if marks.length() > 0 {
+        run.queue.legacy_unread_marks = marks
+      } else if run.pending.is_none() {
+        let kept : Array[InputMark] = []
+        for tid in run.unread_threads.keys() {
+          for m in run.unread_threads[tid] { kept.push(m) }
+        }
+        run.queue.legacy_unread_marks = kept
+      }
     }
     _ => ()
   }
