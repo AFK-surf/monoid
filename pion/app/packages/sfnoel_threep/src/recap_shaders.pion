@@ -1,6 +1,7 @@
 // GLSL ES 1.00 sources of the 2026 Christmas recap scene, character for character as the
 // retired WebGL page of the recap (the site's share looks, as of d96c6ff609) evaluated them: its shared chunks
-// and numeric constants are spliced where the page splices them. Do not edit by hand.
+// and numeric constants are spliced where the page splices them. Keep matching the page's
+// output: only unused `depthTex` removal and exact early-skip guards are applied in `POST_*`.
 
 ///| `En`
 let PREAMBLE_GLSL : String =
@@ -1033,7 +1034,7 @@ let SPARK_FS : String =
 let POST_FS_HEAD : String =
 #|
 #|  varying vec2 v;
-#|  uniform sampler2D screenTex,depthTex,pointTex,softTex,hazeTex;
+#|  uniform sampler2D screenTex,pointTex,softTex,hazeTex;
 #|  uniform vec2 stepUV;
 #|  uniform float uTime,uSky,uLit,uFlash;
 #|  float luma(vec3 c){return dot(c,vec3(.253,.658,.089));}
@@ -1085,12 +1086,15 @@ let POST_FINAL_BODY : String =
 #|    float h=uv.y-foot;
 #|    float drape=x+.019*cos(7.96*x+t*.26)+.009*sin(22.3*x-t*.38);
 #|    float w=drape*1.034+.0045*sin(2.*a)+.006*sin(3.87*a-t*.31);
-#|    float broad=field(15.*w+.5*t,3.91+layer*75.+t*.066);
-#|    float line=field(94.*w+t*.56,12.67+layer*47.+t*.17);
-#|    float fine=field(261.*w+t*.85,33.+layer*12.+t*.21);
-#|    float silk=.224+.553*broad+.331*line+.169*fine;
 #|    float edge=smoothstep(-.067,.054,h);
-#|    float curtain=exp(-max(0.,h)*6.92)*edge*silk*silk;
+#|    float curtain=0.;
+#|    if(h>-.067){
+#|      float broad=field(15.*w+.5*t,3.91+layer*75.+t*.066);
+#|      float line=field(94.*w+t*.56,12.67+layer*47.+t*.17);
+#|      float fine=field(261.*w+t*.85,33.+layer*12.+t*.21);
+#|      float silk=.224+.553*broad+.331*line+.169*fine;
+#|      curtain=exp(-max(0.,h)*6.92)*edge*silk*silk;
+#|    }
 #|    float shine=exp(-abs(h)*11.62);
 #|    float roll=.49+.399*cos(x*10.-1.65+.53*sin(t*.41)+layer*.71);
 #|    vec3 tint=mix(vec3(.038,.512,.485),vec3(.187,.107,.448),smoothstep(-.008,.252,h+layer*.063));
@@ -1100,6 +1104,7 @@ let POST_FINAL_BODY : String =
 #| float starpins(vec2 p,float t){
 #|   vec2 q=floor(p),r=fract(p);
 #|   vec4 seed=texture2D(uNoise,(q+.5)/512.);
+#|   if(seed.z<=.914)return 0.;
 #|   float d=length(r-.15-.7*seed.xy);
 #|   float k=smoothstep(.914,.995,seed.z)*(.62+.38*sin(t*1.73+seed.w*29.));
 #|   return k*((1.-smoothstep(.003,.069,d))+.18*exp(-12.*d));
@@ -1111,9 +1116,12 @@ let POST_FINAL_BODY : String =
 #|   float edge=.501+.059*cos(phase)+.023*sin(phase*2.36+.34*t)+.014*cos(phase*4.19-.273*t);
 #|   float h=uv.y-edge;
 #|   float w=x+.029*sin(phase*1.231)+.015*cos(phase*1.723+t*.13);
-#|   float f=.16+.536*field(w*21.1+.318*t,115.+t*.053)
-#|            +.339*field(w*138.3+.58*t,123.+t*.046)+.197*field(227.*w+.754*t,172.+.13*t);
-#|   float lane=smoothstep(-.044,.039,h)*exp(-max(0.,h)*11.)*f*f;
+#|   float lane=0.;
+#|   if(h>-.044){
+#|     float f=.16+.536*field(w*21.1+.318*t,115.+t*.053)
+#|              +.339*field(w*138.3+.58*t,123.+t*.046)+.197*field(227.*w+.754*t,172.+.13*t);
+#|     lane=smoothstep(-.044,.039,h)*exp(-max(0.,h)*11.)*f*f;
+#|   }
 #|   float bloom=exp(-10.81*abs(h))*.236;
 #|   float weight=.519+.247*sin(phase*1.21-.23*t)+.148*cos(phase*1.847+.25*t);
 #|   vec3 waves=mix(vec3(.115,.345,.459),vec3(.256,.134,.448),smoothstep(-.008,.162,h));
@@ -1121,12 +1129,16 @@ let POST_FINAL_BODY : String =
 #| }
 #| vec3 lights(vec2 uv,float aspect,float t){
 #|    if(uv.y<.21)return vec3(0.);
-#|    float slope=smoothstep(.324,.723,uv.y);
-#|    vec3 c=veilAt(uv,t,0.)+.485*veilAt(uv,t+.93,1.);
-#|    vec2 q=(uv-.5)*vec2(aspect,1.);
-#|    float pin=starpins(q*54.7,t)+.533*starpins(q*85.+54.21,t*.673);
-#|    c+=vec3(.026,.053,.163)*exp(-sq((uv.y-.714)*4.56));
-#|    return (c+vec3(.866,.787,.721)*pin*.74)*slope+.79*lowerVeil(uv,t)*smoothstep(.21,.421,uv.y);
+#|    vec3 res=.79*lowerVeil(uv,t)*smoothstep(.21,.421,uv.y);
+#|    if(uv.y>.324){
+#|      float slope=smoothstep(.324,.723,uv.y);
+#|      vec3 c=veilAt(uv,t,0.)+.485*veilAt(uv,t+.93,1.);
+#|      vec2 q=(uv-.5)*vec2(aspect,1.);
+#|      float pin=starpins(q*54.7,t)+.533*starpins(q*85.+54.21,t*.673);
+#|      c+=vec3(.026,.053,.163)*exp(-sq((uv.y-.714)*4.56));
+#|      res+=(c+vec3(.866,.787,.721)*pin*.74)*slope;
+#|    }
+#|    return res;
 #| }
 #|    // Keep the two rails at the edges of the window and let the centre adapt.
 #|    vec3 desktop(vec2 uv){
@@ -1194,7 +1206,7 @@ let POST_FINAL_BODY : String =
 #|      vec2 bed=pos;
 #|      float contact=uBase*exp(-sq(bed.y+.22)*2.12-sq(bed.x*.17));
 #|      shade+=(1.-shade)*.896*contact*light;
-#|      vec3 base=desktop(v)*uStage*uShade*(1.-shade);
+#|      vec3 base=uStage>0.?desktop(v)*uStage*uShade*(1.-shade):vec3(0.);
 #|      base+=vec3(.054,.043,.084)*veil*(.66+.57*mist);
 #|      base+=vec3(.045,.073,.209)*mist*veil;
 #|      base+=vec3(.109,.091,.154)*aura*light*(.844+cloudshade*.37);
