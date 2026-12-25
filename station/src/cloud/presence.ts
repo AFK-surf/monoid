@@ -285,6 +285,16 @@ function cloudSaid(event: unknown, said?: (event: CloudSaid) => void): boolean {
   return true;
 }
 
+function safeSendText(socket: WebSocket, text: string): boolean {
+  if (socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    socket.send(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /// One socket, signed at connect like enrollment: succeeds with why it ended when the cloud closes it (its code, and
 /// whether it held a heartbeat first), fails when it can't be had or breaks; closed when interrupted.
 const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, after: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>, fatal: (error: Error) => void, track: Track) =>
@@ -309,13 +319,9 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       const socket = created = regional ? s.transport.websocket(url, headers, WebSocket) : new WebSocket(url, { headers, handshakeTimeout: CONNECT_TIMEOUT_MS });
       let answered = true;
       let held = false;
-      const send = (frame: unknown) => socket.send(JSON.stringify(frame));
       const open = () => socket.readyState === WebSocket.OPEN;
-      const sendIfOpen = (frame: unknown): boolean => {
-        if (!open()) return false;
-        send(frame);
-        return true;
-      };
+      const send = (frame: unknown): boolean => safeSendText(socket, JSON.stringify(frame));
+      const sendIfOpen = (frame: unknown): boolean => open() && send(frame);
       releasePresenceHooks = () => {
         if (s.presenceSend === sendIfOpen) {
           s.presenceSend = null;
@@ -408,8 +414,8 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
               return;
             }
             reconciling = true;
-            void chains.written().then(
-              () => {
+            void chains.written()
+              .then(() => {
                 reconciling = false;
                 if (!open()) return;
                 const fresh = personLockAsksAll(s).filter((a) => !syncedRoots.has(a.root));
@@ -419,12 +425,11 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
                   again = false;
                   reconcile();
                 }
-              },
-              () => {
+              })
+              .catch(() => {
                 reconciling = false;
                 again = false;
-              },
-            );
+              });
           };
           // (and as a pinned chain binds a member by a log not kept here: asked of the plane whole, person-sync.ts
           // `personLockAsksNeeded`, since no station brings another such a log any more)
@@ -443,6 +448,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         }
         // The cloud's answering is in the machine's time.
         ping = every(PING_MS, () => { // timer: a heartbeat that keeps the connection
+          if (!open()) return;
           // No pong since the last ping: gone even if the socket has not noticed.
           if (!answered) {
             failed = new Error(`${plane.name} stopped answering`);
@@ -450,7 +456,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
             return;
           }
           answered = false;
-          socket.send("ping");
+          if (!safeSendText(socket, "ping")) return;
           askPending();
         });
       });
@@ -587,10 +593,32 @@ function tool(s: CloudState, plane: ProviderSpec, socket: WebSocket, body: any) 
   // Locked, the control plane pushes no tools: a gateway the lock names calls them itself (mesh/tools.ts).
   const run = plane.tools && s.locked() === null ? s.toolCalls : null;
   const reply = (response: unknown) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "tool_result", id: body.id, response }));
+    if (socket.readyState !== WebSocket.OPEN) return;
+    let frame: string;
+    try {
+      frame = JSON.stringify({ type: "tool_result", id: body.id, response });
+    } catch (error) {
+      frame = JSON.stringify({
+        type: "tool_result",
+        id: body.id,
+        response: { ok: false, error: { code: "internal_error", message: error instanceof Error ? error.message : String(error) } },
+      });
+    }
+    safeSendText(socket, frame);
   };
   if (run === null) reply({ ok: false, error: { code: "unavailable", message: "this station takes no device tools now" } });
-  else run(body.request).then(reply, (e) => reply({ ok: false, error: { code: "invalid_request", message: (e as Error).message } }));
+  else {
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(run(body.request));
+    } catch (e) {
+      reply({ ok: false, error: { code: "invalid_request", message: e instanceof Error ? e.message : String(e) } });
+      return;
+    }
+    void pending
+      .then(reply)
+      .catch((e) => reply({ ok: false, error: { code: "invalid_request", message: e instanceof Error ? e.message : String(e) } }));
+  }
 }
 
 const ORG_RPC_MAX_INFLIGHT = 16;
@@ -603,11 +631,21 @@ function orgRpc(s: CloudState, plane: ProviderSpec, socket: WebSocket, body: any
   if (typeof body.id !== "string" || body.id.length === 0 || body.id.length > 128) return;
   const reply = (status: number, payload: unknown) => {
     if (socket.readyState !== WebSocket.OPEN) return;
-    let frame = JSON.stringify({ type: "org_rpc_reply", id: body.id, status, body: payload });
+    let frame: string;
+    try {
+      frame = JSON.stringify({ type: "org_rpc_reply", id: body.id, status, body: payload });
+    } catch (error) {
+      frame = JSON.stringify({
+        type: "org_rpc_reply",
+        id: body.id,
+        status: 500,
+        body: { error: error instanceof Error ? error.message : "org_rpc_failed" },
+      });
+    }
     if (Buffer.byteLength(frame, "utf8") > ORG_RPC_MAX_REPLY_BYTES) {
       frame = JSON.stringify({ type: "org_rpc_reply", id: body.id, status: 502, body: { error: "reply_too_large" } });
     }
-    socket.send(frame);
+    safeSendText(socket, frame);
   };
   if (plane.provider !== "stillfail" || s.removed() || s.state?.org?.managed !== true || s.state.org.mode !== "agent") {
     reply(403, { error: "org_managed_agent_only" });
@@ -628,21 +666,35 @@ function orgRpc(s: CloudState, plane: ProviderSpec, socket: WebSocket, body: any
     return;
   }
   orgRpcInflight.set(socket, active + 1);
+  let finished = false;
   const done = () => {
+    if (finished) return;
+    finished = true;
     const cur = orgRpcInflight.get(socket) ?? 1;
     if (cur <= 1) orgRpcInflight.delete(socket);
     else orgRpcInflight.set(socket, cur - 1);
   };
-  run({ method: body.method, params: body.params, actor: body.actor }).then(
-    (res) => {
+  let pending: Promise<{ status: number; body: unknown }>;
+  try {
+    pending = Promise.resolve(run({ method: body.method, params: body.params, actor: body.actor }));
+  } catch (e) {
+    done();
+    reply(500, { error: e instanceof Error ? e.message : String(e ?? "org_rpc_failed") });
+    return;
+  }
+  void pending
+    .then((res) => {
       done();
-      reply(res.status, res.body);
-    },
-    (e) => {
+      if (res === null || typeof res !== "object" || typeof res.status !== "number") {
+        reply(500, { error: "org_rpc_failed" });
+      } else {
+        reply(res.status, res.body);
+      }
+    })
+    .catch((e) => {
       done();
-      reply(500, { error: (e as Error)?.message ?? "org_rpc_failed" });
-    },
-  );
+      reply(500, { error: e instanceof Error ? e.message : String(e ?? "org_rpc_failed") });
+    });
 }
 
 /// The cloud says the station is out of its workspace: marked in cloud.json, kept through restarts. Its write failing
