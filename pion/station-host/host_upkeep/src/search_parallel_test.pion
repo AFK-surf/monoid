@@ -479,7 +479,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
       [f_said]
     }
   }
-  let serial_res = file_search_query(
+  let (serial_res, _) = file_search_query(
     FileSearchState::new(),
     home,
     [],
@@ -560,7 +560,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
       helper=Some(par_helper),
       world=Some(w),
       spot_runner=Some(SpotRunner::Mock(ask_ch)),
-    )
+    ).0
   })
   let par_json = match par_res { Some(j) => base_codec::json_stringify(j); None => panic("expected parallel group") }
   debug_assert(all_four_seen.load() == 1, "all 3 mdfind branches and Helper must run concurrently")
@@ -621,7 +621,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
       helper=Some(ro_helper),
       world=Some(w),
       spot_runner=Some(SpotRunner::Mock(ask_ch_ro)),
-    )
+    ).0
   })
   let ro_paths = fs_hit_paths(ro_res)
   debug_assert(ro_both.load() == 1, "read-only open_pinned mdfind and Helper must run concurrently")
@@ -646,7 +646,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
   let walk_state = FileSearchState::new()
   let walk_stop = host_runtime::CancelToken::new()
   let now_calls = [0]
-  let walk_res = file_search_query(
+  let (walk_res, _) = file_search_query(
     walk_state,
     home,
     [],
@@ -700,7 +700,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
     spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
   }
-  let (fin_g, fin_hit) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
+  let (fin_g, fin_hit, _) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
   debug_assert(fin_hit && fin_g.is_none(), "finish_preflight must propagate rank_deadline_hit when already past deadline")
   debug_assert(sp_slots_running(GLOBAL_FILE_SEARCH) == 0, "finish_preflight must leave GLOBAL_FILE_SEARCH slot count at 0")
 
@@ -1015,7 +1015,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
   // 1) rank_deadline_hit mid-loop with non-empty group caches only as incomplete (hidden from again=false).
   let k_rank = "p2b-r3-rank-hit"
   let wl_tick = [0]
-  let (g_rank, hit_rank) = file_search_finish_preflight(
+  let (g_rank, hit_rank, _) = file_search_finish_preflight(
     make_pre(k_rank, false, false, false), [], false, stop, 1000L,
     fn() -> Int64 { wl_tick[0] = wl_tick[0] + 1; if wl_tick[0] == 1 { 999L } else { 1000L } },
   )
@@ -1023,14 +1023,14 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
 
   // 2) helper_left with non-empty group caches only as incomplete.
   let k_helper = "p2b-r3-helper-left"
-  let (g_helper, hit_helper) = file_search_finish_preflight(
+  let (g_helper, hit_helper, _) = file_search_finish_preflight(
     make_pre(k_helper, false, false, false), [], true, stop, 5000L, fn() -> Int64 { 1000L },
   )
   debug_assert(g_helper.is_some() && !hit_helper && !has_complete_key(k_helper) && has_incomplete_key(k_helper), "helper_left must cache only as incomplete")
 
   // 3) spot_deadline_hit with non-empty group caches only as incomplete.
   let k_spot = "p2b-r3-spot-hit"
-  let (g_spot, hit_spot) = file_search_finish_preflight(
+  let (g_spot, hit_spot, _) = file_search_finish_preflight(
     make_pre(k_spot, false, false, true), [], false, stop, 5000L, fn() -> Int64 { 1000L },
   )
   debug_assert(g_spot.is_some() && !hit_spot && !has_complete_key(k_spot) && has_incomplete_key(k_spot), "spot_deadline_hit must cache only as incomplete")
@@ -1059,7 +1059,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
   let pre_to = match pre_to_opt { Some(p) => p; None => panic("missing preflight") }
   debug_assert(pre_to.left && pre_to.cut, "mdfind timeout must set pre.left=true and pre.cut=true")
   let to_key = pre_to.key
-  let (g_md, _) = file_search_finish_preflight(pre_to, [], false, stop, 5000L, fn() -> Int64 { 1000L })
+  let (g_md, _, _) = file_search_finish_preflight(pre_to, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   debug_assert(g_md.is_some() && !has_complete_key(to_key) && has_incomplete_key(to_key), "mdfind timeout must cache only as incomplete on preflight path")
 
   // 5) Serial file_search_query with SpotRunner::Mock timeout caches only as incomplete (again=false still re-searches), while clean result caches as complete.
@@ -1079,7 +1079,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     ser_res = file_search_query(
       ser_state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L },
       until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ser_ch)),
-    )
+    ).0
   })
   let ser_only_inc = ser_state.found.with_lock(fn(m) {
     let mut ok = m.length() == 1
@@ -1101,7 +1101,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     ok_res = file_search_query(
       ser_state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L },
       until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ok_ch)),
-    )
+    ).0
   })
   let ser_full = ser_state.found.with_lock(fn(m) {
     let mut ok = m.length() == 1
@@ -1150,7 +1150,7 @@ test "p2b r3: P2-4 production preflight merges DB + 3x Spotlight + Helper in nam
   debug_assert(pre_ord.raw_paths.to_array() == [f_name, f_said, f_app], "preflight raw_paths must keep name->said->apps order")
   // Stop ranking right after 3 items to prove Helper is appended strictly after name, said, apps.
   let cut_tick = [0]
-  let (cut_g, cut_hit) = file_search_finish_preflight(
+  let (cut_g, cut_hit, _) = file_search_finish_preflight(
     pre_ord, [f_doc], false, host_runtime::CancelToken::new(), 5000L,
     fn() -> Int64 { cut_tick[0] = cut_tick[0] + 1; if cut_tick[0] <= 3 { 1000L } else { 5000L } },
     state=FileSearchState::new(),
@@ -1269,7 +1269,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
   let early_key = file_search_cache_key([word], asker, true, 2, false, [], norm_protect)
   drop_key(early_key)
   let before_len = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { m.length() })
-  let g1 = file_search_query(
+  let (g1, _) = file_search_query(
     GLOBAL_FILE_SEARCH, home, [], [], false, [word], asker, 2, stop,
     fn() -> Int64 { 1000L }, until_ms=Some(5000L),
   )
@@ -1279,7 +1279,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
   // Remove the directory and advance past KEPT_MS: again=true must still return the cached group without re-walking.
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
   let again_now_calls = [0]
-  let g2 = file_search_query(
+  let (g2, _) = file_search_query(
     GLOBAL_FILE_SEARCH, home, [], [], false, [word], asker_again, 2, stop,
     fn() -> Int64 { again_now_calls[0] = again_now_calls[0] + 1; 1000L + FILE_SEARCH_KEPT_MS + 1L },
     until_ms=Some(20000L),
@@ -1318,7 +1318,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
   debug_assert(pre.left && !pre.cut, "preflight walk_files stopped_early sets left=true and cut=false")
   let pre_key = pre.key
   drop_key(pre_key)
-  let (pg, phit) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L })
+  let (pg, phit, _) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   debug_assert(!phit && match pg { Some(g) => base_codec::json_get(g, "more") is Some(Bool(true)); None => false }, "preflight stopped_early reports more=true without rank deadline hit")
   debug_assert(has_key(pre_key), "preflight stopped_early must populate GLOBAL_FILE_SEARCH.found")
   drop_key(pre_key)
@@ -1380,7 +1380,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
     spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
   }
-  let (cg, chit) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
+  let (cg, chit, _) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   let pre_cut_inc = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {
     match m.get(k_pre_cut) {
       Some(e) => e.incomplete

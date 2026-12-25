@@ -273,7 +273,7 @@ fn search_query_with_meta(
                         0L
                       }
                       let fin_t0 = clock_monotonic_us()
-                      let (fg, rank_deadline_hit, fstats) = file_search_finish_preflight_with_stats(pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state)
+                      let (fg, rank_deadline_hit, fstats) = file_search_finish_preflight(pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state)
                       let fin_raw_ms = (clock_monotonic_us() - fin_t0) / 1000L
                       let fin_ms = if fin_raw_ms < 0L { 0L } else { fin_raw_ms }
                       file_ms = pre.spot_ms + (extra_us / 1000L) + fin_ms

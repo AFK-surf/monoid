@@ -23,14 +23,14 @@ test "file search cache: empty and incomplete results cached for again=true only
   let asker_new = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: false }
   let asker_again = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: true }
 
-  let r1 = file_search_query(state1, home1, [], [], false, ["nonexistentword"], asker_new, 10, stop, fn() -> Int64 { t1 }, until_ms=Some(5000L))
+  let (r1, _) = file_search_query(state1, home1, [], [], false, ["nonexistentword"], asker_new, 10, stop, fn() -> Int64 { t1 }, until_ms=Some(5000L))
   debug_assert(r1.is_none(), "initial empty search returns None")
 
   // Add a matching file. again=true within 60s must reuse the cached 0-hit result without re-walking.
   let added1 = fs_mkfile(home1 + "/docs/nonexistentword.txt", "now present")
   t1 = 1000L + FILE_SEARCH_KEPT_MS + 500L
   let clock_calls = [0]
-  let r1_again = file_search_query(
+  let (r1_again, _) = file_search_query(
     state1, home1, [], [], false, ["nonexistentword"], asker_again, 10, stop,
     fn() -> Int64 { clock_calls[0] = clock_calls[0] + 1; t1 },
     until_ms=Some(t1 + 5000L),
@@ -40,7 +40,7 @@ test "file search cache: empty and incomplete results cached for again=true only
 
   // Reuse must NOT refresh `at`: advance to 1000L + 60000L + 1L (past original at, within 60s of t1).
   t1 = 1000L + FILE_SEARCH_ASKED_AGAIN_MS + 1L
-  let r1_expired = file_search_query(state1, home1, [], [], false, ["nonexistentword"], asker_again, 10, stop, fn() -> Int64 { t1 }, until_ms=Some(t1 + 5000L))
+  let (r1_expired, _) = file_search_query(state1, home1, [], [], false, ["nonexistentword"], asker_again, 10, stop, fn() -> Int64 { t1 }, until_ms=Some(t1 + 5000L))
   debug_assert(fs_hit_paths(r1_expired).contains(added1), "again=true past original 60s TTL re-walks and finds new file")
   let _ = remove_tree_under_root(station_sys::tmpdir(), home1)
 
@@ -54,7 +54,7 @@ test "file search cache: empty and incomplete results cached for again=true only
   // Start an in-flight prefix search "pla" for the same typist "dev1".
   // If empty cached entry mistakenly sets `guessed=true`, effective_typist becomes None and "pla" would NOT be cancelled.
   let (pla_id, pla_tok) = state2.begin_typing(Some("dev1"), "pla")
-  let r2_human = file_search_query(state2, home2, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 2000L }, until_ms=Some(7000L))
+  let (r2_human, _) = file_search_query(state2, home2, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 2000L }, until_ms=Some(7000L))
   state2.end_typing(pla_id)
   debug_assert(host_runtime::cancelled(pla_tok), "again=false with empty cached entry must keep effective_typist and cancel prefix search")
   debug_assert(fs_hit_paths(r2_human).contains(added2), "again=false within 5s must bypass empty cached entry and find new file")
@@ -69,7 +69,7 @@ test "file search cache: empty and incomplete results cached for again=true only
     }
   }
   let state3 = FileSearchState::new()
-  let r3_full = file_search_query(state3, home3, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 1000L }, until_ms=Some(5000L))
+  let (r3_full, _) = file_search_query(state3, home3, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 1000L }, until_ms=Some(5000L))
   debug_assert(fs_hit_paths(r3_full).contains(good3), "initial complete search finds good3")
   // At t=25000L (within 60s, past 20s guess window), again=false runs and times out before finding anything.
   let cut_ticks = [0]
@@ -79,7 +79,7 @@ test "file search cache: empty and incomplete results cached for again=true only
     until_ms=Some(30000L),
   )
   // At t=26000L, again=true must still receive the complete result good3 (not overwritten by incomplete).
-  let r3_again = file_search_query(state3, home3, [], [], false, ["plan"], asker_again, 10, stop, fn() -> Int64 { 26000L }, until_ms=Some(31000L))
+  let (r3_again, _) = file_search_query(state3, home3, [], [], false, ["plan"], asker_again, 10, stop, fn() -> Int64 { 26000L }, until_ms=Some(31000L))
   debug_assert(fs_hit_paths(r3_again).contains(good3), "incomplete search must not overwrite valid 60s complete result")
   let _ = remove_tree_under_root(station_sys::tmpdir(), home3)
 
@@ -157,7 +157,7 @@ test "file search cache: empty and incomplete results cached for again=true only
     visited: 12, max_depth: 2, read_bytes: 48L, hit_visit_cap: false,
     spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
   }
-  let (g5_cut, _) = file_search_finish_preflight(pre5_cut, [], false, stop, 2200L, fn() -> Int64 { 2200L }, state=state5)
+  let (g5_cut, _, _) = file_search_finish_preflight(pre5_cut, [], false, stop, 2200L, fn() -> Int64 { 2200L }, state=state5)
   debug_assert(g5_cut.is_none(), "0-hit cut preflight returns None")
 
   // Now run search_query_with_meta with again=true within 60s and plenty of deadline remaining:
@@ -230,7 +230,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     state=state1, clock=Some(FileSearchClock::new(2000L)), home_override=Some(home1), use_spot_override=Some(false),
   )
   let _ = gate1.recv()
-  let (g1, _, stats1) = file_search_finish_preflight_with_stats(pre1, [], false, stop, 10000L, fn() -> Int64 { 2000L }, state=state1)
+  let (g1, _, stats1) = file_search_finish_preflight(pre1, [], false, stop, 10000L, fn() -> Int64 { 2000L }, state=state1)
   state1.end_typing(pla_id)
   debug_assert(host_runtime::cancelled(pla_tok), "preflight again=false with incomplete cached entry must cancel same-typist prefix search")
   debug_assert(!stats1.from_cache && stats1.complete && fs_hit_paths(g1).contains(added1), "preflight again=false bypasses incomplete cache and finds file")
@@ -249,7 +249,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
     spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
   }
-  let _ = file_search_finish_preflight_with_stats(pre_inc1, [], false, stop, 26200L, fn() -> Int64 { 26200L }, state=state1)
+  let _ = file_search_finish_preflight(pre_inc1, [], false, stop, 26200L, fn() -> Int64 { 26200L }, state=state1)
   // Check cache still holds complete entry from t=2000L.
   let gate_chk : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
   let pre_chk = file_search_preflight_with(
@@ -257,7 +257,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     state=state1, clock=Some(FileSearchClock::new(27000L)), home_override=Some(home1), use_spot_override=Some(false),
   )
   let _ = gate_chk.recv()
-  let (g_chk, _, stats_chk) = file_search_finish_preflight_with_stats(pre_chk, [], false, stop, 35000L, fn() -> Int64 { 27000L }, state=state1)
+  let (g_chk, _, stats_chk) = file_search_finish_preflight(pre_chk, [], false, stop, 35000L, fn() -> Int64 { 27000L }, state=state1)
   debug_assert(stats_chk.from_cache && !stats_chk.cached_incomplete && stats_chk.complete && fs_hit_paths(g_chk).contains(added1), "preflight incomplete must not overwrite valid 60s complete entry")
 
   // Past 60s from t=2000L (t=70000L): incomplete finish CAN replace expired complete entry.
@@ -273,14 +273,14 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
     spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
   }
-  let _ = file_search_finish_preflight_with_stats(pre_inc2, [], false, stop, 71200L, fn() -> Int64 { 71200L }, state=state1)
+  let _ = file_search_finish_preflight(pre_inc2, [], false, stop, 71200L, fn() -> Int64 { 71200L }, state=state1)
   let gate_chk2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
   let pre_chk2 = file_search_preflight_with(
     w, dir1, viewer, ImmArray::from_array(["plan"]), 10, stop, 80000L, Some("dev1"), true, gate_chk2,
     state=state1, clock=Some(FileSearchClock::new(72000L)), home_override=Some(home1), use_spot_override=Some(false),
   )
   let _ = gate_chk2.recv()
-  let (g_chk2, _, stats_chk2) = file_search_finish_preflight_with_stats(pre_chk2, [], false, stop, 80000L, fn() -> Int64 { 72000L }, state=state1)
+  let (g_chk2, _, stats_chk2) = file_search_finish_preflight(pre_chk2, [], false, stop, 80000L, fn() -> Int64 { 72000L }, state=state1)
   debug_assert(g_chk2.is_none() && stats_chk2.from_cache && stats_chk2.cached_incomplete && !stats_chk2.complete, "expired complete entry can be replaced by incomplete entry")
 
   // 3) Protected directory check still blocks cached incomplete partial-hit entry on again=true.

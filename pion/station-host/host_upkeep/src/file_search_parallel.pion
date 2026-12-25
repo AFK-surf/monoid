@@ -568,7 +568,7 @@ fn file_search_release_preflight(pre : FileSearchPreflight, state : FileSearchSt
   }
 }
 
-fn file_search_finish_preflight_with_stats(
+fn file_search_finish_preflight(
   pre : FileSearchPreflight,
   helper_paths : Array[String],
   helper_left : Bool,
@@ -634,17 +634,4 @@ fn file_search_finish_preflight_with_stats(
     cached_incomplete: false,
   }
   (res, rank_deadline_hit, stats)
-}
-
-fn file_search_finish_preflight(
-  pre : FileSearchPreflight,
-  helper_paths : Array[String],
-  helper_left : Bool,
-  stop : host_runtime::CancelToken,
-  deadline : Int64,
-  now_ms : () -> Int64,
-  state : FileSearchState = GLOBAL_FILE_SEARCH,
-) -> (Option[base_codec::Json], Bool) {
-  let (res, hit, _) = file_search_finish_preflight_with_stats(pre, helper_paths, helper_left, stop, deadline, now_ms, state=state)
-  (res, hit)
 }

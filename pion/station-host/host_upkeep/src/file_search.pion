@@ -863,7 +863,7 @@ fn file_search_lookup_cache(
   (visible_kept, guessed, hit)
 }
 
-fn file_search_query_with_stats(
+fn file_search_query(
   state : FileSearchState,
   home : String,
   protect : Array[String],
@@ -1044,44 +1044,6 @@ fn file_search_query_with_stats(
     file_search_store_cache(state, key, t_now, result_json, incomplete)
   }
   (res, stats)
-}
-
-fn file_search_query(
-  state : FileSearchState,
-  home : String,
-  protect : Array[String],
-  pinned : Array[String],
-  personal_on : Bool,
-  words : Array[String],
-  asker : FileSearchAsker,
-  limit : Int,
-  stop : host_runtime::CancelToken,
-  now : () -> Int64,
-  spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
-  helper : Option[FileSearchHelper] = None,
-  walk_ms : Int64 = FILE_SEARCH_MS,
-  until_ms : Option[Int64] = None,
-  world~ : Option[World] = None,
-  spot_runner~ : Option[SpotRunner] = None,
-) -> Option[base_codec::Json] {
-  file_search_query_with_stats(
-    state,
-    home,
-    protect,
-    pinned,
-    personal_on,
-    words,
-    asker,
-    limit,
-    stop,
-    now,
-    spotlight=spotlight,
-    helper=helper,
-    walk_ms=walk_ms,
-    until_ms=until_ms,
-    world~,
-    spot_runner~,
-  ).0
 }
 
 let GLOBAL_FILE_SEARCH : FileSearchState = FileSearchState::new()

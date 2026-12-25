@@ -125,7 +125,7 @@ fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : 
   }
 }
 
-fn search_files_group_with_stats(
+fn search_files_group_with(
   data : String,
   home_env : Option[String],
   cfg_text : Option[String],
@@ -164,7 +164,7 @@ fn search_files_group_with_stats(
     typist: eff_typist,
     again: again,
   }
-  Ok(file_search_query_with_stats(
+  Ok(file_search_query(
     state,
     home,
     protected_search_dirs_from(data, cfg_text),
@@ -182,45 +182,6 @@ fn search_files_group_with_stats(
     world~,
     spot_runner~,
   ))
-}
-
-fn search_files_group_with(
-  data : String,
-  home_env : Option[String],
-  cfg_text : Option[String],
-  viewer : UpkeepViewer,
-  words : Array[String],
-  limit : Int,
-  stop : host_runtime::CancelToken,
-  deadline : Int64,
-  state : FileSearchState = GLOBAL_FILE_SEARCH,
-  now : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
-  typist : Option[String] = None,
-  again : Bool = false,
-  spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
-  helper : Option[FileSearchHelper] = None,
-  world~ : Option[World] = None,
-  spot_runner~ : Option[SpotRunner] = None,
-) -> Result[Option[base_codec::Json], String] {
-  let (g, _) = search_files_group_with_stats(
-    data,
-    home_env,
-    cfg_text,
-    viewer,
-    words,
-    limit,
-    stop,
-    deadline,
-    state=state,
-    now=now,
-    typist=typist,
-    again=again,
-    spotlight=spotlight,
-    helper=helper,
-    world~,
-    spot_runner~,
-  )?
-  Ok(g)
 }
 
 fn search_files_group_stats(
@@ -258,7 +219,7 @@ fn search_files_group_stats(
       None => host_shim::now_ms()
     }
   }
-  search_files_group_with_stats(
+  search_files_group_with(
     data,
     home_env,
     cfg_text,
