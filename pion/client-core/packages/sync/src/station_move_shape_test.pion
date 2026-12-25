@@ -22,7 +22,7 @@ fn sms_view(done : Int, moving : Bool) -> core_bus::TypedStationMoveView {
   }
   let targets = [core_bus::TypedMoveTarget::{ station: "st2", name: "Elm", free: "2 GB", why: "w", light: "l" }]
   let size = if moving { Some(core_bus::TypedMoveSize::{ light: "1 MB", full: "2 MB", measuring: true }) } else { None }
-  present::move_shown(raw, present::MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets, can_move: true, size }, "zh")
+  present::move_shown(raw, present::MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets, can_move: true, full_only: moving, size }, "zh")
 }
 
 /// `v` without what it says none of (`null`), which a field left out says as well.

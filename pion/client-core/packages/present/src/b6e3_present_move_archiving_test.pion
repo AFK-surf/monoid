@@ -766,7 +766,7 @@ test "b6e3 move-topic: move_why, move_free_text, module ordering, third-station 
     "{\"id\":\"settings\",\"needs\":[],\"done\":0,\"total\":1,\"items\":[],\"more\":null}" +
     "],\"moving\":null,\"stopped\":[],\"last\":null}",
   )
-  let v_ord = move_shown(raw_order, MoveAsked::{ to: "st2", to_name: "mini", module: "", targets: [], can_move: true, size: None }, "zh")
+  let v_ord = move_shown(raw_order, MoveAsked::{ to: "st2", to_name: "mini", module: "", targets: [], can_move: true, full_only: false, size: None }, "zh")
   let ord_ids : Array[String] = []
   for m in v_ord.modules.items {
     ord_ids.push(m.id)
@@ -784,7 +784,7 @@ test "b6e3 move-topic: move_why, move_free_text, module ordering, third-station 
     "{\"id\":\"k3\",\"label\":\"草稿\",\"state\":\"stopped\",\"waitsFor\":\"accounts p-kimi\",\"needs\":[]}" +
     "],\"more\":null}]}",
   )
-  let v_waits = move_shown(raw_waits, MoveAsked::{ to: "st2", to_name: "mini", module: "chats", targets: [], can_move: true, size: None }, "zh")
+  let v_waits = move_shown(raw_waits, MoveAsked::{ to: "st2", to_name: "mini", module: "chats", targets: [], can_move: true, full_only: false, size: None }, "zh")
   let w_items = v_waits.modules.items[1].items.items
   b6e3_pm_must(w_items[0].state_text == "在「lab」", "at lab")
   b6e3_pm_must(w_items[1].state_text == "已停，等「Kimi Code」（在「mini」）" && w_items[1].action == "move" && w_items[1].note == "把「Kimi Code」迁回这里：在账号那一行", "waitsAt mini")
@@ -801,17 +801,17 @@ test "b6e3 move-topic: move_why, move_free_text, module ordering, third-station 
     "{\"id\":\"k3\",\"label\":\"草稿\",\"state\":\"moving\",\"needs\":[]}" +
     "],\"more\":null}]}",
   )
-  let v_turn = move_shown(raw_turn, MoveAsked::{ to: "st2", to_name: "mini", module: "chats", targets: [], can_move: true, size: None }, "zh")
+  let v_turn = move_shown(raw_turn, MoveAsked::{ to: "st2", to_name: "mini", module: "chats", targets: [], can_move: true, full_only: false, size: None }, "zh")
   let t_items = v_turn.modules.items[1].items.items
   b6e3_pm_must(t_items[0].state_text == "正在等这一轮对话结束" && t_items[1].state_text == "正在从「mini」迁来，等「mini」应答" && t_items[2].state_text == "迁移中", "moving waits")
-  let v_lent = move_shown(raw_turn, MoveAsked::{ to: "st2", to_name: "mini", module: "accounts", targets: [], can_move: true, size: None }, "zh")
+  let v_lent = move_shown(raw_turn, MoveAsked::{ to: "st2", to_name: "mini", module: "accounts", targets: [], can_move: true, full_only: false, size: None }, "zh")
   let l_item = v_lent.modules.items[0].items.items[0]
   b6e3_pm_must(l_item.state_text == "在这里，「mini」可借用" && l_item.action == "move", "lentTo")
 }
 
 test "move-topic: 没有要迁移的 is said only where the station has modules and none holds a thing" {
   let shown = fn(modules : String, lang : String) {
-    move_shown(b6e3_pm_parse("{\"modules\":[" + modules + "],\"moving\":null,\"stopped\":[],\"last\":null}"), MoveAsked::{ to: "st2", to_name: "Elm", module: "", targets: [], can_move: true, size: None }, lang)
+    move_shown(b6e3_pm_parse("{\"modules\":[" + modules + "],\"moving\":null,\"stopped\":[],\"last\":null}"), MoveAsked::{ to: "st2", to_name: "Elm", module: "", targets: [], can_move: true, full_only: false, size: None }, lang)
   }
   let some = "{\"id\":\"chats\",\"needs\":[],\"done\":1,\"total\":3,\"items\":[],\"more\":null}"
   let none = "{\"id\":\"jobs\",\"needs\":[],\"done\":0,\"total\":0,\"items\":[],\"more\":null}"
@@ -828,7 +828,7 @@ test "move-topic: a number past what a double holds is said as 0, so a browser s
   let raw = b6e3_pm_parse(
     "{\"modules\":[{\"id\":\"chats\",\"needs\":[],\"done\":0,\"total\":1,\"items\":[{\"id\":\"k1\",\"label\":\"A\",\"state\":\"moving\",\"progress\":{\"done\":1e500,\"total\":10,\"unit\":\"bytes\"}}],\"more\":null}],\"moving\":null,\"stopped\":[],\"last\":null}",
   )
-  let v = move_shown(raw, MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets: [], can_move: true, size: None }, "zh")
+  let v = move_shown(raw, MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets: [], can_move: true, full_only: false, size: None }, "zh")
   let (name, text) = core_bus::view_text(core_bus::TypedView::StationMove(v))
   b6e3_pm_must(core_bus::view_read(name, text) is Some(_), "unread: " + text)
   match v.modules.items[0].items.items[0].progress {

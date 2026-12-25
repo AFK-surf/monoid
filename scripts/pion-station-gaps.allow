@@ -491,6 +491,7 @@ words station.login.consoleUnreadable | 2026-12-24 | no CLI's file is read back:
 words station.login.kimiUnreadable | 2026-12-24 | no CLI's file is read back: the station signs in itself and accounts_kimi.pion write_kimi says station.login.homeFailed
 words station.machine.unreadable | 2026-12-24 | no other process reads the machine's login: profiles_pace.pion finish_adopt_machine_profile_id reads it itself and says what it found
 words station.move.previousStill | 2026-12-24 | never so: no actor starts before the process before is gone (host_main lifecycle.pion wait_for_owner)
+words station.move.running | 2026-12-25 | said as station.move.why.anotherRunning: host_sessions move.pion MoveHandle::start_turn (no move page hint)
 words station.move.stoppedHeld | 2026-12-24 | said as station.move.why.stopping: move_handover_hooks.pion hold_all_for_move_with, within host_upkeep handover_out.pion stayed
 words station.move.stoppedMidway | 2026-12-24 | said as station.move.why.stopping: move_ask.pion ask_station, within host_upkeep handover_out.pion stayed
 words station.notice.cannotStart | 2026-12-24 | said as station.notice.failedWhy with the reason: turn_notices.pion failed_turn_notice_payload
