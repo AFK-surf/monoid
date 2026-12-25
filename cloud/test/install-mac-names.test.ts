@@ -3,7 +3,7 @@
 // person turned off in 登录项与扩展.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { installScript } from "../src/install.ts";
@@ -239,6 +239,104 @@ test("where the script cannot be written the service stays as it was, and starts
     assert.equal(s.read("station").ProgramArguments[0], s.named);
     assert.equal(statSync(s.named).mode & 0o111, 0o111);
     assert.match(readFileSync(s.named, "utf8"), /^exec /m);
+  } finally {
+    s.m.done();
+  }
+});
+
+/** A disk that takes nothing more where `at` (a shell pattern) is: a copy there is cut short, and says so. */
+const full = (s: ReturnType<typeof mac>, at: string) => {
+  const cp = join(s.m.root, "stub", "cp");
+  writeFileSync(cp, `#!/bin/sh\nfor to; do :; done\ncase "$to" in ${at}) : > "$to"; exit 1 ;; esac\nexec /bin/cp "$@"\n`, { mode: 0o755 });
+  return () => rmSync(cp);
+};
+
+test("one named already whose script is lost and cannot be written goes back to the old name only where it is allowed", () => {
+  const s = mac();
+  try {
+    s.install(installScript(MONOID), ["tok"]);
+    const was = readFileSync(s.plist("station"), "utf8");
+    rmSync(s.named);
+    full(s, "*/service/*");
+    // Turned off: the old name would be a new one to macOS, and allowed. Installed again or updated, the plist stays.
+    writeFileSync(s.off, "");
+    s.pack("two");
+    const failed = s.m.run(["tok"], { STILLFAIL_DATA: s.data }, installScript(MONOID));
+    assert.equal(failed.status, 1, failed.out);
+    assert.equal(readFileSync(s.plist("station"), "utf8"), was);
+    assert.equal(readFileSync(join(s.data, "app", "VERSION"), "utf8"), "one\n");
+    assert.equal(s.update(installScript(MONOID), "three").status, 0);
+    assert.equal(readFileSync(s.plist("station"), "utf8"), was);
+    // Allowed: it starts by the release's own command.
+    rmSync(s.off);
+    s.pack("four");
+    s.install(installScript(MONOID), ["tok"]);
+    assert.equal(s.read("station").ProgramArguments[0], s.old);
+  } finally {
+    s.m.done();
+  }
+});
+
+test("a plist that is a link is replaced whole where it is kept, and stays a link", () => {
+  const s = mac();
+  try {
+    s.install(before(MONOID), ["tok"]);
+    const kept = join(s.m.home, "dot files");
+    mkdirSync(kept);
+    renameSync(s.plist("station"), join(kept, "real.plist"));
+    // A link to a link, each said from where it is.
+    symlinkSync("real.plist", join(kept, "station.plist"));
+    symlinkSync("../../dot files/station.plist", s.plist("station"));
+    const was = readFileSync(join(kept, "real.plist"), "utf8");
+    const freed = full(s, "*/'dot files'/*|*/LaunchAgents/*");
+    assert.equal(s.update(installScript(MONOID), "two").status, 0);
+    assert.equal(readFileSync(join(kept, "real.plist"), "utf8"), was);
+    freed();
+    assert.equal(s.update(installScript(MONOID), "three").status, 0);
+    assert.equal(s.read("station").ProgramArguments[0], s.named);
+    for (const link of [s.plist("station"), join(kept, "station.plist")]) assert.ok(lstatSync(link).isSymbolicLink(), link);
+    assert.ok(lstatSync(join(kept, "real.plist")).isFile());
+    assert.deepEqual(readdirSync(kept).sort(), ["real.plist", "station.plist"]);
+  } finally {
+    s.m.done();
+  }
+});
+
+test("a plist that says it already is not written: a full disk does not make a station put back one that is not", () => {
+  const s = mac();
+  try {
+    s.install(installScript(MONOID), ["tok"]);
+    const { ino } = lstatSync(s.plist("station"));
+    full(s, "*/LaunchAgents/*");
+    s.pack("two");
+    s.install(installScript(MONOID), ["tok"]);
+    assert.equal(lstatSync(s.plist("station")).ino, ino);
+    // Another definition (its PATH) cannot be written: the release before is back, and started.
+    s.pack("three");
+    const failed = s.m.run(["tok"], { STILLFAIL_DATA: s.data, PATH: `${join(s.m.root, "stub")}:/opt/own:/usr/bin:/bin:/usr/sbin:/sbin` }, installScript(MONOID));
+    assert.equal(failed.status, 1, failed.out);
+    assert.ok(!failed.out.includes(`${s.data}/app`), failed.out);
+    assert.equal(readFileSync(join(s.data, "app", "VERSION"), "utf8"), "two\n");
+    assert.equal(lstatSync(s.plist("station")).ino, ino);
+    assert.ok(existsSync(join(s.loaded, "build.monoid.station")));
+  } finally {
+    s.m.done();
+  }
+});
+
+test("a directory where the script is to be is no script: the service keeps the name it has", () => {
+  const s = mac();
+  try {
+    s.install(before(MONOID), ["tok"]);
+    mkdirSync(s.named, { recursive: true });
+    for (const version of ["two", "three"]) {
+      assert.equal(s.update(installScript(MONOID), version).status, 0);
+      assert.equal(s.read("station").ProgramArguments[0], s.old);
+      assert.deepEqual(readdirSync(s.named), []);
+    }
+    s.install(installScript(MONOID), ["tok"]);
+    assert.equal(s.read("station").ProgramArguments[0], s.old);
+    assert.deepEqual(readdirSync(join(s.data, "service")), ["monoid"]);
   } finally {
     s.m.done();
   }

@@ -950,18 +950,30 @@ prune_node() {
 # In WSL, none of Windows' (a Windows npm's \`claude\` there would run Windows' Node).
 agent_path=$(printf '%s' "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/usr/bin:/bin" | tr ':' '\n' | awk -v wsl="$wsl" 'NF && !(wsl && index($0, "/mnt/") == 1) && !seen[$0]++' | paste -sd: -)
 # Whether the station's service is to start by the product's name (the file $launch_dir/$launch_name) rather than the
-# release's own command: a new one, one that does already, and one allowed in 登录项与扩展 (1, macOS's word). macOS keeps
-# a new record, allowed, for a new name, so one a person turned off there keeps the name it has, running or not: this
-# never turns it on again.
-named_launch() {
-  [ -n "$launch_name" ] && { [ ! -f "$plist" ] || grep -qF "<string>$(xml "$launch_dir/$launch_name")</string>" "$plist" || [ "$(osascript -l JavaScript -e 'function run(a) { ObjC.import("ServiceManagement"); return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(a[0])) }' "$plist" 2>/dev/null)" = 1 ]; }
-}
-# A plist put in place whole, or the one before left as it is (a full disk, the power gone).
+# release's own command: a new one, one that does already ($launch_named), and one allowed in 登录项与扩展 ($launch_on,
+# macOS's word for it, 1, as it is before anything is stopped). macOS keeps a new record, allowed, for a new name, so one
+# a person turned off there keeps the name it has, running or not: this never turns it on again.
+launch_named=""
+launch_on=""
+if [ -n "$launch_name" ] && [ -f "$plist" ]; then
+  ! grep -qF "<string>$(xml "$launch_dir/$launch_name")</string>" "$plist" || launch_named=yes
+  launch_on=$(osascript -l JavaScript -e 'function run(a) { ObjC.import("ServiceManagement"); return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(a[0])) }' "$plist" 2>/dev/null) || launch_on=""
+fi
+named_launch() { [ -n "$launch_name" ] && { [ ! -f "$plist" ] || [ -n "$launch_named" ] || [ "$launch_on" = 1 ]; }; }
+# A plist put in place whole, or the one before left as it is (a full disk, the power gone). One that says so already is
+# not written; one kept elsewhere, a link, is replaced where it is (no \`readlink -f\`: an older macOS has none).
 put_plist() {
-  # (one kept elsewhere, a link: written where it is)
-  if [ -L "$2" ]; then cat "$1" > "$2"; return; fi
-  pp_part="$(dirname "$2")/.$(basename "$2").$$"
-  if cp "$1" "$pp_part" 2>/dev/null && cmp -s "$1" "$pp_part" && { sync || true; } && mv -f "$pp_part" "$2"; then return 0; fi
+  ! cmp -s "$1" "$2" || return 0
+  pp_to=$2
+  pp_links=0
+  while [ -L "$pp_to" ]; do
+    pp_links=$((pp_links + 1))
+    [ "$pp_links" -le 32 ] && pp_link=$(readlink "$pp_to") || return 1
+    case "$pp_link" in /*) pp_to=$pp_link ;; *) pp_to="$(dirname "$pp_to")/$pp_link" ;; esac
+  done
+  [ ! -d "$pp_to" ] || return 1
+  pp_part="$(dirname "$pp_to")/.$(basename "$pp_to").$$"
+  if cp "$1" "$pp_part" 2>/dev/null && cmp -s "$1" "$pp_part" && { sync || true; } && mv -f "$pp_part" "$pp_to"; then return 0; fi
   rm -f "$pp_part"
   return 1
 }
@@ -992,15 +1004,20 @@ put_launcher() {
 service=\${0%/*}
 exec "\${service%/*}/app/bin/stillfail" "$@"
 LAUNCHER
-  [ ! -x "$station_program" ] || ! cmp -s "$tmp/launcher" "$station_program" || return 0
+  [ ! -f "$station_program" ] || [ ! -x "$station_program" ] || ! cmp -s "$tmp/launcher" "$station_program" || return 0
+  # (into a directory of that name, mv would put it there and say it went well)
+  [ ! -d "$station_program" ] || return 1
   if mkdir -p "$launch_dir" 2>/dev/null && cp "$tmp/launcher" "$pl_part" 2>/dev/null && chmod 755 "$pl_part" && cmp -s "$tmp/launcher" "$pl_part" && [ -x "$pl_part" ] && { sync || true; } && mv -f "$pl_part" "$station_program"; then return 0; fi
   rm -f "$pl_part"
   return 1
 }
-# With no such script, the service starts the release's own command as before; the next update tries again.
+# With no such script, the service starts the release's own command as before; the next update tries again. But one that
+# has the product's name already and is not allowed is left as it is, and this fails: the name before would be a new
+# one to macOS, allowed.
 ready_launcher() {
   [ "$station_program" != "$app/bin/stillfail" ] || return 0
   put_launcher && return 0
+  [ -z "$launch_named" ] || [ "$launch_on" = 1 ] || return 1
   station_program="$app/bin/stillfail"
   cp "$tmp/service.unnamed" "$tmp/service"
 }
