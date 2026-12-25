@@ -308,7 +308,7 @@ fn lease_archive(
 ) -> Option[ImmArray[String]] {
   if host_runtime::cancelled(owner.stop) || owner.active.contains(key) || owner.warm.contains(key) || has_suspended_turn(owner, key) ||
   owner.waiting.contains(key) || owner.cmft.has_settling(key) || has_auth_recheck_waiter(owner, key) ||
-  owner.rooms.held(key) || owner.rooms.writing(key) || moving_here(owner, key) || !archive_matches(db, key, at, ws) { return None }
+  owner.rooms.held(key) || owner.rooms.writing(key) || moving_here(owner, key) || coming_here(owner, key) || !archive_matches(db, key, at, ws) { return None }
   let paths : Map[String, Bool] = Map::new()
   if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool {
     if j.session == key { return true }
@@ -524,18 +524,27 @@ fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
     Some(d) => d
     None => { self.finish(Some(scan), ArchiveStep::Retry); return }
   }
-  if self.clear_moved(w, db) {
-    db.close()
-    self.finish(Some(scan), ArchiveStep::More)
-    return
+  // (with the disk low the archived ones go first: nothing waits for them)
+  let low = relieve_disk_is_low(fn() -> Option[(Int64, Int64)] { host_upkeep::disk_space(self.data) }, paused=fn() -> Bool { host_upkeep::read_disk_low_paused(self.data) })
+  if !low {
+    if self.clear_moved(w, db) is None {
+      db.close()
+      self.finish(Some(scan), ArchiveStep::More)
+      return
+    }
   }
   let (outcome, changed) = self.inspect(w, db, scan)
-  db.close()
-  if outcome is Done(_) {
-    let invalidated = changed || host_runtime::cancelled(self.stop) || host_upkeep::archive_watermark_gen() != scan.watermark_gen
-    self.finish_done(scan, outcome, invalidated)
-  } else {
-    self.finish(Some(scan), outcome)
+  match outcome {
+    Done(due) => {
+      let next = match self.clear_moved(w, db) { Some(at) => at; None => self.now + ARCHIVE_RETRY_MS }
+      db.close()
+      let invalidated = changed || host_runtime::cancelled(self.stop) || host_upkeep::archive_watermark_gen() != scan.watermark_gen
+      self.finish_done(scan, ArchiveStep::Done(Some(match due { Some(at) if at < next => at; _ => next })), invalidated)
+    }
+    _ => {
+      db.close()
+      self.finish(Some(scan), outcome)
+    }
   }
 }
 
@@ -545,21 +554,22 @@ fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key :
   release_room(box, rooms, key, "empty")
 }
 
-// Asks the sessions actor to lease a room to this worker; None too, `lost` told, where it takes no more requests.
-fn EmptyWorkspaceJob::lease(
+// Asks the sessions actor for a room, answered with `none` too, `lost` told, where it takes no more requests.
+fn EmptyWorkspaceJob::lease[T](
   self : EmptyWorkspaceJob,
-  request : (Channel[Option[ImmArray[String]]]) -> Request,
+  request : (Channel[T]) -> Request,
+  none : () -> T,
   lost : () -> Unit,
-) -> Option[ImmArray[String]] {
-  let reply : Channel[Option[ImmArray[String]]] = Channel::new(1)
+) -> T {
+  let reply : Channel[T] = Channel::new(1)
   if !self.box.try_send(request(reply)) {
     lost()
-    return None
+    return none()
   }
   wake()
   // A posted request must settle, including during shutdown, so no granted
   // lease can be abandoned between the actor's decision and the reply.
-  reply.recv().unwrap_or(None)
+  match reply.recv() { Some(got) => got; None => none() }
 }
 
 fn EmptyWorkspaceJob::empty(self : EmptyWorkspaceJob, w : World, key : String, room : String, ws : String) -> Bool {
@@ -574,29 +584,35 @@ fn EmptyWorkspaceJob::empty(self : EmptyWorkspaceJob, w : World, key : String, r
   ok
 }
 
-// One room a moved chat left here, read through or cleared (moved_rooms.pion): false with none to look at now.
-fn EmptyWorkspaceJob::clear_moved(self : EmptyWorkspaceJob, w : World, db : sql_db::Db) -> Bool {
+// One step over the rooms moved chats left here (moved_rooms.pion): None with more to do in the pass, else when the next
+// pass is due.
+fn EmptyWorkspaceJob::clear_moved(self : EmptyWorkspaceJob, w : World, db : sql_db::Db) -> Option[Int64] {
   let mut kept : Option[MovedRooms] = None
   self.progress.with_lock(fn(p) {
     kept = p.moved
     p.moved = None
   })
-  let rooms = kept.unwrap_or(MovedRooms::new())
+  // (a changed number of days is another pass)
+  let rooms = match kept { Some(r) if r.age == self.age => r; _ => MovedRooms::new(self.age) }
   let cache = SessionPathsCache::new()
   let more = rooms.step(
     db,
     self.stop,
     self.now,
-    self.age,
-    fn(room : String) -> Result[Unit, Int64] { moved_room_idle(w, self.stop, room, self.age, self.now) },
-    fn(key : String, at : Int64, ws : String, idle : (String) -> Bool) -> ArchiveVisit {
+    fn(room : String) -> MovedUse { moved_room_use(w, self.stop, room, self.age, self.now) },
+    fn(key : String, at : Int64, path : String, room : String, look : MovedLook) -> MovedNext {
+      self.lease(
+        fn(reply : Channel[MovedNext]) -> Request { Request::LeaseMoved(key, at, path, room, self.age, look, reply) },
+        fn() -> MovedNext { MovedNext::Wait(false) },
+        fn() -> Unit {},
+      )
+    },
+    fn(key : String, at : Int64, ws : String, lease : (String, Int64, String, String) -> Option[ImmArray[String]], idle : (String) -> Bool) -> ArchiveVisit {
       visit_archive_classified(
         db, self.stop, self.data, key, at, ws, false,
         fn() -> Option[(Int64, Int64)] { None },
         fn(_ : String, room : String) -> Bool { host_upkeep::holds_more(room) },
-        fn(k : String, a : Int64, path : String, room : String) -> Option[ImmArray[String]] {
-          self.lease(fn(reply : Channel[Option[ImmArray[String]]]) -> Request { Request::LeaseMoved(k, a, path, room, self.age, reply) }, fn() -> Unit {})
-        },
+        lease,
         fn(k : String, room : String) -> Unit { release_archive(self.box, self.rooms, k, room) },
         fn(k : String, room : String, path : String) -> Bool { self.empty(w, k, room, path) },
         self.age, cache=Some(cache), idle=idle,
@@ -604,7 +620,7 @@ fn EmptyWorkspaceJob::clear_moved(self : EmptyWorkspaceJob, w : World, db : sql_
     },
   )
   self.progress.with_lock(fn(p) { p.moved = Some(rooms) })
-  more
+  if more { None } else { Some(rooms.next_at) }
 }
 
 fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> (ArchiveStep, Bool) {
@@ -613,7 +629,11 @@ fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::
   let holds = fn(_key : String, room : String) -> Bool { host_upkeep::holds_more(room) }
   let mut retry = false
   let lease = fn(key : String, at : Int64, ws : String, room : String) -> Option[ImmArray[String]] {
-    self.lease(fn(reply : Channel[Option[ImmArray[String]]]) -> Request { Request::LeaseArchive(key, at, ws, room, reply) }, fn() -> Unit { retry = true })
+    self.lease(
+      fn(reply : Channel[Option[ImmArray[String]]]) -> Request { Request::LeaseArchive(key, at, ws, room, reply) },
+      fn() -> Option[ImmArray[String]] { None },
+      fn() -> Unit { retry = true },
+    )
   }
   let release = fn(key : String, room : String) -> Unit {
     release_archive(self.box, self.rooms, key, room)

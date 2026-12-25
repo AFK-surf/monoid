@@ -1,6 +1,6 @@
 // What a chat that runs here left on the stations it moved from, one row a station: its agent is told of each once, with
 // its next turn, before that station clears them (`host_sessions` moved_rooms.pion). `left_at` is when it left that
-// station, so leaving it again is told anew. `said_at` marks what a prompt carried, `told_at` what a turn took: a row
+// station, so leaving it again is told anew, as is a row let go of (`left_files_forget`). `said_at` marks what a prompt carried, `told_at` what a turn took: a row
 // written between the two is not marked told unsaid.
 
 import "base_codec"
@@ -12,27 +12,31 @@ let LEFT_FILES_DDL : String =
 "  said_at INTEGER, told_at INTEGER, PRIMARY KEY (session, station)" +
 ")"
 
-/// When the agent of `session` was told of what it left on `station` at `left_at`; None while it was not, `text` kept
-/// for its next turn.
-pub fn left_files_told(
-  db : sql_db::Db,
-  session : String,
-  station : String,
-  left_at : Int64,
-  text : String,
-) -> Result[Option[Int64], sql_db::SqlError] {
-  if !db.has_schema("table", "left_files")? { let _ = db.run(LEFT_FILES_DDL, [])? }
-  let key = [base_codec::json_str(session), base_codec::json_str(station)]
-  match db.first("SELECT left_at, told_at FROM left_files WHERE session = ?1 AND station = ?2", key)? {
-    Some(r) if row_i64(r, "left_at") == left_at => return Ok(row_i64_opt(r, "told_at"))
-    _ => ()
+/// Whether the agent of `session` is to be told of what it left on `station` at `left_at` (None: no), and when it was.
+pub fn left_files_told(db : sql_db::Db, session : String, station : String, left_at : Int64) -> Result[Option[Option[Int64]], sql_db::SqlError] {
+  if !db.has_schema("table", "left_files")? { return Ok(None) }
+  match db.first("SELECT left_at, told_at FROM left_files WHERE session = ?1 AND station = ?2", [base_codec::json_str(session), base_codec::json_str(station)])? {
+    Some(r) if row_i64(r, "left_at") == left_at => Ok(Some(row_i64_opt(r, "told_at")))
+    _ => Ok(None)
   }
+}
+
+/// Keeps `text` for the next turn of `session`, unless that of this `left_at` is kept or was told.
+pub fn left_files_tell(db : sql_db::Db, session : String, station : String, left_at : Int64, text : String) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "left_files")? { let _ = db.run(LEFT_FILES_DDL, [])? }
   let _ = db.run(
     "INSERT INTO left_files (session, station, left_at, text) VALUES (?1, ?2, ?3, ?4)" +
-    " ON CONFLICT (session, station) DO UPDATE SET left_at = ?3, text = ?4, said_at = NULL, told_at = NULL",
-    [key[0], key[1], base_codec::json_int64(left_at), base_codec::json_str(text)],
+    " ON CONFLICT (session, station) DO UPDATE SET left_at = ?3, text = ?4, said_at = NULL, told_at = NULL WHERE left_at <> ?3",
+    [base_codec::json_str(session), base_codec::json_str(station), base_codec::json_int64(left_at), base_codec::json_str(text)],
   )?
-  Ok(None)
+  Ok(())
+}
+
+/// What `session` left on `station` is in use there: it is told anew before those files go.
+pub fn left_files_forget(db : sql_db::Db, session : String, station : String) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "left_files")? { return Ok(()) }
+  let _ = db.run("DELETE FROM left_files WHERE session = ?1 AND station = ?2", [base_codec::json_str(session), base_codec::json_str(station)])?
+  Ok(())
 }
 
 /// What `session` is still to be told it left elsewhere, "" with nothing; marked as said at `now`, told only once the turn

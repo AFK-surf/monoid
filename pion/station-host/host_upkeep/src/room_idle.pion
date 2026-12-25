@@ -53,34 +53,50 @@ pub fn room_changed_since(t : host_runtime::CancelToken, room : String, since : 
   RoomChange::Still
 }
 
-/// Whether a process runs in `room`, or runs a program of it. True too where the processes cannot be read; Windows keeps
-/// a directory in use from being removed by itself.
+/// Whether a process runs in `room`, runs a program of it, names a path of it in its arguments or holds a file of it open.
+/// True too where the processes cannot be read, as on Windows.
 pub fn room_has_process(w : World, t : host_runtime::CancelToken, room : String) -> Bool {
-  // (a process's paths are said with no link in them)
+  // (a process's paths are said with no link in them; its arguments as they were given)
+  let named = room
   let room = real(room).unwrap_or(room)
+  // (the room's own lock is this station's, held as it looks)
+  let lock = room + "/archive.lock"
+  let inside = fn(path : String) -> Bool { path != lock && within(path, room) }
+  let names_it = fn(args : String) -> Bool { args.contains(room + "/") || args.contains(named + "/") }
   match station_sys::os_name() {
     "linux" => {
       let names = match station_sys::read_dir("/proc") { Some(xs) => xs; None => return true }
       for name in names {
         if sql_db::parse_int64_strict(name).is_none() { continue }
-        for link in ["cwd", "exe"] {
-          match station_sys::readlink("/proc/" + name + "/" + link) {
-            Some(p) if within(p, room) => return true
+        let of = "/proc/" + name
+        let links = [of + "/cwd", of + "/exe"]
+        // (another user's are not said)
+        for fd in station_sys::read_dir(of + "/fd").unwrap_or([]) { links.push(of + "/fd/" + fd) }
+        for link in links {
+          match station_sys::readlink(link) {
+            Some(p) if inside(p) => return true
             _ => ()
           }
         }
+        if let Ok(args) = station_sys::read_file_strict(of + "/cmdline") { if names_it(args.to_string()) { return true } }
       }
       false
     }
-    "darwin" => match command(w, t, ["sh", "-c", "lsof -w -n -P -d cwd,txt -Fn 2>/dev/null; [ $? -le 1 ]"], 30000) {
-      Ok(text) => {
-        for line in text.split("\n") {
-          if line.starts_with("n") && within(line.slice(1, line.length()), room) { return true }
-        }
-        false
+    "darwin" => {
+      match command(w, t, ["ps", "-axww", "-o", "command="], 30000) {
+        Ok(text) => if names_it(text) { return true }
+        Err(_) => return true
       }
-      Err(_) => true
+      match command(w, t, ["sh", "-c", "lsof -w -n -P -Fn 2>/dev/null; [ $? -le 1 ]"], 60000) {
+        Ok(text) => {
+          for line in text.split("\n") {
+            if line.starts_with("n") && inside(line.slice(1, line.length())) { return true }
+          }
+          false
+        }
+        Err(_) => true
+      }
     }
-    _ => false
+    _ => true
   }
 }

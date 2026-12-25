@@ -8,9 +8,9 @@ import "station_sys"
 
 let MRT_DAY : Int64 = 86400000L
 
-fn mrt_ask(key : String, left_at : Int64) -> base_codec::Json {
+fn mrt_ask(key : String, left_at : Int64, say~ : String = "") -> base_codec::Json {
   base_codec::json_obj([
-    ("method", base_codec::json_str("session.left")), ("session", base_codec::json_str(key)), ("name", base_codec::json_str("pool-1")),
+    ("method", base_codec::json_str("session.left")), ("session", base_codec::json_str(key)), ("say", base_codec::json_str(say)), ("name", base_codec::json_str("pool-1")),
     ("path", base_codec::json_str("/data/sessions/chat/c-1/workspace")), ("leftAt", base_codec::json_int64(left_at)),
     ("keepMs", base_codec::json_int64(MRT_DAY)),
   ])
@@ -33,8 +33,8 @@ fn mrt_handed(db : sql_db::Db, key : String, station : String, at : Int64) -> Un
   )
 }
 
-fn mrt_answer(db : sql_db::Db, key : String, left_at : Int64, now : Int64) -> String {
-  match peer_left(db, "ws-1", "ws-1", "st-old", mrt_ask(key, left_at), now) {
+fn mrt_answer(db : sql_db::Db, key : String, left_at : Int64, now : Int64, say~ : String = "") -> String {
+  match peer_left(db, "ws-1", "ws-1", "st-old", mrt_ask(key, left_at, say=say), now) {
     Ok(v) => base_codec::json_stringify(v)
     Err(e) => "refused: " + e.message
   }
@@ -54,39 +54,47 @@ test "moved rooms: the chat's station says when its agent was told of the files,
   debug_assert(mrt_answer(db, "chat:gone-on", 10L, 5000L) == "{\"movedTo\":\"st-next\"}", "moved on")
   debug_assert(peer_left(db, "ws-1", "ws-2", "st-old", mrt_ask("chat:live", 10L), 5000L).is_err(), "another workspace's chat is none")
 
+  let untold = "{\"toldFor\":null,\"toTell\":false}"
+  let to_tell = "{\"toldFor\":null,\"toTell\":true}"
+  debug_assert(mrt_answer(db, "chat:live", 10L, 5000L) == untold, "only asked: nothing is kept to be said")
   debug_assert(station_store::say_left_files(db, "chat:live", 1L).unwrap_or("?") == "", "nothing to say yet")
-  debug_assert(mrt_answer(db, "chat:live", 10L, 5000L) == "{\"toldFor\":null}", "asked: kept for its next turn")
+  debug_assert(mrt_answer(db, "chat:live", 10L, 5000L, say="tell") == to_tell, "out of use: kept for its next turn")
   debug_assert(station_store::mark_left_files_told(db, "chat:live", 5500L).is_ok(), "a turn that did not say it")
-  debug_assert(mrt_answer(db, "chat:live", 10L, 5600L) == "{\"toldFor\":null}", "told only once it was said")
+  debug_assert(mrt_answer(db, "chat:live", 10L, 5600L) == to_tell, "told only once it was said")
   let said = station_store::say_left_files(db, "chat:live", 6000L).unwrap_or("")
   debug_assert(said.contains("station pool-1") && said.contains("/data/sessions/chat/c-1/workspace/" + ROOM_KEEP) && said.contains("24 hours"), said)
   // (one asked of while the turn that says the first is starting is not told by it)
-  debug_assert(
-    station_store::left_files_told(db, "chat:live", "st-older", 3L, "other") is Ok(None), "another station's",
-  )
+  debug_assert(station_store::left_files_tell(db, "chat:live", "st-older", 3L, "other").is_ok(), "another station's")
   debug_assert(station_store::mark_left_files_told(db, "chat:live", 7000L).is_ok(), "the turn took it")
-  debug_assert(mrt_answer(db, "chat:live", 10L, 9000L) == "{\"toldFor\":2000}", "told")
+  debug_assert(mrt_answer(db, "chat:live", 10L, 9000L) == "{\"toldFor\":2000,\"toTell\":false}", "told")
+  debug_assert(mrt_answer(db, "chat:live", 10L, 9000L, say="tell") == "{\"toldFor\":2000,\"toTell\":false}", "told once")
   debug_assert(station_store::say_left_files(db, "chat:live", 9100L).unwrap_or("") == "other", "the first said once, the other still to say")
-  debug_assert(mrt_answer(db, "chat:live", 11L, 9200L) == "{\"toldFor\":null}", "left there again: told anew")
+  debug_assert(mrt_answer(db, "chat:live", 11L, 9200L) == untold, "left there again: another time")
+  debug_assert(mrt_answer(db, "chat:live", 10L, 9300L, say="used") == untold, "in use again: what it was told is over")
+  debug_assert(mrt_answer(db, "chat:live", 10L, 9400L, say="tell") == to_tell, "told anew")
   db.close()
   eab_rm_rf(base)
 }
 
 test "moved rooms: only a fresh word that its agent was told a day ago, or its chat long archived, lets a room go" {
-  let word = fn(told : Int64, archived : Int64) -> MovedWord {
-    MovedWord::{ left_at: 1L, asked_at: 0L, heard_at: 100L, told_for: told, archived_for: archived }
+  let word = fn(told : Int64, to_tell : Bool, archived : Int64) -> MovedWord {
+    MovedWord::{ left_at: 1L, asked_at: 0L, heard_at: 100L, told_for: told, to_tell: to_tell, archived_for: archived }
   }
   let week = 7L * MRT_DAY
-  debug_assert(!MovedWord::asked(1L, 0L).lets_go(1L, week, 100L), "not answered")
-  debug_assert(!word(-1L, -1L).lets_go(1L, week, 100L), "not told")
-  debug_assert(!word(MRT_DAY - 1L, -1L).lets_go(1L, week, 100L), "told less than a day ago")
-  debug_assert(word(MRT_DAY, -1L).lets_go(1L, week, 100L), "told a day ago")
-  debug_assert(!word(MRT_DAY, -1L).lets_go(2L, week, 100L), "of another time it left")
-  debug_assert(!word(MRT_DAY, -1L).lets_go(1L, week, 101L + MOVED_WORD_MS), "an old word")
-  debug_assert(!word(-1L, week - 1L).lets_go(1L, week, 100L) && word(-1L, week).lets_go(1L, week, 100L), "archived there")
+  let next = fn(word : MovedWord) -> String { match word.next(week) { Wait(_) => "wait"; Look => "look"; Leased(_) => "go" } }
+  debug_assert(next(word(-1L, false, -1L)) == "look", "not told: looked at first")
+  debug_assert(next(word(-1L, true, -1L)) == "wait", "to be told with its next turn")
+  debug_assert(next(word(MRT_DAY - 1L, false, -1L)) == "wait", "told less than a day ago")
+  debug_assert(next(word(MRT_DAY, false, -1L)) == "go", "told a day ago")
+  debug_assert(next(word(MRT_DAY, false, week - 1L)) == "wait" && next(word(-1L, false, week)) == "go", "archived there")
+  let heard = word(MRT_DAY, false, -1L)
+  debug_assert(heard.fresh(1L, 100L) && !heard.fresh(2L, 100L), "of another time it left")
+  debug_assert(!heard.fresh(1L, 101L + MOVED_WORD_MS), "an old word")
+  debug_assert(!MovedWord::asked(1L, 0L).fresh(1L, 0L), "not answered")
 }
 
-// Runs the archive sweep's job to its end, the actor letting go the rooms in `let_go`; returns the rooms asked of.
+// Runs the archive sweep's job to its end, the actor answering what each room's station would; returns what it was asked,
+// `<key>:<what was found>`.
 fn mrt_run(w : World, db : sql_db::Db, waits : WaitPool, owner : TurnOwner, jobs : station_jobs::JobManager, now : Int64, let_go : Array[String]) -> Array[String] {
   let asked : Array[String] = []
   for _ in 0..<64 {
@@ -101,9 +109,14 @@ fn mrt_run(w : World, db : sql_db::Db, waits : WaitPool, owner : TurnOwner, jobs
       })
       while true {
         match owner.box.receive() {
-          Some(Request::LeaseMoved(key, at, ws, room, _, reply)) => {
-            asked.push(key)
-            let _ = reply.send(if let_go.contains(key) { lease_archive(db, jobs, owner, key, at, ws, room) } else { None })
+          Some(Request::LeaseMoved(key, at, ws, room, _, look, reply)) => {
+            asked.push(key + (match look { NotYet => ""; Idle => ":idle"; InUse => ":used" }))
+            let _ = reply.send(match look {
+              NotYet => if let_go.contains(key) {
+                match lease_archive(db, jobs, owner, key, at, ws, room) { Some(paths) => MovedNext::Leased(paths); None => MovedNext::Wait(false) }
+              } else { MovedNext::Look }
+              _ => MovedNext::Wait(false)
+            })
           }
           Some(Request::Release(key)) => owner.rooms.end(key)
           Some(Request::LeaseArchive(_, _, _, _, reply)) => { let _ = reply.send(None) }
@@ -145,22 +158,25 @@ test "moved rooms: what a chat left here is cleared once out of use and its stat
   let going = room("going", 5L)
   let untold = room("untold", 4L)
   let kept = room("kept", 3L)
+  let kept_untold = room("kept-untold", 2L)
   let just_left = room("just-left", real_now + 2L * MRT_DAY)
-  debug_assert(station_sys::write_file_mode(kept + "/" + ROOM_KEEP, "".to_bytes()), "keep")
+  for ws in [kept, kept_untold] { debug_assert(station_sys::write_file_mode(ws + "/" + ROOM_KEEP, "".to_bytes()), "keep") }
   let still = fn(ws : String) -> Bool { station_sys::stat_raw(ws + "/src/work.txt").is_some() }
   let ok = ["going", "kept", "just-left"]
 
-  // Written to a moment ago: none is due, whatever its station says.
+  // Written to a moment ago: none is due, whatever its station says, and no agent is told.
   let first = mrt_run(w, db, waits, owner, jobs, real_now + 1000L, ok)
-  debug_assert(first.contains("going") && !first.contains("just-left"), "asked of those that left a day ago: " + first.join(","))
+  debug_assert(first.contains("going:used") && !first.contains("just-left"), "asked of those that left a day ago: " + first.join(","))
+  debug_assert(first.contains("untold") && !first.contains("untold:idle"), "in use: its agent is not told: " + first.join(","))
   debug_assert(still(going) && still(untold) && still(kept), "in use: kept")
 
   // Two days on, nothing changed.
-  let _ = mrt_run(w, db, waits, owner, jobs, real_now + 2L * MRT_DAY, ok)
+  let then = mrt_run(w, db, waits, owner, jobs, real_now + 2L * MRT_DAY, ok)
   debug_assert(!still(going) && !(station_sys::stat_raw(going + "/src").is_some()), "cleared")
   debug_assert(station_sys::stat_raw(going + "/uploads/sent.png").is_some(), "what was sent in the chat stays")
-  debug_assert(still(untold), "its agent not told: kept")
-  debug_assert(still(kept), "marked to be kept: kept")
+  debug_assert(still(untold) && then.contains("untold:idle"), "its agent not told: kept, and told now: " + then.join(","))
+  debug_assert(still(kept) && then.contains("kept:used"), "marked to be kept: kept")
+  debug_assert(still(kept_untold) && !then.contains("kept-untold:idle"), "marked to be kept: nobody is told")
   debug_assert(still(just_left), "left a moment ago: kept")
   debug_assert(!owner.rooms.held("going") && !owner.rooms.held("kept"), "every lease let go")
 
@@ -172,10 +188,64 @@ test "moved rooms: what a chat left here is cleared once out of use and its stat
   eab_rm_rf(base)
 }
 
-test "moved rooms: a process running in a room holds it" (w : World) {
+test "moved rooms: a pass that asked a station looks again soon, and one with no answer in an hour" {
+  let base = cs_scratch("mrt-pass")
+  let db = wt_setup_db(base)
+  mrt_session(db, "chat:one", "/w/one", "handed:ws-1", base_codec::json_null())
+  mrt_handed(db, "chat:one", "st-new", 1L)
+  let rooms = MovedRooms::new(MRT_DAY)
+  let t = host_runtime::CancelToken::new()
+  let pass = fn(now : Int64, next : MovedNext) -> Bool {
+    rooms.step(
+      db, t, now, fn(_ : String) -> MovedUse { MovedUse::Idle },
+      fn(_ : String, _ : Int64, _ : String, _ : String, _ : MovedLook) -> MovedNext { next },
+      fn(key : String, at : Int64, ws : String, lease : (String, Int64, String, String) -> Option[ImmArray[String]], _ : (String) -> Bool) -> ArchiveVisit {
+        let _ = lease(key, at, ws, "/w/one-room")
+        ArchiveVisit::Skipped
+      },
+    )
+  }
+  let now = 10L * MRT_DAY
+  debug_assert(!pass(now, MovedNext::Wait(true)) && rooms.next_at == now + MOVED_SOON_MS, "asked")
+  debug_assert(!pass(now + MOVED_SOON_MS, MovedNext::Wait(false)) && rooms.next_at == now + MOVED_SOON_MS + MOVED_PASS_MS, "nothing to wait for")
+  db.close()
+  eab_rm_rf(base)
+}
+
+test "moved rooms: a chat being handed back here keeps what its room holds" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("mrt-back")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let h = MoveHandle::new_inert(data)
+  let owner = TurnOwner::{ ..wt_test_owner(data), moves: Some(h) }
+  let room = data + "/sessions/chat/back"
+  debug_assert(station_sys::mkdir_p(room + "/workspace"), "mkdir")
+  mrt_session(db, "back", room + "/workspace", "handed:ws-1", base_codec::json_null())
+  mrt_handed(db, "back", "st-new", 5L)
+  let lease = fn() -> Bool { lease_archive(db, jobs, owner, "back", 5L, room + "/workspace", room).is_some() }
+  debug_assert(!lease(), "what comes in is not known yet")
+  h.shown.coming.with_lock(fn(idx) { idx.loaded = true; idx.coming.set("in-1", ["other", "back"]) })
+  debug_assert(!lease(), "coming back")
+  h.shown.coming.with_lock(fn(idx) { let _ = idx.coming.remove("in-1") })
+  debug_assert(lease(), "that hand-over over")
+  db.close()
+  eab_rm_rf(base)
+}
+
+test "moved rooms: a process that runs in a room or holds a file of it open holds it" (w : World) {
   station_sys::set_world(w)
   let here = match station_sys::realpath(".") { Some(p) if station_sys::os_name() != "win32" => p; _ => return }
   let t = host_runtime::CancelToken::new()
   debug_assert(host_upkeep::room_has_process(w, t, here), "this process runs there")
-  debug_assert(!host_upkeep::room_has_process(w, t, here + "/no-such-room"), "none runs there")
+  let base = cs_scratch("mrt-open")
+  let room = station_sys::realpath(base).unwrap_or(base)
+  let held = match station_sys::flock_try_nofollow(room + "/archive.lock", true) { Acquired(l) => l; _ => panic("lock") }
+  debug_assert(!host_upkeep::room_has_process(w, t, room), "its own lock is no use of it")
+  let other = match station_sys::flock_try_nofollow(room + "/data.db", true) { Acquired(l) => l; _ => panic("open") }
+  debug_assert(host_upkeep::room_has_process(w, t, room), "a file open in it")
+  let _ = other.unlock()
+  let _ = held.unlock()
+  eab_rm_rf(base)
 }

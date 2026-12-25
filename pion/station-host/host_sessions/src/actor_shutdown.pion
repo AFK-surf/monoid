@@ -51,7 +51,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     SelfStarted(_,_,reply) => { let _ = reply.send(None) }
     RemoteUpkeep(task) => task.finish(false)
     LeaseArchive(_, _, _, _, ch) => { let _ = ch.send(None) }
-    LeaseMoved(_, _, _, _, _, ch) => { let _ = ch.send(None) }
+    LeaseMoved(_, _, _, _, _, _, ch) => { let _ = ch.send(MovedNext::Wait(false)) }
     Lease(_,_,_,ch) => { let _ = ch.send(false) }
     Hold(_,ch) => { let _ = ch.send(false) }
     HoldAllOrWait(ks,ch) => { let _ = ch.send(HoldOutcome::Busy(ks)) }
