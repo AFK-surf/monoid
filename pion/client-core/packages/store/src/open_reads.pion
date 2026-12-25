@@ -1062,3 +1062,38 @@ fn preserve_projections(
     }
   }
 }
+
+let SESSIONS_LISTED : String = "SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord"
+
+/// Each session its station lists by its key, in its order, with its summary's text as it is now, and the text its row
+/// holds under it where the one now is held in memory alone.
+pub fn sessions_listed_texts(db : sql::Sql, st : String) -> sql::SqlResult[Array[(String, String, Option[String])]] {
+  let out : Array[(String, String, Option[String])] = []
+  let vol = session_volatile_map(db)
+  match db.query_each(SESSIONS_LISTED, [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    let row = r.col_opt_text(1).unwrap_or("")
+    match session_volatile_lookup(vol, st, key) {
+      Some(now) => out.push((key, now, Some(row)))
+      None => out.push((key, row, None))
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(out)
+  }
+}
+
+/// The sessions its station lists, in its order (the `sessions` list).
+pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let vol = session_volatile_map(db)
+  let _ = db.query_each(SESSIONS_LISTED, [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    match parsed_opt(session_volatile_in(vol, st, r.col_text(0), r.col_opt_text(1))) {
+      Some(v) => out.push(v)
+      None => ()
+    }
+    true
+  })
+  out
+}

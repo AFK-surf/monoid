@@ -1,0 +1,311 @@
+// A station's sessions list brought up to date by what changed of it (`cc_session_list.pion`), on real SQLite.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let SLC_PATH : String = "/changed/sessions"
+
+struct SlcRig {
+  rt : effect::Runtime
+  s : sqlite_shell::SqliteShell
+  station : ChStation
+  core : ClientCore
+  st : String
+  said : Array[Bool]
+}
+
+fn slc_rig(name : String, list : String) -> SlcRig {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = ChStation::new()
+  s.seed_empty_account(name)
+  let core = css_real_core(rt, css_real_db(s, name), station)
+  css_list(core, list)
+  SlcRig::{ rt, s, station, core, st: ch_st("st1"), said: [] }
+}
+
+fn SlcRig::read(self : SlcRig) -> Unit {
+  self.core.sessions_read(self.st, done=Some(fn(ok : Bool) -> Unit { self.said.push(ok) }))
+  let _ = self.rt.run_ready()
+}
+
+fn SlcRig::answer(self : SlcRig, method : String, path : String, status : Int, body : String) -> Unit {
+  self.station.answer(method, path, status, body)
+  let _ = self.rt.run_ready()
+}
+
+fn SlcRig::changes(self : SlcRig, body : String) -> Unit { self.answer("POST", SLC_PATH, 200, body) }
+
+fn SlcRig::listed(self : SlcRig) -> String { listed_summaries(self.core.db, self.st) }
+
+fn SlcRig::over(self : SlcRig) -> Unit {
+  self.core.stop()
+  self.s.dispose()
+}
+
+fn slc_held(rows : Array[String]) -> String {
+  let fields : Array[(String, base_codec::Json)] = []
+  for r in rows {
+    let j = pk_json(r)
+    fields.push((ch_s(j, "key"), base_codec::json_str(protocol::digest(j))))
+  }
+  base_codec::json_stringify(base_codec::json_obj([("held", base_codec::json_obj(fields))]))
+}
+
+let SLC_A : String = "{\"key\":\"a\",\"title\":\"One 你好 😀\",\"cost\":0.1,\"turns\":3,\"lastActiveAt\":1700000000123}"
+let SLC_B : String = "{\"key\":\"b\",\"title\":\"Two\",\"nested\":{\"z\":1,\"a\":[1.5,null,true]}}"
+let SLC_C : String = "{\"key\":\"c\",\"title\":\"Three\"}"
+
+test "session changes: the rows held are offered by digest and an unchanged list writes no row" {
+  let r = slc_rig("slc-same", "[" + SLC_A + "," + SLC_B + "]")
+  r.read()
+  ch_must(r.station.body_of("POST", SLC_PATH) == slc_held([SLC_A, SLC_B]), "each held row's digest by its key")
+  ch_must(r.station.count("GET", "/sessions") == 0, "the whole list is not asked")
+  let start = r.s.ran.length()
+  r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[]}")
+  ch_must(r.said == [true] && r.core.transcripts.sessions_listed.get(r.st) == Some(true), "listed")
+  ch_must(co_ran(r.s, start, "INSERT INTO session") == 0 && co_ran(r.s, start, "UPDATE session") == 0, "nothing written")
+  ch_must(r.listed() == "[" + SLC_A + "," + SLC_B + "]", "the list as it was")
+  r.over()
+}
+
+test "session changes: a row changed, one new, one gone and a new order make the station's list" {
+  let r = slc_rig("slc-moved", "[" + SLC_A + "," + SLC_B + "," + SLC_C + "]")
+  r.read()
+  r.changes("{\"order\":[\"d\",\"c\",\"a\"],\"rows\":[{\"key\":\"d\",\"title\":\"New\"},{\"key\":\"a\",\"title\":\"Renamed\"}]}")
+  ch_must(r.said == [true], "published")
+  ch_must(r.listed() == "[{\"key\":\"d\",\"title\":\"New\"}," + SLC_C + ",{\"key\":\"a\",\"title\":\"Renamed\"}]", "the station's list")
+  // The next read offers what was just kept.
+  r.read()
+  ch_must(r.station.body_of("POST", SLC_PATH) == slc_held(["{\"key\":\"d\",\"title\":\"New\"}", SLC_C, "{\"key\":\"a\",\"title\":\"Renamed\"}"]), "offered anew")
+  r.changes("{\"order\":[],\"rows\":[]}")
+  ch_must(r.said == [true, true] && r.listed() == "[]", "every session gone")
+  // Nothing held: the whole list.
+  r.read()
+  ch_must(r.station.count("POST", SLC_PATH) == 2 && r.station.count("GET", "/sessions") == 1, "nothing to offer, the whole list")
+  r.answer("GET", "/sessions", 200, "[" + SLC_B + "]")
+  ch_must(r.said == [true, true, true] && r.listed() == "[" + SLC_B + "]", "whole list kept")
+  r.over()
+}
+
+test "session changes: an event told while the read is out is kept over the row it was offered as" {
+  let r = slc_rig("slc-event", "[" + SLC_A + "," + SLC_B + "]")
+  r.read()
+  css_told(r.core, "9", "{\"key\":\"b\",\"title\":\"Said since\"}")
+  r.changes("{\"order\":[\"b\",\"a\"],\"rows\":[]}")
+  ch_must(r.said == [true], "published")
+  ch_must(r.listed() == "[{\"key\":\"b\",\"title\":\"Said since\"}," + SLC_A + "]", "the event's row, in the answer's order: " + r.listed())
+  r.over()
+}
+
+test "session changes: a row held in memory alone is offered as it is now and written once listed" {
+  let r = slc_rig("slc-volatile", "[" + SLC_A + "," + SLC_B + "]")
+  let now = "{\"key\":\"b\",\"title\":\"Two\",\"process\":\"busy\"}"
+  ch_must(store::session_volatile_put(r.core.db, r.st, "b", true, now), "held over its row")
+  r.read()
+  ch_must(r.station.body_of("POST", SLC_PATH) == slc_held([SLC_A, now]), "offered as it is now")
+  r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[]}")
+  ch_must(r.said == [true] && r.listed() == "[" + SLC_A + "," + now + "]", "kept as it is now")
+  let kept = mt_rows(r.core.db, "SELECT summary FROM session WHERE key = 'b' AND listed = 1")
+  ch_must(kept.length() == 1 && sql::col_text(kept[0], 0) == now, "written to its row")
+  r.over()
+}
+
+test "session changes: a row held in memory alone and let go of while the read is out never brings its older row back" {
+  let r = slc_rig("slc-volatile-gone", "[" + SLC_A + "," + SLC_B + "]")
+  let now = "{\"key\":\"b\",\"title\":\"Two\",\"process\":\"busy\"}"
+  ch_must(store::session_volatile_put(r.core.db, r.st, "b", true, now), "held over its row")
+  r.read()
+  store::session_volatile_clear(r.core.db, r.st)
+  ch_must(r.listed() == "[" + SLC_A + "," + SLC_B + "]", "its older row shows again")
+  r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[]}")
+  ch_must(r.said.length() == 0 && r.station.count("GET", "/sessions") == 1, "the whole list asked, nothing published yet")
+  r.answer("GET", "/sessions", 200, "[" + SLC_A + "," + now + "]")
+  ch_must(r.said == [true] && r.listed() == "[" + SLC_A + "," + now + "]", "the station's list: " + r.listed())
+  r.over()
+}
+
+test "session changes: a deferred write lost while the read is out has the whole list asked" {
+  let r = slc_rig("slc-lost", "[" + SLC_A + "," + SLC_B + "]")
+  let _ = r.core.db.flush_soon()
+  let now = "{\"key\":\"b\",\"title\":\"Said, not yet kept\"}"
+  let put = r.core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run("UPDATE session SET summary = ? WHERE key = 'b'", params=[base_codec::json_str(now)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => {
+        ch_must(n == 1, "written in the batch")
+        sql::SqlResult::Ok(())
+      }
+    }
+  })
+  ch_must(put is sql::SqlResult::Ok(_), "the batch stays open")
+  r.read()
+  ch_must(r.station.body_of("POST", SLC_PATH) == slc_held([SLC_A, now]), "offered as written")
+  r.core.db.rollback_soon()
+  ch_must(r.listed() == "[" + SLC_A + "," + SLC_B + "]", "the write is lost")
+  r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[]}")
+  ch_must(r.said.length() == 0 && r.station.count("GET", "/sessions") == 1, "the whole list asked")
+  r.answer("GET", "/sessions", 200, "[" + SLC_A + "," + now + "]")
+  ch_must(r.said == [true] && r.listed() == "[" + SLC_A + "," + now + "]", "the station's list")
+  r.over()
+}
+
+test "session changes: a session taken away while the read is out has the whole list asked" {
+  let r = slc_rig("slc-removed", "[" + SLC_A + "," + SLC_B + "]")
+  r.read()
+  mt_run(r.core.db, "UPDATE session SET listed = 0 WHERE key = 'b'")
+  r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[]}")
+  ch_must(r.said.length() == 0 && r.station.count("GET", "/sessions") == 1, "the whole list asked, nothing published yet")
+  r.answer("GET", "/sessions", 200, "[" + SLC_A + "]")
+  ch_must(r.said == [true] && r.listed() == "[" + SLC_A + "]", "the whole list kept")
+  r.over()
+}
+
+test "session changes: an answer that does not add up or a route not taken has the whole list asked once" {
+  let bad = [
+    (200, "{}"),
+    (200, "not json"),
+    (200, "{\"order\":[\"a\",\"x\"],\"rows\":[]}"),
+    (200, "{\"order\":[\"a\",\"a\"],\"rows\":[]}"),
+    (200, "{\"order\":[\"a\",null],\"rows\":[]}"),
+    (200, "{\"order\":[\"a\"],\"rows\":[{\"key\":\"z\"}]}"),
+    (200, "{\"order\":[\"z\"],\"rows\":[{\"key\":\"z\"},{\"key\":\"z\"}]}"),
+    (200, "{\"order\":[\"z\"],\"rows\":[{\"title\":\"no key\"}]}"),
+    (404, "{\"error\":\"no route POST /changed/sessions\"}"),
+    (400, "{\"error\":\"held\"}"),
+    (413, "{\"error\":\"request too large\"}"),
+  ]
+  for i in 0..<bad.length() {
+    let (status, body) = bad[i]
+    let r = slc_rig("slc-bad-" + i.to_string(), "[" + SLC_A + "," + SLC_B + "]")
+    r.read()
+    r.answer("POST", SLC_PATH, status, body)
+    ch_must(r.said.length() == 0 && r.listed() == "[" + SLC_A + "," + SLC_B + "]", "nothing kept of " + body)
+    ch_must(r.station.count("GET", "/sessions") == 1, "the whole list asked after " + body)
+    r.answer("GET", "/sessions", 200, "[" + SLC_C + "]")
+    ch_must(r.said == [true] && r.listed() == "[" + SLC_C + "]", "the whole list kept after " + body)
+    ch_must(r.station.count("POST", SLC_PATH) == 1 && r.station.count("GET", "/sessions") == 1, "each asked once")
+    r.over()
+  }
+}
+
+test "session changes: a refusal or a station's failure is the read's own, with no second request" {
+  for status in [401, 403, 429, 500, 503] {
+    let r = slc_rig("slc-refused-" + status.to_string(), "[" + SLC_A + "]")
+    r.read()
+    r.answer("POST", SLC_PATH, status, "{\"error\":\"no\"}")
+    ch_must(r.said == [false] && r.station.count("GET", "/sessions") == 0, "failed at " + status.to_string())
+    ch_must(r.core.events.handoff.sessions_retryable == (status >= 500), "tried again by itself only where the station failed")
+    ch_must(r.listed() == "[" + SLC_A + "]", "the list as it was")
+    // The read is over: the next one asks again.
+    r.read()
+    ch_must(r.station.count("POST", SLC_PATH) == 2, "asked again")
+    r.over()
+  }
+}
+
+test "session changes: a long list is read once for all who ask, a row too long to digest sent whole" {
+  let rows : Array[String] = []
+  for i in 0..<100 { rows.push("{\"key\":\"k" + i.to_string() + "\",\"title\":\"Chat " + i.to_string() + "\"}") }
+  // (past what one turn digests: not offered, so it comes whole)
+  let long = "{\"key\":\"long\",\"title\":\"" + b5a_repeat("x", 70000) + "\"}"
+  let all = "[" + rows.join(",") + "," + long + "]"
+  let r = slc_rig("slc-long", all)
+  let ask = fn() -> Unit { r.core.sessions_read(r.st, done=Some(fn(ok : Bool) -> Unit { r.said.push(ok) })) }
+  ask()
+  ask()
+  let _ = r.rt.run_ready()
+  ch_must(r.station.count("POST", SLC_PATH) == 1, "one read for both")
+  ch_must(r.station.body_of("POST", SLC_PATH) == slc_held(rows), "every row but the long one")
+  let order : Array[String] = []
+  for i in 0..<100 { order.push("\"k" + i.to_string() + "\"") }
+  r.changes("{\"order\":[" + order.join(",") + ",\"long\"],\"rows\":[" + long + "]}")
+  ch_must(r.said == [true, true] && r.listed() == all, "both told, the list whole")
+  r.over()
+}
+
+/// 100 short rows: 7 slices of 16.
+fn slc_hundred() -> String {
+  let rows : Array[String] = []
+  for i in 0..<100 { rows.push("{\"key\":\"k" + i.to_string() + "\",\"title\":\"Chat " + i.to_string() + "\"}") }
+  "[" + rows.join(",") + "]"
+}
+
+/// Runs until `most` slices of digests were made, and says how many were.
+fn SlcRig::slices(self : SlcRig, most : Int) -> Int {
+  let name = "session-digests:" + self.st
+  let mut made = 0
+  let _ = self.rt.run_ready_while(fn() -> Bool {
+    if self.rt.last_task_name() == name { made += 1 }
+    made < most
+  })
+  made
+}
+
+test "session changes: each slice of digests is a turn of its own, and rows are asked for only after the last" {
+  let r = slc_rig("slc-slices", slc_hundred())
+  r.core.sessions_read(r.st, done=Some(fn(ok : Bool) -> Unit { r.said.push(ok) }))
+  ch_must(r.slices(6) == 6 && r.station.count("POST", SLC_PATH) == 0, "nothing asked before the last slice")
+  let _ = r.rt.run_ready()
+  ch_must(r.station.count("POST", SLC_PATH) == 1, "asked after it")
+  r.over()
+  let whole = slc_rig("slc-slices-all", slc_hundred())
+  whole.core.sessions_read(whole.st)
+  let made = whole.slices(1000)
+  ch_must(made == 7, "16 rows a slice: " + made.to_string())
+  whole.over()
+}
+
+test "session changes: a turn over between two slices asks nothing, and an authorization moved on fails the read" {
+  let r = slc_rig("slc-turn", slc_hundred())
+  let ask = fn() -> Unit { r.core.sessions_read(r.st, done=Some(fn(ok : Bool) -> Unit { r.said.push(ok) })) }
+  ask()
+  ch_must(r.slices(2) == 2, "two slices made")
+  r.core.transcripts.epoch += 1L
+  ch_must(r.slices(1000) <= 1, "no more slices are made")
+  ch_must(r.station.count("POST", SLC_PATH) == 0 && r.station.count("GET", "/sessions") == 0 && r.said.length() == 0, "nothing asked or said")
+  r.over()
+  let a = slc_rig("slc-auth", slc_hundred())
+  a.core.sessions_read(a.st, done=Some(fn(ok : Bool) -> Unit { a.said.push(ok) }))
+  ch_must(a.slices(2) == 2, "two slices made")
+  a.core.auth.ws_gens.set(CH_WS, a.core.auth.workspace_auth_gen(CH_WS) + 1)
+  let _ = a.rt.run_ready()
+  ch_must(a.station.count("POST", SLC_PATH) == 0 && a.station.count("GET", "/sessions") == 0, "nothing asked under the new one")
+  ch_must(a.said == [false], "who waits is told once")
+  a.read()
+  ch_must(a.station.count("POST", SLC_PATH) == 1, "the next read asks")
+  a.over()
+}
+
+test "session changes: a reconnect's batch is held until the read is over, whichever way it ends" {
+  for way in [0, 1, 2] {
+    let r = slc_rig("slc-bg-" + way.to_string(), slc_hundred())
+    let bg = ReconnectBgScope::{ st: r.st, token: 900L, pending: 1, released: false }
+    r.core.reconnect_bg_scopes.set(r.st, bg)
+    r.core.in_reconnect_bg(Some(bg), fn() -> Unit {
+      r.core.sessions_read(r.st, done=Some(fn(ok : Bool) -> Unit { r.said.push(ok) }))
+    })
+    r.core.reconnect_bg_step_done(bg)
+    ch_must(!bg.released && r.slices(2) == 2 && !bg.released, "held while digesting")
+    if way == 2 {
+      r.core.transcripts.epoch += 1L
+      let _ = r.rt.run_ready()
+    } else {
+      let _ = r.rt.run_ready()
+      ch_must(!bg.released && bg.pending == 1, "held by the read alone")
+      if way == 0 {
+        r.answer("POST", SLC_PATH, 503, "{}")
+      } else {
+        r.answer("POST", SLC_PATH, 404, "{}")
+        ch_must(!bg.released && bg.pending == 1, "held by the whole list's read")
+        r.answer("GET", "/sessions", 200, "[]")
+      }
+    }
+    ch_must(bg.released && bg.pending == 0, "given back once")
+    r.over()
+  }
+}
