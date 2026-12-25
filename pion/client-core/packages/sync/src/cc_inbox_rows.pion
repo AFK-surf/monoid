@@ -212,9 +212,9 @@ fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String,
   }
   // (the other workspaces' records stand: every write of the table is this one)
   let wrote = self.inbox_memo.records.over_write(db, fn() -> sql::SqlResult[T] {
-    // (a transaction the host opened is its own: the write goes in it)
+    // (a transaction the host opened is its own: the write goes in it, whole or not at all)
     if !db.has_soon_open() && !db.is_closed() && db.in_transaction() is sql::SqlResult::Ok(true) {
-      step(sql::Burst::in_step(db))
+      sql::Burst::in_host_tx(db, step)
     } else {
       self.cache_step_in_soon_tx(step)
     }

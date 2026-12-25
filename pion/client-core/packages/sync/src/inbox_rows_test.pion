@@ -372,3 +372,107 @@ test "inbox rows: a change to a record of 46 KB over 19 stations writes a few pa
   cost("nothing changed", 0, fn(_ : Int) -> Unit { irt_wrote(core, irt_held(core)) })
   irt_wal_end(s, path)
 }
+
+/// `f` in a transaction the host opened itself, with a write of its own before it, and what its commit answers.
+fn irt_host_tx(core : ClientCore, own : String, f : () -> Unit) -> Bool {
+  dns_ok(core.db.flush_soon())
+  dns_ok(core.db.exec("BEGIN IMMEDIATE"))
+  let _ = dns_ok(core.db.run("INSERT INTO workspace_pref (workspace, key, json) VALUES ('" + OPS_WS + "', '" + own + "', '1')"))
+  f()
+  core.db.exec("COMMIT") is sql::SqlResult::Ok(_)
+}
+
+fn irt_every(db : sql::Sql) -> String {
+  let rows : Array[String] = []
+  for r in mt_rows(db, "SELECT sub, kind, key, json FROM inbox_item ORDER BY sub, kind, key") { rows.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  rows.join("\n") + "\nformer " + irt_former(db).unwrap_or("none")
+}
+
+test "inbox rows: a write refused half-way in a transaction the host opened leaves none of itself in what the host commits" {
+  // (moved in whole: refused past the rows let go of; a change: refused by what is written beside it; and one refusal that
+  // takes the host's transaction with it)
+  for how in ["whole", "beside", "all"] {
+    let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+    irt_wrote(core, irt_full(6, 3))
+    dns_ok(core.db.flush_soon())
+    if how != "beside" { irt_put_former(core, irk_doc_of("u-alice", InboxHeld::{ ..irt_full(2, 2), owed: ["st9"] })) }
+    dns_ok(core.db.flush_soon())
+    let was = irt_every(core.db)
+    let shown = irk_doc_of("u-alice", irt_held(core))
+    let h = irt_held(core)
+    let st = inbox_state_copy(h.state)
+    st.dismissed.set("new", InboxDismissed::{ at: 5L, deleted: false })
+    let next = InboxHeld::{ ..h, state: Some(st) }
+    dns_ok(core.db.exec("CREATE TEMP TRIGGER irt_stop BEFORE INSERT ON inbox_item WHEN NEW.key = 'new' AND '" + how + "' <> 'beside' BEGIN SELECT RAISE(" + (if how == "all" { "ROLLBACK" } else { "ABORT" }) + ", 'stopped'); END"))
+    let committed = irt_host_tx(core, "host:" + how, fn() -> Unit {
+      let wrote = core.inbox_record_put(OPS_WS, "u-alice", next, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        match store::put_workspace_pref_in_burst(b, OPS_WS, "beside", "1") {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => b.run("INSERT INTO no_such_table VALUES (1)")
+        }
+      })
+      irt_must(wrote is Err(_), how + ": refused")
+      if how != "all" { irt_must(irk_doc_of("u-alice", irt_held(core)) == shown, how + ": read as before in the host's transaction") }
+    })
+    irt_must(committed == (how != "all"), how + ": the host's transaction its own")
+    let other = prb_open(s, DK_ACCT)
+    irt_must(irt_every(other) == was, how + ": nothing of the write kept: " + irt_every(other))
+    irt_must(dns_ok(store::get_workspace_pref(other, OPS_WS, "beside")) is None, how + ": nor of what went beside it")
+    irt_must(dns_ok(store::get_workspace_pref(other, OPS_WS, "host:" + how)) is Some(_) == committed, how + ": the host's own write as it committed")
+    other.close()
+    // (and one that is not refused goes in with the host's)
+    dns_ok(core.db.exec("DROP TRIGGER irt_stop"))
+    irt_must(irt_host_tx(core, "host:again", fn() -> Unit { irt_wrote(core, next) }), how + ": committed")
+    let after = prb_open(s, DK_ACCT)
+    irt_must(irt_former(after) is None && irk_doc(after, OPS_WS) == Some(irk_doc_of("u-alice", next)), how + ": written")
+    after.close()
+    s.dispose()
+  }
+}
+
+test "inbox rows: once the table's making is committed no write or read asks for it again, and one rolled back is never taken as made" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let asked = fn(from : Int) -> Int {
+    let mut n = 0
+    for i in from..<s.ran.length() { if s.ran[i] == store::INBOX_ITEM_MADE { n += 1 } }
+    n
+  }
+  // (made in a transaction the host rolls back, written and read twice in it)
+  dns_ok(core.db.flush_soon())
+  dns_ok(core.db.exec("BEGIN IMMEDIATE"))
+  for n in [1, 2] {
+    irt_wrote(core, irt_full(n, 1))
+    let _ = irt_held(core)
+    let _ = dns_ok(store::inbox_items_read(core.db, OPS_WS))
+  }
+  dns_ok(core.db.exec("ROLLBACK"))
+  irt_must(!irt_made(core.db) && dns_ok(store::inbox_items_read(core.db, OPS_WS)).length() == 0, "none made")
+  // (its deferred commit lost, written and read twice before it)
+  for n in [1, 2] {
+    irt_wrote(core, irt_full(n, 1))
+    let _ = dns_ok(store::inbox_items_read(core.db, OPS_WS))
+  }
+  s.fail_commits = 1
+  irt_must(core.db.flush_soon() is sql::SqlResult::Err(_), "commit lost")
+  irt_must(!irt_made(core.db) && dns_ok(store::inbox_items_read(core.db, OPS_WS)).length() == 0, "none made")
+  irt_wrote(core, irt_full(1, 1))
+  dns_ok(core.db.flush_soon())
+  let first = s.ran.length()
+  irt_wrote(core, irt_full(2, 1))
+  dns_ok(core.db.flush_soon())
+  irt_must(asked(first) == 1, "asked once more after the commit: " + asked(first).to_string())
+  let from = s.ran.length()
+  for n in 3..<13 {
+    irt_wrote(core, irt_full(n, 1))
+    dns_ok(core.db.flush_soon())
+    let _ = dns_ok(store::inbox_items_read(core.db, OPS_WS))
+  }
+  irt_must(asked(from) == 0, "never again: " + asked(from).to_string())
+  // (a preload in the same run takes the rows with the prefs)
+  let rows = dns_ok(store::inbox_items_read(core.db, OPS_WS)).length()
+  core.db.row_caches.clear()
+  dns_ok(store::preload_workspace_prefs(core.db, OPS_WS, [store::INBOX_FORMER_PREF]))
+  let loaded = s.ran.length()
+  irt_must(dns_ok(store::inbox_items_read(core.db, OPS_WS)).length() == rows && s.ran.length() == loaded, "preloaded")
+  s.dispose()
+}

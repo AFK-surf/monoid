@@ -496,8 +496,9 @@ fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = 
     if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql_plain_savepoint(sql, "SAVEPOINT ") || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") {
       return
     }
-    if new_table != "" && sql_table_definition(sql, new_table) {
-      self.table_gens.set(new_table, self.table_gens.get(new_table).unwrap_or(0L) + 1L)
+    if sql_table_definition(sql, new_table) {
+      // (and what was read of the schema; a watch of either no longer reaches its generation)
+      for t in [new_table, "sqlite_master"] { self.table_gens.set(t, self.table_gens.get(t).unwrap_or(0L) + 1L) }
       return
     }
     self.any_table_gen += 1L
@@ -731,9 +732,11 @@ pub fn Sql::exec_index(self : Sql, sql : String) -> SqlResult[Unit] {
   self.exec_statement(sql, sql_index_definition(sql))
 }
 
-/// Whether `sql` is the one definition of `table` made where it is not, and nothing else.
+/// Whether `sql` is the one definition of `table` made where it is not, and nothing else: no batch, no comment, and
+/// `table` the plain name in small letters its generation is kept by.
 fn sql_table_definition(sql : String, table : String) -> Bool {
-  sql.starts_with("CREATE TABLE IF NOT EXISTS " + table + " (") && !sql.contains(";") && !sql.contains("\u{0}")
+  if table == "" || sql_plain_name_end(table, 0) != table.length() || sql_ascii_lower(table) != table || table.starts_with("sqlite_") { return false }
+  sql.starts_with("CREATE TABLE IF NOT EXISTS " + table + " (") && !sql.contains(";") && !sql.contains("\u{0}") && !sql.contains("--") && !sql.contains("/*")
 }
 
 fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool, new_table : String = "") -> SqlResult[Unit] {

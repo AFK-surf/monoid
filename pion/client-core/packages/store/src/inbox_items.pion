@@ -50,13 +50,16 @@ pub struct InboxItemRead {
   pub json : base_codec::Json
 }
 
-/// Whether the table stands: known of the database's open, else asked of SQLite each time (a rolled-back step may have
-/// taken back one made since).
+/// Whether the table stands: asked of SQLite till it is seen with no transaction open (one that made it may yet be rolled
+/// back), known from then on.
 pub fn inbox_items_made(db : sql::Sql) -> sql::SqlResult[Bool] {
   if db.verified_tables.contains(INBOX_ITEM_TABLE) { return sql::SqlResult::Ok(true) }
   match db.all(INBOX_ITEM_MADE) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+    sql::SqlResult::Ok(rows) => {
+      if !rows.is_empty() && db.confirmed_autocommit() { db.verified_tables.set(INBOX_ITEM_TABLE, true) }
+      sql::SqlResult::Ok(!rows.is_empty())
+    }
   }
 }
 
