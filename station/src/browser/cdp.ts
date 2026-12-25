@@ -24,17 +24,6 @@ const ANSWER_MS = 30_000;
 
 export async function connectCdp(url: string): Promise<Cdp> {
   const ws = new WebSocket(url, { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
-  await wall.within(
-    OPEN_MS,
-    new Promise<void>((resolve, reject) => {
-      ws.once("open", () => resolve());
-      ws.once("error", reject);
-    }),
-    `the browser's DevTools did not answer at ${url}`,
-  ).catch((e) => {
-    ws.terminate();
-    throw e;
-  });
   let next = 0;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   const listeners = new Set<(event: CdpEvent) => void>();
@@ -46,10 +35,42 @@ export async function connectCdp(url: string): Promise<Cdp> {
     gone = true;
     for (const p of pending.values()) p.reject(new Error("the browser's DevTools connection closed"));
     pending.clear();
+    listeners.clear();
     ended();
   };
-  ws.on("close", end);
-  ws.on("error", end);
+  await wall.within(
+    OPEN_MS,
+    new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        ws.off("open", onOpen);
+        ws.off("error", onError);
+        ws.off("close", onClose);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onOpen = () => {
+        // Attach terminal listeners synchronously on `open` so a Close frame arriving in the same chunk as HTTP 101 cannot be missed.
+        ws.on("close", end);
+        ws.on("error", end);
+        done();
+      };
+      const onError = (err: Error) => done(err);
+      const onClose = () => done(new Error(`the browser's DevTools connection closed while opening ${url}`));
+      ws.once("open", onOpen);
+      ws.once("error", onError);
+      ws.once("close", onClose);
+    }),
+    `the browser's DevTools did not answer at ${url}`,
+  ).catch((e) => {
+    ws.on("error", () => {});
+    ws.terminate();
+    end();
+    throw e;
+  });
+  if (ws.readyState === WebSocket.CLOSED) end();
   ws.on("message", (raw) => {
     let message: any;
     try {
@@ -69,14 +90,24 @@ export async function connectCdp(url: string): Promise<Cdp> {
   });
   return {
     send(method, params = {}, sessionId, options) {
-      if (gone) return Promise.reject(new Error("the browser's DevTools connection closed"));
+      if (gone || ws.readyState !== WebSocket.OPEN) {
+        return Promise.reject(new Error("the browser's DevTools connection closed"));
+      }
       if (options?.signal?.aborted) return Promise.reject(new Error(`the browser command ${method} was aborted`));
       const id = ++next;
+      let payload: string;
+      try {
+        payload = JSON.stringify(sessionId === undefined ? { id, method, params } : { id, method, params, sessionId });
+      } catch (e) {
+        return Promise.reject(e);
+      }
       const timeoutMs = options?.timeoutMs ?? ANSWER_MS;
       const signal = options?.signal;
       let cancelTimer = () => {};
       let onAbort = () => {};
+      let rejectPending!: (e: Error) => void;
       const answer = new Promise<any>((resolve, reject) => {
+        rejectPending = reject;
         pending.set(id, { resolve, reject });
         // timer: per-request CDP response deadline (defaults to ANSWER_MS)
         cancelTimer = wall.after(timeoutMs, () => {
@@ -91,20 +122,32 @@ export async function connectCdp(url: string): Promise<Cdp> {
           signal.addEventListener("abort", onAbort, { once: true });
         }
       });
-      ws.send(JSON.stringify(sessionId === undefined ? { id, method, params } : { id, method, params, sessionId }));
-      return answer.finally(() => {
+      const settled = answer.finally(() => {
         pending.delete(id);
         cancelTimer();
         signal?.removeEventListener("abort", onAbort);
       });
+      try {
+        ws.send(payload, (err) => {
+          if (err) {
+            pending.delete(id);
+            rejectPending(err);
+          }
+        });
+      } catch (e) {
+        pending.delete(id);
+        rejectPending(e instanceof Error ? e : new Error(String(e)));
+      }
+      return settled;
     },
     on(listener) {
+      if (gone) return () => {};
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     closed,
     close() {
-      if (!gone) ws.close();
+      if (!gone && ws.readyState === WebSocket.OPEN) ws.close();
       end();
     },
   };
