@@ -310,6 +310,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
     // (before any claim or this station's own turns: what the process before had granted counts from the start)
     sharing.load_slots(sh_now(Some(w)))
     let _ = ready.send(true)
+    sharing.settle_skills(Some(w))
     sharing.run(Some(w),h)
   }) })
   let _ = ready.recv()

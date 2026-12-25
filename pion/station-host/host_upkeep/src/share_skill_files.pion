@@ -121,9 +121,11 @@ fn parent_of(path : String) -> String {
 }
 
 // `files` (path → base64) made the whole of the skill at `dir` (memory `skill_write`): every path checked first (one
-// leaving the skill, past MAX_SKILL_BYTES: refused, nothing written); `check` checks alone. Written beside it, then put
-// in its place by renames, what was there kept aside till then and put back if the rename fails.
-fn skill_write(dir : String, files : base_codec::Json, check : Bool) -> Result[Unit,String] {
+// leaving the skill, past MAX_SKILL_BYTES: refused, nothing written); `check` checks alone. Written beside it, then it and
+// what was there change places in one step (`exchange`), so a stop at any moment leaves one of the two there. Where the
+// system has no such step, what was there is kept aside till the new one is in place, and put back if that fails; a
+// stop between the two is settled at the next start (`settle_skill`).
+fn skill_write(dir : String, files : base_codec::Json, check : Bool, exchange~ : (String,String) -> Bool = station_sys::rename_exchange) -> Result[Unit,String] {
   let fields = match files { Obj(f) => f; _ => [] }
   let given = memory::skill_given("/",fields,Some(MAX_SKILL_BYTES.to_double()))?
   if check { return Ok(()) }
@@ -142,6 +144,7 @@ fn skill_write(dir : String, files : base_codec::Json, check : Bool) -> Result[U
     let _ = remove_tree_under_root(root,temp)
     return Err("cannot put the skill in place")
   }
+  if exchange(temp,dir) { let _ = remove_tree_under_root(root,temp); return Ok(()) }
   let backup = match skill_temp_beside(dir,"bak") { Ok(b) => b; Err(e) => { let _ = remove_tree_under_root(root,temp); return Err(e) } }
   if !station_sys::rename(dir,backup) { let _ = remove_tree_under_root(root,temp); return Err("cannot set the skill aside") }
   if !station_sys::rename(temp,dir) {
@@ -151,6 +154,24 @@ fn skill_write(dir : String, files : base_codec::Json, check : Bool) -> Result[U
   }
   let _ = remove_tree_under_root(root,backup)
   Ok(())
+}
+
+// What a `skill_write` of the skill at `dir` ended half way left beside it, those that are `its` alone: what was set aside
+// put back where nothing is at `dir` (true), taken away where the skill is there. A start's, before anything looks for
+// the skill: one not found is no longer shared.
+fn settle_skill(dir : String, its : (String) -> Bool) -> Bool {
+  let parent = parent_of(dir)
+  let mut back = false
+  for kind in [".stillfail-bak-",".stillfail-tmp-"] {
+    for name in station_sys::read_dir(parent).unwrap_or([]) {
+      let at = parent + "/" + name
+      if !name.starts_with(kind) || entry_kind(at) != "dir" || !its(at) { continue }
+      if entry_kind(dir) != "" { let _ = remove_tree_under_root(parent,at) }
+      // (never what was being written, nor one half taken away)
+      else if kind == ".stillfail-bak-" && entry_kind(at + "/SKILL.md") == "file" && station_sys::rename(at,dir) { back = true }
+    }
+  }
+  back
 }
 
 // An edit made on an older copy kept beside the skill (memory `skill_conflict`): its SKILL.md as
