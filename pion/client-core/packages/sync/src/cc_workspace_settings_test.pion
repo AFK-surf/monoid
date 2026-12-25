@@ -131,3 +131,45 @@ test "workspace settings carried as a station's stream opens: once a run, then w
   core.clear_account_scoped_runtime_state()
   wss_must(core.ws_settings_read.length() == 0 && core.agy_texts.texts.length() == 0, "the account's let go of")
 }
+
+test "a feature a manager turns on for everyone: said on the workspaces' rows, over each person's own old switch, carried, and never taken away by a record without it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let row = fn(id : Int) -> String { base_codec::json_stringify(ch_topic(core, id, "{\"topic\":\"workspaces\"}")) }
+  let own = fn(on : Bool) {
+    let prefs = base_codec::json_obj([("experimental", base_codec::json_obj([("plugins", base_codec::json_bool(on))]))])
+    wss_must(store::put_account_doc(core.db, "prefs", base_codec::json_stringify(prefs)) is Ok(_), "own switch kept")
+  }
+  // nobody said anything: each person's own old switch, for that person alone
+  own(true)
+  wss_must(core.workspace_feature(CH_WS, "plugins") is None && core.stt_device_alpha(CH_WS), "own old switch still on")
+  wss_must(!row(1).contains("\"features\""), "said on no row: " + row(2))
+  // off for everyone: over the own one that is on
+  let _ = ch_ok(core, 3, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":{\"plugins\":false}}")
+  wss_must(core.workspace_feature(CH_WS, "plugins") == Some(false) && !core.stt_device_alpha(CH_WS), "off for everyone")
+  wss_must(row(4).contains("\"features\":{\"plugins\":false}"), "said on its row: " + row(5))
+  wss_must(core.stt_device_alpha("01CZZZZZZZZZZZZZZZZZZZZZZZ"), "another workspace's is its own")
+  wss_must(!core.agy_file_input(CH_WS), "the other switch as it was")
+  // on for everyone: over the own one that is off
+  own(false)
+  let _ = ch_ok(core, 6, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":{\"plugins\":true}}")
+  wss_must(core.stt_device_alpha(CH_WS) && row(7).contains("\"features\":{\"plugins\":true}"), "on for everyone: " + row(8))
+  // a station from before keeps no features, and holds a newer record: its switch taken, the feature kept and brought
+  let _ = rt.run_ready()
+  st1.answer("GET", "/workspace-settings", 200, "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":2000000,\"at\":2000000}}")
+  let _ = rt.run_ready()
+  wss_must(core.agy_file_input(CH_WS) && core.workspace_feature(CH_WS, "plugins") == Some(true), "merged: " + wss_held(core))
+  let put = st1.body_of("PUT", "/workspace-settings")
+  wss_must(put.contains("\"agyFileInput\":true,\"rev\":2000000") && put.contains("\"features\":{\"plugins\":{\"on\":true,"), "brought: " + put)
+  // a feature no workspace decides, or a word that is no switch: refused, nothing changed
+  let held = wss_held(core)
+  for bad in ["{\"board\":true}", "{\"plugins\":\"yes\"}", "[]"] {
+    let (code, _) = ch_refused(core, 9, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":" + bad + "}")
+    wss_must(code == "invalid_params" && wss_held(core) == held, "refused: " + bad + " " + code)
+  }
+  // and to a member
+  core.set_viewer("lin@example.com", sub="u-alice", role="member")
+  let (member, _) = ch_refused(core, 10, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":{\"plugins\":false}}")
+  wss_must(member == "http_403" && core.workspace_feature(CH_WS, "plugins") == Some(true), "a member's refused: " + member)
+}

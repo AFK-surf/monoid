@@ -283,12 +283,19 @@ final class SpeechCapture {
         }
     }
 
+    private static synchronized void failPendingNative(int gen, String code) {
+        if (gen != generation || !pendingNative) return;
+        pendingNative = false;
+        sayError(code);
+    }
+
     // (on the main thread, as the recognizer asks)
     private static void beginNative(Activity a, final int gen, String locale, boolean allowOnDevice) {
         synchronized (SpeechCapture.class) {
             if (gen != generation) return;
-            pendingNative = false;
         }
+        // A release on the app thread still needs an end while Android creates the recognizer.
+        // Keep this start pending until the recognizer takes its place under the same lock.
         Activity current = Host.activity();
         Context ctx = current != null ? current : a.getApplicationContext();
         boolean useOnDevice = allowOnDevice && hasOnDeviceRecognition(ctx);
@@ -306,13 +313,13 @@ final class SpeechCapture {
                 }
             } else {
                 if (!hasDefault) {
-                    sayError("unavailable");
+                    failPendingNative(gen, "unavailable");
                     return;
                 }
                 created = SpeechRecognizer.createSpeechRecognizer(ctx);
             }
         } catch (Throwable t) {
-            sayError(t instanceof SecurityException ? "denied" : "unavailable");
+            failPendingNative(gen, t instanceof SecurityException ? "denied" : "unavailable");
             return;
         }
         final SpeechRecognizer rec = created;
@@ -375,6 +382,7 @@ final class SpeechCapture {
                 rec.destroy();
                 return;
             }
+            pendingNative = false;
             recognizer = rec;
             committing = false;
         }

@@ -44,6 +44,7 @@ struct IndexWaiter {
 
 pub struct ReadIndexBuilder {
   instance_id : Int
+  raw_db_path : String
   db_path : String
   // Lock order: pending -> bg_keys -> waiters -> session_up_queue -> said_queue -> said_cancelled -> fatal_error
   pending : Mutex[Map[String, Bool]]
@@ -70,9 +71,18 @@ pub struct ReadIndexBuilder {
 }
 
 let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
+let READ_INDEX_HANDOVER_PENDING : AtomicInt = AtomicInt::new(0)
 let NEXT_READ_INDEX_BUILDER_ID : AtomicInt = AtomicInt::new(1)
 let AUTOARCHIVE_BINDINGS_GEN : AtomicInt = AtomicInt::new(0)
 let AUTOARCHIVE_BINDINGS_FAIL_GEN : AtomicInt = AtomicInt::new(0)
+
+fn sync_handover_pending_locked(cur : Array[ReadIndexBuilder]) -> Unit {
+  if cur.length() > 0 && cur[0].handover_open.load() == 0 {
+    READ_INDEX_HANDOVER_PENDING.store(1)
+  } else {
+    READ_INDEX_HANDOVER_PENDING.store(0)
+  }
+}
 
 pub fn bindings_ready_gen() -> Int {
   AUTOARCHIVE_BINDINGS_GEN.load()
@@ -92,6 +102,7 @@ fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
       }
       None => ()
     }
+    sync_handover_pending_locked(cur)
   })
 }
 
@@ -99,15 +110,29 @@ fn ReadIndexBuilder::clear_active_if_self(self : ReadIndexBuilder) -> Unit {
   READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
     if cur.length() > 0 && cur[0].instance_id == self.instance_id {
       cur.clear()
+      sync_handover_pending_locked(cur)
     }
   })
 }
 
 fn clear_active_read_index_builder(db_path : String) -> Unit {
+  let need_canon = READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    if cur.length() == 0 {
+      false
+    } else if cur[0].db_path == db_path || cur[0].raw_db_path == db_path {
+      cur.clear()
+      sync_handover_pending_locked(cur)
+      false
+    } else {
+      true
+    }
+  })
+  if !need_canon { return }
   let want = canonical_db_path(db_path)
   READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
-    if cur.length() > 0 && cur[0].db_path == want {
+    if cur.length() > 0 && (cur[0].db_path == want || cur[0].raw_db_path == db_path) {
       cur.clear()
+      sync_handover_pending_locked(cur)
     }
   })
 }
@@ -122,9 +147,19 @@ pub fn active_read_index_builder() -> Option[ReadIndexBuilder] {
 
 fn active_read_index_builder_for(db_path : String) -> Option[ReadIndexBuilder] {
   if db_path == "" { return None }
+  let (hit, need_canon) = READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    if cur.length() == 0 {
+      (None, false)
+    } else if cur[0].db_path == db_path || cur[0].raw_db_path == db_path {
+      (Some(cur[0]), false)
+    } else {
+      (None, true)
+    }
+  })
+  if !need_canon { return hit }
   let want = canonical_db_path(db_path)
   let out = READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
-    let out = if cur.length() > 0 && cur[0].db_path == want {
+    let out = if cur.length() > 0 && (cur[0].db_path == want || cur[0].raw_db_path == db_path) {
       Some(cur[0])
     } else {
       None
@@ -135,9 +170,10 @@ fn active_read_index_builder_for(db_path : String) -> Option[ReadIndexBuilder] {
 }
 
 fn release_active_read_index_handover(db_path : String) -> Unit {
+  if READ_INDEX_HANDOVER_PENDING.load() == 0 { return }
   match active_read_index_builder_for(db_path) {
     Some(b) if b.handover_open.load() == 0 => b.release_handover()
-    _ => ()
+    _ => READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) { sync_handover_pending_locked(cur) })
   }
 }
 
@@ -169,6 +205,7 @@ pub fn ReadIndexBuilder::new(
   bg.set(KEY_JOB_ENDS, true)
   ReadIndexBuilder::{
     instance_id: NEXT_READ_INDEX_BUILDER_ID.fetch_add(1),
+    raw_db_path: db_path,
     db_path: canonical_db_path(db_path),
     pending: Mutex::new(init),
     bg_keys: Mutex::new(bg),
@@ -238,6 +275,7 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
 /// Releases the handover gate so pending index preparations may write to SQLite.
 pub fn ReadIndexBuilder::release_handover(self : ReadIndexBuilder) -> Unit {
   self.handover_open.store(1)
+  READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) { sync_handover_pending_locked(cur) })
   self.wake_now()
 }
 

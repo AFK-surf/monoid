@@ -306,7 +306,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("place/monoid-link", fn(a, _core, _here, _stint, _frame, _width) {
       sfbase::monoid_link_mount_node(a, src, false)
     })
-    sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
+    sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_on_in_view(src) => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
     match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
       (Some((id, view)), Some(w)) =>
@@ -546,6 +546,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("members", fn(a, core, here, stint, frame, width) {
       sfpages::members_node(a, core, here, on_back=core.pop, frame=frame, stint=stint, width=width, tips=tips)
     })
+    .Setting(.WsPlugins) =>
+    made("ws-plugins", fn(a, core, here, _stint, frame, width) {
+      sfpages::ws_plugins_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
     .Setting(.VaultItems) =>
     made("vault-items", fn(a, core, here, _stint, frame, width) {
       sfpages::vault_items_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
@@ -583,6 +587,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.WorkspacePluginView(plugin, view)) =>
     made("plugin-view/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
       sfpages::plugin_view_page_node(a, src, core, here, plugin, view, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
+    .Setting(.WorkspacePluginLayer(plugin, view)) =>
+    made("plugin-layer/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
+      sfpages::plugin_view_page_node(a, src, core, here, plugin, view, over=true, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     // (by its station and id: another's another page)
     // (by its station and id: another's another page)

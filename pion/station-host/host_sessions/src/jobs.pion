@@ -7,6 +7,7 @@ import "sql_db"
 import "station_drivers"
 import "station_jobs"
 import "job_runs"
+import "sched_core"
 import "station_store"
 import "station_sys"
 import "host_shim"
@@ -591,19 +592,14 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     // (with its schedules, which the JobManager does not keep: newest first among them)
     let all : Array[(Int64, base_codec::Json)] = []
     for j in items { all.push((j.started_at, job_view_with(now, probe_ready, db, jobs.data_dir, j))) }
-    let scheduled = schedule_jobs_of(db, session)
-    if scheduled.length() > 0 {
-      for x in scheduled { all.push(x) }
-      // (newest first, kept in order among equals)
-      for i in 1..<all.length() {
-        let mut k = i
-        while k > 0 && all[k - 1].0 < all[k].0 {
-          let t = all[k - 1]
-          all[k - 1] = all[k]
-          all[k] = t
-          k = k - 1
-        }
-      }
+    for x in schedule_jobs_of(db, session) { all.push(x) }
+    // After relaunch, even ordinary jobs can be registered out of start order.
+    for i in 1..<all.length() {
+      if all[i - 1].0 >= all[i].0 { continue }
+      sched_core::stable_sort(all, fn(a : (Int64, base_codec::Json), b : (Int64, base_codec::Json)) -> Int {
+        if a.0 > b.0 { -1 } else if a.0 < b.0 { 1 } else { 0 }
+      })
+      break
     }
     if offset >= all.length() { return Some(text_result("No jobs.", false)) }
     let end = if offset + limit < all.length() { offset + limit } else { all.length() }

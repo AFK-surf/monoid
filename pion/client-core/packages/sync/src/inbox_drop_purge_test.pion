@@ -1,0 +1,362 @@
+// Dropping a workspace, forgetting a station, or switching accounts purges in-memory inbox carry/memo/wake state
+// and prevents late replies or queued flushes from resurrecting revoked SQLite rows or leaking pre-revocation state.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn idp_open_core(rt : effect::Runtime, stations : Array[DeltaStation]) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, DK_ACCT)
+  let h = match store::open_account_db(s.sh, DK_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("inbox drop open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, h.db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.auth_store.register_account(views::StoredAccount::{
+    sub: "u-alice",
+    email: "lin@example.com",
+    name: "Lin",
+    picture: "",
+    access: "acc-1",
+    refresh: "ref-1",
+    access_expires: 0L,
+  })
+  idp_add_ws(core, OPS_WS, stations)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  (core, s)
+}
+
+fn idp_add_ws(core : ClientCore, ws : String, stations : Array[DeltaStation]) -> Unit {
+  core.membership.clear_revoked(ws)
+  core.membership.set_role(ws, "member")
+  let named : Array[String] = []
+  for s in stations {
+    named.push("{\"id\":\"" + s.id + "\",\"name\":\"" + s.id + "\"}")
+  }
+  let raw = "{\"id\":\"" + ws + "\",\"name\":\"W\",\"stations\":[" + named.join(",") + "]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  for s in stations {
+    let addr = ws + "/" + s.id
+    let _ = core.membership.bind_station(ws, addr)
+    core.attach_station_transport(addr, s.transport(), workspace=ws)
+  }
+}
+
+fn idp_inbox_rows(db : sql::Sql, ws : String) -> Array[store::InboxItemRead] {
+  match store::inbox_items_read(db, ws) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("inbox_items_read: " + e.to_string())
+  }
+}
+
+fn idp_flush_held(rt : effect::Runtime, stations : Array[DeltaStation]) -> Unit {
+  for s in stations {
+    let held = s.held.copy()
+    s.held.clear()
+    for k in held { k() }
+  }
+  let _ = rt.run_ready()
+}
+
+fn idp_settle_ws(rt : effect::Runtime, core : ClientCore, ws : String, stations : Array[DeltaStation]) -> Unit {
+  for _ in 0..<200 {
+    let _ = rt.run_ready()
+    let mut moved = false
+    for s in stations {
+      let held = s.held.copy()
+      s.held.clear()
+      for k in held { k(); moved = true }
+      let told = s.told.copy()
+      s.told.clear()
+      for e in told {
+        core.station_memory_told(ws + "/" + s.id, "inboxState", e)
+        moved = true
+      }
+    }
+    if !moved { return }
+  }
+  panic("never settles")
+}
+
+test "inbox drop: in-flight carry dropped by drop_workspace does not resurrect inbox_item rows" {
+  // 1. In-flight GET /inbox-state (`inbox_carry_read`)
+  let rt1 = effect::Runtime::new()
+  let st1 = DeltaStation::new("st1", state=Some(dc_dismissed("fail:a@1", 100L)))
+  let (core1, s1) = idp_open_core(rt1, [st1])
+  core1.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  let _ = rt1.run_ready()
+  bp_must(st1.held.length() == 1 && st1.asked() == "GET", "GET in flight: " + st1.asked())
+  bp_must(core1.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  let _ = core1.db.flush_soon()
+  idp_flush_held(rt1, [st1])
+  let _ = core1.db.flush_soon()
+  let rows1 = idp_inbox_rows(core1.db, OPS_WS)
+  bp_must(rows1.length() == 0, "GET on_drop resurrected " + rows1.length().to_string() + " inbox_item rows")
+  bp_must(core1.inbox_carries.peers.get(OPS_WS + "/st1") is None, "peer purged after drop_workspace")
+  bp_must(core1.inbox_carry_wanted.get(OPS_WS + "/st1") is None, "wanted purged after drop_workspace")
+  bp_must(core1.inbox_carries.slots.out_count() == 0, "slot freed after drop_workspace")
+  s1.dispose()
+
+  // 2. In-flight PUT patch (`inbox_carry_patch`)
+  let rt2 = effect::Runtime::new()
+  let st2 = DeltaStation::new("st1", state=Some(dc_dismissed("fail:a@1", 100L)))
+  let (core2, s2) = idp_open_core(rt2, [st2])
+  core2.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  dc_settle(rt2, core2, [st2])
+  dc_clear([st2])
+  dc_dismiss(core2, "fail:b@2")
+  let _ = rt2.run_ready()
+  bp_must(st2.held.length() == 1 && st2.asked() == "PATCH", "PATCH in flight: " + st2.asked())
+  bp_must(core2.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  let _ = core2.db.flush_soon()
+  idp_flush_held(rt2, [st2])
+  let _ = core2.db.flush_soon()
+  let rows2 = idp_inbox_rows(core2.db, OPS_WS)
+  bp_must(rows2.length() == 0, "PATCH on_drop resurrected " + rows2.length().to_string() + " inbox_item rows")
+  s2.dispose()
+
+  // 3. In-flight whole PUT (`inbox_carry_whole_go` on legacy station)
+  let rt3 = effect::Runtime::new()
+  let st3 = DeltaStation::new("st1", old=true, state=Some(dc_dismissed("fail:a@1", 100L)))
+  let (core3, s3) = idp_open_core(rt3, [st3])
+  core3.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  dc_settle(rt3, core3, [st3])
+  dc_clear([st3])
+  dc_dismiss(core3, "fail:c@3")
+  let _ = rt3.run_ready()
+  // Legacy station reads GET first, then sends whole PUT.
+  bp_must(st3.held.length() == 1 && st3.asked() == "GET", "legacy GET in flight: " + st3.asked())
+  idp_flush_held(rt3, [st3])
+  bp_must(st3.held.length() == 1 && st3.asked() == "GET PUT", "legacy PUT in flight: " + st3.asked())
+  bp_must(core3.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  let _ = core3.db.flush_soon()
+  idp_flush_held(rt3, [st3])
+  let _ = core3.db.flush_soon()
+  let rows3 = idp_inbox_rows(core3.db, OPS_WS)
+  bp_must(rows3.length() == 0, "whole PUT on_drop resurrected " + rows3.length().to_string() + " inbox_item rows")
+  s3.dispose()
+}
+
+test "inbox drop: drop_workspace purges inbox caches, stops pending handled flush, and prevents stale peer state on rejoin" {
+  let rt = effect::Runtime::new()
+  let st1 = DeltaStation::new("st1", state=Some(dc_dismissed("fail:secret@1", 100L)))
+  let (core, sh) = idp_open_core(rt, [st1])
+  core.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  dc_settle(rt, core, [st1])
+  dc_same(core, [st1])
+  // Populate `brought_of` / `brought`, `shown`, `handled_pending`, `handled_gone`, `removed_assigned`, `sys_seen`, `sys_settling`, `sys_until`, `marks`, `roots`.
+  let _ = core.inbox_state_shown(OPS_WS)
+  let _ = core.apply_inbox_phase2_marks(
+    base_codec::json_obj([
+      ("workspaces", base_codec::json_obj([(OPS_WS, base_codec::json_obj([("items", base_codec::json_arr([]))]))])),
+      ("badge", base_codec::json_int(0)),
+    ]),
+    Some(base_codec::json_obj([("experimental", base_codec::json_obj([("inbox", base_codec::json_bool(true))]))])),
+    false,
+  )
+  let fake_sys = base_codec::json_obj([
+    ("dismissKey", base_codec::json_str("lock_pending:" + OPS_WS + ":req1")),
+    ("source", base_codec::json_str("lock_pending")),
+    ("title", base_codec::json_str("Secret approval")),
+    ("what", base_codec::json_str("Approve device")),
+    ("target", base_codec::json_obj([("id", base_codec::json_str("req1"))])),
+    ("at", base_codec::json_int64(500L)),
+  ])
+  core.inbox_sys_until_note("lock_pending:" + OPS_WS + ":req1", base_codec::json_obj([("expiresAt", base_codec::json_int64(9999999L))]))
+  core.inbox_memo.sys_seen.set(OPS_WS, (core.db.id, [fake_sys]))
+  core.inbox_memo.sys_settling.set("lock_pending\u{1}req1", (OPS_WS, fake_sys))
+  core.inbox_memo.handled_gone.set(OPS_WS + "\u{1}lock_pending:" + OPS_WS + ":req1", fake_sys)
+  core.inbox_memo.removed_assigned.set(OPS_WS + "\u{1}chat:" + OPS_WS + "/st1/c1", true)
+  // Queue a pending handled flush fiber BEFORE dropping the workspace!
+  core.inbox_sys_record_handled(OPS_WS, [fake_sys])
+  bp_must(core.inbox_memo.handled_pending.get(OPS_WS) is Some(_), "handled_pending queued")
+
+  bp_must(core.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  let _ = rt.run_ready()
+  let _ = core.db.flush_soon()
+
+  bp_must(core.inbox_carries.peers.get(OPS_WS + "/st1") is None, "peer removed")
+  bp_must(core.inbox_carries.own is None && core.inbox_carries.moved is None, "own/moved cleared")
+  bp_must(core.inbox_carries.brought_of is None && core.inbox_carries.brought.length() == 0, "brought cleared")
+  bp_must(core.inbox_memo.records.get(OPS_WS) is None, "records purged")
+  bp_must(core.inbox_memo.shown.get(OPS_WS) is None, "shown purged")
+  bp_must(core.inbox_memo.kept.get(OPS_WS) is None, "kept purged")
+  bp_must(core.inbox_memo.marks.length() == 0, "marks purged")
+  bp_must(core.inbox_memo.roots.length() == 0, "roots purged")
+  bp_must(core.inbox_memo.handled_pending.get(OPS_WS) is None, "handled_pending purged")
+  bp_must(core.inbox_memo.handled_gone.length() == 0, "handled_gone purged")
+  bp_must(core.inbox_memo.removed_assigned.length() == 0, "removed_assigned purged")
+  bp_must(core.inbox_memo.sys_seen.get(OPS_WS) is None, "sys_seen purged")
+  bp_must(core.inbox_memo.sys_settling.length() == 0, "sys_settling purged")
+  bp_must(core.inbox_memo.sys_until.get("lock_pending:" + OPS_WS + ":req1") is None, "sys_until purged")
+  match store::get_workspace_pref(core.db, OPS_WS, "inboxHandledSystem") {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(v)) => panic("handled_pending flushed into dropped workspace: " + v)
+    sql::SqlResult::Err(e) => panic("get_workspace_pref failed: " + e.to_string())
+  }
+
+  // Rejoin the same workspace in the same session: station holds fresh state without `fail:secret@1`.
+  st1.state = Some(dc_dismissed("fail:fresh@2", 2000L))
+  dc_clear([st1])
+  idp_add_ws(core, OPS_WS, [st1])
+  // Trigger a carry WITHOUT `unread=true` (same path as local edit / `station_shown_answered`).
+  core.inbox_carry(OPS_WS + "/st1")
+  dc_settle(rt, core, [st1])
+  bp_must(st1.asked().starts_with("GET"), "rejoin must read station fresh instead of reusing stale peer.known: " + st1.asked())
+  let shown = core.inbox_state_shown(OPS_WS)
+  bp_must(shown.dismissed.contains("fail:fresh@2"), "fresh state synced after rejoin")
+  bp_must(!shown.dismissed.contains("fail:secret@1"), "pre-revocation secret key must not resurrect on rejoin")
+  sh.dispose()
+}
+
+test "inbox drop: dropping one workspace releases its carry slots for another workspace without disturbing it" {
+  let rt = effect::Runtime::new()
+  let ws1_stations = [
+    DeltaStation::new("st1", state=Some(dc_dismissed("fail:w1a@1", 100L))),
+    DeltaStation::new("st2", state=Some(dc_dismissed("fail:w1b@1", 100L))),
+    DeltaStation::new("st3", state=Some(dc_dismissed("fail:w1c@1", 100L))),
+  ]
+  let ws2 = "ws-other"
+  let ws2_st = DeltaStation::new("st1", state=Some(dc_dismissed("fail:w2@1", 200L)))
+  let (core, sh) = idp_open_core(rt, ws1_stations)
+  idp_add_ws(core, ws2, [ws2_st])
+  // Three cold carries on ws1 saturate INBOX_CARRY_BUDGET (3 * 32 KiB = 96 KiB).
+  for s in ws1_stations { core.inbox_carry(OPS_WS + "/" + s.id, unread=true, over=true) }
+  // ws2's carry must wait in `slots`.
+  core.inbox_carry(ws2 + "/st1", unread=true, over=true)
+  let _ = rt.run_ready()
+  bp_must(ws1_stations[0].held.length() == 1 && ws1_stations[1].held.length() == 1 && ws1_stations[2].held.length() == 1, "ws1 holds all 3 slots")
+  bp_must(ws2_st.seen.length() == 0 && core.inbox_carries.slots.waits(ws2 + "/st1"), "ws2 waits for slot")
+
+  // Drop ws1 while ws1's carries are still in flight: ws1 slots must free and ws2 must proceed!
+  bp_must(core.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  bp_must(!core.inbox_carries.slots.holds(OPS_WS + "/st1"), "ws1 slot freed synchronously")
+  idp_settle_ws(rt, core, ws2, [ws2_st])
+  idp_flush_held(rt, ws1_stations)
+  let _ = core.db.flush_soon()
+
+  bp_must(ws2_st.asked() == "GET", "ws2 acquired freed slot and synced: " + ws2_st.asked())
+  bp_must(core.inbox_state_shown(ws2).dismissed.contains("fail:w2@1"), "ws2 inbox state intact")
+  bp_must(idp_inbox_rows(core.db, OPS_WS).length() == 0, "ws1 left zero inbox_item rows")
+  bp_must(core.inbox_carries.slots.out_count() == 0, "no slots leaked")
+  sh.dispose()
+}
+
+test "inbox drop: forget_station_memory removes removed station carry state and prevents owed resurrection" {
+  let rt = effect::Runtime::new()
+  let st1 = DeltaStation::new("st1", state=Some(dc_dismissed("fail:a@1", 100L)))
+  let st2 = DeltaStation::new("st2", state=Some(dc_dismissed("fail:a@1", 100L)))
+  let (core, sh) = idp_open_core(rt, [st1, st2])
+  core.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  core.inbox_carry(OPS_WS + "/st2", unread=true, over=true)
+  dc_settle(rt, core, [st1, st2])
+  dc_clear([st1, st2])
+  // Start a new in-flight carry on st1, then remove st1 from the workspace roster.
+  core.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  let _ = rt.run_ready()
+  bp_must(st1.held.length() == 1, "st1 GET in flight")
+  let _ = core.forget_station_memory([OPS_WS + "/st1"])
+  idp_flush_held(rt, [st1])
+  let _ = core.db.flush_soon()
+
+  bp_must(core.inbox_carries.peers.get(OPS_WS + "/st1") is None, "forgotten station peer removed")
+  bp_must(core.inbox_carries.peers.get(OPS_WS + "/st2") is Some(_), "sibling station peer preserved")
+  bp_must(core.inbox_carry_wanted.get(OPS_WS + "/st1") is None, "forgotten station wanted removed")
+  bp_must(core.inbox_carries.slots.out_count() == 0, "forgotten station slot freed")
+  bp_must(!once_record(core).owed.contains("st1"), "forgotten station must not be marked owed")
+  sh.dispose()
+}
+
+test "inbox drop: same-turn drop and rejoin isolates fresh carry from late pre-drop on_drop" {
+  let rt = effect::Runtime::new()
+  let old_st = DeltaStation::new("st1", state=Some(dc_dismissed("fail:old@1", 100L)))
+  let (core, sh) = idp_open_core(rt, [old_st])
+  core.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  let _ = rt.run_ready()
+  bp_must(old_st.held.length() == 1, "old GET in flight")
+
+  // Drop and immediately rejoin on a fresh station state BEFORE old_st's reply arrives.
+  bp_must(core.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  let new_st = DeltaStation::new("st1", state=Some(dc_dismissed("fail:new@2", 200L)))
+  idp_add_ws(core, OPS_WS, [new_st])
+  core.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  let _ = rt.run_ready()
+  bp_must(new_st.held.length() == 1, "new GET in flight")
+
+  // Deliver the pre-drop reply (fires on_drop): must NOT cancel new_st's in-flight carry or free its slot!
+  idp_flush_held(rt, [old_st])
+  bp_must(core.inbox_carries.slots.holds(OPS_WS + "/st1"), "new carry still holds its slot")
+  match core.inbox_carries.peers.get(OPS_WS + "/st1") {
+    Some(p) => bp_must(p.run is Some(_), "new carry still active")
+    None => panic("new peer missing")
+  }
+
+  // Now settle new_st: fresh state syncs cleanly without old state or stale owed flag.
+  idp_settle_ws(rt, core, OPS_WS, [new_st])
+  let _ = core.db.flush_soon()
+  let shown = core.inbox_state_shown(OPS_WS)
+  bp_must(shown.dismissed.contains("fail:new@2") && !shown.dismissed.contains("fail:old@1"), "only post-rejoin state synced")
+  bp_must(!core.inbox_owed_to(OPS_WS + "/st1"), "post-rejoin station settled with no debt")
+  bp_must(core.inbox_carries.slots.out_count() == 0, "slot freed after settle")
+  sh.dispose()
+}
+
+test "inbox drop: snooze wake timer and memo caches reset on account switch and re-arm on workspace drop" {
+  let rt = effect::Runtime::new()
+  let clock = [1000000L]
+  let st1 = DeltaStation::new("st1")
+  let ws2 = "ws-other"
+  let st2 = DeltaStation::new("st1")
+  let (core, sh) = idp_open_core(rt, [st1])
+  idp_add_ws(core, ws2, [st2])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { clock[0] })
+
+  // ws1 snoozes until +2000ms; ws2 snoozes until +5000ms.
+  let s1 = once_snoozed(inbox_empty(), "chat:" + OPS_WS + "/st1/c1", clock[0] + 2000L)
+  let s2 = once_snoozed(inbox_empty(), "chat:" + ws2 + "/st1/c2", clock[0] + 5000L)
+  let _ = core.inbox_write(OPS_WS, "u-alice", inbox_held_none(), (Some(s1), [], []), true)
+  let _ = core.inbox_write(ws2, "u-alice", inbox_held_none(), (Some(s2), [], []), true)
+  bp_must(core.inbox_wake_at == Some(clock[0] + 2000L), "earliest wake is ws1")
+
+  // Drop ws1: old wake timer must cancel and re-arm to ws2's +5000ms deadline!
+  bp_must(core.drop_workspace(OPS_WS) is Ok(_), "drop_workspace ok")
+  bp_must(core.inbox_wake_at is None, "stale wake cleared synchronously on drop")
+  let _ = rt.run_ready()
+  bp_must(core.inbox_wake_at == Some(clock[0] + 5000L), "wake re-armed to remaining workspace ws2")
+
+  // Advancing to +2000ms must NOT fire the canceled ws1 timer or disturb ws2's wake_at.
+  clock[0] += 2000L
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  bp_must(core.inbox_wake_at == Some(1005000L), "ws2 wake still armed after canceled ws1 timer passed")
+
+  // Populate memo caches on ws2, then simulate account switch / sign-out.
+  let _ = core.inbox_state_shown(ws2)
+  let _ = core.apply_inbox_phase2_marks(
+    base_codec::json_obj([
+      ("workspaces", base_codec::json_obj([(ws2, base_codec::json_obj([("items", base_codec::json_arr([]))]))])),
+      ("badge", base_codec::json_int(0)),
+    ]),
+    Some(base_codec::json_obj([("experimental", base_codec::json_obj([("inbox", base_codec::json_bool(true))]))])),
+    false,
+  )
+  bp_must(core.inbox_memo.shown.length() > 0 && core.inbox_memo.marks.length() > 0 && core.inbox_memo.roots.length() > 0, "memo caches populated")
+  core.clear_account_scoped_runtime_state()
+  bp_must(core.inbox_wake_at is None, "account clear cancels wake timer")
+  bp_must(core.inbox_memo.shown.length() == 0, "account clear purges shown")
+  bp_must(core.inbox_memo.marks.length() == 0, "account clear purges marks")
+  bp_must(core.inbox_memo.roots.length() == 0, "account clear purges roots")
+  bp_must(core.inbox_memo.kept.length() == 0, "account clear purges kept")
+
+  // Advancing past +5000ms after account clear must NOT fire the stale ws2 timer.
+  let wake_gen = core.inbox_wake_gen
+  clock[0] += 4000L
+  rt.advance(4000)
+  let _ = rt.run_ready()
+  bp_must(core.inbox_wake_gen == wake_gen && core.inbox_wake_at is None, "stale timer did not fire after account clear")
+  sh.dispose()
+}

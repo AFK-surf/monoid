@@ -45,6 +45,16 @@ test "a vault's items and an item's uses told as a struct are read as their JSON
   if !(uses is Some(u) && u.length() == 1 && u[0].at.full == "now" && u[0].command is None) { panic("a use") }
 }
 
+test "a drive's folder told as a struct is read as its JSON is: its entries, more than a listing gives" {
+  let entry = "{\"name\":\"doc.pdf\",\"dir\":false,\"size\":1024,\"mtime\":1700000000000,\"type\":\"application/pdf\",\"kind\":\"pdf\",\"sizeText\":\"1 KB\",\"timeText\":\"10/01\"}"
+  guard wtw_read("drive", "{\"entries\":[" + entry + "],\"truncated\":true}", drive_view_of) is Some(d) else { panic("none") }
+  let e = d.entries.items[0]
+  if !d.truncated || e.name != "doc.pdf" || e.size != 1024.0 || e.mime != "application/pdf" || e.kind != "pdf" || e.size_text != "1 KB" || e.time_text != "10/01" { panic("its fields") }
+  // (a recording of before says more of the folder and of an entry, and may not say `truncated`)
+  let old = "{\"path\":\"a\",\"entries\":[" + entry.replace("\"dir\"", "\"opens\":\"preview\",\"dir\"") + "],\"folders\":0,\"files\":1,\"countText\":\"\"}"
+  if !(drive_view_of(Some(tt_codec(old))) is Some(o) && o.entries == d.entries && !o.truncated) { panic("a recording") }
+}
+
 test "a connect's candidates are those it came with, or read of its JSON" {
   let text = "{\"candidates\":[{\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
   guard core_bus::view_read("connectCandidates", text) is Some(view) && view is core_bus::TypedView::ConnectCandidates(snap) else { panic("made-up candidates") }

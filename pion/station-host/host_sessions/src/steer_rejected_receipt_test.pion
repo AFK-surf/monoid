@@ -1,0 +1,224 @@
+// Regression tests verifying rejected or oversized (Skipped) steer replies in Grok, Codex, and Cursor/Copilot
+// emit BatchReceipt::Rejected so r.pending and unread clear and queued deliveries remain for the next turn.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn srr_apply_receipts(db : sql_db::Db, owner : TurnOwner, sessions : host_runtime::Mailbox[Request]) -> Array[(Int, BatchReceipt)] {
+  let seen : Array[(Int, BatchReceipt)] = []
+  for r in rdl_drain_requests(sessions) {
+    match r {
+      SteerReceipt(k, t, seq, receipt) => {
+        seen.push((seq, receipt))
+        let _ = batch_receipt(db, owner, k, t, seq, receipt, 5L)
+      }
+      _ => ()
+    }
+  }
+  seen
+}
+
+fn srr_has_rejected(seen : Array[(Int, BatchReceipt)], want_seq : Int) -> Bool {
+  for item in seen {
+    if item.0 == want_seq && item.1 is Rejected { return true }
+  }
+  false
+}
+
+fn srr_has_wrote_or_through(seen : Array[(Int, BatchReceipt)], want_seq : Int) -> Bool {
+  for item in seen {
+    if item.0 == want_seq && (item.1 is Wrote || item.1 is Through || item.1 is Echo) { return true }
+  }
+  false
+}
+
+test "steer_rejected: Grok _x.ai/interject error, null result, and oversized Skipped emit BatchReceipt::Rejected" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["error", "null_result", "skipped"] {
+    let (dir, engine, db) = ctm_setup(w, "grok-rej-" + mode, 0L)
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let launched : Channel[String] = Channel::new(8)
+    let owner = ctm_owner(dir, launches)
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches, launched)
+      r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+      match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) {
+        Err(e) => panic(e)
+        Ok(_) => ()
+      }
+      let run = Running::{ ..owner.active["print"], opening: false, thread_id: 2L, queue: steer_queue("grok") }
+      owner.active.set("print", run)
+      debug_assert(
+        db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','interject me',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(),
+        "seed delivery",
+      )
+      match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+      debug_assert(run.pending.is_some() && run.unread, mode + ": pending and unread set before receipt")
+      let batch = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no queued steer batch") }
+
+      let given : Array[String] = []
+      let prompt_id : Array[String] = [""]
+      let io = bs_io(given, fn(line : String) -> Array[String] {
+        let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => return [] }
+        let id = field(j, "id")
+        match field(j, "method") {
+          "initialize" => ["{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"protocolVersion\":1}}"]
+          "session/new" => ["{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"sessionId\":\"grok-s1\"}}"]
+          "session/prompt" => {
+            prompt_id[0] = id
+            ["{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"grok-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"working\"}}}}"]
+          }
+          "_x.ai/interject" => {
+            let reply = if mode == "error" {
+              "{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"error\":{\"code\":-32000,\"message\":\"busy\"}}"
+            } else if mode == "null_result" {
+              "{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":null}"
+            } else {
+              "{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"error\":{\"code\":-32000,\"message\":\"" + ad_repeat("x", 220) + "\"}}"
+            }
+            [reply, "{\"jsonrpc\":\"2.0\",\"id\":\"" + prompt_id[0] + "\",\"result\":{\"stopReason\":\"end_turn\"}}"]
+          }
+          _ => []
+        }
+      })
+
+      let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1", profile_home: dir }
+      debug_assert(input.inbox.send(batch), "queue batch")
+      let spec = acp_live_spec(station_drivers::RuntimeKind::Grok, dir, None)
+      let p = AcpProcess::{ ..AcpProcess::new(io, spec, input, AgyState::unwatched()), scanner: BoundedLineScanner::new(160) }
+      match acp_exchange(None, p, spec, user_line("begin"), input, input.stop) {
+        Ok(_) => ()
+        Err(e) => panic(mode + ": acp_exchange failed: " + e)
+      }
+
+      let seen = srr_apply_receipts(db, owner, input.sessions)
+      debug_assert(srr_has_rejected(seen, 1), mode + ": expected BatchReceipt::Rejected for seq 1")
+      debug_assert(!srr_has_wrote_or_through(seen, 1), mode + ": must not emit Wrote/Through on rejected interject")
+      debug_assert(run.pending.is_none() && !run.unread && !run.steerable, mode + ": pending and unread cleared")
+      let waits = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+      debug_assert(waits == 1L, mode + ": delivery preserved for next turn")
+      launches.close()
+    })
+    engine.close()
+  }
+}
+
+test "steer_rejected: Codex codex_oversized on numbered Answer::Steer emits BatchReceipt::Rejected" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "codex-oversized-steer", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+    match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) {
+      Err(e) => panic(e)
+      Ok(_) => ()
+    }
+    let run = Running::{ ..owner.active["print"], opening: false, thread_id: 2L, queue: steer_queue("codex") }
+    owner.active.set("print", run)
+    debug_assert(
+      db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','codex steer',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(),
+      "seed delivery",
+    )
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    debug_assert(run.pending.is_some() && run.unread, "pending and unread set before oversized steer reply")
+    let batch = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no queued steer batch") }
+    let (seq, _) = unpack_steer(batch)
+    debug_assert(seq == 1, "expected seq 1")
+
+    let sessions = warm_input("").sessions
+    let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+    let (t, _, _) = cx_make_turn(dir, "print", "t-1", "thr-1", "{}", "", false, sessions)
+    codex_follow(state, CodexRun::none(), t, "turn-1")
+    state.pending.set(7, Answer::Steer(state.turns["print"], "codex steer", false, seq))
+
+    let writes : Array[String] = []
+    let io = frame_io([], [], writes)
+    debug_assert(codex_oversized(io.write, state, "{\"id\":7,\"result\":{").is_ok(), "oversized steer reply handled")
+    debug_assert(!state.pending.contains(7) && state.turns.contains("print"), "pending steer removed, turn kept")
+
+    let seen = srr_apply_receipts(db, owner, sessions)
+    debug_assert(srr_has_rejected(seen, 1), "expected BatchReceipt::Rejected for seq 1")
+    debug_assert(!srr_has_wrote_or_through(seen, 1), "must not emit Wrote/Echo on oversized steer")
+    debug_assert(run.pending.is_none() && !run.unread && !run.steerable, "pending and unread cleared")
+    let waits = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+    debug_assert(waits == 1L, "delivery preserved for next turn")
+    launches.close()
+  })
+  engine.close()
+}
+
+test "steer_rejected: Cursor and Copilot oversized Skipped steer reply emits BatchReceipt::Rejected and clears pending" (w : World) {
+  station_sys::set_world(w)
+  for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot] {
+    let name = bs_name(kind)
+    let (dir, engine, db) = ctm_setup(w, "bridge-skipped-" + name, 0L)
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let launched : Channel[String] = Channel::new(8)
+    let owner = ctm_owner(dir, launches)
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches, launched)
+      r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+      match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) {
+        Err(e) => panic(e)
+        Ok(_) => ()
+      }
+      let run = Running::{ ..owner.active["print"], opening: false, thread_id: 2L, queue: steer_queue(name) }
+      owner.active.set("print", run)
+      debug_assert(
+        db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','bridge steer',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(),
+        "seed delivery",
+      )
+      match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+      debug_assert(run.pending.is_some() && run.unread, name + ": pending and unread set")
+      let batch = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no queued steer batch") }
+
+      let given : Array[String] = []
+      let io = bs_io(given, fn(line : String) -> Array[String] {
+        match bs_op(line) {
+          "open" => [bs_open(kind, "s-1")]
+          "prompt" => ["{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"message\":{\"content\":[]}}}"]
+          "steer" => [
+            "{\"id\":\"" + bs_id(line) + "\",\"delivered\":false,\"error\":\"" + ad_repeat("x", 220) + "\"}",
+            bs_end(kind),
+          ]
+          _ => []
+        }
+      })
+      let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+      debug_assert(input.inbox.send(batch), "queued")
+      let p = BridgeProcess::{ ..BridgeProcess::new(io, false), scanner: BoundedLineScanner::new(160) }
+      match bridge_exchange(p, bs_spec(kind, ""), user_line("begin"), input.stop, input) {
+        Ok(_) => ()
+        Err(e) => panic(name + ": bridge_exchange failed: " + e)
+      }
+
+      let seen = srr_apply_receipts(db, owner, input.sessions)
+      debug_assert(srr_has_rejected(seen, 1), name + ": expected BatchReceipt::Rejected for seq 1")
+      debug_assert(!srr_has_wrote_or_through(seen, 1), name + ": must not emit Wrote/Through on oversized steer")
+      debug_assert(run.pending.is_none() && !run.unread && !run.steerable, name + ": pending and unread cleared")
+      let waits = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+      debug_assert(waits == 1L, name + ": delivery preserved for next turn")
+      launches.close()
+    })
+    engine.close()
+  }
+}
+
+test "steer_rejected: BridgeSteers::skipped removes matching id from asked and emits Rejected" {
+  let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+  let steers = BridgeSteers::new()
+  steers.wrote(station_drivers::encode_cursor_steer(1, "hello"), 1)
+  debug_assert(steers.asked.length() == 1, "tracked in asked")
+  debug_assert(!steers.skipped("", input) && !steers.skipped("steer:99", input), "unmatched ids ignored")
+  debug_assert(steers.asked.length() == 1 && rdl_drain_requests(input.sessions).length() == 0, "asked unchanged")
+  debug_assert(steers.skipped("steer:1", input), "matching id handled")
+  debug_assert(steers.asked.length() == 0, "matching id cleared from asked")
+  let reqs = rdl_drain_requests(input.sessions)
+  debug_assert(reqs.length() == 1 && reqs[0] is SteerReceipt("print", "t-1", 1, Rejected), "emitted SteerReceipt Rejected")
+}

@@ -202,8 +202,16 @@ test "the update dialog as tall in every stage of a newer build on every screen:
     }
     if !(t.find("有新版本 0.1.3") is Some(_)) { panic("assertion failed at about_test.mbt:207: " + at) }
     if !(t.find("修复：二") is Some(_)) { panic("assertion failed at about_test.mbt:208: " + at) }
+    // (its foot's two keys: where they are and as wide while what was pressed is on its way; the dialog's own × is named
+    // 关闭 too)
+    let keys = fn(out : String, go : String) {
+      let g = t.get(.Button, label=go).rect
+      (collections::arr_map(collections::arr_filter(t.all(.Button, label=out), fn(b) { (b.rect.1 - g.1).abs() < 1.0 }), fn(b) { b.rect }), g)
+    }
+    let offered = keys("稍后", "下载")
     t.click(.Button, label="下载")
     same("the person's check")
+    if keys("稍后", "下载") != offered { panic("\{at}: its keys moved as 下载 was pressed") }
     if !(t.find("正在检查最新版本") is Some(_)) { panic("assertion failed at about_test.mbt:211: " + at) }
     (asked[0])(Ok(collections::opt_unwrap(sfbase::update.available.get())))
     t.tells_update("{\"phase\":\"downloading\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-3.zip\"}")
@@ -211,16 +219,19 @@ test "the update dialog as tall in every stage of a newer build on every screen:
     t.tells_update("{\"phase\":\"downloading\",\"percent\":13,\"error\":\"\",\"file\":\"stillfail-3.zip\"}")
     same("coming")
     if !(t.find("关闭") is Some(_)) { panic("assertion failed at about_test.mbt:217: \{at}: 关闭 while it comes") }
+    if keys("关闭", "下载") != offered { panic("\{at}: its keys moved as it comes") }
     t.tells_update("{\"phase\":\"retrying\",\"percent\":13,\"error\":\"\",\"file\":\"stillfail-3.zip\"}")
     same("coming again")
     t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-3.zip\"}")
     same("ready")
     if !(t.find("重启更新") is Some(_)) { panic("assertion failed at about_test.mbt:222: " + at) }
+    let ready = keys("稍后", "重启更新")
     t.tells_update("{\"phase\":\"allow\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-3.zip\"}")
     same("allowed")
     if !(t.find("允许安装更新") is Some(_)) { panic("assertion failed at about_test.mbt:225: " + at) }
     t.tells_update("{\"phase\":\"installing\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-3.zip\"}")
     same("being put in place")
+    if keys("关闭", "重启更新") != ready { panic("\{at}: its keys moved as it is put in place") }
     t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-3.zip\"}")
     same("failed")
     if !(t.find("重试") is Some(_)) { panic("assertion failed at about_test.mbt:230: " + at) }

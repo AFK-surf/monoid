@@ -215,7 +215,7 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   let first_split = opened_table_gen(c.db)
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-2\",\"led\":true}]' WHERE id='split'")
   c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "split", 0)], first_split, opened_table_gen(c.db))
-  om_must(!c.opened_kept.summaries.contains(c.opened_parent_keys(CO_ST, split, c.lang).3) && read(split) == "", "tracked split replacement")
+  om_must(read(split) == "" && summary_held(c, split).req_pairs.contains(CO_ST + "\u{1}sub-2"), "tracked split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-3\",\"led\":true}]' WHERE id='split'")
   om_must(read(split) == "run", "direct split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[]' WHERE id='split'")
@@ -475,5 +475,65 @@ test "opened summary: forgetting only a moved child's workspace drops its parent
   om_must(h.station == CO_ST && h.auth.contains("other/b"), "child dependency")
   c.opened_kept_forget_workspace("other", ["other/b"])
   om_must(!c.opened_kept.summaries.contains(h.parent_key) && c.opened_kept.summaries.contains(kept.parent_key), "only affected parent")
+  sh.dispose()
+}
+
+test "switch_station: station_switches_chats_cached reads station_part.chat and invalidates cleanly" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "switch-chats-slim"
+  let c = co_open(rt, sh, name, 0)
+  let sb = StringBuilder::new()
+  for _ in 0..<512 { sb.write_string("x") }
+  let pad = sb.to_string()
+  for i in 0..<12 {
+    let addr = "ws/s" + i.to_string()
+    let feat = if i % 2 == 0 { "[\"scheduling\"]" } else { "[]" }
+    let ov = "{\"features\":" + feat + ",\"pad\":\"" + pad + "\"}"
+    let _ = pcb_ok(c.db.run("INSERT OR REPLACE INTO station(address, kind, json) VALUES (?, 'overview', ?)", params=[base_codec::json_str(addr), base_codec::json_str(ov)]))
+  }
+  let _ = pcb_ok(c.db.flush_soon())
+  let start = sh.ran.length()
+  for i in 0..<12 {
+    let addr = "ws/s" + i.to_string()
+    om_must(c.station_switches_chats_cached(addr) == (i % 2 == 0), "first read " + addr)
+  }
+  let cold_ov = co_ran(sh, start, "FROM station WHERE")
+  om_must(cold_ov == 0, "must not read full station overview row, got " + cold_ov.to_string())
+
+  // Second pass hits in-memory switch_chats cache with 0 SQL.
+  let warm_start = sh.ran.length()
+  for i in 0..<12 {
+    let addr = "ws/s" + i.to_string()
+    om_must(c.station_switches_chats_cached(addr) == (i % 2 == 0), "warm read " + addr)
+  }
+  om_must(sh.ran.length() == warm_start, "warm pass runs 0 SQL, got " + (sh.ran.length() - warm_start).to_string())
+
+  // Direct SQL update invalidates via rows_tables generation bump.
+  om_run(c.db, "UPDATE station SET json='{\"features\":[\"scheduling\"]}' WHERE address='ws/s1' AND kind='overview'")
+  om_must(c.station_switches_chats_cached("ws/s1"), "direct SQL update reflected")
+
+  // Accounted drop_borrow_delta with row_changed=true clears only the changed station.
+  om_must(c.station_switches_chats_cached("ws/s0") && c.station_switches_chats_cached("ws/s2"), "re-warm ws/s0 and ws/s2")
+  let d = OverviewDelta::{
+    pc_changed: false, updates_changed: false, settings_page_changed: false, scheduling_enforced_changed: false,
+    model_changed: false, agent_changed: false, fit_changed: false, profiled_changed: false, borrow_changed: false,
+    settings_changed: false, row_changed: true, connects_changed: false, trusted: true,
+  }
+  c.overview_cache.drop_borrow_delta("ws/s0", Some(d))
+  om_must(!c.overview_cache.switch_chats.contains("ws/s0") && c.overview_cache.switch_chats.contains("ws/s2"), "drop_borrow_delta clears only ws/s0")
+
+  // drop_stations removes matching workspace entries from switch_chats and keeps other workspaces.
+  let _ = pcb_ok(c.db.run("INSERT OR REPLACE INTO station(address, kind, json) VALUES ('other/s0', 'overview', '{\"features\":[\"scheduling\"]}')"))
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(c.station_switches_chats_cached("ws/s2") && c.station_switches_chats_cached("other/s0"), "warm two workspaces")
+  c.overview_cache.drop_stations(fn(st : String) -> Bool { st.starts_with("ws/") })
+  om_must(!c.overview_cache.switch_chats.contains("ws/s2") && c.overview_cache.switch_chats.contains("other/s0"), "drop_stations clears only ws entries from switch_chats")
+
+  // Read-only handle never populates cross-call switch_chats cache.
+  let ro = co_open(rt, sh, name, 0)
+  ro.db.set_read_only(true)
+  om_must(ro.station_switches_chats_cached("ws/s0") && !ro.overview_cache.switch_chats.contains("ws/s0"), "read-only does not populate switch_chats")
+  ro.db.close()
   sh.dispose()
 }

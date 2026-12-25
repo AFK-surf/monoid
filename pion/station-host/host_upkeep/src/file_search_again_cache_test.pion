@@ -505,3 +505,44 @@ test "file search cache: search summary emits zero-PII fileStats for file search
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 }
+
+test "file search cache: prunes expired entries, bounds found and asked maps, and rejects backwards clock" {
+  let state = FileSearchState::new()
+
+  // 1) Storing more than 128 distinct keys within 60s evicts oldest entries to stay bounded.
+  for i in 0..<168 {
+    let k = "k-" + i.to_string()
+    file_search_store_cache(state, k, 1000L + i.to_int64(), Some("{\"kind\":\"file\"}"), false)
+  }
+  let (found_len, has_oldest, has_newest) = state.found.with_lock(fn(m) {
+    (m.length(), m.contains("k-0"), m.contains("k-167"))
+  })
+  debug_assert(found_len <= 128, "found map stays bounded at <= 128, got " + found_len.to_string())
+  debug_assert(!has_oldest, "oldest entry k-0 evicted when cap exceeded")
+  debug_assert(has_newest, "newest entry k-167 retained")
+
+  // 2) Storing after TTL prunes expired entries even without an intervening lookup.
+  let after_ttl = 1000L + 168L + FILE_SEARCH_ASKED_AGAIN_MS + 1L
+  file_search_store_cache(state, "k-fresh", after_ttl, Some("{\"kind\":\"file\"}"), false)
+  let (len_after_ttl, has_fresh) = state.found.with_lock(fn(m) {
+    (m.length(), m.contains("k-fresh"))
+  })
+  debug_assert(len_after_ttl == 1 && has_fresh, "expired entries pruned on store, got " + len_after_ttl.to_string())
+
+  // 3) Repeated distinct lookups within 60s bound `asked` map at <= 256.
+  let asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: false }
+  for i in 0..<296 {
+    let _ = file_search_lookup_cache(state, "q-" + i.to_string(), after_ttl + i.to_int64(), asker, [], [])
+  }
+  let asked_len = state.asked.with_lock(fn(m) { m.length() })
+  debug_assert(asked_len <= 256, "asked map stays bounded at <= 256, got " + asked_len.to_string())
+
+  // 4) Backwards clock jump must not treat a future-timestamped entry as fresh.
+  let bw_state = FileSearchState::new()
+  file_search_store_cache(bw_state, "k-future", 50000L, Some("{\"kind\":\"file\"}"), false)
+  let asker_again = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: true }
+  let (_, _, bw_hit) = file_search_lookup_cache(bw_state, "k-future", 49000L, asker_again, [], [])
+  let bw_len = bw_state.found.with_lock(fn(m) { m.length() })
+  debug_assert(!bw_hit, "backwards clock jump must miss cache")
+  debug_assert(bw_len == 0, "future-dated entry pruned on backwards clock jump, got " + bw_len.to_string())
+}

@@ -213,7 +213,7 @@ test "experimental sync drives stt_device_alpha and caches effective experimenta
       ])),
     ]),
   )
-  exs_must(core.stt_device_alpha(), "synced plugins:true enables stt_device_alpha over device false")
+  exs_must(core.stt_device_alpha("W1"), "synced plugins:true enables stt_device_alpha over device false")
   exs_must(core.inbox_feature_enabled(), "synced inbox:true enables inbox_feature_enabled")
 
   // Second read hits cache; rev 2 invalidates cache and flips both off.
@@ -227,7 +227,7 @@ test "experimental sync drives stt_device_alpha and caches effective experimenta
       ])),
     ]),
   )
-  exs_must(!core.stt_device_alpha(), "synced plugins:false disables stt_device_alpha")
+  exs_must(!core.stt_device_alpha("W1"), "synced plugins:false disables stt_device_alpha")
   exs_must(!core.inbox_feature_enabled(), "synced inbox:false disables inbox_feature_enabled")
 
   // Reset invalidates cache and falls back to device prefs.

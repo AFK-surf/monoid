@@ -3,7 +3,8 @@
 // "a keeper once off the local network let back in is asked first…", "a handover's backoff is kept per set of keepers…"):
 // such a keeper is left out at once and the keepers worked out again, with no failed try's backoff; a backoff is kept
 // while the same stations should keep the copy, by each set of them it was due to, and one let back in after being
-// found off the local network is asked first.
+// found off the local network is asked first. A station that takes copies hands on only those of
+// stations gone from the workspace, one that takes none any more all it has (`hand_over_origin`).
 
 import "base_codec"
 import "crypto"
@@ -77,7 +78,8 @@ test "handover: a keeper off the local network ranking above this station is lef
   debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
   let c_root = kept_root(base + "/c")
   hlt_keep(c_root, ws, a)
-  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, x])
+  // (A left the workspace: only then does a station taking copies hand one on)
+  let cp = rsc_make_copies(base + "/c", c, ws, [c, p, x])
   let roots : Map[String, String] = Map::new()
   roots.set(p, kept_root(base + "/p"))
   let online : Map[String, Bool] = Map::new()
@@ -108,6 +110,44 @@ test "handover: a keeper off the local network ranking above this station is lef
   let _ = remove_tree_under_root(parent, base)
 }
 
+test "handover: with acceptOthers off a keeper off the local network is left out at once, the copy sent to the other and kept here with no failed try's backoff" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  // (P and X keep A's copy, X only while it is on the local network)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { !station_common::str_array_contains(keepers_for_origin(ws, a, [a, c, xs[0], xs[1]]), c) })
+  let p = ids[0]
+  let x = ids[1]
+  let (parent, base) = hlt_dir("notlan-off")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, x])
+  hrt_no_accept_others(cp)
+  let roots : Map[String, String] = Map::new()
+  roots.set(p, kept_root(base + "/p"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(p, true)
+  let asks : Array[Int] = [0]
+  let base_ask = rsc_mesh_ask(roots, online, asks)
+  let to_x : Array[Int] = [0]
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if p2 == x {
+      to_x[0] = to_x[0] + 1
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
+    }
+    base_ask(w2, p2, r, b)
+  }
+  let t0 = 100000L
+  debug_assert(cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "one other holds it, of two there: waits for X")
+  debug_assert(to_x[0] == 1, "X asked once")
+  debug_assert(cp.not_lan.contains(x), "X left out")
+  debug_assert(cp.hand_backoff.get(ws + "\n" + a) is Some((0, t, _)) && t == t0 + NOT_LAN_FIRST_MS, "due as X is let back in, no failed try")
+  debug_assert(hlt_kept(c_root, ws, a) && hlt_kept(kept_root(base + "/p"), ws, a), "P was sent A's copy in the one pass, C keeps its own")
+  let _ = remove_tree_under_root(parent, base)
+}
+
 test "handover: a keeper refusing copies as it is handed one is noted so and left out at once, the next station taking the copy" (w : World) {
   station_sys::set_world(w)
   let ws = "wshome"
@@ -128,6 +168,7 @@ test "handover: a keeper refusing copies as it is handed one is noted so and lef
   let c_root = kept_root(base + "/c")
   hlt_keep(c_root, ws, a)
   let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, q, r])
+  hrt_no_accept_others(cp)
   let roots : Map[String, String] = Map::new()
   roots.set(p, kept_root(base + "/p"))
   roots.set(q, kept_root(base + "/q"))
@@ -170,6 +211,7 @@ test "handover: a backoff stays while the same stations should keep the copy and
   let c_root = kept_root(base + "/c")
   hlt_keep(c_root, ws, a)
   let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, q])
+  hrt_no_accept_others(cp)
   // (none of them up)
   let asked : Map[String, Int] = Map::new()
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
@@ -246,7 +288,8 @@ test "handover: a keeper once off the local network let back in is asked first, 
   debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
   let c_root = kept_root(base + "/c")
   hlt_keep(c_root, ws, a)
-  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, x])
+  // (A left the workspace)
+  let cp = rsc_make_copies(base + "/c", c, ws, [c, p, x])
   // (P does not answer; X is reached only through a relay)
   let to_p : Array[Int] = [0]
   let to_x : Array[Int] = [0]
@@ -273,6 +316,41 @@ test "handover: a keeper once off the local network let back in is asked first, 
   let _ = remove_tree_under_root(parent, base)
 }
 
+test "handover: with acceptOthers off a keeper once off the local network let back in is asked first, before a keeper not answering is dialed" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  // (P then X keep A's copy, P ranked first)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { keepers_for_origin(ws, a, [a, c, xs[0], xs[1]]).join(",") == xs[0] + "," + xs[1] })
+  let p = ids[0]
+  let x = ids[1]
+  let (parent, base) = hlt_dir("order-off")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, x])
+  hrt_no_accept_others(cp)
+  // (P does not answer; X is reached only through a relay)
+  let asked : Array[String] = []
+  let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    asked.push(p2)
+    if p2 == x { return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true }) }
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
+  }
+  let t0 = 100000L
+  debug_assert(cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "left to hand over")
+  debug_assert(asked[0] == p && hrt_count(asked, x) == 1, "P first in rank, X found off the local network: " + asked.join(","))
+  asked.clear()
+  // (X let back in: asked again, first)
+  let t1 = t0 + NOT_LAN_FIRST_MS
+  let _ = cp.not_lan_over(t1)
+  debug_assert(cp.run_hand_over_on(ask, fn() -> Int64 { t1 }), "left to hand over")
+  debug_assert(asked[0] == x && hrt_count(asked, x) == 1, "X asked first as it was let back in: " + asked.join(","))
+  debug_assert(hlt_kept(c_root, ws, a), "C keeps A's copy")
+  let _ = remove_tree_under_root(parent, base)
+}
+
 test "handover: a backoff is kept per set of keepers, one flipping off and on the local network not starting the others' over, and one saying it is up clearing its own" (w : World) {
   station_sys::set_world(w)
   let ws = "wshome"
@@ -295,6 +373,7 @@ test "handover: a backoff is kept per set of keepers, one flipping off and on th
   let c_root = kept_root(base + "/c")
   hlt_keep(c_root, ws, a)
   let cp = rsc_make_copies(base + "/c", c, ws, [a, c, p, q, x])
+  hrt_no_accept_others(cp)
   // (P and Q do not answer; X is off the local network, then its stream resets, then off again)
   let x_off : Array[Bool] = [true]
   let to_p : Array[Int] = [0]

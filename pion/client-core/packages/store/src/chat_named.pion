@@ -1173,18 +1173,31 @@ fn scan_ord_sql(db : sql::Sql, index : String) -> String {
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[(String, Array[sql::SqlParam], Bool)] {
   let index = listed_scan_index(db)
   if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
-    let seen : Map[String, Bool] = Map::new()
+    let per_station : Map[String, Int] = Map::new()
     let stations : Array[base_codec::Json] = []
     for t in unique {
-      if seen.contains(t.0) { continue }
-      seen.set(t.0, true)
-      stations.push(base_codec::json_str(t.0))
+      match per_station.get(t.0) {
+        Some(n) => per_station.set(t.0, n + 1)
+        None => {
+          per_station.set(t.0, 1)
+          stations.push(base_codec::json_str(t.0))
+        }
+      }
     }
     let station_keys = base_codec::json_stringify(base_codec::json_arr(stations))
+    // Evaluate density by the largest station batch: a sparse multi-station request (e.g. 5 stations x 8 chats = 40)
+    // must not trigger a full `chat_listed_id` scan across every station's rows, while a dominant-station batch
+    // (e.g. 127 chats on ws/a + 1 on ws/b) or a compact 2-station batch (16 + 16) still benefits from the single scan.
+    let mut max_req = 0
+    for st in per_station.keys() {
+      let req = per_station.get(st).unwrap_or(0)
+      if req > max_req { max_req = req }
+    }
+    let dense = max_req >= 16
     // Counts exclude led chats, so use them only to estimate the cost of a scan. A scan reads the stations' every
-    // listed chat, so it stands only where it reads about what the point reads would, however long the list.
-    let mut scan = unique.length() >= 128
-    if db.verified_tables.contains("chat_counts") {
+    // listed chat, so it stands only where a station is dense and total rows stay within 32x the requested count.
+    let mut scan = dense && unique.length() >= 128
+    if dense && db.verified_tables.contains("chat_counts") {
       let count = "SELECT coalesce(sum(n), 0) FROM chat_counts WHERE station IN (SELECT value FROM json_each(?1))"
       scan = match db.all(count, params=[base_codec::json_str(station_keys)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

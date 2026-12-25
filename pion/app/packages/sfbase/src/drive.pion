@@ -72,22 +72,6 @@ pub fn dv_entries(src : Source, station : String, root : String, path : String) 
 // moved to 00_init_order.pion: dv_entries_read
 
 ///|
-/// The typed folder a `drive` value `v` came with (`core::typed_views`; never kept, so never in `last_said`).
-pub fn drive_typed_of(v : codec::Json) -> Option[core_bus::TypedDriveView] {
-  match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::Drive(snap)) => Some(snap)
-    _ => Option::None
-  }
-}
-
-///|
-/// A folder's entries: those of its typed folder as they stand where it came so, else read of its JSON.
-pub fn dv_entries_of(v : codec::Json) -> ImmArray[core_bus::TypedDriveEntry] {
-  if drive_typed_of(v) is Some(snap) { return snap.entries }
-  collections::arr_map(settings::items(Some(v), "entries"), dv_entry).take_imm()
-}
-
-///|
 /// The first of a folder's entries `f` takes.
 pub fn dv_entry_first(es : ImmArray[core_bus::TypedDriveEntry], f : (core_bus::TypedDriveEntry) -> Bool) -> Option[core_bus::TypedDriveEntry] {
   for e in es { if f(e) { return Some(e) } }
@@ -100,24 +84,6 @@ pub fn dv_names(es : ImmArray[core_bus::TypedDriveEntry]) -> Array[String] {
   let out : Array[String] = Array::with_capacity(es.length())
   for e in es { out.push(e.name) }
   out
-}
-
-///|
-pub fn dv_entry(v : codec::Json) -> core_bus::TypedDriveEntry {
-  let s = Some(v)
-  core_bus::TypedDriveEntry::{
-    name: settings::text(s, "name"),
-    dir: settings::flag(s, "dir"),
-    size: settings::number(s, "size"),
-    mtime: settings::number(s, "mtime"),
-    mime: settings::text(s, "type"),
-    kind: match settings::text(s, "kind") {
-      "" => if settings::flag(s, "dir") { "folder" } else { "other" }
-      k => k
-    },
-    size_text: settings::text(s, "sizeText"),
-    time_text: settings::text(s, "timeText"),
-  }
 }
 
 ///|

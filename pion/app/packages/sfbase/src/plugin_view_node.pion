@@ -8,7 +8,7 @@ import "utf16"
 import "view"
 
 // A workspace plugin's view where the app shows it (the wide frame's sidebar, `plugin:<id>/<view>` among the rail's
-// places, and the narrow page 设置 › 插件 › … opens), all of it while 实验性功能's `plugins` is on (plugins_feature): off,
+// places, and the narrow page 设置 › 插件 › … opens), all of it while its workspace's plugins are on (plugins_on): off,
 // nothing here reads a topic or is drawn. The plugin is read of the station 设置 › 插件 reads (plugins_station), through
 // the core's `plugin {workspace, station, id}` as it is shown, opened again and changed (no event tells of a registry,
 // the core reads it as a page shows it): what may run (turned on, `ready` there, still naming the view) has its module
@@ -20,7 +20,7 @@ import "view"
 /// The station whose plugins the views of workspace `ws` are read of: the first healthy online plugin-capable full
 /// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
-  guard plugins_feature.get() else { return "" }
+  guard plugins_on(ws) else { return "" }
   match station_rows(src, ws).value {
     Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
     _ => ""
@@ -41,7 +41,7 @@ pub fn plugin_place_of(place : String) -> Option[(String, String)] {
 ///|
 /// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
 pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
-  guard plugins_feature.get() else { return false }
+  guard plugins_on(ws) else { return false }
   guard plugin_place_of(place) is Some((id, vid)) else { return false }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return false }
@@ -62,7 +62,7 @@ pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> B
 ///|
 /// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
 pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
-  guard plugins_feature.get() else { return "boxes" }
+  guard plugins_on(ws) else { return "boxes" }
   guard plugin_place_of(place) is Some((id, vid)) else { return "boxes" }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return "boxes" }
@@ -85,11 +85,11 @@ pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
 ///|
 /// The rail's places of workspace `ws`'s plugins' views (`sidebar_applet` and `main_page`), each with its display
 /// label: of those turned on and `ready` on the station (plugin_views_station), in the registry's order. None while
-/// 实验性功能's `plugins` is off, and then nothing is read.
+/// the workspace's plugins are off, and then nothing is read.
 pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   // (none where the workspace's org hid its plugins from the person)
-  guard plugins_feature.get() && workspace_feature_allowed(ws, "plugins") else { return out }
+  guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
@@ -248,9 +248,13 @@ pub fn plugin_view_words(v : PluginView) -> String {
 ///|
 /// View `view` of plugin `id` in workspace `ws()` drawn in `parent`: what it says in its place (loading, failed,
 /// stopped), and its tree while it may run. Its plugin is read of station `of`, where a route names one, else of the
-/// one the rail's are (plugin_views_station). With 实验性功能's `plugins` off (a link opened it), only that it is not
-/// to be had, nothing read.
-pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, embed? : (view::View, PluginViewEmbed) -> Unit) -> Unit {
+/// one the rail's are (plugin_views_station). With the workspace's plugins off (a link opened it), only that it is not
+/// to be had, nothing read. `page`: which of its two pages (plugin_view_pages.pion) is drawn, where each is one of the
+/// stack's; else both are drawn here, the second in the first's place. `in_use`: whether back is this place's to take
+/// (none: always), where another panel over it can have it.
+pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, page? : PluginViewPage, embed? : (view::View, PluginViewEmbed) -> Unit, in_use? : () -> Bool) -> Unit {
+  let page = match page { Some(p) => p, None => PluginViewPage::Both }
+  let in_use = match in_use { Some(f) => f, None => fn() { true } }
   let station = fn(w : String) {
     match of {
       Some(s) if s != "" => s
@@ -258,7 +262,8 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
     }
   }
   parent.switch_by(fn() {
-    let w = if plugins_feature.get() { ws() } else { "" }
+    let w = ws()
+    let w = if plugins_on(w) { w } else { "" }
     if w == "" { ("", "", false, "") } else {
       let st = station(w)
       // (whose it is: another account's view is another one, plugin_view_of)
@@ -306,25 +311,29 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       root.show(at_once=true, fn() { !(v.signin.get() is PluginSigninShown::None) }, fn(panel) { plugin_view_signin_node(panel, v) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       root.show(at_once=true, fn() { v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_)) }, fn(t) {
+        // (whether the second stands in the first's place: where each is a page of the stack, the second is there)
+        let layered = fn() { page is PluginViewPage::Both && v.pages.open.get() }
         match embed {
           Some(draw_embed) => {
+            let base_scroll = view::Scroll::list()
             t.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
             t.pick(at_once=true, fn() { v.embed.get() }, fn(eb, emb) {
               eb.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
               match emb {
                 PluginViewEmbed::None =>
-                eb.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
-                  sc.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
-                    sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-                    viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
-                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-                })
-                |> ignore
+                // (the first where it was scrolled to as it is come back to, each second from its top)
+                eb.pick(at_once=true, layered, fn(pg, over) {
+                  pg.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+                  // (as wide as the page: what is pressed in it lights up a little past its words, and is not cut there)
+                  pg.margin(.Is((-12.0, 0.0, -12.0, 0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+                  pg.scrolls(if over { view::Scroll::list() } else { base_scroll }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+                    sc.padding(.Is((12.0, 0.0, 12.0, 0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+                    plugin_page_node(sc, v, over, Some(in_use))
+                  })
+                  |> ignore
+                }, loc="src/sfbase/plugin_view_node.pion@stillfail")
                 _ => {
-                  eb.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
-                    sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-                    viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
-                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                  eb.pick(at_once=true, layered, fn(pg, over) { plugin_page_node(pg, v, over, Some(in_use)) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
                   eb.box(fn(box) {
                     box.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
                     draw_embed(box, emb)
@@ -335,10 +344,11 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
             }, loc="src/sfbase/plugin_view_node.pion@stillfail")
           }
           Option::None =>
-          t.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
-            sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-            viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
-          }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          match page {
+            PluginViewPage::First => plugin_page_node(t, v, false, Option::None)
+            PluginViewPage::Second => plugin_page_node(t, v, true, Option::None)
+            PluginViewPage::Both => t.pick(at_once=true, layered, fn(pg, over) { plugin_page_node(pg, v, over, Some(in_use)) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          }
         }
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     }, loc="src/sfbase/plugin_view_node.pion@stillfail")
@@ -347,12 +357,87 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
 }
 
 ///|
-/// Whether `p` is a page of the workspace's plugins, there only while 实验性功能's `plugins` is on: an applet's place,
+/// Which of a view's two pages plugin_view_node draws: one alone, or both, the second in the first's place.
+pub enum PluginViewPage {
+  Both
+  First
+  Second
+}
+
+///|
+/// The view's first page, or its second (`over`), in `parent`. `back`: over the second, a row back to the first (its
+/// title, where it said one), the system's back going there too while `back()` (this place the one in use).
+fn plugin_page_node(parent : view::View, v : PluginView, over : Bool, back : Option[() -> Bool]) -> Unit {
+  if over && back is Some(in_use) {
+    parent.show(at_once=true, in_use, fn(h) {
+      h.over(.Is(true), loc="src/sfbase/plugin_view_node.pion@stillfail").takes_back(fn() { plugin_view_back(v) }) |> ignore
+    }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+    parent.box(fn(b) {
+      // (its words in line with the page's, not its room)
+      sf::style_node(b, fn() { ui::style(row=true, pb=.S2, ml=sf::room_of(-12.0)) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      sf::button_node(b, fn() {
+        let t = plugin_page_at(v, false).title
+        if t != "" { t } else { sf::t("common.back") }
+      }, fn() { plugin_view_back(v) }, tone=.Ghost, icon="chevron-left", loc="src/sfbase/plugin_view_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+    |> ignore
+  }
+  parent.pick(fn() { if over { v.pages.over_said.get() } else { v.pages.base_said.get() } }, fn(b, _) {
+    let pg = if over { v.pages.over } else { v.pages.base }
+    sf::style_node(b, fn() { if pg.list { viz_root_col().then(ui::style(max_w=.Fixed(sf::desk_column_most))) } else { viz_root_col() } }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+    viz_render_node(b, v.store, viz_plugin_hears(), pg.root, v.key + (if over { "/over" } else { "" }), 0)
+    if pg.cut {
+      viz_not_all(b)
+    }
+  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+}
+
+///|
+/// Opens the view's second page over its first, the page of the stack `parent` is (`first`), each time a press of the
+/// person's brings one while it is on top: the view's from then on, till it is taken off (`stacked`).
+pub fn plugin_layer_opens_node(parent : view::View, v : PluginView, first : Page, open : () -> Unit) -> Unit {
+  parent.reacts(fn() { plugin_view_brought(v) }, fn(_) {
+    if v.pages.open.untracked() && signals::untracked(fn() { app.nav.top() }) == first {
+      for x in plugin_views_alike(v.shell, v.station, v.plugin, v.view) { x.pages.stacked = false }
+      v.pages.stacked = true
+      open()
+    }
+  }, at_start=false)
+}
+
+///|
+/// Takes a view's second page off this window's stack once it is not open any more: the plugin has but one, or the view
+/// stopped, is loaded anew or is none. Held by the window's own tree (`parent`), not by the page: one under another is not
+/// built, and would be gone back to before it closed.
+pub fn plugin_layers_close_node(parent : view::View) -> Unit {
+  let sid = current_shell()
+  parent.reacts(fn() {
+    collections::arr_filter(app.nav.pages(), fn(p) {
+      guard p is Page::Setting(settings::Route::WorkspacePluginLayer(plugin, view)) else { return false }
+      // (each read, so any of them closing is heard; only the one whose page it is keeps it)
+      let mut open = false
+      for v in plugin_layer_views(sid, plugin, view) {
+        if v.pages.open.get() && v.pages.stacked {
+          open = true
+        }
+      }
+      !open
+    })
+  }, fn(gone) {
+    for p in gone {
+      close_page_alone(p)
+    }
+  })
+}
+
+///|
+/// Whether `p` is a page of the workspace's plugins, there only while its plugins are on: an applet's place,
 /// its page, or a plugin's.
 pub fn plugin_page_is(p : Page) -> Bool {
   match p {
     Page::Place(name) => name.starts_with("plugin:")
-    Page::Setting(settings::Route::WorkspacePluginView(_, _)) => true
+    Page::Setting(settings::Route::WsPlugins) | Page::Setting(settings::Route::WorkspacePluginView(_, _)) | Page::Setting(settings::Route::WorkspacePluginLayer(_, _)) => true
     Page::Setting(settings::Route::Plugin(arg)) => plugin_route_of(arg) is Some(_)
     _ => false
   }

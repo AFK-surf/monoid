@@ -1,11 +1,15 @@
-// Which changes to .github/ run the station's tests (check-station, check-station-pr): scripts/plan.sh's station_ci
-// and the comparison of pipeline.yml it asks, scripts/pipeline-closure.rb.
+// Which changes to CI run the station's tests (check-station, check-station-pr) and a branch's release smoke:
+// scripts/plan.sh's station_ci and release_ci, and the comparison of pipeline.yml they ask, scripts/pipeline-closure.rb.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+
+// A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set: this test's `git init` then made the
+// repository itself bare (every worktree of it refused after). The test's repository is its own.
+for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
 
 const root = join(import.meta.dirname, "..");
 const FILE = ".github/workflows/pipeline.yml";
@@ -27,6 +31,17 @@ function commit(text: string | null): string {
   git("commit", "-q", "--allow-empty", "-m", "c");
   return git("rev-parse", "HEAD");
 }
+/** `file` of the repository, each YAML alias resolved. */
+const read = (file: string) => JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"],
+  { input: readFileSync(join(root, file), "utf8"), encoding: "utf8", maxBuffer: 16 << 20 }));
+type Step = { uses?: string; env?: Record<string, string>; with?: Record<string, string>; run?: string };
+type Job = { uses?: string; needs?: string | string[]; steps: Step[] };
+/** Those jobs and every job they need, at any depth. */
+function needed(jobs: Record<string, Job>, own: string[]): Set<string> {
+  const all = new Set(own);
+  for (const name of all) for (const need of [jobs[name]!.needs ?? []].flat()) all.add(need);
+  return all;
+}
 /** pipeline.yml with `from`, which it holds, changed to `to`; `at`: the first one after that line. */
 function edit(from: string, to: string, at = ""): string {
   const start = at ? pipeline.indexOf(at) : 0;
@@ -42,7 +57,7 @@ const run = (command: string, args: string[], env: NodeJS.ProcessEnv, stdin = ""
     child.stdin!.end(stdin);
   });
 async function same(base: string, head: string): Promise<boolean> {
-  const { code, stdout } = await run("ruby", ["--disable-gems", join(root, "scripts/pipeline-closure.rb"), base, head], {});
+  const { code, stdout } = await run("ruby", ["--disable-gems", join(root, "scripts/pipeline-closure.rb"), base, head, "check-station", "check-station-pr"], {});
   assert.equal(stdout, code === 0 ? "same\n" : "", "says same exactly when it exits 0");
   return code === 0;
 }
@@ -51,6 +66,14 @@ async function plan(changed: string[], range: string, env: NodeJS.ProcessEnv = {
     { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1", PLAN_SOURCE: "", range, ...env }, changed.join("\n") + "\n");
   assert.equal(code, 0, "plan.sh");
   return Object.fromEntries(stdout.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+}
+/** A PATH with what plan.sh runs but Ruby. */
+function withoutRuby(): string {
+  const bin = mkdtempSync(join(repo, "bin-"));
+  for (const tool of ["bash", "sh", "sed", "grep", "cat", "git", "date", "sleep", "dirname", "mktemp", "rm", "uname", "tr", "sort"]) {
+    symlinkSync(execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(bin, tool));
+  }
+  return bin;
 }
 
 const base = commit(pipeline);
@@ -86,7 +109,7 @@ test("a change to what the station's tests run on runs them", async () => {
   }
   cases.push(["env", commit(edit("\nenv:\n", "\nenv:\n  ADDED: '1'\n"))]);
   cases.push(["permissions", commit(edit("\npermissions:\n", "\npermissions:\n  packages: read\n"))]);
-  cases.push(["on", commit(edit("\n  workflow_dispatch:\n", "\n  workflow_dispatch:\n    inputs: { x: { type: string } }\n"))]);
+  cases.push(["on", commit(edit("default: false", "default: true", "\n  workflow_dispatch:\n"))]);
   cases.push(["concurrency", commit(edit("cancel-in-progress: ", "cancel-in-progress: true # "))]);
   for (const added of ["defaults: { run: { shell: sh } }", "run-name: x"]) cases.push([added, commit(edit("\njobs:\n", `\n${added}\njobs:\n`))]);
   for (const [what, head] of cases) assert.equal(await same(base, head), false, what);
@@ -134,12 +157,7 @@ test("the plan runs the station's tests for a change to CI only where it reaches
     for (const bad of ["all", "", "x..y", `${base}...${elsewhere}`, `${base}..HEAD`, `${base}..${invalid}`, `${base}..${missing}`]) {
       assert.equal(await tests([FILE], bad), "true", `range ${bad}`);
     }
-    // (a PATH with what plan.sh runs but Ruby)
-    const bin = mkdtempSync(join(repo, "bin-"));
-    for (const tool of ["bash", "sh", "sed", "grep", "cat", "git", "date", "sleep", "dirname", "mktemp", "rm", "uname", "tr", "sort"]) {
-      symlinkSync(execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(bin, tool));
-    }
-    assert.equal(await tests([FILE], range, { PATH: bin }), "true", "no Ruby");
+    assert.equal(await tests([FILE], range, { PATH: withoutRuby() }), "true", "no Ruby");
   }
   const mixed = await plan([FILE, "station/test/a.test.ts"], `${base}..${elsewhere}`, pr);
   assert.deepEqual([mixed.station_tests, mixed.station_tests_pr], ["false", "true"], "a PR's own station tests still run");
@@ -150,16 +168,10 @@ test("the plan runs the station's tests for a change to CI only where it reaches
 });
 
 test("the station's jobs, and those they need, use no other file of .github/ than the plan runs them for", () => {
-  type Step = { uses?: string; env?: Record<string, string>; with?: Record<string, string> };
-  const read = (file: string) => JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"],
-    { input: readFileSync(join(root, file), "utf8"), encoding: "utf8", maxBuffer: 16 << 20 }));
-  const jobs = read(FILE).jobs as Record<string, { uses?: string; needs?: string | string[]; steps: Step[] }>;
+  const jobs = read(FILE).jobs as Record<string, Job>;
   const own = ["check-station", "check-station-pr"];
-  const closure = new Set(own);
-  for (const name of closure) {
-    assert.equal(jobs[name]!.uses, undefined, `${name} is no other workflow's`);
-    for (const need of [jobs[name]!.needs ?? []].flat()) closure.add(need);
-  }
+  const closure = needed(jobs, own);
+  for (const name of closure) assert.equal(jobs[name]!.uses, undefined, `${name} is no other workflow's`);
   for (const name of ["plan", "natives-build-linux", "natives-readers-linux"]) assert.ok(closure.has(name), name);
   const expected = ["/.github/actions/natives/", "/.github/actions/node/", "/.github/actions/setup/", "/.github/workflows/pion-station-main.yml"];
   let checkouts = 0;
@@ -183,4 +195,65 @@ test("the station's jobs, and those they need, use no other file of .github/ tha
   };
   for (const name of closure) follow(jobs[name]!.steps);
   for (const uses of used) assert.match(uses, /^\.\/\.github\/actions\/(natives|node|pion-cas|setup|setup-native-linux)$/);
+});
+
+// A branch's release smoke (scripts/plan.sh's release_ci).
+const queue = { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" };
+const byHand = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/feat/x" };
+const smoke = async (changed: string[], range: string, env: NodeJS.ProcessEnv) => (await plan(changed, range, env)).release_smoke;
+
+test("a change to any job the release smoke runs, or to one it needs, runs it; one to every other job does not", async () => {
+  const jobs = read(FILE).jobs as Record<string, Job>;
+  // (whatever job reads release_smoke: one added to pipeline.yml and not to release_ci fails here)
+  const own = Object.keys(jobs).filter((name) => JSON.stringify(jobs[name]).includes("needs.plan.outputs.release_smoke"));
+  for (const name of ["app-web", "static", "mac-build", "desktop-updater-mac", "desktop-build", "desktop"]) assert.ok(own.includes(name), name);
+  const closure = needed(jobs, own);
+  for (const name of ["plan", "api", "natives-mac"]) assert.ok(closure.has(name), name);
+  const touched = (names: string[]) => commit(names.reduce((text, name) => {
+    assert.equal(text.split(`\n  ${name}:\n`).length, 2, `${name} is there once`);
+    return text.replace(`\n  ${name}:\n`, `\n  ${name}:\n    touched: '1'\n`);
+  }, pipeline));
+  const others = touched(Object.keys(jobs).filter((name) => !closure.has(name)));
+  for (const env of [queue, byHand]) assert.equal(await smoke([FILE], `${base}..${others}`, env), "false", "every other job");
+  const heads = [...closure].map((name) => [name, touched([name])] as const);
+  heads.push(["env", commit(edit("\nenv:\n", "\nenv:\n  ADDED: '1'\n"))], ["on", commit(edit("default: false", "default: true", "\n  workflow_dispatch:\n"))]);
+  const said = await Promise.all(heads.map(([, head], i) => smoke([FILE], `${base}..${head}`, i % 2 ? queue : byHand)));
+  assert.deepEqual(heads.filter((_, i) => said[i] !== "true").map(([what]) => what), []);
+});
+
+test("a run by hand smokes the release for what the queue does, and always on a release branch or when asked", async () => {
+  const range = `${base}..${elsewhere}`;
+  for (const env of [queue, byHand]) {
+    for (const [changed, expected] of [
+      [["docs/a.md"], "false"], [["station/src/cli.ts", "pion/app/pion.toml"], "false"], [[FILE, "docs/a.md"], "false"],
+      [[".github/deploy.sh"], "true"], [["scripts/release.sh"], "true"], [[FILE, ".github/actions/setup/action.yml"], "true"],
+      [[".github/actions/natives/action.yml"], "true"], [[".github/actions/setup-mac/action.yml"], "true"], [[".github/actions/pion-ui/action.yml"], "true"],
+    ] as const) assert.equal(await smoke([...changed], range, env), expected, `${env.GITHUB_EVENT_NAME} ${changed.join(" ")}`);
+  }
+  assert.equal(await smoke(["docs/a.md"], range, { ...byHand, GITHUB_REF: "refs/heads/release/2026-12-25" }), "true", "a release branch");
+  assert.equal(await smoke(["docs/a.md"], range, { ...byHand, GITHUB_REF: "refs/heads/feat/release/x" }), "false", "a branch named like one");
+  assert.equal(await smoke(["docs/a.md"], range, { ...byHand, RELEASE_SMOKE: "true" }), "true", "asked");
+  for (const no of ["false", ""]) assert.equal(await smoke(["docs/a.md"], range, { ...byHand, RELEASE_SMOKE: no }), "false", `not asked (${no})`);
+  // main releases for real, and a PR leaves it to the queue
+  assert.equal(await smoke([FILE], "all", { ...byHand, GITHUB_REF: "refs/heads/main", RELEASE_SMOKE: "true" }), "false", "main");
+  assert.equal(await smoke([FILE, "scripts/release.sh"], "all", { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }), "false", "a PR");
+
+  const { on, true: yes, jobs } = read(FILE);
+  assert.deepEqual([(on ?? yes).workflow_dispatch.inputs.release_smoke].map(({ type, default: usual }) => [type, usual]), [["boolean", false]]);
+  const step = (jobs.plan.steps as Step[]).find((s) => s.run?.includes("bash scripts/plan.sh"));
+  assert.equal(step?.env?.RELEASE_SMOKE, "${{ inputs.release_smoke }}", "the input reaches scripts/plan.sh");
+});
+
+test("a release smoke whose change cannot be compared runs", async () => {
+  for (const env of [queue, byHand]) {
+    assert.equal(await smoke(["docs/a.md"], "all", env), "true", "no base commit");
+    for (const bad of ["", "x..y", `${base}...${elsewhere}`, `${"0".repeat(40)}..${elsewhere}`, `${base}..${invalid}`, `${base}..${missing}`]) {
+      assert.equal(await smoke([FILE], bad, env), "true", `range ${bad}`);
+    }
+    assert.equal(await smoke([FILE], `${base}..${elsewhere}`, { ...env, PATH: withoutRuby() }), "true", "no Ruby");
+    const sourced = await run("bash", ["-c", `PLAN_SOURCE=1; . "$0"; changed=${FILE}; range=${base}..${elsewhere}; decide; echo "$release_smoke"`, join(root, "scripts/plan.sh")], env);
+    assert.equal(sourced.stdout, "true\n", "one path at a time");
+  }
+  // (a job the plan asks for that is no longer there)
+  assert.equal(await smoke([FILE], `${base}..${commit(edit("\n  desktop-updater-mac:\n", "\n  desktop-updater-changed:\n"))}`, queue), "true", "a job gone");
 });

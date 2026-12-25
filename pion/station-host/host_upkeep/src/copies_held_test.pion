@@ -170,6 +170,7 @@ test "copies stop: a handover's comparison cut short keeps the copy here, sends 
   // (both hold it whole already: the comparison alone is between this and the copy here let go)
   for p in ids { hlt_keep(kept_root(base + "/" + p), ws, a); roots.set(p, kept_root(base + "/" + p)); online.set(p, true) }
   let cp = rsc_make_copies(base + "/c", c, ws, [a, c, ids[0], ids[1]])
+  hrt_no_accept_others(cp)
   let mesh = rsc_mesh_ask(roots, online, [0])
   let held = [0]
   let sent = [0]

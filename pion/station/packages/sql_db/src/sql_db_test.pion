@@ -2579,6 +2579,7 @@ fn isolation_counters() -> Array[Int] {
     pending_cards_write_gen(),
     search_threads_write_gen(),
     search_jobs_write_gen(),
+    search_entries_write_gen(),
     jobs_added_gen(),
     opened_view_write_gen(),
     opened_view_told_seq(),
@@ -2597,6 +2598,7 @@ fn isolation_counters() -> Array[Int] {
     SHARED_PENDING_CARDS_COMMITTING.load(),
     SHARED_SEARCH_THREADS_COMMITTING.load(),
     SHARED_SEARCH_JOBS_COMMITTING.load(),
+    SHARED_SEARCH_ENTRIES_COMMITTING.load(),
     SHARED_JOBS_ADDED_COMMITTING.load(),
     SHARED_OPENED_VIEW_COMMITTING.load(),
     SHARED_ANSWERS_COMMITTING.load(),
@@ -2631,6 +2633,7 @@ test "isolated writes keep connection generations and skip even pending notifica
   db.begin_pending_cards_commit()
   db.begin_search_threads_commit()
   db.begin_search_jobs_commit()
+  db.begin_search_entries_commit()
   db.begin_thread_project_commit()
   db.begin_opened_view_commit()
   db.begin_projects_live_commit()
@@ -2742,6 +2745,52 @@ test "search_threads_write_gen and search_jobs_write_gen track their tables, DDL
   let bj2 = search_jobs_write_gen()
   bump_all_shared_writes()
   expect(search_threads_write_gen() == bt2 + 1 && search_jobs_write_gen() == bj2 + 1, "bump_all advances both")
+}
+
+test "search_entries_write_gen tracks only entries and attachment_changes, DDL, and committing barriers" {
+  let db = Db::mock_for_test(92L)
+  for sql in [
+    "INSERT INTO entries(thread, n, kind, text, at) VALUES(1, 1, 'message', 'hi', 1)",
+    "UPDATE entries SET attachments = '[]' WHERE thread = 1 AND n = 1",
+    "DELETE FROM entries WHERE thread = 1 AND n = 1",
+    "INSERT INTO attachment_changes(thread, letter, n) VALUES(1, 0, 1)",
+    "CREATE TABLE IF NOT EXISTS entries(thread INTEGER, n INTEGER)",
+    "DELETE FROM a; DELETE FROM b",
+  ] {
+    let before = search_entries_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(search_entries_write_gen() == before + 1, "entries advances: " + sql)
+  }
+  for sql in [
+    "UPDATE threads SET title = 'x' WHERE id = 1",
+    "INSERT INTO letters(thread, n, text) VALUES(1, 1, 'l')",
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's', 'ember', 1)",
+    "UPDATE sessions SET title = 't' WHERE key = 's'",
+    "INSERT INTO handed_over(session, station, at) VALUES('s', 'st', 1)",
+    "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(1, 1, 'v', 1)",
+    "INSERT INTO deliveries(thread, n, session) VALUES(1, 1, 's')",
+    "INSERT INTO jobs(id, session_key) VALUES('j', 's')",
+  ] {
+    let before = search_entries_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(search_entries_write_gen() == before, "entries stays: " + sql)
+  }
+  let be = search_entries_write_gen()
+  db.note_table_write("INSERT INTO entries(thread, n) VALUES(1, 2)", false)
+  expect(search_entries_write_gen() == be, "uncommitted entries write does not advance before publish")
+  db.begin_search_entries_commit()
+  db.begin_search_entries_commit()
+  expect(search_entries_committing() && search_entries_write_gen() == be + 1, "entries held while committing")
+  db.publish_shared_writes()
+  expect(search_entries_committing() && search_entries_write_gen() == be + 1, "entries no double-bump")
+  db.end_search_entries_commit()
+  db.end_search_entries_commit()
+  expect(!search_entries_committing() && search_entries_write_gen() == be + 2, "entries released after commit")
+  let be2 = search_entries_write_gen()
+  bump_all_shared_writes()
+  expect(search_entries_write_gen() == be2 + 1, "bump_all advances entries")
 }
 
 test "page_count and page_size PRAGMAs are whitelisted from conn_has_untrusted_temp" {

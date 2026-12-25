@@ -63,6 +63,21 @@ pub fn station_updates_of(v : Option[codec::Json]) -> Option[core_bus::TypedStat
   match view_said("stationUpdates", v) { Some(core_bus::TypedView::StationUpdates(x)) => Some(x); _ => Option::None }
 }
 
+/// A folder of a station's drive (`drive`), none while not answered.
+pub fn drive_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedDriveView] {
+  match view_said("drive", v) { Some(core_bus::TypedView::Drive(x)) => Some(x); _ => Option::None }
+}
+
+/// What was said in a chat besides words (`chatThings`), none while not answered.
+pub fn chat_things_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatThingsView] {
+  match view_said("chatThings", v) { Some(core_bus::TypedView::ChatThings(x)) => Some(x); _ => Option::None }
+}
+
+/// An account going on in monoid (`handover`), none while not answered. It holds a request's nonce: never in `last_said`.
+pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandoverView] {
+  match view_said("handover", v) { Some(core_bus::TypedView::Handover(x)) => Some(x); _ => Option::None }
+}
+
 /// What a station offers for a preset (`presets`): its folders and the clones under way, none while not answered.
 pub fn presets_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetsView] {
   match view_said("presets", v) { Some(core_bus::TypedView::Presets(x)) => Some(x); _ => Option::None }
@@ -223,4 +238,9 @@ pub fn vault_empty_item() -> core_bus::TypedVaultItem {
 /// The uses of a vault's item, the latest first, none while not answered.
 pub fn vault_uses_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedVaultUse]] {
   match view_said("vaultUses", v) { Some(core_bus::TypedView::VaultUses(x)) => Some(x.uses.items); _ => Option::None }
+}
+
+/// A job's output (`jobLog`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn job_log_of(v : Option[codec::Json]) -> Option[core_bus::TypedJobLogView] {
+  match view_said("jobLog", v) { Some(core_bus::TypedView::JobLog(x)) => Some(x); _ => Option::None }
 }

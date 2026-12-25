@@ -516,6 +516,57 @@ let NO_ACCOUNT_THERE : String = "no usable account on target station"
 
 let NO_SUBSCRIPTION_THERE : String = "no usable subscription account on target station"
 
+/// Builds a PII-free refusal string keeping `base` as an exact prefix for `may_have_run_handoff_error` and older cores.
+/// Never echoes raw `err` from scheduling policy filters, runtime hooks, or rate-cap backends (which can embed profile
+/// IDs, 64-char station IDs, egress groups, or taints); only whitelisted categories and `note_pass` status strings pass.
+fn handoff_account_refusal(
+  base : String,
+  runtime : String,
+  model : Option[String],
+  err : String,
+  primary_reasons : Array[String],
+  other_reasons : Array[String],
+) -> String {
+  let req = match model {
+    Some(m) if m.trim() != "" => runtime + " (" + m.trim() + ")"
+    _ => runtime
+  }
+  let trimmed = err.trim()
+  let safe_err = if trimmed.starts_with("runtime disabled:") {
+    "runtime disabled: " + runtime
+  } else if trimmed.starts_with("RATE_CAP_REACHED") {
+    "hourly call cap reached"
+  } else if trimmed.starts_with("RATE_CAP_PROTECTION_UNAVAILABLE") {
+    "hourly call cap unavailable"
+  } else if trimmed.starts_with("no profile has ") {
+    "model not enabled on any profile"
+  } else if trimmed == "" || trimmed == "no profile to run on" {
+    "no profile configured"
+  } else {
+    "rejected by scheduling policy"
+  }
+  let picked : Array[String] = []
+  if primary_reasons.length() > 0 {
+    for r in primary_reasons {
+      if !picked.contains(r) {
+        picked.push(r)
+        if picked.length() >= 3 { break }
+      }
+    }
+  } else {
+    picked.push(safe_err)
+    for r in other_reasons {
+      if !picked.contains(r) {
+        picked.push(r)
+        if picked.length() >= 3 { break }
+      }
+    }
+  }
+  let detail = req + ": " + picked.join("; ")
+  let capped = if detail.length() > 200 { detail.slice(0, 199) + "…" } else { detail }
+  base + ": " + capped
+}
+
 /// Authoritative target-side local admission for Phase 1 (`session.handoff`): enforces station session cap + local account.
 fn handoff_admit_local(
   w_opt : Option[World],
@@ -544,26 +595,39 @@ fn handoff_admit_local(
     }
   }
   let snap = Some(ProfileStatusSnapshot::load(db))
+  let base = if subscription_only { NO_SUBSCRIPTION_THERE } else { NO_ACCOUNT_THERE }
+  let primary_reasons : Array[String] = []
+  let other_reasons : Array[String] = []
+  let collect = Some(fn(rt : String, why : String) -> Unit {
+    if why == "" { return }
+    if rt == runtime {
+      if !primary_reasons.contains(why) && primary_reasons.length() < 8 { primary_reasons.push(why) }
+    } else {
+      let entry = rt + " " + why
+      if !other_reasons.contains(entry) && other_reasons.length() < 8 { other_reasons.push(entry) }
+    }
+  })
   if exact {
-    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~, speed~) {
+    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~, speed~, note_pass=collect) {
       Ok(p) => return Ok((runtime,p))
-      Err(_) => return Err(NO_ACCOUNT_THERE)
+      Err(e) => return Err(handoff_account_refusal(base, runtime, model, e, primary_reasons, other_reasons))
     }
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~, refused~) {
+  let mut last_err = ""
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~, refused~, note_pass=if by_person { None } else { collect }) {
     Ok((rt, prof)) => return Ok((rt, prof))
-    Err(_) => ()
+    Err(e) => last_err = e
   }
   // (then one an automatic move leaves its room to, then one at its cap, where the chat waits in its queue)
   if by_person {
     for uncapped in [false, true] {
-      match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=false, uncapped~, snap~, speed~, refused~) {
+      match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=false, uncapped~, snap~, speed~, refused~, note_pass=if uncapped { collect } else { None }) {
         Ok((rt, prof)) => return Ok((rt, prof))
-        Err(_) => ()
+        Err(e) => last_err = e
       }
     }
   }
-  Err(if subscription_only { NO_SUBSCRIPTION_THERE } else { NO_ACCOUNT_THERE })
+  Err(handoff_account_refusal(base, runtime, model, last_err, primary_reasons, other_reasons))
 }
 
 /// Whether the account session `key` runs on is billed per use (`station_drivers::billed_per_use`, the one judgment of

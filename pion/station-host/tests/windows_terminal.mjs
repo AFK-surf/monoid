@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { loadAddon } from "../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./e2e/member-door.ts";
 import { inTask, launcher, processes, within } from "./windows_station.mjs";
 

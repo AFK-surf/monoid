@@ -16,7 +16,7 @@ fn pvt_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn pvt_wasm() -> Bytes {
-  // (a view's API is an alpha, run only while 实验性功能's `plugins` is on: every view here runs with it on)
+  // (a view's API is an alpha, run only while its workspace's plugins are on: every view here runs with it on)
   plugins_feature.set(true)
   match viz_base64_decode(fx::view_counter_wasm_b64) {
     Some(b) => b
@@ -145,7 +145,7 @@ test "plugin view: kv, randomness, a station call and a follow-up draft are refu
     Ok(rs) => {
       pvt_must(rs.length() == 1 && proto::json_text(proto::async_result_json(rs[0])).contains("\"code\":\"unsupported\""), "the station call answered unsupported")
       pvt_must(pvt_count(v) == 0, "staged, not shown yet")
-      pv_shown(v, stage)
+      pv_shown(v, stage, 0)
       pvt_must(pvt_count(v) == 9 && collections::arr_iter(v.refused).any(fn(r) { r == "ui_draft" }), "the patch taken, the draft refused")
     }
     Err(e) => panic(e)
@@ -186,13 +186,13 @@ test "plugin view: ui_embed is main_page-only and strictly checked against manif
   // Granted service embeds cleanly
   let st_svc = pvt_stage()
   pvt_must(pv_take(v, proto::OP_UI_EVENT, m_main, st_svc, [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Ok(_), "granted service accepted")
-  pv_shown(v, st_svc)
+  pv_shown(v, st_svc, 0)
   pvt_must(v.embed.untracked() == PluginViewEmbed::Service("winbox", "daily-board"), "service embed committed")
 
   // Granted file embeds cleanly
   let st_file = pvt_stage()
   pvt_must(pv_take(v, proto::OP_UI_EVENT, m_main, st_file, [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Ok(_), "granted file accepted")
-  pv_shown(v, st_file)
+  pv_shown(v, st_file, 0)
   pvt_must(v.embed.untracked() == PluginViewEmbed::File("winbox", "docs", "boards/today.html"), "file embed committed")
 
   // Out-of-scope targets are rejected

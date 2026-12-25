@@ -176,8 +176,12 @@ test "vault_record_writes: what is said after a receipt stands over it, and take
   w.bring([0])
   w.answer(5)
   // the station tells a later version of one received
+  let receipts = match w.core.vault.copied.get(LW_WS) { Some(xs) => xs; None => [] }
+  vt_must(receipts.length() == 5, "five receipts waiting: " + receipts.length().to_string())
+  let got_id = match base_codec::json_get(receipts[0].item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   let mut got = -1
-  for n in 0..<20 { if w.b.items.contains(vss_vid(1) + "/" + vrw_iid(n)) { got = n } }
+  for n in 0..<20 { if vrw_iid(n) == got_id { got = n } }
+  vt_must(got >= 0, "received item matched: " + got_id)
   w.core.station_memory_told(LW_WS + "/" + v2s_second(), "vault-item", vrw_item(got, 2L))
   let said = w.said()
   vt_must(vrw_count(said, "on") == 1 && vrw_count(said, "on:copy") == 1 && vrw_count(said, "on:event") == 1, "one write: " + said)
@@ -535,6 +539,13 @@ test "vault_record_writes: how certificates moved is said by fixed names, and ne
   vt_must(put(less) == "boxes:same_at_kept=1/0", "a tie kept writes nothing")
   vt_must(put(more) == "" && put(vt_reordered(more)) == "", "the same again is no tie")
   vt_must(put(vs_cert(k.a1_sign, dev, 64, 399)) == "", "nor an earlier one")
+  vt_must(put(vrw_forged(less)) == "" && put(vrw_forged(more)) == "", "nor one not signed as it says")
+  let (f1, f2) = (vrw_forged(less), vrw_forged(more))
+  let (low, high) = if form::utf16_cmp(vrw_text(f1), vrw_text(f2)) > 0 { (f2, f1) } else { (f1, f2) }
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("boxes", dev, Some(high)) })
+  let _ = w.said()
+  vt_must(put(low) == "", "nor two of them")
+  vt_must(kinds(put(more)) == "boxes:same_at=1", "the one signed is put over it")
   let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("boxes", dev, None) })
   vt_must(kinds(w.said()) == "boxes:gone=1", "gone")
   let anew = put(more)

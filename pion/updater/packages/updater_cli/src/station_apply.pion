@@ -17,9 +17,15 @@ let INSTALL_LOCK_POLL_MS : Int64 = 100L
 let INSTALL_LOCK_NO_PID_GRACE_MS : Int64 = 30000L
 let TAR_TIMEOUT_MS : Int64 = 120000L
 let MKDIR_TIMEOUT_MS : Int64 = 5000L
-let VERSION_PROBE_TIMEOUT_MS : Int64 = 5000L
 let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
+// Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
+// bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
+pub let STATION_APPLY_ABI : Int = 2
+pub let STATION_APPLY_REV : Int = 1
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=1;"
 let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
+let SERVICE_TEMPLATE_REV_FILE : String = "service-template-rev"
+let SERVICE_TEMPLATE_REV_PREFIX : String = "# STILLFAIL_SERVICE_TEMPLATE_REV="
 let ZIP_MAX_ENTRY_BYTES : Int64 = 536870912L
 let ZIP_MAX_TOTAL_BYTES : Int64 = 2147483648L
 
@@ -878,53 +884,115 @@ fn bytes_find_sub(hay : Bytes, needle : Bytes, start : Int, end_limit : Int) -> 
   -1
 }
 
-fn binary_has_station_apply_marker(path : String) -> Bool {
+// References STATION_APPLY_ABI_MARKER at runtime so linkers keep the marker bytes in the binary.
+pub fn station_apply_abi_version_tag() -> String {
+  STATION_APPLY_ABI_MARKER.slice(10, STATION_APPLY_ABI_MARKER.length() - 1).replace(";", " ")
+}
+
+fn station_apply_abi_prefix() -> Bytes {
+  // Build prefix dynamically so the scanner itself never emits a contiguous marker literal in .rodata.
+  let a = "stillfail-station-apply-".to_bytes()
+  let b = "abi=".to_bytes()
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
+}
+
+pub fn parse_station_apply_marker_bytes(bytes : Bytes) -> Option[(Int, Int)] {
+  let prefix = station_apply_abi_prefix()
+  let rev_key = "rev=".to_bytes()
+  let plen = prefix.length()
+  let rlen = rev_key.length()
+  let blen = bytes.length()
+  let mut pos = 0
+  while pos < blen {
+    let hit = bytes_find_sub(bytes, prefix, pos, blen)
+    if hit < 0 {
+      return None
+    }
+    let mut i = hit + plen
+    let mut abi_digits = 0
+    let mut abi_val = 0
+    while i < blen && abi_digits < 6 {
+      let c = bytes[i].to_int() & 0xFF
+      if c >= 48 && c <= 57 {
+        abi_val = abi_val * 10 + (c - 48)
+        abi_digits = abi_digits + 1
+        i = i + 1
+      } else {
+        break
+      }
+    }
+    if abi_digits >= 1 && i < blen && (bytes[i].to_int() & 0xFF) == 59 {
+      i = i + 1
+      if blen - i >= rlen && bytes_find_sub(bytes, rev_key, i, i + rlen) == i {
+        i = i + rlen
+        let mut rev_digits = 0
+        let mut rev_val = 0
+        while i < blen && rev_digits < 6 {
+          let c = bytes[i].to_int() & 0xFF
+          if c >= 48 && c <= 57 {
+            rev_val = rev_val * 10 + (c - 48)
+            rev_digits = rev_digits + 1
+            i = i + 1
+          } else {
+            break
+          }
+        }
+        if rev_digits >= 1 && i < blen && (bytes[i].to_int() & 0xFF) == 59 {
+          return Some((abi_val, rev_val))
+        }
+      }
+    }
+    pos = hit + 1
+  }
+  None
+}
+
+pub fn parse_station_apply_abi_bytes(bytes : Bytes) -> Option[Int] {
+  match parse_station_apply_marker_bytes(bytes) {
+    Some(pair) => Some(pair.0)
+    None => None
+  }
+}
+
+fn read_binary_station_apply_abi(path : String) -> Option[Int] {
   let size = updater_sys::file_size(path)
   if size <= 0L {
-    return false
+    return None
   }
-  let k_cmd = "commands:".to_bytes()
-  let k_sub = "station-apply".to_bytes()
   let chunk_len = 262144
-  let step = 262144 - 256
   let mut off = 0L
   while off < size {
     let want = if size - off < chunk_len.to_int64() { (size - off).to_int() } else { chunk_len }
     let buf = match updater_sys::read_file_range(path, off, want) {
       Some(b) => b
-      None => return false
+      None => return None
     }
     if buf.length() == 0 {
       break
     }
-    let mut pos = 0
-    while true {
-      let hit = bytes_find_sub(buf, k_cmd, pos, buf.length())
-      if hit < 0 {
-        break
-      }
-      let win_end = if hit + 256 < buf.length() { hit + 256 } else { buf.length() }
-      if bytes_find_sub(buf, k_sub, hit, win_end) >= 0 {
-        return true
-      }
-      pos = hit + 1
+    match parse_station_apply_abi_bytes(buf) {
+      Some(v) => return Some(v)
+      None => ()
     }
     if off + buf.length().to_int64() >= size {
       break
     }
-    off = off + step.to_int64()
+    let adv = if buf.length() > 64 { buf.length() - 64 } else { buf.length() }
+    off = off + adv.to_int64()
   }
-  false
+  None
 }
 
-fn binary_supports_station_apply(path : String) -> Bool {
-  if !binary_has_station_apply_marker(path) {
-    return false
-  }
-  match updater_sys::spawn_wait(path, [path, "--version"], timeout_ms=VERSION_PROBE_TIMEOUT_MS) {
-    Ok(0) => true
-    _ => false
-  }
+fn elapsed_ms(t0 : Int64) -> Int64 {
+  let d = updater_sys::mono_ms() - t0
+  if d < 0L { 0L } else { d }
 }
 
 fn stream_copy_file_atomic(src : String, dst : String, exec : Bool) -> Result[Unit, String] {
@@ -1149,6 +1217,70 @@ fn read_handoff_failure_detail(run_dir : String) -> String {
   }
 }
 
+fn strip_utf8_bom_and_cr(raw : String) -> String {
+  let b = raw.to_bytes()
+  let mut start = 0
+  if b.length() >= 3 &&
+  (b[0].to_int() & 0xFF) == 0xEF &&
+  (b[1].to_int() & 0xFF) == 0xBB &&
+  (b[2].to_int() & 0xFF) == 0xBF {
+    start = 3
+  }
+  let mut end = b.length()
+  while end > start && (b[end - 1].to_int() & 0xFF) == 13 {
+    end = end - 1
+  }
+  if start == 0 && end == b.length() {
+    raw
+  } else {
+    raw.slice(start, end)
+  }
+}
+
+fn parse_service_template_rev(script_text : String) -> Option[String] {
+  let mut seen = 0
+  for raw in script_text.split("\n") {
+    if seen >= 25 {
+      break
+    }
+    seen = seen + 1
+    let line = strip_utf8_bom_and_cr(raw)
+    if line.starts_with(SERVICE_TEMPLATE_REV_PREFIX) {
+      let rev = updater::trim_ascii(line.slice(SERVICE_TEMPLATE_REV_PREFIX.length(), line.length()))
+      if rev.length() > 0 {
+        return Some(rev)
+      }
+    }
+  }
+  None
+}
+
+fn read_applied_template_rev(run_dir : String) -> String {
+  match updater_sys::read_file_text(join_path(run_dir, SERVICE_TEMPLATE_REV_FILE)) {
+    Some(text) => {
+      let trimmed = updater::trim_ascii(text)
+      if trimmed.length() == 0 { "1" } else { trimmed }
+    }
+    None => "1"
+  }
+}
+
+fn read_staged_template_rev(staged : String, is_win : Bool) -> Option[String] {
+  let bin_dir = join_path(staged, "bin")
+  let primary = if is_win { "install.en.ps1" } else { "install.en.sh" }
+  let secondary = if is_win { "install.zh.ps1" } else { "install.zh.sh" }
+  for name in [primary, secondary] {
+    match updater_sys::read_file_text(join_path(bin_dir, name)) {
+      Some(text) => match parse_service_template_rev(text) {
+        Some(rev) => return Some(rev)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  None
+}
+
 fn fail_hard(
   opts : StationApplyArgs,
   run_dir : String,
@@ -1162,6 +1294,7 @@ fn fail_hard(
     write_update_exit(run_dir, opts.run_id, 1)
   }
   cleanup_stage_if_owned(opts.data, stage_root)
+  cleanup_handed_archive_dir(opts.archive)
   match lk {
     Some(l) => release_install_lock(l)
     None => ()
@@ -1229,7 +1362,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
   let os = updater_sys::os_name()
   let is_win = os == "windows"
-  let is_mac = os == "macos"
+  let is_mac = os == "darwin"
   let run_dir = join_path(opts.data, "run")
 
   // 1. Fast preflight gate before lock/extract: exit 75 immediately on unsupported boundaries.
@@ -1277,6 +1410,8 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   // 3. Single-pass SHA-256 verification and same-volume extraction (skipped on pass-2 `--staged`).
   let mut stage_root = ""
   let mut staged = ""
+  let mut verify_ms : Int64 = 0L
+  let mut extract_ms : Int64 = 0L
   if use_staged {
     staged = opts.staged
     stage_root = parent_dir(staged)
@@ -1284,6 +1419,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     if opts.archive.length() == 0 || !updater_sys::exists(opts.archive) {
       return fallback_exit(opts, run_dir, "", Some(lk), "archive vanished")
     }
+    let t_verify0 = updater_sys::mono_ms()
     let got_sha = match updater_sys::file_sha256(opts.archive) {
       Some(s) => updater::ascii_lower(updater::trim_ascii(s))
       None => return fail_hard(opts, run_dir, "", Some(lk), "failed hashing archive")
@@ -1297,6 +1433,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         "archive sha256 mismatch: expected " + opts.sha256 + ", got " + got_sha,
       )
     }
+    verify_ms = elapsed_ms(t_verify0)
     let rand = updater_sys::random_hex(6)
     if rand.length() == 0 {
       return fail_hard(opts, run_dir, "", Some(lk), "random_hex failed")
@@ -1313,6 +1450,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       return fail_hard(opts, run_dir, "", Some(lk), "failed creating stage dir: " + stage_root)
     }
     sa_log(opts, "extracting archive to " + stage_root)
+    let t_extract0 = updater_sys::mono_ms()
     if is_win {
       match extract_zip_archive(opts.archive, stage_root) {
         Ok(_) => ()
@@ -1329,9 +1467,15 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), "tar failed: " + e)
       }
       if is_mac {
-        let _ = updater_sys::strip_quarantine(stage_root)
+        // (a program macOS holds marked may be refused as the launcher starts it, after the swap: given up here, the
+        // installed station as it was and running, tried again as any update that failed)
+        match updater_sys::strip_quarantine(stage_root) {
+          Ok(_) => ()
+          Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), "quarantine mark left on the staged station: " + e)
+        }
       }
     }
+    extract_ms = elapsed_ms(t_extract0)
     staged = join_path(stage_root, "stillfail")
   }
 
@@ -1382,22 +1526,23 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
   }
 
-  // 6. Native updater self-upgrade relay (pass-2 reuses `--staged` without re-hashing/re-extracting).
+  // 6. Native updater self-upgrade relay driven by STATION_APPLY_ABI (pass-2 reuses `--staged`
+  // without re-hashing/re-extracting). Never trigger relay on whole-file SHA-256 differences:
+  // macOS codesign timestamps change every build and would force a second syspolicyd check.
+  // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
+  // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
   let self_exe = updater_sys::pid_exe_path(updater_sys::pid()).unwrap_or("")
   if env_nonempty("STILLFAIL_UPDATER_HANDED") != "1" && self_exe.length() > 0 {
     let updater_rel = if is_win { "station/stillfail-updater.exe" } else { "station/stillfail-updater" }
     let staged_updater = join_path(staged, updater_rel)
     if updater_sys::exists(staged_updater) {
-      let cand_sha = updater_sys::file_sha256(staged_updater).unwrap_or("")
-      let self_sha = updater_sys::file_sha256(self_exe).unwrap_or("")
-      if cand_sha.length() > 0 && self_sha.length() > 0 &&
-      updater::ascii_lower(cand_sha) != updater::ascii_lower(self_sha) {
-        if binary_supports_station_apply(staged_updater) {
+      match read_binary_station_apply_abi(staged_updater) {
+        Some(staged_abi) if staged_abi > STATION_APPLY_ABI => {
           let next_name = if is_win { "stillfail-apply-next.exe" } else { "stillfail-apply-next" }
           let next_bin = join_path(run_dir, next_name)
           match stream_copy_file_atomic(staged_updater, next_bin, !is_win) {
             Ok(_) => {
-              sa_log(opts, "relaying to staged updater " + next_bin)
+              sa_log(opts, "relaying to staged updater " + next_bin + " (abi=" + staged_abi.to_string() + ")")
               let pass2 = build_pass2_args(next_bin, opts, staged)
               release_install_lock(lk)
               let _ = updater_sys::setenv("STILLFAIL_UPDATER_HANDED", "1")
@@ -1434,8 +1579,26 @@ fn cmd_station_apply(args : Array[String]) -> Int {
             }
           }
         }
+        _ => ()
       }
     }
+  }
+
+  // 6b. Service template revision check against the newly unpacked installer (never touch <app> on mismatch).
+  match read_staged_template_rev(staged, is_win) {
+    Some(rev) => {
+      let applied_rev = read_applied_template_rev(run_dir)
+      if rev != applied_rev {
+        return fallback_exit(
+          opts,
+          run_dir,
+          stage_root,
+          Some(lk),
+          "service template revision changed (" + applied_rev + " -> " + rev + ")",
+        )
+      }
+    }
+    None => ()
   }
 
   // 7. Node runtime cache linking (exit 75 if missing or arch mismatch).
@@ -1518,10 +1681,12 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
 
   // 9. Atomic directory swap.
+  let t_swap0 = updater_sys::mono_ms()
   let old_path = match swap_staged_into_app(staged, opts.app, is_win) {
     Ok(p) => p
     Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), e)
   }
+  let swap_ms = elapsed_ms(t_swap0)
 
   // 10. Trigger hot handoff, poll station.json at `poll_ms`, and conditionally rollback on failure.
   let handoff_failed_path = join_path(run_dir, "handoff-failed")
@@ -1530,6 +1695,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   let _ = updater_sys::rm_rf(handoff_error_path)
   let _ = write_text(join_path(run_dir, "update.step"), "handoff\n")
 
+  let t_handoff0 = updater_sys::mono_ms()
   let notify_err = if is_win {
     let pipe = "\\\\.\\pipe\\stillfail-launcher-" + rec.pid.to_string()
     match updater_sys::win_named_pipe_write(
@@ -1598,6 +1764,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
   }
 
+  let handoff_ms = elapsed_ms(t_handoff0)
   if !handed_ok {
     let has_failed = updater_sys::exists(handoff_failed_path)
     let prev_alive = updater_sys::pid_alive(rec.pid)
@@ -1628,6 +1795,15 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     write_update_exit(run_dir, opts.run_id, 0)
   }
   sa_log(opts, "handoff succeeded")
+  let verify_s = if use_staged { "staged" } else { verify_ms.to_string() }
+  let extract_s = if use_staged { "staged" } else { extract_ms.to_string() }
+  sa_log(
+    opts,
+    "timing verify_ms=" + verify_s +
+    " extract_ms=" + extract_s +
+    " swap_ms=" + swap_ms.to_string() +
+    " handoff_ms=" + handoff_ms.to_string(),
+  )
 
   if old_path.length() > 0 {
     let _ = updater_sys::rm_rf(old_path)

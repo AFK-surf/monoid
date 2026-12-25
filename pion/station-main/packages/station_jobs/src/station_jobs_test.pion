@@ -1129,7 +1129,7 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
   mem.put_file("/data/repos/r1/.git/objects/pack/pack-2.keep", "k", now)
   mem.put_file("/data/repos/r1/.git/objects/pack/.tmp-99-pack-old.pack", "t", now - 2L * DAY_MS)
   mem.put_file("/data/repos/r1/.git/objects/pack/tmp_pack_fresh", "t", now - 1000L)
-  expect(packs_counted(fs, "/data/repos/r1") == 1, "only unkept pack-*.pack counted")
+  expect(packs_counted(fs, "/data/repos/r1/.git") == 1, "only unkept pack-*.pack counted")
 
   let gone = prune_stale_temp_packs_in(fs, "/data/repos/r1", now, DAY_MS)
   expect(gone.length() == 1 && gone[0] == ".tmp-99-pack-old.pack", "pruned only day-old temp pack")

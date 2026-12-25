@@ -1267,16 +1267,24 @@ fn ReadingStepper::read_thread_window(
   let want_edits = !self.legacy && self.edits_index && (full || self.batch_messages || self.wants("message"))
   let want_letters = !self.legacy && self.letters_index && (self.batch_messages || self.wants("message") || self.wants("chat"))
   let track_rev = self.batch_messages || want_edits || want_letters || self.sidecar_state.is_some()
+  let was_auto = db.autocommit()
   let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
     let mut active_sc = self.sidecar_state
     let mut pinned_rev : Option[(Int64, Int64)] = None
     match active_sc {
       Some(sc) => {
-        match pin_snapshot_rev(tx, sc) {
-          Ok(Some(rev)) => pinned_rev = Some(rev)
-          Ok(None) => {
-            self.drop_sidecar_on_drift()
-            active_sc = None
+        let prev_dv = sc.snap_dv
+        match pin_snapshot_rev(tx, sc, SidecarGens::before(was_auto)) {
+          Ok(pin) => {
+            match pin {
+              SidecarPin::Held(v, tc, _) => pinned_rev = Some((v, tc))
+              SidecarPin::Refreshed(v, tc, _) => pinned_rev = Some((v, tc))
+              SidecarPin::Drifted => ()
+            }
+            // The window is read below with the candidates as they now stand: none taken from it yet.
+            if !self.take_pin(prev_dv, pin, None) {
+              active_sc = None
+            }
           }
           Err(e) => return window_broken(win, end_keys, e)
         }
@@ -1363,8 +1371,38 @@ fn ReadingStepper::read_thread_window(
         match if attempt == 0 { pinned_rev } else { None } {
           Some(rev) => self.window_revision = Some(rev)
           None => match tx.data_version() {
-            Ok(v) => self.window_revision = Some((v, tx.total_changes()))
+            Ok(v) => {
+              self.window_revision = Some((v, tx.total_changes()))
+              self.step_dv = self.window_revision
+            }
             Err(_) => if used { continue } else { return Ok(()) }
+          }
+        }
+      }
+      // A thread of few candidate blocks has them scanned here, in the snapshot the candidates were pinned to, rather
+      // than in a savepoint of its own at P1: buffered, so a store changed by then reads it whole again.
+      if active_sc.is_some() && self.window_revision.is_some() {
+        for st in searched {
+          let bs = match st.sidecar_blocks {
+            Some(bs) if bs.length() <= SIDECAR_STEP_BLOCKS && st.wants_messages && !st.wants_chat => bs
+            _ => continue
+          }
+          match win.get(thread_key(st.id)) {
+            Some(ThreadPrep::Ready(_)) => ()
+            _ => continue
+          }
+          let end_n = match exact_key(st.end) {
+            Some(v) if v >= 0L => v
+            _ => continue
+          }
+          if self.threads_expired() { break }
+          let buf : Array[MatchedMessage] = []
+          let edited = st.has_edits != Some(false)
+          let letters = st.has_letters != Some(false)
+          let (bi, fell) = self.scan_sidecar_blocks(tx, st, bs, 0, bs.length(), end_n, edited, letters, buf)?
+          if !fell && bi == bs.length() {
+            st.prefetched = Some(buf)
+            st.sidecar_blocks = None
           }
         }
       }

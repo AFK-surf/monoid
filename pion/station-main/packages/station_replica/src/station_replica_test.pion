@@ -171,6 +171,34 @@ test "backup_config validation and strict secret hiding" {
   assert(!found_enc)
 }
 
+// What a client words the page by (`present_copies`): the settings in force, never whether they were set. A station from
+// before station backup was off by default sent, unset, what `auto` and `acceptOthers` send here.
+test "the backup view says the settings in force" {
+  let ids = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  for row in [
+    ("unset", "{}", "manual", "", false),
+    ("unset beside R2", "{\"backup\":{\"s3\":[]}}", "manual", "", false),
+    ("unset, another setting saved", "{\"backup\":{\"s3\":[],\"uploadMbps\":20}}", "manual", "", false),
+    ("an old station's, unset", "{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":true}}", "auto", "", true),
+    ("auto chosen", "{\"backup\":{\"stations\":\"auto\"}}", "auto", "", false),
+    ("stations chosen", "{\"backup\":{\"stations\":[\"" + ids + "\"]}}", "manual", ids, false),
+    ("turned off", "{\"backup\":{\"stations\":[],\"acceptOthers\":false}}", "manual", "", false),
+  ] {
+    let (what, raw, mode, station, accepts) = row
+    let config = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("config of " + what)
+    }
+    let peers = [BackupPeerView::{ station: ids, name: "Cedar", accept_others: false, online: true }]
+    let view = build_backup_view(read_backup_config(config), peers, fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } }, "ws", fn(_) { 0 })
+    let sent = base_codec::json_stringify(backup_view_to_json(view))
+    let stations = if station == "" { "[]" } else { "[\"" + station + "\"]" }
+    for said in ["\"mode\":\"" + mode + "\"", "\"stations\":" + stations, "\"acceptOthers\":" + (if accepts { "true" } else { "false" }), "{\"station\":\"" + ids + "\",\"name\":\"Cedar\",\"acceptOthers\":false,\"online\":true}"] {
+      if !sent.contains(said) { panic(what + " lacks " + said + ": " + sent) }
+    }
+  }
+}
+
 test "sfb1 seal open streaming and tamper detection" {
   let key = match parse_encryption_key(test_key_hex) {
     Ok(k) => k
@@ -453,10 +481,22 @@ test "share_records presets goneKept stars drafts and progress" {
   assert(d_trimmed.get("d1").is_some() && d_trimmed.get("d2").is_some())
   assert(d_trimmed.get("g1").is_none() && d_trimmed.get("g2").is_some())
 
-  let ws_a = WorkspaceSettings::{ agy_file_input: true, rev: 1796223000000L, at: 1796223000000L }
-  let ws_b = WorkspaceSettings::{ agy_file_input: false, rev: 1796223000001L, at: 1796223000001L }
+  let ws_a = WorkspaceSettings::{ agy_file_input: true, rev: 1796223000000L, at: 1796223000000L, features: [] }
+  let ws_b = WorkspaceSettings::{ agy_file_input: false, rev: 1796223000001L, at: 1796223000001L, features: [] }
   let ws_win = newer_workspace_settings(ws_a, ws_b)
   assert(ws_win.rev == 1796223000001L && !ws_win.agy_file_input)
+  // (a feature is settled by its own rev: a record of a core from before, newer but without it, takes none away)
+  let on = WorkspaceFeature::{ id: "plugins", on: true, rev: 5L, at: 5L }
+  let off = WorkspaceFeature::{ id: "plugins", on: false, rev: 6L, at: 6L }
+  let other = WorkspaceFeature::{ id: "board", on: true, rev: 1L, at: 1L }
+  let ws_f = WorkspaceSettings::{ agy_file_input: true, rev: 3L, at: 3L, features: [on] }
+  for w in [newer_workspace_settings(ws_f, ws_b), newer_workspace_settings(ws_b, ws_f)] {
+    assert(!w.agy_file_input && w.features.length() == 1 && w.features[0].on)
+  }
+  let ws_g = WorkspaceSettings::{ agy_file_input: false, rev: 2L, at: 2L, features: [other, off] }
+  for w in [newer_workspace_settings(ws_f, ws_g), newer_workspace_settings(ws_g, ws_f)] {
+    assert(w.agy_file_input && w.features.length() == 2 && w.features[0].id == "board" && w.features[1].rev == 6L && !w.features[1].on)
+  }
 }
 
 // =========================================================================

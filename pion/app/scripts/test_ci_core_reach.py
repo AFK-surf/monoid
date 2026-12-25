@@ -5,10 +5,14 @@ import io
 import json
 import os
 import re
+import shutil
+import struct
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
+import tracemalloc
 import unittest
 from unittest import mock
 import zipfile
@@ -273,6 +277,24 @@ class CoreReachTest(unittest.TestCase):
             with self.subTest(name), mock.patch.dict(os.environ, {}, clear=True):
                 self.assertEqual(ci_core_reach.main(["take", str(self.dest), name]), 0)
 
+    def test_the_macs_other_packages_take_their_own_alone(self):
+        unit = MAC.replace("host-sessions", "station-host-macos")
+        self.left_mac(8, SHA)
+        self.assertIsNone(self.take_mac(unit))
+        self.assert_kept()
+        self.left_mac(6, OLD, name=unit)
+        self.assertEqual(self.take_mac(unit), (6, OLD))
+        self.assert_took(SHA, OLD)
+        # (host_sessions' is of a nearer commit, and is host_sessions' still)
+        self.assertEqual(self.take_mac(), (8, SHA))
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(printed):
+            self.assertEqual(ci_core_reach.main(["take", str(self.dest), unit]), 0)
+        self.assertRegex(printed.getvalue(), "^station-host-macos reach: cannot take ")
+        for name in (unit.replace("darwin-arm64", "linux-x64"), unit[:-1], unit + "1", unit + "\n", "x" + unit):
+            with self.subTest(name), self.assertRaises(SystemExit):
+                ci_core_reach.main(["take", str(self.dest), name])
+
     def test_the_mac_takes_nothing_from_another_run(self):
         self.artifacts.clear()
         self.left_mac(7, SHA)
@@ -369,8 +391,23 @@ class CoreReachTest(unittest.TestCase):
                 code, printed = check(text, "--filtered")
                 self.assertEqual(code, 1)
                 self.assertRegex(printed, r"^::warning title=.*" + re.escape(names))
-        with self.assertRaises(SystemExit):
-            ci_core_reach.main(["check", "--filtered", str(self.dest)])
+
+        # `--deps-untested` is for a run of a workspace's packages (`station-host-macos`): it counts the packages they
+        # depend on that it did not test, and nothing else is let through with them.
+        for skipped in (0, 105):
+            self.assertEqual(check(said(deps_skipped=skipped), "--deps-untested"), (0, ""))
+        self.assertEqual(check(said(deps_skipped=105)), (1, ""))
+        self.assertEqual(check(said(guards, deps_skipped=105), "--filtered"), (1, ""))
+        for change in ({"deps_skipped": -1}, {"deps_skipped": True}, {"deps_skipped": "105"}, {"deps_skipped": None},
+                       {"ok": False}, {"failed": 1}, {"passed": 0}, {"isolated_reruns": 1},
+                       {"tests": [{**one, "isolated_rerun": True}]}, {"tests": [{**one, "ok": False}]}):
+            with self.subTest(("deps-untested", change)):
+                self.assertEqual(check(said(**{"deps_skipped": 105, **change}), "--deps-untested"), (1, ""))
+        self.assertEqual(check("test result: ok. 1 passed; 0 failed\n", "--deps-untested"), (1, ""))
+        self.assertEqual(check(said(filtered_out=0, deps_skipped=105), "--deps-untested")[0], 1)
+        for flags in (["--filtered"], ["--deps-untested"]):
+            with self.assertRaises(SystemExit):
+                ci_core_reach.main(["check", *flags, str(self.dest)])
 
     def test_picks_the_nearer_snapshot(self):
         queue, main = self.dest.with_name("queue.json"), self.dest
@@ -394,6 +431,379 @@ class CoreReachTest(unittest.TestCase):
         commits.write_text("")
         at.write_text("")
         self.assertEqual(pick(queue, main), queue)
+
+
+PR, REF = 41, f"refs/heads/gh-readonly-queue/main/pr-41-{OLD}"
+HERE = {"source": {"pion/client-core": "1" * 40, "pion/app/scripts": "2" * 40, ".github/workflows/pion-ui.yml": "3" * 40},
+        "tool": {"pionc": "4" * 64}, "machine": {"image version": "1.2"}, "environment": {"LANG": "5" * 64}}
+
+
+class PullRequestReachTest(unittest.TestCase):
+    """What the queue's run of a pull request takes of that pull request's own."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.dest = self.dir / "pr-reach"
+        self.head = SHA
+        self.run = self.a_run(7)
+        self.runs = [self.run]
+        self.zip = self.record()
+        self.artifacts = [self.an_artifact(7)]
+        self.pr = {"headRefOid": SHA, "headRefName": "fix/a", "baseRefName": "main", "isCrossRepository": False,
+                   "timelineItems": {"filteredCount": 0}}
+        self.opened = {"fix/a": 1}
+
+    def a_run(self, run, number=PR, sha=SHA, **change):
+        return {"id": run, "run_attempt": 1, "event": "pull_request", "status": "completed", "conclusion": "success",
+                "head_sha": sha, "head_branch": "fix/a", "path": ".github/workflows/pion-ui.yml",
+                "head_repository": {"full_name": REPO}, "pull_requests": [self.a_pr(number, sha)], **change}
+
+    @staticmethod
+    def a_pr(number=PR, sha=SHA, head_repo=1, base="main"):
+        return {"number": number, "head": {"sha": sha, "repo": {"id": head_repo}}, "base": {"ref": base, "repo": {"id": 1}}}
+
+    @staticmethod
+    def an_artifact(run, sha=SHA, **change):
+        return {"name": "client-core-pr-reach", "expired": False, "workflow_run": {"id": run, "head_sha": sha},
+                "archive_download_url": "https://example.com/zip", "size_in_bytes": 900, **change}
+
+    @staticmethod
+    def record(reach=GOOD, inputs=HERE, **more):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for name, what in {"reach.json": reach, "inputs.json": inputs, **more}.items():
+                z.writestr(name, what if isinstance(what, bytes) else json.dumps(what))
+        return out.getvalue()
+
+    def take(self, ref=REF, here=HERE):
+        def get(api, path, token, deadline):
+            if path == f"/repos/{REPO}/git/ref/pull/{PR}/head":
+                return {"object": {"sha": self.head}}
+            if path == f"/repos/{REPO}/actions/runs?head_sha={self.head}&event=pull_request&per_page=100":
+                return {"workflow_runs": self.runs}
+            run = re.fullmatch(rf"/repos/{REPO}/actions/runs/([0-9]+)/artifacts\?name=client-core-pr-reach&per_page=100", path)[1]
+            digest = "sha256:" + hashlib.sha256(self.zip).hexdigest()
+            return {"artifacts": [{"digest": digest, **a} for a in self.artifacts if a["workflow_run"]["id"] == int(run) or a.get("stray")]}
+
+        def ask(url, query, variables, token, deadline):
+            self.assertEqual((variables["owner"], variables["name"], variables["number"]), (*REPO.split("/"), PR))
+            return {"repository": {"pullRequest": self.pr, "pullRequests": {"totalCount": self.opened[variables["branch"]]}}}
+
+        self.downloads = 0
+
+        def download(url, token, out, deadline):
+            self.downloads += 1
+            out.write_bytes(self.zip)
+
+        return ci_core_reach.take_pr(self.dest, here, REPO, ref, "token", "https://api.example.com", get=get, download=download,
+                                     ask=ask)
+
+    def refused(self, why="", error=ci_core_reach.NotTaken, **how):
+        with self.assertRaisesRegex(error, why):
+            self.take(**how)
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_takes_it_where_all_is_the_same(self):
+        self.assertEqual(self.take(), 7)
+        self.assertEqual(json.loads((self.dest / "reach.json").read_text()), GOOD)
+        self.assertEqual((self.dest / "run").read_text(), "7\n")
+        self.assertEqual(os.listdir(self.dir), ["pr-reach"])
+
+    def test_refuses_it_where_any_input_differs(self):
+        for kind, name in (("source", "pion/client-core"), ("source", "pion/app/scripts"), ("source", ".github/workflows/pion-ui.yml"),
+                           ("tool", "pionc"), ("machine", "image version"), ("environment", "LANG")):
+            with self.subTest(name):
+                self.refused(f"other inputs: {kind} {name}$", here={**HERE, kind: {**HERE[kind], name: "other"}})
+                self.refused(f"other inputs: {kind} {name}$", here={**HERE, kind: {k: v for k, v in HERE[kind].items() if k != name}})
+        self.refused("other inputs: tool sqlite", here={**HERE, "tool": {**HERE["tool"], "sqlite": "6"}})
+        for inputs in ({}, [], None):
+            with self.subTest(inputs):
+                self.zip = self.record(inputs=inputs)
+                self.refused(error=Exception)
+
+    def test_refuses_another_pull_requests(self):
+        # (of the same commit too, and whichever is newer)
+        other = self.a_run(8, number=42)
+        self.artifacts = [self.an_artifact(8)]
+        self.runs = [other]
+        self.refused("no run of #41's head")
+        self.runs = [self.run, other]
+        self.refused("run 7 of #41 left 0 snapshots")
+        self.runs = [{**self.run, "pull_requests": []}]
+        self.refused("no run of #41's head")
+        self.runs = [self.run]
+        self.artifacts = [self.an_artifact(8, stray=True), self.an_artifact(7, sha=OLD, stray=True)]
+        self.refused("left 0 snapshots")
+        self.artifacts = [self.an_artifact(7)] * 2
+        self.refused("left 2 snapshots")
+        self.artifacts = [self.an_artifact(7, name="client-core-pr-reach-2")]
+        self.refused("left 0 snapshots")
+
+    def test_refuses_a_run_that_may_have_been_of_another_base_or_pull_request(self):
+        # (what the run tested by, its workflow, is told by the run alone: this pull request's changes must be all of it)
+        for change, why in (({"timelineItems": {"filteredCount": 1}}, "was of another base before"),
+                            ({"baseRefName": "release/1"}, "is not of fix/a at .* into main"),
+                            ({"headRefName": "fix/b"}, "is not of fix/a"), ({"headRefOid": OLD}, "is not of fix/a"),
+                            ({"isCrossRepository": True}, "is not of fix/a")):
+            with self.subTest(change):
+                was, self.pr = self.pr, {**self.pr, **change}
+                self.refused(why)
+                self.pr = was
+        for opened in (0, 2):
+            with self.subTest(opened=opened):
+                self.opened = {"fix/a": opened}
+                self.refused(f"{opened} pull requests were opened from fix/a")
+        self.opened = {"fix/a": 1}
+        self.runs = [{**self.run, "pull_requests": [self.a_pr(), self.a_pr(number=42)]}]
+        self.refused("is not a first, green run")
+        self.runs = [self.run]
+        for gone in ("pullRequest", "pullRequests"):
+            with self.subTest(gone=gone), mock.patch.object(ci_core_reach, "_check_pr", side_effect=lambda said, *of, check=ci_core_reach._check_pr:
+                                                            check({"repository": {**said["repository"], gone: None}}, *of)):
+                self.refused(error=TypeError)
+
+    def test_asks_github_by_graphql_and_takes_no_answer_with_an_error(self):
+        for said, error in (({"data": {"a": 1}}, None), ({"data": {"a": 1}, "errors": [{"message": "no"}]}, ValueError), ({}, KeyError)):
+            with self.subTest(said):
+                opener = mock.MagicMock()
+                opener.open.return_value.__enter__.return_value = io.BytesIO(json.dumps(said).encode())
+                with mock.patch.object(ci_core_reach.mq, "_make_opener", return_value=opener), \
+                        self.assertRaises(error) if error else contextlib.nullcontext():
+                    self.assertEqual(ci_core_reach._gh_graphql("https://api.example.com/graphql", "q", {"n": 1}, "t", time.monotonic() + 9), {"a": 1})
+                (request,), how = opener.open.call_args
+                self.assertEqual((request.get_method(), json.loads(request.data)), ("POST", {"query": "q", "variables": {"n": 1}}))
+                self.assertLessEqual(how["timeout"], 9)
+        with self.assertRaises(TimeoutError):
+            ci_core_reach._gh_graphql("https://api.example.com/graphql", "q", {}, "t", time.monotonic())
+
+    def test_refuses_a_run_whose_parts_name_different_things(self):
+        # (one branch may have two pull requests: this one's number beside another's head says nothing of this one's)
+        for change in ({"pull_requests": [self.a_pr(sha=OLD), self.a_pr(number=42)]}, {"head_sha": OLD}):
+            with self.subTest(change):
+                self.runs = [{**self.run, **change}]
+                self.refused("is not a first, green run")
+
+    def test_refuses_what_an_earlier_head_left(self):
+        self.head = OLD
+        self.refused("is not a first, green run")
+        self.runs = []
+        self.refused(f"no run of #41's head {OLD}")
+
+    def test_refuses_a_forks(self):
+        for change in ({"head_repository": {"full_name": "fork/app"}}, {"head_repository": None}, {"head_branch": "fork-pr-41"},
+                       {"head_branch": "Fork-PR-41"}, {"head_branch": None}, {"head_branch": ""},
+                       {"pull_requests": [self.a_pr(head_repo=2)]}):
+            with self.subTest(change):
+                self.runs = [{**self.run, **change}]
+                self.refused("is not a first, green run")
+
+    def test_refuses_a_run_that_is_not_green_the_first_time(self):
+        for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "timed_out"}, {"conclusion": "skipped"},
+                       {"conclusion": None}, {"status": "in_progress", "conclusion": None}, {"run_attempt": 2}, {"run_attempt": None},
+                       {"run_attempt": True}, {"event": "merge_group"}, {"pull_requests": [self.a_pr(base="release/1")]},
+                       {"pull_requests": [self.a_pr(sha=OLD)]}):
+            with self.subTest(change):
+                self.runs = [{**self.run, **change}]
+                self.refused("is not a first, green run")
+        self.runs = [{**self.run, "path": ".github/workflows/other.yml"}]
+        self.refused("no run of")
+        # An older green run of the head does not hide a newer one that is not.
+        for order in (1, -1):
+            self.runs = [self.run, self.a_run(9, conclusion="failure")][::order]
+            self.refused("run 9 of #41 is not")
+
+    def test_refuses_a_damaged_one(self):
+        self.artifacts = [self.an_artifact(7, digest="sha256:" + "0" * 64)]
+        self.refused("recorded digest", ValueError)
+        self.artifacts = [self.an_artifact(7, expired=True)]
+        self.refused("left 0 snapshots")
+        self.artifacts = [self.an_artifact(7)]
+        for raw in BAD:
+            with self.subTest(raw):
+                self.zip = self.record(reach=raw)
+                self.refused(error=ValueError)
+        for made in (b"", archive(), archive(json.dumps(GOOD)), self.record(more=b"1"), self.record()[:-30]):
+            with self.subTest(len(made)):
+                self.zip = made
+                self.refused(error=Exception)
+        with mock.patch.object(ci_core_reach, "MAX_BYTES", 10):
+            self.zip = self.record()
+            self.refused("too large", ValueError)
+
+    def test_downloads_none_that_is_too_large(self):
+        for size in (ci_core_reach.PR_ARCHIVE_BYTES + 1, 0, None, "9"):
+            with self.subTest(size):
+                self.artifacts = [self.an_artifact(7, size_in_bytes=size)]
+                self.refused(f"left a snapshot of {size} bytes")
+                self.assertEqual(self.downloads, 0)
+
+    def test_decompresses_no_more_than_the_size_it_names(self):
+        out, large = io.BytesIO(), 0x01234567
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("reach.json", b"0" * large)
+            z.writestr("inputs.json", json.dumps(HERE))
+        # (its size as each of the archive's two headers of it names it, made 10)
+        size = struct.pack("<I", large)
+        self.assertEqual(out.getvalue().count(size), 2)
+        self.zip = out.getvalue().replace(size, struct.pack("<I", 10))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.refused(error=Exception)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 4 << 20)
+        # The queue's own snapshot is read the same way.
+        one = io.BytesIO()
+        with zipfile.ZipFile(one, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("reach.json", b"0" * large)
+        path = self.dir / "queue.zip"
+        path.write_bytes(one.getvalue().replace(size, struct.pack("<I", 10)))
+        tracemalloc.reset_peak()
+        with self.assertRaises(Exception):
+            ci_core_reach._snapshot(path, "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertLess(tracemalloc.get_traced_memory()[1], 4 << 20)
+
+    def test_refuses_another_compression(self):
+        for how, taken in ((zipfile.ZIP_STORED, True), (zipfile.ZIP_DEFLATED, True), (zipfile.ZIP_BZIP2, False), (zipfile.ZIP_LZMA, False)):
+            with self.subTest(how):
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, "w", how) as z:
+                    z.writestr("reach.json", json.dumps(GOOD))
+                    z.writestr("inputs.json", json.dumps(HERE))
+                self.zip = out.getvalue()
+                if taken:
+                    self.assertEqual(self.take(), 7)
+                    shutil.rmtree(self.dest)
+                else:
+                    self.refused("compressed in a way", ValueError)
+
+    def test_refuses_a_ref_that_is_no_queue_branch_of_one(self):
+        for ref in ("refs/heads/main", "refs/pull/41/merge", f"refs/heads/gh-readonly-queue/release/pr-41-{OLD}",
+                    "refs/heads/gh-readonly-queue/main/pr-41", REF + "\n", f"refs/heads/x/gh-readonly-queue/main/pr-41-{OLD}"):
+            with self.subTest(ref):
+                self.refused("is not the queue's branch", ref=ref)
+
+    def test_never_fails_the_job(self):
+        here = self.dir / "here.json"
+        here.write_text(json.dumps(HERE))
+        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": REF, "GITHUB_TOKEN": "token"}
+
+        def said(inputs, env, **how):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ci_core_reach, "take_pr", **how), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(ci_core_reach.main(["take-pr", str(self.dest), str(inputs)]), 0)
+            self.assertEqual(out.getvalue().count("\n"), 1)
+            return out.getvalue()
+
+        self.assertIn("the pull request's own run 7, whose inputs are this run's", said(here, env, return_value=7))
+        for how in (ci_core_reach.NotTaken("why"), TimeoutError("why"), KeyError("why")):
+            self.assertRegex(said(here, env, side_effect=how), "is not used: .*why")
+        self.assertIn("FileNotFoundError", said(self.dir / "missing", env, return_value=7))
+        self.assertIn("KeyError", said(here, {}, return_value=7))
+
+
+class InputsTest(unittest.TestCase):
+    """What is told of a job: everything that can change a test's result, each by itself."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.repo, self.home = self.dir / "repo", self.dir / "home"
+        for path in ci_core_reach.SOURCES:
+            # (each a directory of one file but those that are files)
+            at = self.repo / path
+            at = at if "." in at.name[1:] or "TOOLCHAIN" in at.name or at.name == ".node-version" else at / "f"
+            self.write(at, "as it was")
+        self.write(self.repo / "README.md", "read by no test")
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+        for tool in ("tc/bin/pionc", "tc/bin/qbe", "tc/lib/libpionrt.a", "tc/share/pion/std/json/src/json.pion", "bin/cc", ".cache/pion-core-sqlite/libsqlite3.so.0", ".cache/pion-linux-linker/mold-v2/bin/mold"):
+            self.write(self.home / tool, "as it was")
+        self.env = {"PIONC": str(self.home / "tc/bin/pionc"), "CC": str(self.home / "bin/cc"), "ImageOS": "ubuntu24", "ImageVersion": "1.2",
+                    "LANG": "C", "SECRET": "hunter2", "GITHUB_RUN_ID": "1", "RUNNER_NAME": "a", "JOB_END": "1", "PATH": os.environ["PATH"]}
+
+    @staticmethod
+    def write(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", *args],
+                       cwd=self.repo, check=True, capture_output=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+
+    def told(self, **env):
+        was = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            return ci_core_reach.inputs({k: v for k, v in {**self.env, **env}.items() if v is not None}, self.home)
+        finally:
+            os.chdir(was)
+
+    def test_each_source_tool_and_setting_is_told_by_itself(self):
+        was = self.told()
+        self.assertEqual(ci_core_reach.differ(was, self.told()), [])
+        for path in ci_core_reach.SOURCES:
+            with self.subTest(path):
+                at = self.repo / path
+                at = at if at.is_file() else at / "f"
+                self.write(at, "changed")
+                self.commit()
+                self.assertEqual(ci_core_reach.differ(was, self.told()), [f"source {path}"])
+                self.write(at, "as it was")
+                self.commit()
+        self.write(self.repo / "README.md", "changed")
+        self.commit()
+        self.assertEqual(self.told(), was)
+        for tool, name in (("tc/bin/pionc", "pionc bin"), ("tc/bin/qbe", "pionc bin"), ("tc/lib/libpionrt.a", "pionc lib"),
+                           ("tc/share/pion/std/json/src/json.pion", "pionc share"), ("bin/cc", "cc"), (".cache/pion-core-sqlite/libsqlite3.so.0", "sqlite libsqlite3.so.0"),
+                           (".cache/pion-linux-linker/mold-v2/bin/mold", "linker mold-v2/bin/mold")):
+            with self.subTest(tool):
+                self.write(self.home / tool, "changed")
+                self.assertEqual(ci_core_reach.differ(was, self.told()), [f"tool {name}"])
+                if ".cache" in tool:
+                    (self.home / tool).unlink()
+                    self.assertEqual(ci_core_reach.differ(was, self.told()), [f"tool {name}"])
+                self.write(self.home / tool, "as it was")
+        for env, name in (({"LANG": "D"}, "environment LANG"), ({"LANG": None}, "environment LANG"), ({"NEW": ""}, "environment NEW")):
+            self.assertEqual(ci_core_reach.differ(was, self.told(**env)), [name])
+        self.assertIn("machine image version", ci_core_reach.differ(was, self.told(ImageVersion="1.3")))
+        for name, change in (("release", "machine kernel"), ("machine", "machine architecture")):
+            with mock.patch.object(ci_core_reach.platform, name, return_value="other"):
+                self.assertEqual(ci_core_reach.differ(was, self.told()), [change])
+        with mock.patch.object(ci_core_reach.os, "cpu_count", return_value=1024):
+            self.assertEqual(ci_core_reach.differ(was, self.told()), ["machine cpus"])
+
+    def test_what_names_the_one_run_is_left_out_and_no_value_is_told(self):
+        self.assertEqual(self.told(), self.told(GITHUB_RUN_ID="2", RUNNER_NAME="b", JOB_END="2", GITHUB_TOKEN="t", INVOCATION_ID="1"))
+        self.assertNotIn("hunter2", json.dumps(self.told()))
+
+    def test_tells_nothing_where_one_cannot_be_told(self):
+        # (beside the missing compiler stand its backend and its library, which are not to pass for it)
+        with self.assertRaisesRegex(ValueError, "no compiler at"):
+            self.told(PIONC=str(self.home / "tc/bin/missing"))
+        for env in ({"PIONC": None}, {"CC": None}, {"ImageVersion": None}, {"ImageOS": ""}):
+            with self.subTest(env), self.assertRaises(Exception):
+                self.told(**env)
+        for part in ("lib", "share"):
+            os.rename(self.home / "tc" / part, self.home / part)
+            with self.subTest(part), self.assertRaisesRegex(ValueError, "no file in"):
+                self.told()
+            os.rename(self.home / part, self.home / "tc" / part)
+        (self.repo / "scripts/with-timeout.sh").unlink()
+        self.commit()
+        with self.assertRaises(Exception):
+            self.told()
+        out = self.dir / "inputs.json"
+        out.write_text("an earlier step's")
+        with mock.patch.object(ci_core_reach, "inputs", side_effect=KeyError("CC")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ci_core_reach.main(["inputs", str(out)]), 0)
+        self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

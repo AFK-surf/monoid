@@ -1,0 +1,202 @@
+fn login_pty_spawn_sh(eid : Int64, script : String) -> LoginChild {
+  match spawn_login_child(eid, "/bin/sh", ["-c", script], [], "/tmp") {
+    Ok(ch) => ch
+    Err(e) => panic("spawn_login_child failed: " + e)
+  }
+}
+
+fn login_pty_spawn_pipe_sh(eid : Int64, script : String) -> station_sys::ChildProcess {
+  match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", script],
+    env: None,
+    cwd: "/tmp",
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }) {
+    Ok(ch) => ch
+    Err(e) => panic("proc_spawn failed: " + e)
+  }
+}
+
+test "login_pty refuses kill and echo after child exit is reaped" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let eid = 942001L
+  let child = login_pty_spawn_sh(eid, "exit 0")
+  match child {
+    LoginChild::Pty(_, _) => ()
+    LoginChild::Pipe(_) => panic("expected PTY login child on POSIX")
+  }
+
+  let mut out_eof = false
+  let mut err_eof = false
+  let mut exited = false
+  let mut exit_code = -1
+  let mut exit_sig = -1
+  let deadline = host_shim::now_ms() + 5000L
+  while !(out_eof && err_eof && exited) && host_shim::now_ms() < deadline {
+    match host_shim::wait(20L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
+          Some(station_sys::SysEvent::ProcExit(st)) => {
+            exit_code = st.code
+            exit_sig = st.signal
+            exited = true
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+
+  debug_assert(out_eof && err_eof && exited, "expected stdout/stderr EOF and ProcExit")
+  debug_assert(exit_code == 0 && exit_sig == 0, "expected clean exit status 0")
+  debug_assert(child.kill(0, true) == -1, "kill(0) must refuse already-reaped child")
+  debug_assert(child.kill(station_sys::SIG_TERM, true) == -1, "SIGTERM must refuse already-reaped child")
+  debug_assert(child.kill(station_sys::SIG_KILL, true) == -1, "SIGKILL must refuse already-reaped child")
+  debug_assert(child.echo().is_none(), "echo() must return None after master_fd closes")
+  debug_assert(!child.write_stdin("x"), "write_stdin must fail after master_fd closes")
+  let _ = child.close()
+}
+
+test "login_pty close hands master fd close to reader without stealing recycled pipe bytes" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let canary = "CANARY_0123456789_OK\n"
+  let rounds = 24
+  let mut i = 0
+  while i < rounds {
+    let pty_eid = 942100L + (i * 2).to_int64()
+    let pipe_eid = pty_eid + 1L
+    let pty_child = login_pty_spawn_sh(pty_eid, "printf 'READY\\n'; exec cat")
+    let pty_pid = pty_child.pid()
+
+    let mut ready = false
+    let mut pty_out = ""
+    let ready_deadline = host_shim::now_ms() + 5000L
+    while !ready && host_shim::now_ms() < ready_deadline {
+      match host_shim::wait(20L) {
+        Some(host_shim::HostEvent::Sys(id, payload)) if id == pty_eid => {
+          match station_sys::decode_sys_event(payload) {
+            Some(station_sys::SysEvent::ProcStdout(b)) => {
+              pty_out = pty_out + b.to_string()
+              if pty_out.contains("READY") { ready = true }
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    if !ready {
+      let _ = pty_child.kill(station_sys::SIG_KILL, true)
+      let _ = pty_child.close()
+      panic("round " + i.to_string() + ": PTY child never printed READY")
+    }
+
+    match pty_child.echo() {
+      Some(true) => ()
+      _ => {
+        let _ = pty_child.kill(station_sys::SIG_KILL, true)
+        let _ = pty_child.close()
+        panic("round " + i.to_string() + ": expected active PTY echo() == Some(true)")
+      }
+    }
+    debug_assert(pty_child.kill(0, true) == 0, "round " + i.to_string() + ": kill(0) must succeed while child is alive")
+
+    // Close the active PTY without calling kill first, then immediately open a pipe-backed child
+    // whose pipe FDs contend for the same process FD table slots.
+    let _ = pty_child.close()
+    let pipe_child = login_pty_spawn_pipe_sh(pipe_eid, "printf 'CANARY_0123456789_OK\\n'")
+
+    let mut pipe_out = ""
+    let mut pipe_eof = false
+    let mut pipe_exited = false
+    let mut pty_exited = false
+    let mut pty_post_out = ""
+    let done_deadline = host_shim::now_ms() + 5000L
+    while !(pipe_eof && pipe_exited && pty_exited) && host_shim::now_ms() < done_deadline {
+      match host_shim::wait(20L) {
+        Some(host_shim::HostEvent::Sys(id, payload)) if id == pipe_eid => {
+          match station_sys::decode_sys_event(payload) {
+            Some(station_sys::SysEvent::ProcStdout(b)) => pipe_out = pipe_out + b.to_string()
+            Some(station_sys::SysEvent::ProcStdoutEof) => pipe_eof = true
+            Some(station_sys::SysEvent::ProcExit(_)) => pipe_exited = true
+            _ => ()
+          }
+        }
+        Some(host_shim::HostEvent::Sys(id, payload)) if id == pty_eid => {
+          match station_sys::decode_sys_event(payload) {
+            Some(station_sys::SysEvent::ProcStdout(b)) => pty_post_out = pty_post_out + b.to_string()
+            Some(station_sys::SysEvent::ProcExit(_)) => pty_exited = true
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+
+    if !pty_exited {
+      let _ = station_sys::proc_kill(pty_pid, station_sys::SIG_KILL, true)
+    }
+    let _ = pipe_child.close()
+
+    debug_assert(pipe_eof && pipe_exited, "round " + i.to_string() + ": pipe child did not finish")
+    debug_assert(pipe_out == canary, "round " + i.to_string() + ": recycled pipe stdout corrupted: " + pipe_out)
+    debug_assert(!pty_post_out.contains("CANARY"), "round " + i.to_string() + ": PTY reader stole pipe bytes: " + pty_post_out)
+    debug_assert(pty_exited, "round " + i.to_string() + ": closed PTY child did not exit/reap on master close")
+    debug_assert(
+      station_sys::proc_kill_is_esrch(station_sys::proc_kill(pty_pid, 0, false)),
+      "round " + i.to_string() + ": closed PTY child left an unreaped process",
+    )
+    i += 1
+  }
+}
+
+test "login_pty echo and kill racing natural exit stay safe" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let rounds = 16
+  let mut i = 0
+  while i < rounds {
+    let eid = 942300L + i.to_int64()
+    let child = login_pty_spawn_sh(eid, "printf 'HI\\n'")
+
+    let mut exited = false
+    let deadline = host_shim::now_ms() + 5000L
+    while !exited && host_shim::now_ms() < deadline {
+      let _ = child.echo()
+      let _ = child.kill(0, true)
+      match host_shim::wait(5L) {
+        Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+          match station_sys::decode_sys_event(payload) {
+            Some(station_sys::SysEvent::ProcExit(_)) => exited = true
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+
+    debug_assert(exited, "round " + i.to_string() + ": short-lived PTY child did not exit")
+    debug_assert(child.echo().is_none(), "round " + i.to_string() + ": echo() must be None after exit")
+    debug_assert(child.kill(0, true) == -1, "round " + i.to_string() + ": kill(0) must return -1 after reap")
+    debug_assert(child.kill(station_sys::SIG_TERM, true) == -1, "round " + i.to_string() + ": SIGTERM must return -1 after reap")
+    debug_assert(!child.write_stdin("z"), "round " + i.to_string() + ": write_stdin must return false after exit")
+    let _ = child.close()
+    i += 1
+  }
+}

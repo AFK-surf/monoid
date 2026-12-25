@@ -599,6 +599,8 @@ export class RemoteConnects {
   #ghostHooks: GhostHooks = {};
   #migrations: Promise<void> = Promise.resolve();
   #pendingMigrations = 0;
+  #hubWrites: Promise<void> = Promise.resolve();
+  #pendingHubWrites = 0;
 
   /// Wires unified double-`@` residue migration hooks so every route update path
   /// (`MOVED`, `take`, `takeOver`, directory replay) fails closed without a `repoint` callback.
@@ -632,16 +634,24 @@ export class RemoteConnects {
 
   /// Once what was changed is written down (or failed).
   writing(): boolean {
-    return !this.loaded || this.#pendingMigrations > 0 || this.file.writing();
+    return !this.loaded || this.#pendingMigrations > 0 || this.#pendingHubWrites > 0 || this.file.writing();
   }
 
   async written(): Promise<void> {
     await this.loading;
     while (true) {
       const m = this.#migrations;
+      const h = this.#hubWrites;
       await m;
+      await h;
       await this.file.written();
-      if (this.#migrations === m && this.#pendingMigrations === 0 && !this.file.writing()) break;
+      if (
+        this.#migrations === m
+        && this.#pendingMigrations === 0
+        && this.#hubWrites === h
+        && this.#pendingHubWrites === 0
+        && !this.file.writing()
+      ) break;
     }
   }
 
@@ -742,12 +752,21 @@ export class RemoteConnects {
     this.save(id);
   }
 
-  #hubWrites = Promise.resolve();
-
-  learnHub(id: string, workspace: string, described: Described, connectId: string): Promise<void> {
-    const write = this.#hubWrites.then(() => this.#learnHub(id, workspace, described, connectId));
+  #enqueueHubWrite(work: () => Promise<void>): Promise<void> {
+    this.#pendingHubWrites += 1;
+    const write = this.#hubWrites.then(async () => {
+      try {
+        await work();
+      } finally {
+        this.#pendingHubWrites -= 1;
+      }
+    });
     this.#hubWrites = write.catch(() => {});
     return write;
+  }
+
+  learnHub(id: string, workspace: string, described: Described, connectId: string): Promise<void> {
+    return this.#enqueueHubWrite(() => this.#learnHub(id, workspace, described, connectId));
   }
 
   async #learnHub(id: string, workspace: string, described: Described, connectId: string): Promise<void> {
@@ -759,11 +778,12 @@ export class RemoteConnects {
     this.known.set(id, next);
     this.surfaces.delete(id);
     try {
-      await this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
+      await this.#persistNow();
     } catch (error) {
       if (this.known.get(id) === next) {
         if (existing === undefined) this.known.delete(id);
         else this.known.set(id, existing);
+        this.surfaces.delete(id);
       }
       throw error;
     }
@@ -818,20 +838,24 @@ export class RemoteConnects {
   }
 
   forgetHub(id: string): Promise<void> {
-    const write = this.#hubWrites.then(async () => {
-      const had = this.known.get(id);
-      if (had?.station !== HUB_PEER) return;
-      this.known.delete(id);
-      this.surfaces.delete(id);
-      try {
-        await this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
-      } catch (error) {
+    return this.#enqueueHubWrite(() => this.#forgetHub(id));
+  }
+
+  async #forgetHub(id: string): Promise<void> {
+    await this.loading;
+    const had = this.known.get(id);
+    if (had?.station !== HUB_PEER) return;
+    this.known.delete(id);
+    this.surfaces.delete(id);
+    try {
+      await this.#persistNow();
+    } catch (error) {
+      if (!this.known.has(id)) {
         this.known.set(id, had);
-        throw error;
+        this.surfaces.delete(id);
       }
-    });
-    this.#hubWrites = write.catch(() => {});
-    return write;
+      throw error;
+    }
   }
 
   /// The connect runs on `station` now (moved there); none of this station's any more when that is this one.

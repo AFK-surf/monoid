@@ -71,8 +71,10 @@ export interface Target {
   header: string;
 }
 
-/** The files `pion/app/scripts/gen-carried.mjs` writes tables and web blocks into (its PACKAGES), by path under the app's packages. */
-export const CARRIED_TABLE_FILES = ["sfbase/src/00_init_order.pion", "settings/src/00_init_order.pion"];
+/** The files `pion/app/scripts/gen-carried.mjs` writes tables into (its PACKAGES), by path under the app's packages. */
+export const CARRIED_TABLE_FILES = ["sfbase/src/words_tables.pion", "settings/src/words_tables.pion"];
+/** The file it writes the web blocks into. */
+export const CARRIED_WEB_FILE = "sfbase/src/00_init_order.pion";
 /** The packed word tables it writes (its LANGS). */
 export const CARRIED_PACKED = ["zh", "zh_tw", "en", "ja", "ko"].map((l) => `${l}_packed`);
 /** The web blocks it writes in sfbase (its WEB, and the icons). */
@@ -81,11 +83,12 @@ export const CARRIED_WEB = ["viz_css", "viz_bridge", "viz_components", "page_js"
 /// The source with what `gen-carried.mjs` wrote blanked, line for line. Only a shape it writes is skipped (a packed table
 /// up to its closing `""`, a web block of `#|` lines): any other shape is read, so a broken one fails in plain sight.
 export function carriedBlank(path: string, source: string): string {
-  if (!CARRIED_TABLE_FILES.includes(path)) return source;
+  const [tables, blocks] = [CARRIED_TABLE_FILES.includes(path), path === CARRIED_WEB_FILE];
+  if (!tables && !blocks) return source;
   const lines = source.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const packed = /^let (\w+) : String =$/.exec(lines[i]!);
-    if (packed !== null && CARRIED_PACKED.includes(packed[1]!)) {
+    if (tables && packed !== null && CARRIED_PACKED.includes(packed[1]!)) {
       let j = i + 1;
       while (j < lines.length && lines[j]!.endsWith('\\u{1e}" +')) j++;
       if (lines[j] === '""') {
@@ -95,7 +98,7 @@ export function carriedBlank(path: string, source: string): string {
       continue;
     }
     const web = /^pub let (\w+) : String =$/.exec(lines[i]!);
-    if (path === CARRIED_TABLE_FILES[0] && web !== null && CARRIED_WEB.includes(web[1]!)) {
+    if (blocks && web !== null && CARRIED_WEB.includes(web[1]!)) {
       let j = i;
       while (j + 1 < lines.length && lines[j + 1]!.startsWith("#|")) j++;
       for (let k = i; k <= j; k++) lines[k] = '""';

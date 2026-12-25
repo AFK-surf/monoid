@@ -2386,6 +2386,33 @@ test("peer backup defaults to off and supports explicit opt-in", () => {
   assert.equal(manual.acceptOthers, false);
 });
 
+test("a save of another setting leaves stations and acceptOthers out where they were not set", () => {
+  const saved = (backup: Json | undefined, change: Json) => JSON.stringify(applyBackupUpdate(backup === undefined ? {} : { backup }, change, HOME, HOME).backup);
+  assert.equal(saved(undefined, { uploadMbps: 20 }), '{"s3":[],"uploadMbps":20}');
+  assert.equal(saved({ stations: [], acceptOthers: false }, { uploadMbps: 20 }), '{"stations":[],"acceptOthers":false,"s3":[],"uploadMbps":20}');
+  assert.equal(saved({ stations: "auto", acceptOthers: true }, { uploadMbps: 20 }), '{"stations":"auto","acceptOthers":true,"s3":[],"uploadMbps":20}');
+  assert.equal(saved(undefined, { acceptOthers: false }), '{"acceptOthers":false,"s3":[]}');
+  assert.equal(saved(undefined, { mode: "auto" }), '{"stations":"auto","s3":[]}');
+});
+
+test("the backup view says the settings in force, as the Pion station's does", () => {
+  const peer = { station: sid("b"), name: "Cedar", acceptOthers: false, online: true };
+  const sent = (raw: Json) => {
+    const v = JSON.parse(JSON.stringify(buildBackupView(readBackupConfig(raw), [peer], () => ({ to: 0, at: null, error: null, reason: null }), HOME)));
+    assert.deepEqual(v.peers, [peer]);
+    return { mode: v.mode, stations: v.stations, acceptOthers: v.acceptOthers };
+  };
+  const off = { mode: "manual", stations: [], acceptOthers: false };
+  assert.deepEqual(sent({}), off);
+  // (what a save of another setting writes where neither was set)
+  assert.deepEqual(sent(applyBackupUpdate({}, { uploadMbps: 20 }, HOME, HOME)), off);
+  assert.deepEqual(sent({ backup: { stations: [], acceptOthers: false } }), off);
+  // What a station from before station backup was off by default sent, unset.
+  assert.deepEqual(sent({ backup: { stations: "auto", acceptOthers: true } }), { mode: "auto", stations: [], acceptOthers: true });
+  assert.deepEqual(sent({ backup: { stations: "auto" } }), { mode: "auto", stations: [], acceptOthers: false });
+  assert.deepEqual(sent({ backup: { stations: [sid("b")] } }), { mode: "manual", stations: [sid("b")], acceptOthers: false });
+});
+
 test("keeper content settings persist across partial edits and reject non-booleans", () => {
   const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true }, HOME, HOME);
   const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }, HOME, HOME));

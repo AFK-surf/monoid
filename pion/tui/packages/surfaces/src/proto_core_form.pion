@@ -4,7 +4,7 @@ import "input"
 import "qrcode"
 import "tui_words"
 
-pub enum FieldType { Text; Number; Secret; MultilineSecret; Toggle; Choice(Array[String]); Multiple(Array[String]); JsonValue }
+pub enum FieldType { Text; MultilineText; Number; Secret; MultilineSecret; Toggle; Choice(Array[String]); Multiple(Array[String]); JsonValue }
 
 pub struct FormField {
   pub path : Array[String]
@@ -190,6 +190,11 @@ pub fn CoreForm::handle(self : CoreForm, event : input::Event, rows : Int) -> Ar
         return self.put(item, value)
       }
       self.message = tui_words::fill("tui.ui.form.errCheckValue", [("label", item.label)])
+    } else if self.fields[self.selected].kind is FieldType::MultilineText && event is input::Event::Paste(bytes) {
+      // Terminals can send CR for a line break. Core splits arguments on LF.
+      let lines = bytes.to_string().replace("\r\n", "\n").replace("\r", "\n").split("\n")
+      for i in 0..<lines.length() { lines[i] = clean_display(lines[i]) }
+      self.active = Some(raw + lines.join("\n"))
     } else if self.fields[self.selected].kind is FieldType::MultilineSecret && event is input::Event::Paste(bytes) {
       self.active = Some(bytes.to_string())
     } else if edit_text(raw, event) is Some(next) { self.active = Some(next) }

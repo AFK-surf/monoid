@@ -39,10 +39,10 @@ pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source,
   let s_typed = fn() { s_now.get() }
   // (that station alone, whole: none while the stations are not known, null where the workspace has no such station)
   let listed = fn() {
-    match s_read().value {
-      Some(codec::Json::Object(_)) => Some(true)
-      Some(_) => Some(false)
-      Option::None => Option::None
+    match (s_typed(), s_read().value) {
+      (Some(_), _) => Some(true)
+      (Option::None, Some(_)) => Some(false)
+      (Option::None, Option::None) => Option::None
     }
   }
   let manager = fn() {
@@ -91,7 +91,7 @@ pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source,
       // waiting on nothing)
       found => {
         let wait = if found is None { sf::t("common.readingStations") } else { "" }
-        let sample = sfbase::station_view_from_json(station_sample())
+        let sample = station_sample()
         station_view_node(p, core.quiet(), src, here, fn() { Some(sample) }, false, Some(wait), on_back, frame, said, width, tips, stint)
       }
     }
@@ -224,7 +224,7 @@ pub fn stations_reading_node(v : view::View, core : settings::Core, src : sfbase
     Option::None => sf::TipLayer::new(fn() { Some(v) })
   }
   v.grow(.Is(1.0), loc="src/sfpages/station_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-  let sample = sfbase::station_view_from_json(station_sample())
+  let sample = station_sample()
   station_view_node(v, core.quiet(), src, here, fn() { Some(sample) }, false, Some(sf::t("common.readingStations")), on_back, frame, said, width, tips, fn() {
     0
   })
@@ -347,12 +347,12 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let host_now = signals::computed(fn(_) { match s() { Some(sv) => sv.host; Option::None => Option::None } }, same=sfbase::opt_host_same, loc="src/sfpages/station_node.pion@stillfail")
   let copies_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.copies; Option::None => Option::None } }, same=sfbase::opt_copies_same, loc="src/sfpages/station_node.pion@stillfail")
   let safe_mode_now = signals::computed(fn(_) { match s() { Some(sv) => sv.safe_mode_block; Option::None => Option::None } }, same=sfbase::opt_safe_mode_block_same, loc="src/sfpages/station_node.pion@stillfail")
-  let connects_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.connects; Option::None => [].take_imm() } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let connects_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.connects.items; Option::None => [].take_imm() } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let drive_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.drive; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let proc_count_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.processes.length(); Option::None => 0 } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let proc_text_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.processes_text; Option::None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let permissions_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.permissions; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  let agent_env_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.agent_env; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let agent_env_now = signals::computed(fn(_) { match ov_of() { Some(ov) => collections::opt_map(ov.agent_env, fn(xs) { xs.items }); Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let search_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.search; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let context_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.context; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let diagnostics_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.diagnostics; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
@@ -433,6 +433,10 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
 /// says came, its drive is offered, it has terminals.
 fn station_online(s : Option[core_bus::TypedStationView]) -> Bool {
   s is Some(sv) && sv.online
+}
+
+fn station_reconnecting(s : Option[core_bus::TypedStationView]) -> Bool {
+  s is Some(sv) && sv.online && sv.reconnecting
 }
 
 fn station_silent(s : Option[core_bus::TypedStationView]) -> Bool {
@@ -692,11 +696,11 @@ fn station_logins_shown(view : Option[codec::Json], online : Bool) -> Array[Stri
 
 ///|
 /// Its head (Head, station_head's): its mark (picked by its managers), its name (renamed by them), how it is (its dot
-/// before it), what the machine is, its version, where it is from; what is wrong with it under them; at its end trying
-/// it again while away or silent, 启动 where it is this machine's and stopped here, its ⋯. This machine's as the host
-/// says it, asked again every few seconds from when it is made (it starts, stops and updates on its own time: a
-/// moment said each time). `bones`: all of it in its bones while what it says is read the first time. `s`: the station,
-/// read by its head through computeds: a change of what the head does not show runs none of it.
+/// or spinner before it), what the machine is, its version, where it is from; what is wrong with it under them; at its
+/// end trying it again while away, reconnecting or silent, 启动 where it is this machine's and stopped here, its ⋯.
+/// This machine's as the host says it, asked again every few seconds from when it is made (it starts, stops and updates
+/// on its own time: a moment said each time). `bones`: all of it in its bones while what it says is read the first
+/// time. `s`: the station, read by its head through computeds: a change of what the head does not show runs none of it.
 fn station_head_node(h : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView], host : signals::Signal[String], manager : Bool, bones : Bool, stint : () -> Int, tips : sf::TipLayer) -> Unit {
   if bones {
     sf::waiting_node(h, fn(w) { station_head_node(w, core, here, s, host, manager, false, stint, tips) }, loc="src/sfpages/station_node.pion@stillfail")
@@ -710,12 +714,14 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   let stopped = fn() { local_stopped_in(address, host.get()) }
   let online_now = signals::computed(fn(_) { station_online(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let online = fn() { online_now.get() }
-  let dot = fn() { if online() { "online" } else { "offline" } }
+  let reconnecting_now = signals::computed(fn(_) { station_reconnecting(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let reconnecting = fn() { reconnecting_now.get() && stopped() is Option::None }
+  let dot = fn() { if !online() { "offline" } else if reconnecting() { "waiting" } else { "online" } }
   let state_base_now = signals::computed(fn(_) { match s() { Some(sv) => (sv.state_text, sv.state_busy); Option::None => ("", false) } }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 }, loc="src/sfpages/station_node.pion@stillfail")
   let state = fn() {
     match stopped() {
       Some(st_j) => (local_stopped_words(Some(st_j)), settings::text(Some(st_j), "doing") != "")
-      Option::None => state_base_now.get()
+      Option::None => if reconnecting() { (sf::t("common.reconnecting"), false) } else { state_base_now.get() }
     }
   }
   let name_now = signals::computed(fn(_) { match s() { Some(sv) => sv.name; Option::None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
@@ -727,7 +733,7 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   let labels_now = signals::computed(fn(_) { station_labels(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let console_only_now = signals::computed(fn(_) { sfbase::station_console_only_t(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let console_managed_now = signals::computed(fn(_) { sfbase::station_console_managed_t(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  let problems_now = signals::computed(fn(_) { match s() { Some(sv) => sv.problems; Option::None => [].take_imm() } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let problems_now = signals::computed(fn(_) { match s() { Some(sv) => sv.problems.items; Option::None => [].take_imm() } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   // (what the machine is, its version, where it is from: worked out once of the station whole, told only as it reads
   // otherwise, so its machine's figures changing run nothing of the head)
   let facts_now = signals::computed(fn(_) { station_head_facts(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
@@ -789,7 +795,13 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
       facts => [facts]
     }
   }, dot=fn() { if state().0 == "" && facts() != "" { dot() } else { "" } }, state=fn(k) {
-    sf::state_dot_node(k, fn() { if state().1 && stopped() is Some(_) { "busy" } else { dot() } }, loc="src/sfpages/station_node.pion@stillfail")
+    k.pick(reconnecting, at_once=true, fn(m, reconn) {
+      if reconn {
+        sf::spinner_node(m, size=12.0, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+      } else {
+        sf::state_dot_node(m, fn() { if state().1 && stopped() is Some(_) { "busy" } else { dot() } }, in_node=true, loc="src/sfpages/station_node.pion@stillfail")
+      }
+    }, loc="src/sfpages/station_node.pion@stillfail")
     sf::words_node(k, fn() { state().0 }, fn() { if state().1 { st_fact_busy } else { st_fact } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
   }, state_shown=fn() { state().0 != "" }, warnings=fn() {
     let out = collections::arr_map(problems_now.get().to_array(), fn(p) { (p.text, p.level == "red") })
@@ -802,13 +814,15 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
 }
 
 ///|
-/// What its head does at its end (station_head's): trying it again while away or silent, 启动 where it is this
-/// machine's and stopped here (`stopped`), how its renaming goes and its ⋯ for its managers. `s`: the station as they
-/// read it, its ⋯ as it is pressed.
+/// What its head does at its end (station_head's): trying it again while away, reconnecting or silent, 启动 where it is
+/// this machine's and stopped here (`stopped`), how its renaming goes and its ⋯ for its managers. `s`: the station as
+/// they read it, its ⋯ as it is pressed.
 fn station_actions_node(a : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView], stopped : () -> Option[codec::Json], manager : Bool, tips : sf::TipLayer) -> Unit {
   let address = match signals::untracked(s) { Some(sv) => sv.station; Option::None => "" }
   let online_now = signals::computed(fn(_) { station_online(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let online = fn() { online_now.get() }
+  let reconnecting_now = signals::computed(fn(_) { station_reconnecting(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let reconnecting = fn() { reconnecting_now.get() }
   let id_now = signals::computed(fn(_) { match s() { Some(sv) => sv.id; Option::None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let id = fn() { id_now.get() }
   let silent_now = signals::computed(fn(_) { station_silent(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
@@ -816,7 +830,7 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
   let retrying_now = signals::computed(fn(_) { match s() { Some(sv) => match sv.link { Some(l) => l.retrying == Some(true); Option::None => false }; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let protect_now = signals::computed(fn(_) { match s() { Some(sv) => sv.protect == Some(true); Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let menu_offers_now = signals::computed(fn(_) { station_menu_offers(core, here(), s(), manager=manager) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  a.pick(fn() { if stopped() is Some(_) { 1 } else if !online() || silent() { 2 } else { 0 } }, fn(e, end) {
+  a.pick(fn() { if stopped() is Some(_) { 1 } else if !online() || reconnecting() || silent() { 2 } else { 0 } }, fn(e, end) {
     match end {
       // this machine's, not running here: started from here, no try at reaching it again (station_start's)
       // this machine's, not running here: started from here, no try at reaching it again (station_start's)
@@ -1099,8 +1113,8 @@ fn all_screens_confirmed(core : settings::Core, address : String) -> Bool {
 }
 
 fn station_all_screens_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
-  let st = fn() { collections::opt_map(s(), sfbase::station_view_from_json) }
-  let address = settings::text(signals::untracked(s), "station")
+  let st = fn() { sfbase::station_view_of(s()) }
+  let address = match signals::untracked(st) { Some(sv) => sv.station; Option::None => "" }
   let online = signals::computed(fn(_) { match st() { Some(sv) => sv.online; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let offered = signals::computed(fn(_) { terminals_offered(core, st()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   st_section_node(b, fn() { all_screens_title_sliced(offered.get()) }, count=fn() { all_screens_count_sliced(core, address, online.get(), offered.get()) }, fn(sec) {
@@ -1568,7 +1582,7 @@ fn station_processes_node(b : view::View, core : settings::Core, here : () -> se
 /// Unified "运行设置" section: collapsible Agent 环境变量, Spotlight personal search switch, Windows admin elevation switch, Windows screen service switch, and diagnostic logs switch.
 fn station_system_node(b : view::View, core : settings::Core, address : String, s : () -> Option[core_bus::TypedStationView], manager : Bool, online : () -> Bool) -> Unit {
   let ov_of = fn() { match s() { Some(sv) => sv.overview; Option::None => Option::None } }
-  let env_opt_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.agent_env; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let env_opt_now = signals::computed(fn(_) { match ov_of() { Some(ov) => collections::opt_map(ov.agent_env, fn(xs) { xs.items }); Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let env_opt = fn() { env_opt_now.get() }
   let env_list = fn() { match env_opt() { Some(xs) => xs.to_array(); Option::None => [] } }
   let has_env = fn() { env_opt() is Some(_) && ((online() && manager) || env_list().length() > 0) }
@@ -2241,7 +2255,7 @@ pub fn switch_station_monoid_dialog(core : settings::Core, address : String, sta
 /// cannot be seen; its own version where it lists none.
 fn station_software_node(b : view::View, core : settings::Core, s : () -> Option[core_bus::TypedStationView], manager : Bool, online : () -> Bool, tips : sf::TipLayer) -> Unit {
   let station = match signals::untracked(s) { Some(sv) => sv.station; Option::None => "" }
-  let updates_now = signals::computed(fn(_) { match s() { Some(sv) => match sv.overview { Some(ov) => ov.updates; Option::None => [].take_imm() }; Option::None => [].take_imm() } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let updates_now = signals::computed(fn(_) { match s() { Some(sv) => match sv.overview { Some(ov) => ov.updates.items; Option::None => [].take_imm() }; Option::None => [].take_imm() } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let updates = fn() { updates_now.get().to_array() }
   let disabled_runtimes_now = signals::computed(fn(_) { match s() { Some(sv) => match sv.overview { Some(ov) => ov.disabled_runtimes; Option::None => Option::None }; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let disabled_runtimes = fn() { disabled_runtimes_now.get() }
@@ -2714,14 +2728,23 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[core_bus::Ty
 ///|
 /// What a piece of software's line ends in to do (update, install, repair, try again, go back): words in the accent's
 /// ink, as checking again under the list is, never a filled button that crowds the line's end beside its switch; a
-/// ring before its words while what it asked is on its way (`doing`), not pressed again while any of the station's
-/// software is (`busy`).
+/// spinner where its words were while what it asked is on its way (`doing`), quiet and not pressed while any other of the
+/// station's software is (`busy`).
 fn software_action_node(e : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool, doing : () -> Bool) -> Unit {
   // (no room of its own round its words, as checking again has: its words end where the switches under and beside it do)
   sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {
     sf::style_node(k, fn() { sw_switch_line() }, loc="src/sfpages/station_node.pion@stillfail")
-    k.show(doing, fn(s) { sf::spinner_node(s, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
-    sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { sw_check_lit } else { sw_check_words } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    let style = fn() {
+      if busy() && !doing() {
+        sw_check_words.then(ui::text_style(color=.Data(sf::off_ink())))
+      } else if sf::lit_node(k) && !doing() {
+        sw_check_lit
+      } else {
+        sw_check_words
+      }
+    }
+    let words = sf::words_node(k, label, style, loc="src/sfpages/station_node.pion@stillfail")
+    sf::words_at_work_node(k, words, doing, style, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
   |> ignore
 }
@@ -3005,7 +3028,7 @@ fn station_labels(s : Option[core_bus::TypedStationView]) -> Option[ImmArray[cor
   match s {
     Some(sv) => match sv.overview {
       Some(ov) => match ov.scheduling {
-        Some(sc) => match sc.station { Some(st) => st.labels; Option::None => Option::None }
+        Some(sc) => match sc.station { Some(st) => collections::opt_map(st.labels, fn(xs) { xs.items }); Option::None => Option::None }
         Option::None => Option::None
       }
       Option::None => Option::None

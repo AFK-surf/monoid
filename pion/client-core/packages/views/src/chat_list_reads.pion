@@ -71,7 +71,6 @@ struct ListReads {
   mut filter : store::ChatListFilter
   mut window : Option[Array[store::ChatWindowRow]]
   counts : Map[String, (Int, Int)]
-  mut workspace_sums : Option[(Array[store::ChatGroupSum], GroupIndex)]
   group_sums : Map[String, Array[store::ChatGroupSum]]
   group_indexes : Map[String, GroupIndex]
   told : Map[String, Option[base_codec::Json]]
@@ -132,7 +131,6 @@ fn ListReads::new() -> ListReads {
     filter: store::chat_list_filter_none(),
     window: None,
     counts: Map::new(),
-    workspace_sums: None,
     group_sums: Map::new(),
     group_indexes: Map::new(),
     told: Map::new(),
@@ -489,7 +487,6 @@ fn ListReads::drop_reads(self : ListReads) -> Unit {
 
 fn ListReads::drop_counts(self : ListReads) -> Unit {
   self.counts.clear()
-  self.workspace_sums = None
   self.group_sums.clear()
   self.group_indexes.clear()
 }
@@ -745,7 +742,6 @@ fn chat_count_after(n : Int, old : Bool, next : Bool) -> Int {
 }
 
 fn ListReads::drop_groups(list : ListReads, station : String) -> Unit {
-  list.workspace_sums = None
   list.group_sums.remove(station)
   list.group_indexes.remove(station)
 }
@@ -839,12 +835,9 @@ fn ListReads::apply_counts(list : ListReads, station : String, old : Option[List
     }
     None => list.body = None
   }
-  let sums = match list.workspace_sums {
-    Some((rows, _)) => rows
-    None => match list.group_sums.get(station) {
-      Some(xs) => xs
-      None => { if list.group_by_project || list.personal_collapsed { list.body = None }; return }
-    }
+  let sums = match list.group_sums.get(station) {
+    Some(xs) => xs
+    None => { if list.group_by_project || list.personal_collapsed { list.body = None }; return }
   }
   let a = match old { Some(x) => x.project.unwrap_or(""); None => "" }
   let b = match next { Some(y) => y.project.unwrap_or(""); None => "" }
@@ -856,10 +849,7 @@ fn ListReads::apply_counts(list : ListReads, station : String, old : Option[List
     }
   }
   list.body = None
-  let groups = match list.workspace_sums {
-    Some((_, index)) => index
-    None => list.group_positions(station, sums)
-  }
+  let groups = list.group_positions(station, sums)
   let ok = if a == b {
     change_group(sums, groups, a, old, next)
   } else {
@@ -867,7 +857,7 @@ fn ListReads::apply_counts(list : ListReads, station : String, old : Option[List
     (next.is_none() || change_group(sums, groups, b, None, next))
   }
   if !ok { list.clear_window() }
-  if !ok || ((list.workspace_sums.is_some() || list.filter.tag.is_some()) && groups.pending.length() > 0) { list.drop_groups(station) }
+  if !ok || (list.filter.tag.is_some() && groups.pending.length() > 0) { list.drop_groups(station) }
 }
 
 // A tag window reads the tag table itself. An update can repair a missing or
@@ -1171,19 +1161,7 @@ fn ListReads::refresh_latest(self : ListReads, db : sql::Sql, q : store::ChatWin
   }
 }
 
-fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, total : Int, totals : Map[String, GroupCounts]) -> sql::SqlResult[Unit] {
-  if self.group_sums.length() == 0 {
-    if self.workspace_sums.is_none() {
-      match store::workspace_groups(db, q, f, total) {
-        Some(rows) => self.workspace_sums = Some((rows, group_index(rows)))
-        None => ()
-      }
-    }
-    match self.workspace_sums {
-      Some((sums, _)) => { group_totals_add_sums(totals, sums); return sql::SqlResult::Ok(()) }
-      None => ()
-    }
-  }
+fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts]) -> sql::SqlResult[Unit] {
   self.refresh_latest(db, q, f)
   let missing : Array[String] = []
   for station in q.stations { if !self.group_sums.contains(station) { missing.push(station) } }

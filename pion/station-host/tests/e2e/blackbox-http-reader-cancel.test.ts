@@ -8,8 +8,8 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { RUNTIME_KINDS } from "./runtime-kinds.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 

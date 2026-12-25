@@ -2,13 +2,6 @@ import "codec"
 import "core_bus"
 import "settings"
 
-pub fn station_part_typed_of(v : codec::Json) -> Option[core_bus::TypedStationPartView] {
-  match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::StationPart(snap)) => Some(snap)
-    _ => Option::None
-  }
-}
-
 pub fn opt_archiving_same(a : Option[core_bus::TypedArchivingView], b : Option[core_bus::TypedArchivingView]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
@@ -65,337 +58,72 @@ pub fn opt_safe_mode_block_same(a : Option[core_bus::TypedSafeModeBlock], b : Op
   }
 }
 
-pub fn station_part_view_of(part : String, v : Option[codec::Json]) -> Option[core_bus::TypedStationPartView] {
-  match v {
-    Option::None => Option::None
-    Some(j) =>
-    match station_part_typed_of(j) {
-      Some(snap) => {
-        let matched = match (part, snap.part) {
-          ("archiving", core_bus::TypedStationPart::Archiving(_)) => true
-          ("profiles", core_bus::TypedStationPart::Profiles(_)) => true
-          ("machineLogins", core_bus::TypedStationPart::MachineLogins(_)) => true
-          ("logins", core_bus::TypedStationPart::Logins(_)) => true
-          ("updates", core_bus::TypedStationPart::Updates(_)) => true
-          ("copies", core_bus::TypedStationPart::Copies(_)) => true
-          _ => false
-        }
-        if matched { Some(snap) } else { station_part_read(part, j) }
-      }
-      Option::None => station_part_read(part, j)
+pub fn station_part_view_of(part : String, v : Option[codec::Json]) -> Option[core_bus::TypedStationPart] {
+  match view_said("stationPart " + part, v) {
+    Some(core_bus::TypedView::StationPart(sp)) =>
+    match (part, sp) {
+      ("archiving", core_bus::TypedStationPart::Archiving(_)) |
+      ("profiles", core_bus::TypedStationPart::Profiles(_)) |
+      ("machineLogins", core_bus::TypedStationPart::MachineLogins(_)) |
+      ("logins", core_bus::TypedStationPart::Logins(_)) |
+      ("updates", core_bus::TypedStationPart::Updates(_)) |
+      ("copies", core_bus::TypedStationPart::Copies(_)) => Some(sp)
+      _ => Option::None
     }
-  }
-}
-
-/// Part `part` read of the JSON it was said as, once a value (`json_read_once`): the kind says the part, as one empty
-/// list may be two parts' value.
-fn station_part_read(part : String, j : codec::Json) -> Option[core_bus::TypedStationPartView] {
-  match (json_read_once.v)(j, "stationPart " + part, fn() {
-    match station_part_from_json(part, j) { Some(sp) => Some(core_bus::TypedView::StationPart(sp)); Option::None => Option::None }
-  }) {
-    Some(core_bus::TypedView::StationPart(sp)) => Some(sp)
     _ => Option::None
   }
 }
 
 pub fn station_part_archiving_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchivingView] {
   match station_part_view_of("archiving", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::Archiving(a) => Some(a); _ => Option::None }
-    Option::None => Option::None
+    Some(core_bus::TypedStationPart::Archiving(a)) => Some(a)
+    _ => Option::None
   }
 }
 
 pub fn station_part_profiles_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedProfile]] {
   match station_part_view_of("profiles", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::Profiles(ps) => Some(ps); _ => Option::None }
-    Option::None => Option::None
+    Some(core_bus::TypedStationPart::Profiles(ps)) => Some(ps.items)
+    _ => Option::None
   }
 }
 
 pub fn station_part_machine_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
   match station_part_view_of("machineLogins", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::MachineLogins(ls) => Some(ls); _ => Option::None }
-    Option::None => Option::None
+    Some(core_bus::TypedStationPart::MachineLogins(ls)) => Some(ls.items)
+    _ => Option::None
   }
 }
 
 pub fn station_part_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]] {
   match station_part_view_of("logins", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::Logins(ls) => Some(ls); _ => Option::None }
-    Option::None => Option::None
+    Some(core_bus::TypedStationPart::Logins(ls)) => Some(ls.items)
+    _ => Option::None
   }
 }
 
 pub fn station_part_updates_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedSoftwareVersion]] {
   match station_part_view_of("updates", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::Updates(us) => Some(us); _ => Option::None }
-    Option::None => Option::None
+    Some(core_bus::TypedStationPart::Updates(us)) => Some(us.items)
+    _ => Option::None
   }
 }
 
 pub fn station_part_copies_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationCopies] {
   match station_part_view_of("copies", v) {
-    Some(sp) => match sp.part { core_bus::TypedStationPart::Copies(c) => Some(c); _ => Option::None }
-    Option::None => Option::None
-  }
-}
-
-fn spt_archiving_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchivingView] {
-  if !ct_is_obj(v) { return Option::None }
-  let rows = settings::items(v, "modes")
-  let modes : Array[core_bus::TypedArchiveModeChoice] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    modes.push(core_bus::TypedArchiveModeChoice::{
-      mode: settings::text(rv, "mode"),
-      label: settings::text(rv, "label"),
-      days: ct_num(rv, "days"),
-    })
-  }
-  Some(core_bus::TypedArchivingView::{
-    days: ct_num(v, "days"),
-    slack_days: ct_num(v, "slackDays"),
-    can_edit: settings::flag(v, "canEdit"),
-    mode: settings::text(v, "mode"),
-    days_offered: pt_f64s(v, "daysOffered"),
-    slack_days_offered: pt_f64s(v, "slackDaysOffered"),
-    days_offered_text: ct_strings(v, "daysOfferedText"),
-    slack_days_offered_text: ct_strings(v, "slackDaysOfferedText"),
-    line_text: settings::text(v, "lineText"),
-    modes: modes.take_imm(),
-    mode_note: settings::text(v, "modeNote"),
-  })
-}
-
-pub fn software_version_from_json(row : codec::Json) -> core_bus::TypedSoftwareVersion {
-  let rv = Some(row)
-  core_bus::TypedSoftwareVersion::{
-    id: settings::text(rv, "id"),
-    name: settings::text(rv, "name"),
-    installed: settings::flag(rv, "installed"),
-    latest: ct_opt_text(rv, "latest"),
-    newer: settings::flag(rv, "newer"),
-    downgrade: settings::flag(rv, "downgrade"),
-    earlier: ct_strings(rv, "earlier"),
-    channel: ct_opt_text(rv, "channel"),
-    auto: ct_opt_bool(rv, "auto"),
-    auto_after: ct_opt_text(rv, "autoAfter"),
-    overridden: ct_opt_bool(rv, "overridden"),
-    override_base: ct_opt_text(rv, "overrideBase"),
-    override_kind: ct_opt_text(rv, "overrideKind"),
-    override_note: ct_opt_text(rv, "overrideNote"),
-    auto_when: ct_strings(rv, "autoWhen"),
-    auto_held: ct_opt_bool(rv, "autoHeld"),
-    idle_only: ct_opt_bool(rv, "idleOnly"),
-    updatable: settings::flag(rv, "updatable"),
-    uninstallable: settings::flag(rv, "uninstallable"),
-    repairable: settings::flag(rv, "repairable"),
-    note: ct_opt_text(rv, "note"),
-    state: settings::text(rv, "state"),
-    percent: ct_opt_i64(rv, "percent"),
-    done: ct_opt_text(rv, "done"),
-    message: ct_opt_text(rv, "message"),
-    checked_at: ct_opt_i64(rv, "checkedAt"),
-    shown_text: settings::text(rv, "shownText"),
-    tip_text: settings::text(rv, "tipText"),
-    updating_text: settings::text(rv, "updatingText"),
-    failed_text: settings::text(rv, "failedText"),
-  }
-}
-
-fn spt_updates_of(j : codec::Json) -> ImmArray[core_bus::TypedSoftwareVersion] {
-  match j {
-    codec::Json::Array(rows) => {
-      let out : Array[core_bus::TypedSoftwareVersion] = Array::with_capacity(rows.length())
-      for row in rows { out.push(software_version_from_json(row)) }
-      out.take_imm()
-    }
-    _ => [].take_imm()
-  }
-}
-
-pub fn copy_s3_target_from_json(row : codec::Json) -> core_bus::TypedCopyS3Target {
-  let rv = Some(row)
-  core_bus::TypedCopyS3Target::{
-    id: settings::text(rv, "id"),
-    name: settings::text(rv, "name"),
-    endpoint: settings::text(rv, "endpoint"),
-    region: settings::text(rv, "region"),
-    bucket: settings::text(rv, "bucket"),
-    prefix: settings::text(rv, "prefix"),
-    force_path_style: ct_opt_bool(rv, "forcePathStyle"),
-    access_key_mask: settings::text(rv, "accessKeyMask"),
-    key_fingerprint: settings::text(rv, "keyFingerprint"),
-    include_attachments: ct_opt_bool(rv, "includeAttachments"),
-    include_transcripts: ct_opt_bool(rv, "includeTranscripts"),
-    to: ct_i64(rv, "to"),
-    at: ct_opt_i64(rv, "at"),
-    error: ct_opt_text(rv, "error"),
-    reason: ct_opt_text(rv, "reason"),
-    status_line: settings::text(rv, "statusLine"),
-    level: settings::text(rv, "level"),
-    others_held: ct_opt_i64(rv, "othersHeld"),
-  }
-}
-
-pub fn copy_offer_from_json(row : codec::Json) -> core_bus::TypedCopyOffer {
-  let rv = Some(row)
-  core_bus::TypedCopyOffer::{
-    station: settings::text(rv, "station"),
-    gen: settings::text(rv, "gen"),
-    name: settings::text(rv, "name"),
-    line: settings::text(rv, "line"),
-    from_station: ct_opt_text(rv, "fromStation"),
-    from_s3: ct_opt_text(rv, "fromS3"),
-    from_name: ct_opt_text(rv, "fromName"),
-    busy: settings::flag(rv, "busy"),
-  }
-}
-
-pub fn copy_backup_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedCopyBackup] {
-  if !ct_is_obj(v) { return Option::None }
-  let peer_rows = settings::items(v, "peers")
-  let peers : Array[core_bus::TypedCopyPeerChoice] = Array::with_capacity(peer_rows.length())
-  for row in peer_rows {
-    let rv = Some(row)
-    peers.push(core_bus::TypedCopyPeerChoice::{
-      station: settings::text(rv, "station"),
-      name: settings::text(rv, "name"),
-      accept_others: settings::flag(rv, "acceptOthers"),
-      online: settings::flag(rv, "online"),
-    })
-  }
-  let s3_rows = settings::items(v, "s3")
-  let s3 : Array[core_bus::TypedCopyS3Target] = Array::with_capacity(s3_rows.length())
-  for row in s3_rows {
-    s3.push(copy_s3_target_from_json(row))
-  }
-  Some(core_bus::TypedCopyBackup::{
-    include_attachments: ct_opt_bool(v, "includeAttachments"),
-    include_transcripts: ct_opt_bool(v, "includeTranscripts"),
-    mode: settings::text(v, "mode"),
-    stations: ct_strings(v, "stations"),
-    accept_others: settings::flag(v, "acceptOthers"),
-    upload_mbps: pt_opt_f64(v, "uploadMbps"),
-    evict_archived_after_days: pt_opt_f64(v, "evictArchivedAfterDays"),
-    can_compact: ct_opt_bool(v, "canCompact"),
-    can_edit_s3: ct_opt_bool(v, "canEditS3"),
-    s3_stopped: ct_opt_text(v, "s3Stopped"),
-    s3_returning: match settings::field(v, "s3Returning") {
-      Some(codec::Json::Object(o)) => {
-        let rv = Some(codec::Json::Object(o))
-        Some(core_bus::TypedCopyReturning::{ left: ct_i64(rv, "left"), short: ct_opt_i64(rv, "short") })
-      }
-      _ => Option::None
-    },
-    s3_version: ct_opt_text(v, "s3Version"),
-    peers: peers.take_imm(),
-    s3: s3.take_imm(),
-    settings_summary: settings::text(v, "settingsSummary"),
-  })
-}
-
-fn spt_copy_retire_of(v : Option[codec::Json]) -> Option[core_bus::TypedCopyRetire] {
-  if !ct_is_obj(v) { return Option::None }
-  let step_rows = settings::items(v, "steps")
-  let steps : Array[core_bus::TypedCopyStep] = Array::with_capacity(step_rows.length())
-  for row in step_rows {
-    let rv = Some(row)
-    steps.push(core_bus::TypedCopyStep::{
-      key: settings::text(rv, "key"),
-      label: settings::text(rv, "label"),
-      state: settings::text(rv, "state"),
-      note: settings::text(rv, "note"),
-    })
-  }
-  let left = match settings::field(v, "left") {
-    Some(codec::Json::Object(o)) => {
-      let lv = Some(codec::Json::Object(o))
-      Some(core_bus::TypedCopyLeft::{
-        label: settings::text(lv, "label"),
-        note: settings::text(lv, "note"),
-      })
-    }
-    _ => Option::None
-  }
-  Some(core_bus::TypedCopyRetire::{
-    steps: steps.take_imm(),
-    left,
-    done: settings::flag(v, "done"),
-    stopped: settings::flag(v, "stopped"),
-    to: settings::text(v, "to"),
-    to_name: settings::text(v, "toName"),
-    cancellable: settings::flag(v, "cancellable"),
-    retriable: settings::flag(v, "retriable"),
-  })
-}
-
-fn spt_copies_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationCopies] {
-  if !ct_is_obj(v) { return Option::None }
-  let keeper_rows = settings::items(v, "keepers")
-  let keepers : Array[core_bus::TypedCopyKeeper] = Array::with_capacity(keeper_rows.length())
-  for row in keeper_rows {
-    let rv = Some(row)
-    keepers.push(core_bus::TypedCopyKeeper::{
-      path: ct_opt_text(rv, "path"),
-      tier: ct_opt_text(rv, "tier"),
-      station: settings::text(rv, "station"),
-      name: settings::text(rv, "name"),
-      line: settings::text(rv, "line"),
-      level: settings::text(rv, "level"),
-    })
-  }
-  let offer_rows = settings::items(v, "offers")
-  let offers : Array[core_bus::TypedCopyOffer] = Array::with_capacity(offer_rows.length())
-  for row in offer_rows {
-    offers.push(copy_offer_from_json(row))
-  }
-  let taking_rows = settings::items(v, "taking")
-  let taking : Array[core_bus::TypedCopyTaking] = Array::with_capacity(taking_rows.length())
-  for row in taking_rows {
-    let rv = Some(row)
-    taking.push(core_bus::TypedCopyTaking::{
-      origin: settings::text(rv, "origin"),
-      name: settings::text(rv, "name"),
-      line: settings::text(rv, "line"),
-      level: settings::text(rv, "level"),
-    })
-  }
-  Some(core_bus::TypedStationCopies::{
-    light_only: ct_opt_bool(v, "lightOnly"),
-    line: settings::text(v, "line"),
-    level: settings::text(v, "level"),
-    keepers: keepers.take_imm(),
-    offers: offers.take_imm(),
-    can_restore: settings::flag(v, "canRestore"),
-    formerly: ct_strings(v, "formerly"),
-    can_retire: settings::flag(v, "canRetire"),
-    retire: spt_copy_retire_of(settings::field(v, "retire")),
-    taking: taking.take_imm(),
-    backup: copy_backup_from_json(settings::field(v, "backup")),
-  })
-}
-
-pub fn station_part_from_json(part : String, j : codec::Json) -> Option[core_bus::TypedStationPartView] {
-  match (part, j) {
-    ("archiving", codec::Json::Object(_)) =>
-    match spt_archiving_of(Some(j)) {
-      Some(a) => Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Archiving(a), head: core_bus::BusJson::Obj([].take_imm()) })
-      Option::None => Option::None
-    }
-    ("profiles", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Profiles(profiles_from_json(j)), head: core_bus::BusJson::Arr([].take_imm()) })
-    ("machineLogins", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::MachineLogins(machine_logins_from_json(j)), head: core_bus::BusJson::Arr([].take_imm()) })
-    ("logins", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Logins(pending_logins_from_json(j)), head: core_bus::BusJson::Arr([].take_imm()) })
-    ("updates", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Updates(spt_updates_of(j)), head: core_bus::BusJson::Arr([].take_imm()) })
-    ("copies", codec::Json::Object(_)) =>
-    match spt_copies_of(Some(j)) {
-      Some(c) => Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Copies(c), head: core_bus::BusJson::Obj([].take_imm()) })
-      Option::None => Option::None
-    }
+    Some(core_bus::TypedStationPart::Copies(c)) => Some(c)
     _ => Option::None
   }
 }
+
+fn spt_text_of(v : Option[codec::Json]) -> String {
+  match v { Some(j) => j.stringify(); Option::None => "null" }
+}
+
+fn spt_archiving_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchivingView] { core_bus::archiving_read(spt_text_of(v)) }
+fn spt_updates_of(j : codec::Json) -> ImmArray[core_bus::TypedSoftwareVersion] { core_bus::software_versions_read(j.stringify()) }
+fn spt_copies_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationCopies] { core_bus::copies_read(spt_text_of(v)) }
+pub fn software_version_from_json(row : codec::Json) -> core_bus::TypedSoftwareVersion { core_bus::software_version_read(row.stringify()) }
+pub fn copy_s3_target_from_json(row : codec::Json) -> core_bus::TypedCopyS3Target { core_bus::copy_s3_target_read(row.stringify()) }
+pub fn copy_offer_from_json(row : codec::Json) -> core_bus::TypedCopyOffer { core_bus::copy_offer_read(row.stringify()) }
+pub fn copy_backup_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedCopyBackup] { core_bus::copy_backup_read(spt_text_of(v)) }

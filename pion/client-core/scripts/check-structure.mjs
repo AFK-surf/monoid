@@ -133,7 +133,7 @@
 //    write of `write-classes.json` (a station's or the cloud's alone, never shown at once; one named in a comment is
 //    none), or hands on to a `let` or helper `fn` naming one (two hops, `r18Expand`), each say it: `busy=` (a button's
 //    ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a condition
-//    naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
+//    naming a write on its way (`R18_RING`), or its words while it is
 //    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. Its press is its `press=` or
 //    the argument it stands at (`R18_PRESS_AT`), never its look or what it holds (`control=`, a control inside it
 //    answering for itself). A write it hands on to, and one a row, choice or chooser asks itself (all but `R18_TURNS`),
@@ -347,13 +347,12 @@ const R20_REPLACE_MOST = {
   "packages/sync/src/overview_fit.pion#station_fit": 2,
   "packages/sync/src/station_events.pion#thread": 1,
   "packages/sync/src/station_thread_list.pion#thread": 1,
-  "packages/views/src/kept_chat_rows.pion#chat_row": 1,
   "packages/views/src/kept_profiles.pion#profile_row": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
   "chat_linked_meta", "chat_marks_row", "chat_marks_sum", "chat_opened_named", "chat_opened_pack",
-  "entry", "entry_media", "entry_preview", "letter",
+  "entry", "entry_media", "entry_preview",
   "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
   "station_profile", "transcript",
 ]);
@@ -379,7 +378,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 const R22_UNTYPED_MOST = 91;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 12;
+const R22_BRIDGE_MOST = 5;
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
@@ -506,7 +505,6 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#chat_ws_counts": 4,
   "packages/store/src/maint_gen.pion#md_kept_v2": 2,
   "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
   "packages/store/src/schema.pion#*": 1,
@@ -1957,6 +1955,9 @@ function controlCalls(raw, code) {
   return out;
 }
 
+/// Rule 18: what shows a write on its way: a ring, one where words or an icon were, a doing mark or a bar.
+const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|stop_mark_node|doing_mark_node|progress_node)\s*\(`;
+
 /// Rule 18: the names saying a write is on its way in `expr`.
 function inflightOf(expr) {
   return [...new Set([...expr.matchAll(R18_INFLIGHT)].map((m) => m[0].replace(/\s*\($/, "")))];
@@ -1975,9 +1976,9 @@ function r18Shows(c, code, names) {
     const starting = placed[3];
     if (starting && !/^fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(starting.code.trim())) return true;
   }
-  if (/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(c.code)) return true;
+  if (new RegExp(R18_RING).test(c.code)) return true;
   const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
-  for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
+  for (const m of before.matchAll(new RegExp(String.raw`\b([\w.]+)\.(?:show|pick)\(([^\n]*?)${R18_RING}`, "g"))) {
     const signals = inflightOf(m[2].split(/,\s*fn\b/)[0]);
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
   }
@@ -1990,7 +1991,7 @@ function r18Shows(c, code, names) {
     const close = closeOf(code, open);
     if (close > c.at) continue;
     const whole = code.slice(open, close + 1);
-    if (!/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(whole)) continue;
+    if (!new RegExp(R18_RING).test(whole)) continue;
     const args = listParts(code, open + 1, close).map(([a, b]) => code.slice(a, b).trim()).filter((x) => !/^[a-z_]+\s*=(?!=)/.test(x));
     const signals = inflightOf(args[0] ?? "");
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
@@ -2468,7 +2469,7 @@ function r18MenuShownOf(env, server) {
   for (const f of env.parsed) {
     const { code, str } = f;
     const sites = [];
-    for (const m of code.matchAll(/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/g)) {
+    for (const m of code.matchAll(new RegExp(R18_RING, "g"))) {
       const open = m.index + m[0].length - 1;
       const start = code.lastIndexOf("\n", m.index) + 1;
       const end = Math.min(code.length, closeOf(code, open) + 1);
@@ -2477,7 +2478,7 @@ function r18MenuShownOf(env, server) {
     for (const m of code.matchAll(/\.(?:show|pick)\s*\(/g)) {
       const open = m.index + m[0].length - 1;
       const close = closeOf(code, open);
-      if (/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/.test(code.slice(open, Math.min(code.length, close + 1)))) {
+      if (new RegExp(R18_RING).test(code.slice(open, Math.min(code.length, close + 1)))) {
         // Only the first positional argument (the condition, which may itself be a `fn() { ... }` closure), never the
         // body closure argument (which may hold unrelated actions).
         const parts = listParts(code, open + 1, close);
@@ -3013,7 +3014,7 @@ function fnNames(text, fn) {
 }
 
 /// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes.
-const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", "jobLog"], ["typed_sub", "emit_typed", "chats"]];
+const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", ""], ["typed_sub", "emit_typed", "chats"]];
 
 /// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `busText` (`router_typed_topic`, `typed_sub`)
 /// says typed nowhere, `viewText` (`is_view_topic`) makes as no struct and `allowed` does not name (which only falls: a
@@ -3543,6 +3544,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const action = (look) => `sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {\n  ${look}\n  sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { lit } else { words } }) |> ignore\n})`;
     assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
     assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
+    assert(r18(action("sf::words_at_work_node(k, words, doing, style)")).length === 0, "rule 18: a spinner where its words were passes");
+    assert(r18('a.show(busy, fn(s) { sf::words_spinner_node(s, size, ink) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a spinner of words' size just before it passes");
     assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
     assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
     assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, shut, disabled=fn() { busy.get() })').length === 0, "rule 18: Cancel kept still beside the one that turns passes");
@@ -4164,8 +4167,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
     assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
     const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
-    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"drive"|"drive"(?=\s*=>)/, (m) => m.replace("drive", "__gone__")) + bus.slice(said[1]);
-    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`drive`")), "rule 22: drive's view taken out of bus_router_sub_said fails");
+    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"chatLetters"|"chatLetters"(?=\s*=>)/, (m) => m.replace("chatLetters", "__gone__")) + bus.slice(said[1]);
+    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`chatLetters`")), "rule 22: chatLetters's view taken out of bus_router_sub_said fails");
     for (const t of typedNow) {
       const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
       assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);

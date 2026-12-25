@@ -51,13 +51,19 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
   for b in q.written {
     if b.seq > upto { break }
     let p = b.pending
+    let snap_notices = owner.notices.snapshot_through(key, p.notices_upto)
+    let bound_runs = owner.notices.runs_through(key, p.notices_upto)
     link_took(owner, key, r.turn, p, false)
     let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact) {
       Ok(v) => v
       Err(e) => { failure = Some(e); break }
     }
     owner.failover.spans.sends.written(key, p.deliveries)
-    owner.cmft.confirm_deliveries(key, r.turn, p.deliveries, db=Some(db))
+    let cmft_frames : Array[CmftFrameToken] = []
+    owner.cmft.confirm_deliveries(key, r.turn, p.deliveries, db=Some(db), confirmed=Some(cmft_frames))
+    if !r.compact {
+      ledger_record_commit(owner, key, r.turn, CommittedInputBatch::{ pending: p, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back: false })
+    }
     match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     committed += 1
   }

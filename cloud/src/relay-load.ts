@@ -23,7 +23,7 @@ import { relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-
 import { dirtyRelays, LOAD_SQL, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
-import type { HttpProbeLine, ProbeLine } from "./probes";
+import { summarizeCnProbe, type CnProbeSummary, type HttpProbeLine, type ProbeLine } from "./probes";
 import type { RelayHealthSnapshot } from "./relay-registry";
 
 /** How long samples are kept: the week the console shows, and a day more. */
@@ -241,14 +241,17 @@ export class RelayLoad extends DurableObject<Env> {
   }
 
   /** The relays' views, in the order given; with the latest probes of each probed (none said of one not). */
-  view(relays: string[]): (RelayLoadView & { probes?: { at: number; lines: ProbeLine[] } })[] {
+  view(relays: string[]): (RelayLoadView & { probes?: { at: number; lines: ProbeLine[]; cn?: CnProbeSummary } })[] {
     const now = nowSeconds();
     const probed = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number; lines: string }>("SELECT relay, at, lines FROM probes WHERE at >= ?", now - KEEP).toArray().map((r) => [r.relay, r] as const));
     return relays.map((url) => {
       // (of its rollup, made again where its samples are not what it last saw: relay-load-rollup.ts)
       const view = this.ctx.storage.transactionSync(() => rolledView(this.ctx.storage.sql, url, now));
       const p = probed.get(url);
-      return p ? { ...view, probes: { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] } } : view;
+      if (!p) return view;
+      const lines = JSON.parse(p.lines) as ProbeLine[];
+      const cn = summarizeCnProbe(lines);
+      return { ...view, probes: { at: p.at, lines, ...(cn ? { cn } : {}) } };
     });
   }
 }

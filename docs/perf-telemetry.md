@@ -30,8 +30,8 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 - **`mesh.race`** (enriched):
   - `stillfail.race` (`old|new|neither`), `stillfail.wake`, `stillfail.main_timed_out`, `stillfail.pinned`, `stillfail.reconnect_relays`, `stillfail.reconnect_ms` (from the race's start to the relays' reconnect)
 - **`mesh.replaced`** (`replaced_heed.pion`): the link a wake's race replaced, heard for up to 5 s more, a child of the race. It only records: it never chooses a link.
-  - `stillfail.replaced`: `answered` (`stillfail.answered_ms` from the race's start), `silent`, `closed`, or `left` (let go of early: the background, another race, the station let go of).
-  - `answered` alone does not say the link was alive: one whose relay connection was dead answers too once the relay is dialled anew, by the race (`stillfail.reconnect_ms`) or by iroh itself (nothing says so). Read it with `stillfail.relayed` (the link went by a relay as the race began) and `stillfail.lost` (its path lost packets since), and count `relayed` ones only, as a direct path loses packets anyway:
+  - `stillfail.replaced`: `answered` (`stillfail.answered_ms` from the race's start), `silent`, `closed`, or `left` (let go of early: the background, another race, the station let go of). Each says `stillfail.relayed`: whether the link went by a relay as the race began.
+  - `answered` alone does not say the link was alive: one whose relay connection was dead answers too once the relay is dialled anew, by the race (`stillfail.reconnect_ms`) or by iroh itself (nothing says so). Read it with `stillfail.relayed` and `stillfail.lost` (its path lost packets since), and count `relayed` ones only, as a direct path loses packets anyway:
     - `lost` false: alive all along, only slower than the dial. A lower bound of those alive.
     - `lost` true: its relay connection was dead, or it was alive and cut as its relay was dialled anew. Which of the two is not known: an upper bound of those dead.
     - `lost` absent: it changed path meanwhile, or its packets were not known. Count it as neither.

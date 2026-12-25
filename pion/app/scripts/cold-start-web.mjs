@@ -180,7 +180,7 @@ const t0 = performance.now();
 let failed = null;
 try {
   const { bootStillfail } = await import(pathToFileURL(join(bundle, "stillfail_web.mjs")).href);
-  await bootStillfail({ wasmBytes, print: () => {}, eprint: (s) => seen.push(`eprint: ${s}`) });
+  await bootStillfail({ wasmBytes, wordsLang: "zh", wordsText: readFileSync(join(bundle, "words-zh.txt"), "utf8"), print: () => {}, eprint: (s) => seen.push(`eprint: ${s}`) });
   if (typeof host.frame !== "function") throw new Error("the app did not start its run");
   if (!starting) throw new Error("the app did not start the page's core");
   const words = JSON.parse(readFileSync(join(repo, "client/i18n/catalog/zh/android-misc.json"), "utf8"));

@@ -44,6 +44,8 @@ export type DiscoveredClone = {
   path: string;
   /// Unresolved path joined onto `<data>/repos`.
   rawPath: string;
+  /// Where its objects are kept: `<path>/.git`, or `path` itself for a bare repo.
+  gitDir: string;
 };
 
 /// Encodes a POSIX relative clone name into a collision-free single-segment directory key under `<data>/repo-bundles/`:
@@ -84,7 +86,9 @@ export function repoBundleKey(repoName: string): string {
 /// - emits directories whose `.git` child is a real directory (`!isSymbolicLink`) and stops descending;
 /// - skips worktree/submodule directories (`.git` file/symlink) and bare repos (`HEAD` file + `objects` dir)
 ///   and stops descending.
-export async function listSharedClones(data: string): Promise<DiscoveredClone[]> {
+/// `withBare` emits the bare repos too, for pack maintenance alone (`keepAllSharedClonePacks`): a bare repo's branches,
+/// worktrees and place on disk are never the station's to clean.
+export async function listSharedClones(data: string, withBare = false): Promise<DiscoveredClone[]> {
   const rawRepos = clean(join(data, "repos"));
   const rawRootSt = await lstat(rawRepos).catch(() => null);
   if (rawRootSt === null || !rawRootSt.isDirectory() || rawRootSt.isSymbolicLink()) return [];
@@ -121,7 +125,7 @@ export async function listSharedClones(data: string): Promise<DiscoveredClone[]>
       const gitSt = await lstat(join(realChild, ".git")).catch(() => null);
       if (gitSt !== null) {
         if (gitSt.isDirectory() && !gitSt.isSymbolicLink()) {
-          out.push({ name: childRel, path: realChild, rawPath: childRaw });
+          out.push({ name: childRel, path: realChild, rawPath: childRaw, gitDir: join(realChild, ".git") });
         }
         continue;
       }
@@ -131,6 +135,7 @@ export async function listSharedClones(data: string): Promise<DiscoveredClone[]>
         lstat(join(realChild, "objects")).catch(() => null),
       ]);
       if (headSt?.isFile() && !headSt.isSymbolicLink() && objSt?.isDirectory() && !objSt.isSymbolicLink()) {
+        if (withBare) out.push({ name: childRel, path: realChild, rawPath: childRaw, gitDir: realChild });
         continue;
       }
 
@@ -555,20 +560,22 @@ export async function pruneAllRepoBranches(
 async function ensureSharedCloneConfigAndTempPacks(
   repoName: string,
   repoPath: string,
+  gitDir: string,
   daily: boolean,
   git: RepoGitRun,
   now: number,
+  cancelled: () => boolean,
 ): Promise<void> {
   for (const [key, value] of SHARED_REPO_CONFIG) {
     const has = await git(repoPath, ["config", "--local", "--get-all", key]);
     const lines = has.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
     if (has.ok && lines.length === 1 && lines[0] === value) continue;
-    if (!(await git(repoPath, ["config", "--local", "--replace-all", key, value])).ok) {
+    if (!(await git(repoPath, ["config", "--local", "--replace-all", key, value])).ok && !cancelled()) {
       log.warn("upkeep", "could not turn off git's automatic maintenance in shared clone", { repo: repoName, key });
     }
   }
   if (daily) {
-    const gone = await pruneStaleTempPacksIn(repoPath, now);
+    const gone = await pruneStaleTempPacksIn(repoPath, now, DAY, gitDir);
     if (gone.length > 0) log.info("upkeep", "removed stale temporary packs in shared clone", { repo: repoName, count: gone.length });
   }
 }
@@ -584,8 +591,8 @@ export const REPO_GC_FAILURES_TOLD = 3;
 export type RepoGcFailure = { count: number; firstAt: number; error: string; errorAt: number | null };
 
 /// Loose objects as git's `gc --auto` estimates them: those in `objects/17`, times 256 (SHA-1: 38 hex, SHA-256: 62 hex).
-async function looseEstimated(repoPath: string): Promise<number> {
-  const names = await readdir(join(repoPath, ".git", "objects", "17")).catch(() => [] as string[]);
+async function looseEstimated(gitDir: string): Promise<number> {
+  const names = await readdir(join(gitDir, "objects", "17")).catch(() => [] as string[]);
   return names.filter((n) => /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(n)).length * 256;
 }
 
@@ -660,8 +667,8 @@ export function parsePackIndexOids(buf: Uint8Array): string[] | null {
   return null;
 }
 
-async function listLooseObjectOids(repoPath: string): Promise<string[]> {
-  const objects = join(repoPath, ".git", "objects");
+async function listLooseObjectOids(gitDir: string): Promise<string[]> {
+  const objects = join(gitDir, "objects");
   const oids: string[] = [];
   for (const dir of (await readdir(objects).catch(() => [] as string[])).sort()) {
     if (!/^[0-9a-f]{2}$/.test(dir)) continue;
@@ -692,8 +699,8 @@ async function packsToRollUp(packDir: string): Promise<{ promisor: string[]; oth
 }
 
 /// Whether the clone holds any loose object.
-async function hasLoose(repoPath: string): Promise<boolean> {
-  const objects = join(repoPath, ".git", "objects");
+async function hasLoose(gitDir: string): Promise<boolean> {
+  const objects = join(gitDir, "objects");
   for (const dir of await readdir(objects).catch(() => [] as string[])) {
     if (!/^[0-9a-f]{2}$/.test(dir)) continue;
     if ((await readdir(join(objects, dir)).catch(() => [] as string[])).some((n) => /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(n))) return true;
@@ -764,12 +771,13 @@ export async function rollUpPacks(
   remove: (path: string) => Promise<boolean> = removeFile,
   readClock: () => number = () => wall.now(),
   renameFile: (from: string, to: string) => Promise<boolean> = renamePath,
+  gitDir: string = join(repoPath, ".git"),
 ): Promise<{ ok: boolean; stderr?: string }> {
   const deadlineMs = readClock() + timeoutMs;
   const remainingMs = () => deadlineMs - readClock();
-  const packDir = join(repoPath, ".git", "objects", "pack");
+  const packDir = join(gitDir, "objects", "pack");
   const taken = await packsToRollUp(packDir);
-  const loose = await hasLoose(repoPath);
+  const loose = await hasLoose(gitDir);
   let failed: string | null = null;
   let useStdinPacks = true;
   const published = new Set<string>();
@@ -813,7 +821,7 @@ export async function rollUpPacks(
       }
       if (failed) break;
       if (!promisor) {
-        const looseIds = await listLooseObjectOids(repoPath);
+        const looseIds = await listLooseObjectOids(gitDir);
         if (looseIds.length) lines.push(looseIds.join("\n"));
       }
       if (!lines.length) {
@@ -882,7 +890,7 @@ export async function rollUpPacks(
     }
   }
   if (failed === null) {
-    const left = await packsCounted(repoPath);
+    const left = await packsCounted(gitDir);
     if (left > GC_PACKS_MOST) failed = `fatal: still ${left} packs after rolling them up`;
   }
   return failed === null ? { ok: true } : { ok: false, stderr: failed };
@@ -891,6 +899,8 @@ export async function rollUpPacks(
 /// Keeps one clone's objects in bounds when past git's limits (`daily`: a whole clone's `gc --auto` checks them
 /// itself). A clone whose maintenance failed (`failures`) is tried again only on the daily round; a whole one past the
 /// limits is meanwhile kept by the roll-up (`rollUpPacks`). Whether it ran, and whether it succeeded (`failures` updated).
+/// What the station's stop cut short (`cancelled`) is no failure of the clone's: kept as one, it held the clone's packs
+/// back until the next daily round.
 async function keepCloneObjects(
   clone: DiscoveredClone,
   daily: boolean,
@@ -899,10 +909,11 @@ async function keepCloneObjects(
   readClock: () => number,
   now: number,
   failures: Map<string, RepoGcFailure> | undefined,
+  cancelled: () => boolean,
 ): Promise<{ ran: boolean; ok: boolean }> {
   const remainingMs = () => deadlineMs - readClock();
-  const packs = await packsCounted(clone.path);
-  const loose = await looseEstimated(clone.path);
+  const packs = await packsCounted(clone.gitDir);
+  const loose = await looseEstimated(clone.gitDir);
   const over = packs > GC_PACKS_MOST || loose > GC_LOOSE_MOST;
   const partial = await isPartialClone(clone.path, git);
   const failing = failures?.has(clone.path) ?? false;
@@ -911,14 +922,14 @@ async function keepCloneObjects(
     if (partial || !over) return { ran: false, ok: false };
     const rem = remainingMs();
     if (rem <= 0) return { ran: true, ok: false };
-    const kept = await rollUpPacks(clone.path, git, rem, removeFile, readClock);
+    const kept = await rollUpPacks(clone.path, git, rem, removeFile, readClock, renamePath, clone.gitDir);
     return { ran: true, ok: kept.ok };
   }
   let done: { ok: boolean; stderr?: string };
   let what: string;
   if (partial) {
     const rem = remainingMs();
-    done = rem <= 0 ? { ok: false, stderr: "fatal: roll-up timed out" } : await rollUpPacks(clone.path, git, rem, removeFile, readClock);
+    done = rem <= 0 ? { ok: false, stderr: "fatal: roll-up timed out" } : await rollUpPacks(clone.path, git, rem, removeFile, readClock, renamePath, clone.gitDir);
     what = "rolling up the packs failed in shared clone";
   } else {
     const rem = remainingMs();
@@ -933,15 +944,16 @@ async function keepCloneObjects(
       );
     }
     what = "git gc --auto failed in shared clone";
-    if (!done.ok) {
+    if (!done.ok && !cancelled()) {
       const remAfter = remainingMs();
-      if (remAfter > 0) await rollUpPacks(clone.path, git, remAfter, removeFile, readClock);
+      if (remAfter > 0) await rollUpPacks(clone.path, git, remAfter, removeFile, readClock, renamePath, clone.gitDir);
     }
   }
   if (done.ok) {
     if (failures?.delete(clone.path)) log.info("upkeep", "shared clone maintenance succeeded again", { repo: clone.name });
     return { ran: true, ok: true };
   }
+  if (cancelled()) return { ran: true, ok: false };
   const error = summarizeGitError(done.stderr);
   const was = failures?.get(clone.path);
   const failure: RepoGcFailure = { count: (was?.count ?? 0) + 1, firstAt: was?.firstAt ?? now, error, errorAt: was?.errorAt ?? null };
@@ -953,8 +965,8 @@ async function keepCloneObjects(
       repo: clone.name,
       failures: failure.count,
       since: failure.firstAt,
-      packs: (await packsCounted(clone.path)),
-      loose: (await looseEstimated(clone.path)),
+      packs: (await packsCounted(clone.gitDir)),
+      loose: (await looseEstimated(clone.gitDir)),
       error,
     });
   }
@@ -962,12 +974,14 @@ async function keepCloneObjects(
   return { ran: true, ok: false };
 }
 
-/// `keepSharedClonePacks` for every shared clone in `<data>/repos` (up to depth 4):
+/// `keepSharedClonePacks` for every shared clone and bare repo in `<data>/repos` (up to depth 4):
 /// - Pass 1 configures `SHARED_REPO_CONFIG` and prunes day-old temporary packs across ALL clones first;
 /// - Pass 2 keeps each clone's objects in bounds (`keepCloneObjects`) within `roundBudgetMs` (default
 ///   `REPO_GC_TIMEOUT_MS` = 30m) with a round-robin `cursor` and per-clone `dailyPending` tracking so budget-truncated
 ///   daily rounds resume without re-running already-finished clones. `failures` (what `Upkeep` keeps in
 ///   `upkeep-state.json`) drops clones no longer found.
+/// `clonesActive` (a clone being made) ends the round between clones; `cancelled` (the station stopping) also leaves the
+/// clone at hand as it was: its daily turn still pending, no failure kept or told.
 export async function keepAllSharedClonePacks(
   data: string,
   options?: {
@@ -977,6 +991,7 @@ export async function keepAllSharedClonePacks(
     now?: number;
     failures?: Map<string, RepoGcFailure>;
     clonesActive?: () => boolean;
+    cancelled?: () => boolean;
     git?: RepoGitRun;
     roundBudgetMs?: number;
     cursor?: { index: number };
@@ -984,8 +999,9 @@ export async function keepAllSharedClonePacks(
   },
 ): Promise<boolean> {
   if (options?.daily && options.dailySeedPending) options.dailySeedPending.value = true;
-  if (options?.clonesActive?.()) return false;
-  const clones = await listSharedClones(data);
+  const cancelled = options?.cancelled ?? (() => false);
+  if (cancelled() || options?.clonesActive?.()) return false;
+  const clones = await listSharedClones(data, true);
   const failures = options?.failures;
   if (failures) {
     const found = new Set(clones.map((c) => c.path));
@@ -1011,9 +1027,9 @@ export async function keepAllSharedClonePacks(
 
   // Pass 1: fast config enforcement + daily stale temp pack cleanup across all clones.
   for (const clone of clones) {
-    if (options?.clonesActive?.()) return false;
+    if (cancelled() || options?.clonesActive?.()) return false;
     const cloneDaily = daily || (dailyPending?.has(clone.path) ?? false);
-    await ensureSharedCloneConfigAndTempPacks(clone.name, clone.path, cloneDaily, git, now);
+    await ensureSharedCloneConfigAndTempPacks(clone.name, clone.path, clone.gitDir, cloneDaily, git, now, cancelled);
     await yieldLoop();
   }
 
@@ -1026,7 +1042,7 @@ export async function keepAllSharedClonePacks(
   let gcRanCount = 0;
 
   for (let offset = 0; offset < clones.length; offset++) {
-    if (options?.clonesActive?.()) return false;
+    if (cancelled() || options?.clonesActive?.()) return false;
     const idx = (startIdx + offset) % clones.length;
     const clone = clones[idx]!;
     const cloneDaily = dailyPending ? dailyPending.has(clone.path) : daily;
@@ -1037,7 +1053,8 @@ export async function keepAllSharedClonePacks(
       return false;
     }
     const cloneDeadlineMs = Math.min(roundDeadlineMs, nowClock + REPO_GC_TIMEOUT_MS);
-    const { ran } = await keepCloneObjects(clone, cloneDaily, git, cloneDeadlineMs, readClock, now, failures);
+    const { ran } = await keepCloneObjects(clone, cloneDaily, git, cloneDeadlineMs, readClock, now, failures, cancelled);
+    if (cancelled()) return false;
     if (ran) gcRanCount++;
     dailyPending?.delete(clone.path);
     if (options?.cursor) options.cursor.index = (idx + 1) % clones.length;
@@ -1048,21 +1065,21 @@ export async function keepAllSharedClonePacks(
 
 /// The packs of a clone git counts toward `gc.autoPackLimit`: its `pack-*.pack` without a `.keep` (never a
 /// temporary pack a killed repack left, which would have the gc run every round).
-async function packsCounted(repoPath: string): Promise<number> {
-  const names = await readdir(join(repoPath, ".git", "objects", "pack")).catch(() => [] as string[]);
+async function packsCounted(gitDir: string): Promise<number> {
+  const names = await readdir(join(gitDir, "objects", "pack")).catch(() => [] as string[]);
   const kept = new Set(names.filter((n) => n.endsWith(".keep")).map((n) => n.slice(0, -".keep".length)));
   return names.filter((n) => n.startsWith("pack-") && n.endsWith(".pack") && !kept.has(n.slice(0, -".pack".length))).length;
 }
 
 /// Removes temporary pack files (`.tmp-<pid>-pack*` / `tmp_*`) and quarantined stale pack files (`.sf-stale-pack-*`
-/// left by an interrupted or partially failed `removePack`) in the clone's `.git/objects/pack` untouched for `maxAgeMs`
+/// left by an interrupted or partially failed `removePack`) in the clone's `<gitDir>/objects/pack` untouched for `maxAgeMs`
 /// (a day: a repack or fetch still running writes its own every few seconds), never touching any `pack-*.*` file in
 /// Git's public namespace and never through a `.git` or `objects` linked outside the clone. The names removed.
-export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAgeMs = DAY): Promise<string[]> {
-  const dirSt = await lstat(join(repoPath, ".git", "objects", "pack")).catch(() => null);
+export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAgeMs = DAY, gitDir: string = join(repoPath, ".git")): Promise<string[]> {
+  const dirSt = await lstat(join(gitDir, "objects", "pack")).catch(() => null);
   if (dirSt === null || !dirSt.isDirectory() || dirSt.isSymbolicLink()) return [];
   const realRepo = await realpath(repoPath).catch(() => null);
-  const packDir = await realpath(join(repoPath, ".git", "objects", "pack")).catch(() => null);
+  const packDir = await realpath(join(gitDir, "objects", "pack")).catch(() => null);
   if (realRepo === null || packDir === null || !inside(packDir, realRepo)) return [];
   const entries = await readdir(packDir).catch(() => [] as string[]);
   const gone: string[] = [];
@@ -1096,9 +1113,11 @@ export async function keepSharedClonePacks(
   git: RepoGitRun = runRepoGit,
   now: number = wall.now(),
 ): Promise<boolean> {
-  await ensureSharedCloneConfigAndTempPacks(repoName, repoPath, daily, git, now);
+  const gitDir = join(repoPath, ".git");
+  const cancelled = () => false;
+  await ensureSharedCloneConfigAndTempPacks(repoName, repoPath, gitDir, daily, git, now, cancelled);
   const readClock = () => wall.now();
-  return (await keepCloneObjects({ name: repoName, path: repoPath, rawPath: repoPath }, daily, git, readClock() + REPO_GC_TIMEOUT_MS, readClock, now, undefined)).ok;
+  return (await keepCloneObjects({ name: repoName, path: repoPath, rawPath: repoPath, gitDir }, daily, git, readClock() + REPO_GC_TIMEOUT_MS, readClock, now, undefined, cancelled)).ok;
 }
 
 /// Removes `.bundle` and `.txt` files under `<data>/repo-bundles/<clone>` older than `maxAgeMs` (30 days),

@@ -189,7 +189,7 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-    let ports = production_pressure_ports(w, data, token, paused_file, warn)
+    let ports = production_pressure_ports(w, data, token, paused_file, warn, on_need_dir=fn() -> Unit { h.signal_need_session_dir() })
     let mut last_oom_seen : Option[(Int64, Seen)] = None
     start_process_watch_loop(
       h,
@@ -222,7 +222,7 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
           h,
           lp.watch,
           now,
-          fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive, watch_db=Some(lp.watch_db)) },
+          fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive, watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }) },
           fn() -> (Option[Int64], Int64) { read_mem_free_total() },
           warn,
         )
@@ -811,7 +811,7 @@ fn archived_cache_put(cache : ArchivedDirCache, dir : String, found_key : Option
 /// answer is retained in `cache` across subsequent delete/reinsert of archived sessions.
 /// When the directory index is unready or dirty (> 64 rows), falls back to scanning live sessions first
 /// and then cached/archived sessions (matching `sessionIn(store.liveSessions(), dir) ?? elsewhere(dir)`).
-fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Option[String] {
+fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Option[String] {
   match station_store::session_directory_lookup(db, dir) {
     Ok(Some(res)) => {
       if res.live {
@@ -827,6 +827,7 @@ fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Op
       }
     }
     Ok(None) => {
+      on_need_dir()
       // Index unready or dirty > 64: live sessions take precedence, else cached/archived fallback.
       let live_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NULL ORDER BY last_active_at DESC, key DESC", []) {
         Ok(rs) => rs
@@ -855,7 +856,7 @@ fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Op
 
 let PROC_CWD_ARCHIVED_CACHE : Mutex[Map[String, ArchivedDirCache]] = Mutex::new(Map::new())
 
-fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int], watch_db : Option[WatchDb] = None) -> Option[String] {
+fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int], watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Option[String] {
   if alive_pids.length() == 0 { return None }
   let cache = {
     // (a cache is a handle of its own lock, shared by design)
@@ -872,7 +873,7 @@ fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int], watch_db 
   let got = watch_with_db(watch_db, data, fn(db : sql_db::Db) -> Result[Option[String], sql_db::SqlError] {
     for pid in alive_pids {
       let dir = match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(d) if d != "" => d; _ => continue }
-      match session_at_dir(db, dir, cache) {
+      match session_at_dir(db, dir, cache, on_need_dir=on_need_dir) {
         Some(k) if k != "" => return Ok(Some(k))
         _ => ()
       }

@@ -13,6 +13,7 @@ fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
   self.clear_parsed()
   self.summaries.clear()
   self.summary_order.clear()
+  self.summary_gone.clear()
   self.entries.clear()
   self.order.clear()
 }
@@ -309,12 +310,17 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
         sql::SqlResult::Ok(_) => ()
       }
       let next_json = base_codec::json_stringify(row_with_opened_fields(row, None, None))
-      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS), so flipping made past guards is safe.
+      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS); drop chat_row because ~opened drives subchats/stage.
       match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
         sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
       ]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Cleared)
+        sql::SqlResult::Ok(n) => {
+          if n > 0 && b.db.verified_tables.contains("chat_row") {
+            if b.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          }
+          sql::SqlResult::Ok(OpenedKeep::Cleared)
+        }
       }
     } else if actual == read.expected {
       if cur_digest != read.expected { return sql::SqlResult::Ok(OpenedKeep::Stale) }
@@ -333,12 +339,17 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
         sql::SqlResult::Ok(_) => ()
       }
       let next_json = base_codec::json_stringify(row_with_opened_fields(row, Some(opened_summary(xs)), Some(actual)))
-      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS), so flipping made past guards is safe.
+      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS); drop chat_row because ~opened drives subchats/stage.
       match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
         sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
       ]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Updated)
+        sql::SqlResult::Ok(n) => {
+          if n > 0 && b.db.verified_tables.contains("chat_row") {
+            if b.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          }
+          sql::SqlResult::Ok(OpenedKeep::Updated)
+        }
       }
     } else {
       sql::SqlResult::Ok(OpenedKeep::Stale)
@@ -384,6 +395,11 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
       k.raw_base.set(read.key, (raw, xs))
       if k.raw_digests.length() >= 64 { k.raw_digests.clear() }
       k.raw_digests.set(read.key, (xs, actual))
+      // (just written as it is, so the page asks for none of it)
+      if store::row_cache_trusted(self.db) && k.raw_current(self.db, opened_chat_gen(self.db)) {
+        if k.raw_rows.length() >= 64 { k.raw_rows.clear() }
+        k.raw_rows.set(read.key, xs)
+      }
       let target = match read.th { Some(th) => "thread:" + th.to_string(); None => "" }
       self.outbox.tell(CoreEvent::OverlayApplied(read.st, target, "chat_window"))
       for pair in self.router.active_subs_named("chatSubchats") {

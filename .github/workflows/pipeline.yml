@@ -20,6 +20,11 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+    inputs:
+      release_smoke:
+        description: Build the web and Mac release without publishing, whatever the branch changed (not on main)
+        type: boolean
+        default: false
 # Cancel stale PR and queue runs. Let each main deployment finish. The next one covers all changes since deployed/beta.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pipeline-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pipeline-mq-{0}', github.ref) || format('pipeline-{0}', github.ref)) }}
@@ -41,16 +46,16 @@ env:
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
   BRANCH_WIN_ARM64: launcher:win32-arm64 runner:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64 updater:win32-arm64
   BRANCH_MAC_NATIVES: launcher:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64
-  # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
-  # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
-  # stillfail-cli and stillfail-updater are built there too, with the same pinned pionc.
-  BRANCH_MAC_READER: pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64
+  # The Mac's standalone Pion station tools (cli, updater), built in a job of their own (natives-mac-reader) beside
+  # natives-mac: desktop-build and check-mac use none of them, and station-bundle.sh no longer ships a separate
+  # pion-reader binary (stillfail-pion symlinks to stillfail-station-pion). main still publishes pion-reader:darwin-arm64.
+  BRANCH_MAC_READER: cli:darwin-arm64 updater:darwin-arm64
   # The Mac's full Pion station, in a job of its own (natives-mac-station-pion): neither desktop-build nor check-mac
   # waits on it.
   BRANCH_MAC_STATION_PION: station-pion:darwin-arm64
 jobs:
   plan:
-    # Forks use contributions.yml. Only main can deploy.
+    # Forks use contributions.yml and contributions-cloud.yml. Only main can deploy.
     if: github.repository_owner == 'AFK-surf' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -154,6 +159,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SMOKE: ${{ inputs.release_smoke }}
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             base=$(python3 scripts/deployed-marker.py get deployed/beta --fallback-tag deployed/beta)
@@ -1542,10 +1548,11 @@ jobs:
   # Windows on ARM64's station (its native parts cross-built on Linux: scripts/native.ts *:win32-arm64) where it runs,
   # GitHub's windows-11-arm: its release laid out (scripts/station-bundle.sh, which checks every program of it is
   # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
-  # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
+  # (the runner's ghostty-vt.dll found beside it, and missed without it), and its runner/terminal/job-cli tests when
+  # station_win_arm64_tests is planned (sharing the single windows-11-arm checkout/setup/natives/pnpm pass).
   station-win-arm64:
     needs: [plan, natives-build]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true' || needs.plan.outputs.station_win_arm64_tests == 'true') && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1598,11 +1605,19 @@ jobs:
             /station/pnpm-lock.yaml
             /station/pnpm-workspace.yaml
             /station/src/
+            /station/test/hub-fakes.ts
+            /station/test/job-cli.test.ts
             /station/test/left-running.ts
             /station/test/pion-pinned.ts
+            /station/test/prereq.ts
+            /station/test/reference/
+            /station/test/runner-windows.test.ts
+            /station/test/runners-kept.ts
             /station/test/setup-env.mjs
             /station/test/station-bundle-builders.test.ts
             /station/test/store-template.ts
+            /station/test/support/
+            /station/test/terminals.test.ts
             /station/tsconfig.json
         id: checkout
         timeout-minutes: 1
@@ -1618,14 +1633,16 @@ jobs:
         with: { pnpm-save: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
         with: { targets: win32-arm64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: Install station dependencies
+        run: (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
       - name: The release laid out for win32-arm64
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
         # (the station's build script is a POSIX one, as the Macs that release it run it: pnpm runs it in Git's bash)
         env:
           npm_config_script_shell: C:\Program Files\Git\bin\bash.exe
-        run: |
-          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" win32-arm64
+        run: sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" win32-arm64
       - name: Programs and Pion station lifecycle on Windows on ARM64
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
         run: |
           set -euo pipefail
           # All read the release. Join before installing Node: check-win scans every executable,
@@ -1633,18 +1650,19 @@ jobs:
           station="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")"
           runner="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-runner.exe")"
           mesh="$(cygpath -w "$(node scripts/native.ts file mesh win32-arm64)")"
-          declare -A tests
-          for name in lifecycle turns terminal model_server; do
+          tests=(lifecycle turns terminal model_server)
+          pids=()
+          for name in "${tests[@]}"; do
             args=("$station" "$runner")
             [ "$name" != terminal ] || args+=("$mesh")
             node "pion/station-host/tests/windows_$name.mjs" "${args[@]}" > "$RUNNER_TEMP/$name.log" 2>&1 &
-            tests[$name]=$!
+            pids+=($!)
           done
           finish() {
             result=$?
-            for name in "${!tests[@]}"; do
-              wait "${tests[$name]}" || result=1
-              cat "$RUNNER_TEMP/$name.log"
+            for i in "${!tests[@]}"; do
+              wait "${pids[$i]}" || result=1
+              cat "$RUNNER_TEMP/${tests[$i]}.log"
             done
             exit "$result"
           }
@@ -1683,6 +1701,7 @@ jobs:
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
           expect 3221225781 "$alone/stillfail-runner.exe"
       - name: The release's station run by its launcher, as installed
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/bundle/stillfail"
@@ -1712,80 +1731,9 @@ jobs:
           left='"(stillfail-station|stillfail-runner|node)\.exe"'
           for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -iE "$left" >/dev/null || break; sleep 1; done
           if tasklist //FO CSV //NH | grep -iE "$left"; then echo "::error::the station left processes behind"; exit 1; fi
-
-  # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
-  # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
-  station-win-arm64-tests:
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station_win_arm64_tests == 'true' && github.event_name != 'pull_request' }}
-    runs-on: windows-11-arm
-    timeout-minutes: 5
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
-    steps:
-      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
-        with: &station-win-tests-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.gitattributes
-            /.github/actions/natives/
-            /.github/actions/node/
-            /.github/actions/setup/
-            /.gitignore
-            /.node-version
-            /bin/
-            /client/i18n/
-            /cloud/pnpm-lock.yaml
-            /package.json
-            /pion/rules/js/
-            /pnpm-lock.yaml
-            /scripts/delta-fast.c
-            /scripts/delta.ts
-            /scripts/download-artifact.sh
-            /scripts/native-handoff.mjs
-            /scripts/native.ts
-            /shared/
-            /station/.gitignore
-            /station/assets/
-            /station/package.json
-            /station/pnpm-lock.yaml
-            /station/pnpm-workspace.yaml
-            /station/src/
-            /station/test/hub-fakes.ts
-            /station/test/job-cli.test.ts
-            /station/test/left-running.ts
-            /station/test/pion-pinned.ts
-            /station/test/prereq.ts
-            /station/test/reference/
-            /station/test/runner-windows.test.ts
-            /station/test/runners-kept.ts
-            /station/test/setup-env.mjs
-            /station/test/store-template.ts
-            /station/test/terminals.test.ts
-            /station/tsconfig.json
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with: *station-win-tests-checkout
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - uses: ./.github/actions/setup
-        with: { pnpm-save: 'false', allow-preinstalled-node: 'true' }
-      - uses: ./.github/actions/natives
-        with: { targets: win32-arm64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: Agents' runners and terminals on Windows on ARM64
-        run: |
-          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts test/job-cli.test.ts
+        if: needs.plan.outputs.station_win_arm64_tests == 'true'
+        run: cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts test/job-cli.test.ts
 
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
@@ -2034,7 +1982,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|release-link-cli\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions(-cloud)?\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|release-link-cli\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
           echo "range=$range" >> "$GITHUB_OUTPUT"
           if [[ $GITHUB_EVENT_NAME = pull_request || $GITHUB_EVENT_NAME = merge_group ]] &&
@@ -2200,8 +2148,8 @@ jobs:
   # (2026-11-17). macos-26, not macos-15: the Helper's Package.swift asks for Swift 6.2, Xcode 26's.
   # vars.MINI1 == 'off' puts main's there too.
   check-mac:
-    needs: [plan, natives-mac, natives-mac-reader]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.result == 'success' && needs.plan.outputs.check_mac == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    needs: [plan, natives-mac]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && needs.plan.result == 'success' && needs.plan.outputs.check_mac == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     env:
@@ -2267,7 +2215,7 @@ jobs:
         uses: ./.github/actions/setup
         with: { pnpm: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
-        with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && 'natives-mac' || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
+        with: { manifests: "${{ needs.natives-mac.result == 'success' && 'natives-mac' || '' }}" }
       - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild)
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -2457,7 +2405,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|release-link-cli\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions(-cloud)?\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|release-link-cli\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
@@ -2773,13 +2721,13 @@ jobs:
 
   # A branch: the station's bundle main would release, built with the prebuilt native parts (unsigned,
   # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
-  # linux-x64 and darwin-arm64 branch natives restored) unless this branch rebuilt pion-reader:darwin-arm64
-  # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
-  # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
+  # linux-x64 and darwin-arm64 branch natives restored) unless macOS-specific startup/packaging inputs changed
+  # (plan.outputs.mac_build_macos), in which case it runs on macos-15 to execute the Darwin bundle directly
+  # without burning hosted macOS slots on routine PRs.
   mac-build:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-station-pion]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.plan.outputs.mac_bundle_from_host != 'true' && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') && github.event_name != 'pull_request' }}
-    runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.plan.outputs.mac_build_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps: &mac-bundle-steps
       - if: runner.os == 'Linux'
@@ -2836,7 +2784,7 @@ jobs:
   mac-build-from-host:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, station-host-macos-build]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.station-host-macos-build.result == 'success' && github.event_name == 'merge_group' && needs.plan.outputs.mac_bundle_from_host == 'true' }}
-    runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.plan.outputs.mac_build_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps: *mac-bundle-steps
 
@@ -2876,6 +2824,7 @@ jobs:
             pion/ui
             pion/client-core
             pion/station
+            pion/station-host/host_mesh/src
             pion/station-main
             pion/base
             pion/rules
@@ -3611,6 +3560,41 @@ jobs:
           # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
           # same `(toolchain_rev, shell_key, pionc_sha)` tuple; `cache_prune.pion` collapses `<shell_key><pionc_sha>-<run_id>-<attempt>`.
           echo "prefix=pion-station-reach-station-host-macos-darwin-arm64-v2-${toolchain_rev}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
+      - name: Say what the tests are made with, and start taking the merge queue's snapshot
+        id: queue-reach
+        # (a self-hosted Mac takes no snapshot and leaves none: it tests everything)
+        if: runner.environment != 'self-hosted'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REACH_PREFIX: ${{ steps.reach-key.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          # Non-.pion fixtures, golden files, bundle script, and plugin testdata/examples read by non-host_sessions tests.
+          ext_now=$(
+            find \
+              station/test/front-wire-golden.json \
+              libs/mesh-transport/tests/fixtures/registration.json \
+              station/test/replica-patch-golden.json \
+              scripts/station-bundle.sh \
+              pion/sched/vectors/plugin_conformance.json \
+              pion/sched/packages/sched_plugin/testdata \
+              pion/plugin_sdk/examples \
+              pion/station-host/host_plugins/testdata \
+              -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
+          )
+          [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid station-host-macos ext_now '$ext_now'"; exit 1; }
+          printf '%s\n' "$ext_now" > "$RUNNER_TEMP/station-host-macos-ext-now"
+          system=$(bash scripts/host-sessions-made-with.sh station-host-macos)
+          # A merge queue run leaves its snapshot to the runs after it under this name (the prefix: compiler and shell).
+          name="station-host-macos-reach-darwin-arm64-$(printf '%s\n' "$REACH_PREFIX" "$ext_now" "$system" | shasum -a 256 | cut -c1-64)"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          # (a run by hand tests everything; one attempted again tests against main's snapshot alone)
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_EVENT_NAME" != merge_group ]; then exit 0; fi
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then exit 0; fi
+          perl -MPOSIX -e 'setsid(); alarm 15; exec @ARGV' -- env -u GITHUB_ENV -u GITHUB_OUTPUT \
+            python3 -B pion/app/scripts/ci_core_reach.py take "$RUNNER_TEMP/queue-reach.json" "$name" \
+            < /dev/null > "$RUNNER_TEMP/queue-reach.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/queue-reach.pid"
       - name: Restore station-host-macos reach snapshot (PR / merge_group)
         id: reach-cache
         if: runner.environment != 'self-hosted' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -3691,31 +3675,40 @@ jobs:
           ext_in="$HOME/.cache/pion-reach/station-host-macos-darwin-arm64/ext.sha256"
           reach_out="$RUNNER_TEMP/station-host-macos-reach.json"
           ext_out="$RUNNER_TEMP/station-host-macos-ext.sha256"
-          # Non-.pion fixtures, golden files, bundle script, and plugin testdata/examples read by non-host_sessions tests.
-          ext_now=$(
-            find \
-              station/test/front-wire-golden.json \
-              libs/mesh-transport/tests/fixtures/registration.json \
-              station/test/replica-patch-golden.json \
-              scripts/station-bundle.sh \
-              pion/sched/vectors/plugin_conformance.json \
-              pion/sched/packages/sched_plugin/testdata \
-              pion/plugin_sdk/examples \
-              pion/station-host/host_plugins/testdata \
-              -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
-          )
-          [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid station-host-macos ext_now '$ext_now'"; exit 1; }
+          ext_now=
+          if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then ext_now=$(cat "$RUNNER_TEMP/station-host-macos-ext-now"); fi
           reach_args=()
           use_aff=0
           if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+            main_reach="$RUNNER_TEMP/no-main-reach.json"
             if [ -s "$reach_in" ] && [ -s "$ext_in" ] && [ "$(cat "$ext_in")" = "$ext_now" ]; then
+              main_reach="$reach_in"
+            elif [ -s "$reach_in" ]; then
+              echo "Main's snapshot was made with other external fixtures"
+            fi
+            # Main's cached snapshot is up to an hour behind what landed, and there is none for a new compiler or shell.
+            # The queue's is of the nearest commit behind this one. Taking it began long before: it is waited for 5 s at
+            # most, and main's stands in for it, as it does in a run attempted again.
+            if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+              tick=0
+              while kill -0 "$(cat "$RUNNER_TEMP/queue-reach.pid")" 2>/dev/null && [ "$tick" -lt 25 ]; do
+                sleep 0.2
+                tick=$((tick + 1))
+              done
+              cat "$RUNNER_TEMP/queue-reach.log"
+            fi
+            reach_in="$(python3 -B pion/app/scripts/ci_core_reach.py pick "$RUNNER_TEMP/queue-reach.json" "$main_reach")"
+            if [ -n "$reach_in" ]; then
               echo "Using station-host-macos reach baseline: $reach_in"
               reach_args+=(--affected-from "$reach_in")
               use_aff=1
-            elif [ -s "$reach_in" ]; then
-              echo "station-host-macos external fixtures missing or changed; running full suite"
             else
-              echo "No station-host-macos reach baseline restored; running full suite"
+              echo "No station-host-macos reach baseline; running full suite"
+            fi
+            # (what a queue run leaves to the runs after it; kept only if every test passed the first time)
+            rm -f "$reach_out"
+            if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+              reach_args+=(--write-reach "$reach_out")
             fi
           elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
             rm -f "$reach_out" "$ext_out"
@@ -3725,7 +3718,8 @@ jobs:
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
           hm_out="$RUNNER_TEMP/station-host-macos-test.out"
-          rm -f "$hm_out"
+          guards_out="$RUNNER_TEMP/station-host-macos-guards-plugins.out"
+          rm -f "$hm_out" "$guards_out"
           test_pid=
           cleanup() {
             trap '' INT TERM
@@ -3813,15 +3807,15 @@ jobs:
           if [ "$run_guards" -eq 1 ]; then
             PION_NO_PROVENANCE=1 pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
               --filter "connect (1): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module" \
-              > "$RUNNER_TEMP/station-host-macos-guards-plugins.out" 2>&1 & test_pid=$!
+              > "$guards_out" 2>&1 & test_pid=$!
             grc=0
             wait "$test_pid" || grc=$?
             test_pid=
             if [ "$grc" -ne 0 ]; then
-              tail -n 40 "$RUNNER_TEMP/station-host-macos-guards-plugins.out"
+              tail -n 40 "$guards_out"
               exit "$grc"
             fi
-            python3 - "$RUNNER_TEMP/station-host-macos-guards-plugins.out" <<'PY'
+            python3 - "$guards_out" <<'PY'
           import json, sys
           found = False
           for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
@@ -3835,6 +3829,28 @@ jobs:
           assert found, "missing JSON summary line (host_plugins)"
           PY
           fi
+          # A snapshot holds a test that failed and passed only when run again by itself as passed: such a run leaves none.
+          keep=true
+          if [ ! -s "$reach_out" ]; then
+            keep=false
+          else
+            python3 -B pion/app/scripts/ci_core_reach.py check --deps-untested "$reach_out" "$hm_out" || keep=false
+            if [ -f "$guards_out" ]; then
+              python3 -B pion/app/scripts/ci_core_reach.py check --filtered "$reach_out" "$guards_out" || keep=false
+            fi
+          fi
+          [ $((JOB_END - $(date +%s))) -ge 8 ] || keep=false
+          echo "keep_reach=$keep" >> "$GITHUB_OUTPUT"
+      - name: Keep the station-host-macos reach snapshot for later runs (merge_group)
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && steps.queue-reach.outputs.name != '' && github.run_attempt == 1
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.queue-reach.outputs.name }}
+          path: ${{ runner.temp }}/station-host-macos-reach.json
+          retention-days: 1
+          overwrite: true
       - name: Stop prefetched macOS host tools
         if: always() && runner.environment != 'self-hosted'
         run: |
@@ -3884,6 +3900,7 @@ jobs:
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"
           mv "$ext_out" "$reach_dir/ext.sha256"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
           echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
       - name: Save station-host-macos reach cache (main / workflow_dispatch)
@@ -4822,7 +4839,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-installer, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2

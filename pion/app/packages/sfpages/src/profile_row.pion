@@ -133,7 +133,7 @@ pub fn profile_rows_of(value : Option[codec::Json], was : signals::Ref[Array[Pro
 /// workspace's and by which stations are `up`.
 fn profile_row_of_station(station : String, p : core_bus::TypedProfile, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[codec::Json], ws : String, up : (String) -> Bool) -> ProfileRow {
   let kind = collections::opt_map(p.access, fn(a) { a.kind }).unwrap_or("")
-  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
+  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces.items, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
   let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), ws, up)
   ProfileRow::{
     ..no_profile_row,
@@ -237,7 +237,7 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
   }
   let share_selector = match p.share { Some(sh) => collections::opt_map(sh.selector, share_typed_selector_json); Option::None => Option::None }
   let share_auto = share_selector is Option::None && p.share is Some(sh) && sh.allow_auto == Some(true)
-  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
+  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces.items, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
   let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), settings::workspace_of(address), fn(id) {
     collections::arr_iter(stations).any(fn(st) { settings::text(Some(st), "id") == id && settings::flag(Some(st), "online") })
   })
@@ -255,7 +255,7 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
     plan: p.plan_text,
     plan_tag: plan_tag_of(p.plan_text, kind, p.kind_text),
     reauth: p.reauth_text.unwrap_or(""),
-    labels: p.labels.unwrap_or([].take_imm()),
+    labels: match p.labels { Some(xs) => xs.items; Option::None => [].take_imm() },
     quota: p.quota,
     asks_quota: asks_quota_of(p.quota, kind, collections::opt_map(access, fn(a) { a.login }).unwrap_or(false)),
     usable,
@@ -280,7 +280,7 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
     },
     can_share: why == "",
     allow_auto: ov.share_allow_auto,
-    sel_ok: ov.share_selector,
+    sel_ok: ov.share_selector == Some(true),
     why,
   }
 }

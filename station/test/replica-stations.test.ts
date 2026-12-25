@@ -3103,6 +3103,20 @@ test("default backup leaves peer backup off and refuses incoming copies", async 
   assert.equal((b.copies.overview(HOME, true) as Json).backup.acceptOthers, false);
 });
 
+test("the overview says a station takes no backups only once it said so: one never heard from still counts as taking them", async () => {
+  const mesh = new Mesh();
+  const [A, B, C] = [id("a"), id("b"), id("c")];
+  mesh.rosters.set(HOME, [A, B, C]);
+  const a = mesh.add(A, [HOME], station());
+  mesh.add(B, [HOME], undefined, { backup: () => ({ mode: "manual", stations: [], acceptOthers: false, s3: [] }) });
+  const peers = () => (a.copies.overview(HOME, true) as Json).backup.peers.map((p: Json) => [p.station, p.acceptOthers, p.online]);
+  assert.deepEqual(peers(), [[B, true, false], [C, true, false]]);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  // (C is in the workspace and never up)
+  assert.deepEqual(peers(), [[B, false, true], [C, true, false]]);
+});
+
 test("with acceptOthers off and every other station off the local network or refusing copies, the copy waits here saying nothing", async () => {
   const m = new Mesh();
   const A = id("a");
@@ -3141,6 +3155,53 @@ test("with acceptOthers off and every other station off the local network or ref
   } finally {
     hearLines(null);
   }
+});
+
+test("with acceptOthers not set the copy held stays, nobody asked; turned off, it goes only once two others hold it", async () => {
+  const m = new Mesh();
+  const [A, C, X, R] = [id("a"), id("c"), id("e"), id("f")];
+  let backup: NormalizedBackupConfig = { mode: "auto", stations: [], acceptOthers: true, s3: [] };
+  let theirs: NormalizedBackupConfig = { mode: "auto", stations: [], acceptOthers: false, s3: [] };
+  m.rosters.set(HOME, [A, C]);
+  const a = m.add(A, [HOME]);
+  const c = m.add(C, [HOME], undefined, { backup: () => backup });
+  const x = m.add(X, [HOME]);
+  m.add(R, [HOME], undefined, { backup: () => theirs });
+  await a.copies.start();
+  await c.copies.start();
+  chat(a.store, a.data, "chat:unset", null, 3);
+  await m.clock.move(GATHER_MS);
+  await m.settle();
+  const kept = () => existsSync(join(keptDir(c.data), HOME, A));
+  assert.ok(kept(), "C keeps A's copy first");
+  const pass = async () => {
+    c.copies.configChanged();
+    await c.copies.placesChanged();
+    for (let i = 0; i < 60; i++) {
+      await m.settle();
+      await m.clock.move(1_000);
+    }
+  };
+  const toX = heldAsks(c, X, A);
+
+  // (as a config saying nothing of it reads: X could take the copy)
+  backup = { ...backup, acceptOthers: false, acceptOthersSet: false };
+  m.rosters.set(HOME, [A, C, X, R]);
+  c.copies.heard(R, HOME, [], false);
+  await pass();
+  assert.equal(toX.n, 0, "C asked X nothing of A's copy");
+  assert.ok(kept(), "C keeps A's copy");
+
+  backup = { ...backup, acceptOthersSet: true };
+  await pass();
+  assert.ok(toX.n > 0 && existsSync(join(keptDir(x.data), HOME, A)), "X was handed it");
+  assert.ok(kept(), "one other holds it: C keeps its own too");
+
+  theirs = { ...theirs, acceptOthers: true };
+  c.copies.heard(R, HOME, [], true);
+  await pass();
+  assert.ok(!kept(), "two others hold it: C let its own go");
+  assert.deepEqual(holders(m, HOME, A).sort(), [X, R].sort());
 });
 
 test("a keeper once off the local network let back in is asked first: a keeper not answering is not dialed before it is found off again", async () => {

@@ -372,6 +372,15 @@ fn MeshStationTransport::live_link(self : MeshStationTransport) -> Option[mesh::
   }
 }
 
+/// Whether the mesh has a way to the station that answers its pings, whether or not it is the link held here: one the
+/// mesh put in the place of a link let go of (`drop_way`) is held only as the next request takes it (`connect_k`).
+pub fn MeshStationTransport::mesh_standing(self : MeshStationTransport) -> Bool {
+  match self.mesh_inst {
+    Some(m) => !self.closed && m.standing(self.config.peer_id, link_scope=self.config.link_scope)
+    None => false
+  }
+}
+
 /// Whether the station is reached another way meanwhile (`on_demand`): told the mesh at once where it is up.
 pub fn MeshStationTransport::set_on_demand(self : MeshStationTransport, on_demand : Bool) -> Unit {
   if self.closed || self.on_demand == on_demand {

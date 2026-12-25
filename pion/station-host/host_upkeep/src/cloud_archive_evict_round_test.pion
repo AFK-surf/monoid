@@ -3,8 +3,10 @@
 // same cases): what changed meanwhile stays, a stop or a target pointed elsewhere lets none go, one failing holds back
 // none of the others, and a round's bound leaves the rest to the next.
 
+import "crypto"
 import "locate"
 import "sql_db"
+import "station_replica"
 import "station_store"
 import "station_sys"
 
@@ -170,9 +172,70 @@ test "cloud archive: a check longer than a round has lets go what it checked, le
   let _ = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   ca_round_must(checks == seen, "not checked again at once")
   holder.clear()
-  rig.now_ref[0] = at + CLOUD_EVICT_EVERY_MS
-  let last = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  ca_round_must(last.evicted == 1 && ca_round_thread_gone(rig, 1L), "s1 let go later")
+  let round = fn(now : Int64) -> Int {
+    rig.now_ref[0] = now
+    match cloud.upkeep(rig.db, now) { Ok(v) => v.evicted; Err(e) => panic(e) }
+  }
+  // A round cut by its time leaves more to check: the next that may let any go comes sooner.
+  ca_round_must(round(at + CLOUD_EVICT_CUT_EVERY_MS - 1L) == 0, "s1 not yet")
+  let next = at + CLOUD_EVICT_CUT_EVERY_MS
+  ca_round_must(round(next) == 1 && ca_round_thread_gone(rig, 1L), "s1 let go half an hour on")
+  // That one was not cut: the whole time again.
+  let _ = rig.add_archived("s5", 5L, 1000L, "rt-5")
+  ca_round_must(round(next + CLOUD_EVICT_CUT_EVERY_MS) == 0 && round(next + CLOUD_EVICT_EVERY_MS - 1L) == 0, "s5 waits")
+  ca_round_must(round(next + CLOUD_EVICT_EVERY_MS) == 1 && ca_round_thread_gone(rig, 5L), "s5 let go two hours on")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a round that lets none go leaves the shorter wait after a round cut by its time" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(3)
+  cb_run(rig.db, "UPDATE cloud_archives SET bytes_transcripts = 900000000 WHERE conversation_key = 's1'")
+  let holder : Array[CloudArchive] = []
+  let mut slow = true
+  let cloud = rig.cloud(yield_asks=fn() -> Unit {
+    if slow && holder.length() > 0 && holder[0].active_anchor == "s1" && holder[0].check_until.is_some() { rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS }
+  })
+  holder.push(cloud)
+  let at = rig.now_ref[0]
+  let round = fn(now : Int64) -> Int {
+    rig.now_ref[0] = now
+    match cloud.upkeep(rig.db, now) { Ok(v) => v.evicted; Err(e) => panic(e) }
+  }
+  ca_round_must(round(at) == 2 && !ca_round_thread_gone(rig, 1L), "s1 not checked in time")
+  slow = false
+  // The bucket is not reached: s1's check fails in time, and none is let go.
+  rig.bucket.fail_gets = true
+  let next = at + CLOUD_EVICT_CUT_EVERY_MS
+  ca_round_must(round(next) == 0 && !ca_round_thread_gone(rig, 1L), "not read, not let go")
+  ca_round_must(ca_round_last_evict(rig) == Some(at - CLOUD_EVICT_EVERY_MS + CLOUD_EVICT_CUT_EVERY_MS), "the cut round's time still the one kept")
+  rig.bucket.fail_gets = false
+  ca_round_must(round(next + 60000L) == 1 && ca_round_thread_gone(rig, 1L), "let go once it is read again, not two hours on")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a station started again after a round cut by its time lets the rest go as soon as that one would" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(3)
+  cb_run(rig.db, "UPDATE cloud_archives SET bytes_transcripts = 900000000 WHERE conversation_key = 's1'")
+  let holder : Array[CloudArchive] = []
+  let cloud = rig.cloud(yield_asks=fn() -> Unit {
+    if holder.length() > 0 && holder[0].active_anchor == "s1" && holder[0].check_until.is_some() { rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS }
+  })
+  holder.push(cloud)
+  let at = rig.now_ref[0]
+  let r = match cloud.upkeep(rig.db, at) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r.evicted == 2 && !ca_round_thread_gone(rig, 1L), "s1 not checked in time")
+  let again = rig.cloud()
+  rig.now_ref[0] = at + CLOUD_EVICT_CUT_EVERY_MS - 1L
+  let early = match again.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(early.evicted == 0, "not yet")
+  rig.now_ref[0] = at + CLOUD_EVICT_CUT_EVERY_MS
+  let due = match again.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(due.evicted == 1 && ca_round_thread_gone(rig, 1L), "s1 let go half an hour on")
+  ca_round_must(ca_round_last_evict(rig) == Some(rig.now_ref[0]), "that round not cut: its own time kept")
   rig.db.close()
   ca_cleanup(rig.root)
 }
@@ -446,6 +509,98 @@ test "a read that cancels the first eviction leaves the round free to evict a ne
   let done = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   ca_round_must(attempts == 2 && told == 1 && done.sealed == 1 && done.evicted == 1, "only the second commit succeeded")
   ca_round_must(station_sys::lstat_raw(transcripts[0]).is_some() && station_sys::lstat_raw(next).is_none(), "only the new seal went")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "a round of letting go reads a catalog leaf once, and the fence and the root again for each conversation" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(5)
+  let reads : Map[String, Int] = Map::new()
+  let mut fences = 0
+  let mut gone = false
+  let base = rig.cloud(on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit { gone = true })
+  let send = rig.bucket.send("kept")
+  let cloud = ca_archive(CloudArchiveConfig::{..base.cfg, send: fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "GET" && !gone {
+      if url.contains("/idx/") { reads.set(url, reads.get(url).unwrap_or(0) + 1) }
+      if url.ends_with("/fence.enc") { fences += 1 }
+    }
+    send(method, url, h, body)
+  }})
+  let done = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(done.evicted == 5, "all five let go")
+  for tr in transcripts { ca_round_must(station_sys::lstat_raw(tr).is_none(), "its transcript gone") }
+  let counts : Array[Int] = []
+  for k in reads.keys() { counts.push(reads[k]) }
+  counts.sort()
+  ca_round_must(counts == [1, 5], "one leaf once, the root for each: " + counts.length().to_string())
+  ca_round_must(fences >= 10, "the fence as each was opened and as its check ended: " + fences.to_string())
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "the leaves a round keeps stay within their bound" {
+  let kept = CatalogRoundLeaves::new(most=5)
+  kept.keep("a", "abc".to_bytes())
+  kept.keep("a", "abc".to_bytes())
+  kept.keep("b", "def".to_bytes())
+  kept.keep("c", "gh".to_bytes())
+  ca_round_must(kept.size == 5 && kept.blobs.contains("a") && !kept.blobs.contains("b") && kept.blobs.contains("c"), "what does not fit is not kept")
+}
+
+test "a leaf kept from one target is never taken for another's, which must hold it itself" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  let kept = CatalogRoundLeaves::new()
+  let open = fn(cloud : CloudArchive) -> Catalog {
+    match Catalog::open(cloud.client_of(cloud.targets(true)[0]), "ws", CA_ORIGIN, None, round_leaves=Some(kept)) { Ok(c) => c; Err(e) => panic(e) }
+  }
+  let full = open(rig.cloud())
+  let leaf = full.pages[full.pages.keys()[0]]
+  ca_round_must(full.load("P1", leaf).is_ok() && kept.blobs.length() == 1, "read and kept")
+  ca_round_must(open(rig.cloud(bucket_name="second")).load("P1", leaf).is_err(), "another bucket without it")
+  ca_round_must(open(rig.cloud(prefix="elsewhere")).load("P1", leaf).is_err(), "another prefix without it")
+  let _ = rig.bucket.objects.remove(full.path(leaf))
+  ca_round_must(open(rig.cloud()).load("P1", leaf).is_ok(), "the same target's, kept")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "a catalog written while a round checks is read as it stands by those checked after" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(3)
+  let plain = rig.cloud()
+  let t = plain.targets(true)[0]
+  let send = rig.bucket.send("kept")
+  let reads : Map[String, Int] = Map::new()
+  let holder : Array[CloudArchive] = []
+  let checked : Array[String] = []
+  let mut written = ""
+  let base = rig.cloud(yield_asks=fn() -> Unit {
+    if holder.length() == 0 || holder[0].active_anchor == "" { return }
+    if !checked.contains(holder[0].active_anchor) { checked.push(holder[0].active_anchor) }
+    if checked.length() != 2 || written != "" { return }
+    live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let c = plain.catalog(rig.db, t, "ws", CA_ORIGIN)?
+      let was = c.pages[c.pages.keys()[0]]
+      let added = crypto::sha256_hex("added".to_bytes())
+      c.set("c:" + added, Some("b:s:" + added))?
+      c.commit([], rig.now_ref[0])?
+      written = c.pages[c.pages.keys()[0]]
+      ca_round_must(written != was, "its leaf written anew")
+      Ok(())
+    }, try_only=true, op="live_publish"))
+  })
+  let cloud = ca_archive(CloudArchiveConfig::{..base.cfg, send: fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "GET" && written != "" && url.contains(written) { reads.set(written, reads.get(written).unwrap_or(0) + 1) }
+    send(method, url, h, body)
+  }})
+  holder.push(cloud)
+  let gone = cloud.evict_round(rig.db, ["s1", "s2", "s3"], Map::new(), rig.now_ref[0], 15, CLOUD_EVICT_MOST)
+  ca_round_must(written != "" && reads.get(written) == Some(1), "the leaf as written, read once: " + reads.get(written).unwrap_or(0).to_string())
+  ca_round_must(gone == 3, "all three let go: " + gone.to_string())
+  for tr in transcripts { ca_round_must(station_sys::lstat_raw(tr).is_none(), "its transcript gone") }
   rig.db.close()
   ca_cleanup(rig.root)
 }

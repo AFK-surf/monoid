@@ -163,6 +163,8 @@ CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
     "station/src/ops/",
+    # (what station/src/ops re-exports)
+    "station/test/support/ops/",
     "web/public/avatars/",
     "client/i18n/",
     "shared/",
@@ -280,6 +282,10 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/fetch-web-worker-deps.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/web-words.mjs",
+    "pion/app/scripts/word-tables.mjs",
+    "pion/app/packages/settings/src/words_fetched.pion",
+    "pion/app/packages/sfbase/src/words_fetched.pion",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
     "web/vendor/invar-wasm-delta.mjs",
     "web/src/app/boot-fetch.ts",
@@ -1170,6 +1176,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-support-apart.ts",
     "scripts/station-windows-posix-guard.ts",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
@@ -1412,6 +1419,9 @@ MG_RUNS_LOOKED_AT = 16
 CACHE_WARM_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
+# How long main goes at most without a round that runs every test of the client core. A push to main, the queue and a pull
+# request run only what differs from a snapshot, so a test that passed once by chance is run again by such a round alone.
+FULL_TESTS_MAX_AGE_S = 86400
 # Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
 SOFT_CACHE_SEED_MAX_AGE_S = 1800
 # Maximum age of a prior push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
@@ -2232,12 +2242,40 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
         return None
 
 
+def _is_main_run(r: dict, repo: str, run_id: int, events: tuple[str, ...]) -> bool:
+    """A finished first run of this workflow on main, of one of `events`, that is not this one."""
+    return (r.get("id") != run_id
+            and r.get("event") in events
+            and r.get("head_branch") == "main"
+            and r.get("status") == "completed"
+            and r.get("run_attempt") == 1
+            and str(r.get("path") or "").split("@")[0] == WORKFLOW
+            and (r.get("head_repository") or {}).get("full_name") == repo
+            and bool(re.fullmatch(r"[0-9a-f]{40}", str(r.get("head_sha") or "")))
+            and isinstance(r.get("id"), int) and isinstance(r.get("run_number"), int))
+
+
+def _tested_whole(list_runs, get_jobs, now_epoch: float) -> int | None:
+    """The run that ran every test of the client core on main within `FULL_TESTS_MAX_AGE_S` and passed, if any. Only
+    `schedule` and `workflow_dispatch` run them all: a push may run none (`--no-run`) and pass."""
+    for r in sorted((r for event in ("schedule", "workflow_dispatch") for r in list_runs(event)),
+                    key=lambda r: r["run_number"], reverse=True):
+        # (from when it was made: what landed since is not in it)
+        age = _run_age_seconds({"created_at": r.get("created_at")}, now_epoch)
+        if age is not None and age <= FULL_TESTS_MAX_AGE_S and all(
+                _job_problem([j for j in get_jobs(r["id"]) if j.get("name") == name], name, gated) is None
+                for name, gated in GROUP_RUNS["client_core_test"].items()):
+            return r["id"]
+    return None
+
+
 def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Per-group cache freshness check on `schedule`:
     - `client_core_contract` writes only on main and is always `False` on `schedule`.
     - For each cache-writing group `g`, find the newest completed attempt-1 `push`/`schedule` run on `main`
       within 5 days that actually executed and passed `g`'s cache-writing jobs (never counting `skipped`).
-      If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`."""
+      If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`.
+    - `client_core_test` runs whatever its cache where no run within a day ran all its tests (`_tested_whole`)."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
@@ -2252,18 +2290,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id = int(env["GITHUB_RUN_ID"])
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&per_page=100", token, deadline)
-    cands = []
-    for r in listing.get("workflow_runs") or []:
-        if (r.get("id") != run_id
-                and r.get("event") in ("push", "schedule")
-                and r.get("head_branch") == "main"
-                and r.get("status") == "completed"
-                and r.get("run_attempt") == 1
-                and str(r.get("path") or "").split("@")[0] == WORKFLOW
-                and (r.get("head_repository") or {}).get("full_name") == repo
-                and re.fullmatch(r"[0-9a-f]{40}", str(r.get("head_sha") or ""))
-                and isinstance(r.get("id"), int) and isinstance(r.get("run_number"), int)):
-            cands.append(r)
+    cands = [r for r in listing.get("workflow_runs") or [] if _is_main_run(r, repo, run_id, ("push", "schedule"))]
     cands.sort(key=lambda r: r["run_number"], reverse=True)
 
     jobs_cache: dict[int, list[dict]] = {}
@@ -2317,6 +2344,21 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             warm_needed = False
             reason = f"fresh cache from {r['event']} run {r['id']} ({int(age // 3600)}h ago), no input changed"
             break
+        if g == "client_core_test" and not warm_needed:
+            # (asked for by event: a day of main has more runs than one page lists)
+            def list_runs(event: str) -> list[dict]:
+                got = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event={event}&per_page=20", token, deadline)
+                return [r for r in got["workflow_runs"] if _is_main_run(r, repo, run_id, (event,))]
+
+            try:
+                whole = _tested_whole(list_runs, get_jobs, now)
+                why = f"no run within {FULL_TESTS_MAX_AGE_S // 3600}h ran every test and passed"
+            except Exception as e:
+                whole, why = None, f"cannot tell when every test last ran ({type(e).__name__}: {e})"
+            if whole is None:
+                warm_needed, reason = True, why
+            else:
+                reason += f"; every test passed in run {whole}"
         out[g] = warm_needed
         log(f"schedule {g}: {'warm' if warm_needed else 'skip'} ({reason})")
     log("schedule client_core_contract: skip (main-only cache writer)")

@@ -184,7 +184,8 @@ fn move_controls(parent : view::View, files : () -> Bool, held : () -> Bool, pau
     row.show(fn() { files() && paused() && !held() && !stopping() }, at_once=true, fn(b) {
       sf::button_node(b, fn() { sf::t("web-pages.stations.move.resume") }, fn() { call("move.resume") }, tone=.Primary, busy=fn() { asking("move.resume") }, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_moving_node.pion@stillfail")
-    sf::button_node(row, fn() { sf::t(if stopping() { "web-pages.stations.move.stopping" } else { "web-pages.stations.move.stop" }) }, fn() { call("move.stop") }, tone=.Ghost, busy=fn() { stopping() || asking("move.stop") }, disabled=stopping, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
+    let ending = fn() { stopping() || asking("move.stop") }
+    sf::button_node(row, fn() { sf::t(if ending() { "web-pages.stations.move.stopping" } else { "web-pages.stations.move.stop" }) }, fn() { call("move.stop") }, tone=.Ghost, busy=ending, busy_words=true, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/chat_moving_node.pion@stillfail")
   |> ignore
 }

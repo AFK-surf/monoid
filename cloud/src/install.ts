@@ -220,11 +220,14 @@ export function releaseType(file: string): string | null {
   return APP_FILES.find(([name]) => name.test(file))?.[1] ?? null;
 }
 
+export const SERVICE_TEMPLATE_REV = "1";
+
 // A variable is always braced where words follow it ("\${app}（…）"): sh may take the first byte of a non-ASCII
 // character for part of its name, and set -u stops the script there.
 // What it says is in the language it was asked for (?lang=, Accept-Language); `say` gives it, with what the shell puts
 // in ($names, $(commands)) given as arguments.
 const script = (say: (key: string, args?: Record<string, string>) => string) => `#!/bin/sh
+# STILLFAIL_SERVICE_TEMPLATE_REV=${SERVICE_TEMPLATE_REV}
 # Installs the station on this machine and joins it to a workspace:
 #   curl __ORIGIN__/i | sh
 #   curl -fsSL __ORIGIN__/install.sh | sh -s -- <token> [<lock>] [rig:<person>]
@@ -236,6 +239,9 @@ const script = (say: (key: string, args?: Record<string, string>) => string) => 
 # STILLFAIL_CHANNEL=beta gets the test channel's release (stable: the usual one); this copy defaults to __CHANNEL__.
 # The token comes from 「添加 station」 in the app. Running it again updates it and keeps its data.
 set -eu
+force_restart="\${STILLFAIL_FORCE_RESTART:-}"
+[ "$force_restart" = "0" ] && force_restart=""
+unset STILLFAIL_FORCE_RESTART
 origin="__ORIGIN__"
 token="\${1:-}"
 pairing="__PAIRING__"
@@ -869,6 +875,9 @@ if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDE
         # (only to one that knows it: another would leave it to the station it starts)
         if [ -n "$run_id" ] && grep -q STILLFAIL_UPDATE_RUN "$keep/install.sh"; then
           export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
+        fi
+        if [ -n "$force_restart" ] && grep -q STILLFAIL_FORCE_RESTART "$keep/install.sh"; then
+          export STILLFAIL_FORCE_RESTART="$force_restart"
         fi
         STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
       fi
@@ -1662,10 +1671,16 @@ if [ -n "$joining" ]; then
   fi
 fi
 
+write_service_template_rev() {
+  mkdir -p "$data/run" || return 0
+  printf '${SERVICE_TEMPLATE_REV}\\n' > "$data/run/service-template-rev.tmp" && mv -f "$data/run/service-template-rev.tmp" "$data/run/service-template-rev" || rm -f "$data/run/service-template-rev.tmp"
+}
+
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
-if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
+if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service && [ -z "$force_restart" ]; then
   name_station
   ensure_rescue
+  write_service_template_rev
   cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
   echo "${say("cloud.install.upToDate", { version: '$(cut -c1-7 "$app/VERSION")' })}"
   exit 0
@@ -1759,7 +1774,7 @@ swap_app() {
 # launcher that becomes the release's own as it hands over (\`renew\`, pion/launcher/launcher/src/renew.pion) is handed
 # over to: one from before would run on, never changed, until the machine's next start; it is restarted once instead.
 handed=""
-if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_service; then
+if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_service && [ -z "$force_restart" ]; then
   started=$(said startedAt)
   swap_app
   rm -f "$data/run/handoff-failed"
@@ -2003,7 +2018,13 @@ for dp_pair in $dup_products; do
   if [ -L "$HOME/.local/bin/$dp" ]; then case "$(readlink "$HOME/.local/bin/$dp")" in "$data/app/"*) rm -f "$HOME/.local/bin/$dp" ;; esac; fi
 done
 if [ -z "$swapped" ]; then
-  swap_app || rollback_restart "failed to stage new release"
+  if [ -n "$force_restart" ] && [ -d "$app.old" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION"; then
+    # Native station-apply already swapped the new release into $app and left the previous release in $app.old
+    # before exiting 76; keep $app.old intact so rollback_restart restores the real previous release.
+    swapped=yes
+  else
+    swap_app || rollback_restart "failed to stage new release"
+  fi
 fi
 fi
 mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
@@ -2117,6 +2138,7 @@ if [ -z "$handed" ]; then
   prune_node
 fi
 [ -n "$handed" ] || ensure_rescue
+write_service_template_rev
 
 echo
 if [ "$handed" = yes ]; then

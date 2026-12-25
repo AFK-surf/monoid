@@ -54,6 +54,7 @@ typedef struct {
   pthread_mutex_t mu;
   int refs;
   int closed;
+  int reaped;
   int write_failed;
   int cancel_requested;
   int64_t cancel_deadline_ms;
@@ -233,18 +234,15 @@ static int hs_scan_secret_helper(pid_t root_pid) {
 }
 
 static void hs_maybe_escalate_cancel(HsLoginPty *h) {
-  int do_kill = 0;
   int64_t now = hs_mono_ms();
   pthread_mutex_lock(&h->mu);
-  if (h->cancel_requested && !h->sigkill_sent && h->cancel_deadline_ms > 0 && now >= h->cancel_deadline_ms) {
+  if (!h->reaped && h->pid > 0 && h->cancel_requested && !h->sigkill_sent &&
+      h->cancel_deadline_ms > 0 && now >= h->cancel_deadline_ms) {
     h->sigkill_sent = 1;
-    do_kill = 1;
-  }
-  pthread_mutex_unlock(&h->mu);
-  if (do_kill && h->pid > 0) {
     kill(-h->pid, SIGKILL);
     kill(h->pid, SIGKILL);
   }
+  pthread_mutex_unlock(&h->mu);
 }
 
 static void *hs_pty_reader(void *arg) {
@@ -294,6 +292,11 @@ static void *hs_pty_reader(void *arg) {
       while (read(wr_fd, drain, sizeof(drain)) > 0) {}
     }
 
+    pthread_mutex_lock(&h->mu);
+    closed = h->closed;
+    pthread_mutex_unlock(&h->mu);
+    if (closed) break;
+
     /* Async non-blocking drain of queued stdin writes on the worker thread. */
     if (pfds[0].revents & POLLOUT) {
       pthread_mutex_lock(&h->mu);
@@ -320,8 +323,10 @@ static void *hs_pty_reader(void *arg) {
         next_scan_ms = last_out_ms + 250;
         buf[0] = 10; /* ProcStdout */
         pthread_mutex_lock(&h->mu);
-        h->inflight_out += (size_t)n;
+        int was_closed = h->closed;
+        if (!was_closed) h->inflight_out += (size_t)n;
         pthread_mutex_unlock(&h->mu);
+        if (was_closed) break;
         sth_push_sys(h->event_id, buf, (int64_t)(n + 1));
         continue;
       }
@@ -341,14 +346,32 @@ static void *hs_pty_reader(void *arg) {
     }
   }
 
+  /* Reader thread owns closing master_fd so poll/read/tcgetattr never race close. */
+  pthread_mutex_lock(&h->mu);
+  int close_fd = h->master_fd;
+  h->master_fd = -1;
+  pthread_mutex_unlock(&h->mu);
+  if (close_fd >= 0) close(close_fd);
+
   /* Non-blocking waitpid loop so cancel SIGKILL escalation still fires even after PTY EOF. */
   int status = 0;
   pid_t wr = 0;
   for (;;) {
+    int wait_err = 0;
+    pthread_mutex_lock(&h->mu);
     wr = waitpid(h->pid, &status, WNOHANG);
+    if (wr > 0) {
+      h->reaped = 1;
+    } else if (wr < 0) {
+      wait_err = errno;
+      if (wait_err != EINTR) {
+        h->reaped = 1;
+      }
+    }
+    pthread_mutex_unlock(&h->mu);
     if (wr > 0) break;
     if (wr < 0) {
-      if (errno == EINTR) continue;
+      if (wait_err == EINTR) continue;
       break;
     }
     hs_maybe_escalate_cancel(h);
@@ -685,12 +708,14 @@ void hs_login_pty_ack_output(int64_t handle, int32_t n) {
 int32_t hs_login_pty_echo(int64_t handle) {
   if (handle == 0) return -1;
   HsLoginPty *h = (HsLoginPty *)(intptr_t)handle;
-  pthread_mutex_lock(&h->mu);
-  int fd = h->closed ? -1 : h->master_fd;
-  pthread_mutex_unlock(&h->mu);
-  if (fd < 0) return -1;
   struct termios tios;
-  if (tcgetattr(fd, &tios) != 0) return -1;
+  int rc = -1;
+  pthread_mutex_lock(&h->mu);
+  if (!h->closed && h->master_fd >= 0) {
+    rc = tcgetattr(h->master_fd, &tios);
+  }
+  pthread_mutex_unlock(&h->mu);
+  if (rc != 0) return -1;
   // Canonical mode with ECHO clear (e.g. `stty -echo`, getpass) is always a secret prompt (0).
   // ECHO set is definitely echoing (1).
   // Raw mode (-icanon -echo) is used by both interactive menus and raw-mode password prompts:
@@ -714,15 +739,19 @@ int32_t hs_login_pty_kill(int64_t handle, int32_t sig) {
   HsLoginPty *h = (HsLoginPty *)(intptr_t)handle;
   if (h->pid <= 0) return -1;
   pthread_mutex_lock(&h->mu);
-  if (!h->cancel_requested) {
+  if (h->reaped) {
+    pthread_mutex_unlock(&h->mu);
+    return -1;
+  }
+  if (sig != 0 && !h->cancel_requested) {
     h->cancel_requested = 1;
     h->cancel_deadline_ms = hs_mono_ms() + 500;
   }
   if (sig == SIGKILL) h->sigkill_sent = 1;
-  hs_pty_wake_locked(h);
-  pthread_mutex_unlock(&h->mu);
   int r1 = kill(-h->pid, sig);
   int r2 = kill(h->pid, sig);
+  if (sig != 0) hs_pty_wake_locked(h);
+  pthread_mutex_unlock(&h->mu);
   return (r1 == 0 || r2 == 0) ? 0 : -1;
 }
 
@@ -731,11 +760,8 @@ void hs_login_pty_close(int64_t handle) {
   HsLoginPty *h = (HsLoginPty *)(intptr_t)handle;
   pthread_mutex_lock(&h->mu);
   h->closed = 1;
-  int fd = h->master_fd;
-  h->master_fd = -1;
   hs_pty_wake_locked(h);
   pthread_mutex_unlock(&h->mu);
-  if (fd >= 0) close(fd);
   hs_pty_release(h);
 }
 

@@ -3,6 +3,7 @@
 // say of a call (`present_activity.pion`, `present_activity_told.pion`, `present_tool_step.pion`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "regex"
 
@@ -717,12 +718,12 @@ fn hs_brief_of(e : base_codec::Json) -> Bool {
   hw_flag(e, "brief")
 }
 
-fn hs_entries(xs : Array[Int]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
+fn hs_entries(xs : Array[Int]) -> core_bus::Rows[Int64] {
+  let out : Array[Int64] = Array::with_capacity(xs.length())
   for x in xs {
-    out.push(base_codec::json_int(x))
+    out.push(x.to_int64())
   }
-  base_codec::json_arr(out)
+  core_bus::Rows::of(out)
 }
 
 fn group_read(
@@ -731,10 +732,10 @@ fn group_read(
   rows : Array[HistRow],
   base : Int,
   known : ActKnown,
-  md_of : (String) -> (base_codec::Json, String),
+  md_of : (String) -> (core_bus::TypedMd, String),
   lang : String,
   read : HistoryRead,
-) -> base_codec::Json {
+) -> core_bus::TypedHistoryGroup {
   let members : Array[Int] = []
   let thinking : Array[Int] = []
   for r in rows {
@@ -862,14 +863,14 @@ fn group_read(
       pending += 1
     }
   }
-  let thought = fn(i : Int) -> (String, base_codec::Json, String) {
+  let thought = fn(i : Int) -> (String, core_bus::TypedMd, String) {
     let raw = text(i)
     let c = read.thought(i)
     let cleaned = if c.length() > 0 { c } else { raw }
     let (md, first) = md_of(cleaned)
     (cleaned, md, first)
   }
-  let first_thought : Option[(String, base_codec::Json, String)] = if members.length() == 0 && thinking.length() > 0 { Some(thought(thinking[0])) } else { None }
+  let first_thought : Option[(String, core_bus::TypedMd, String)] = if members.length() == 0 && thinking.length() > 0 { Some(thought(thinking[0])) } else { None }
   let summary = if members.length() == 0 {
     i18n::tr(lang, "core-logic.history.thinking", args=[("text", match first_thought { Some(ft) => cp_head(ft.2, 80); None => "" })])
   } else if pending == 0 && members.length() > 1 && known_counts.length() > 0 {
@@ -879,7 +880,7 @@ fn group_read(
     let now = doing(tool(call), text(call), known, lang)
     if members.length() == 1 { now } else { i18n::tr(lang, "core-logic.history.steps", args=[("doing", now), ("n", members.length().to_string())]) }
   }
-  let step = fn(m : Int) -> base_codec::Json {
+  let step = fn(m : Int) -> core_bus::TypedHistoryStep {
     let st = steps[m]
     let call = timeline[st.call]
     let result = match st.result { Some(r) => Some(timeline[r]); None => None }
@@ -983,17 +984,17 @@ fn group_read(
       }
     }
     let first_call = match st.first_entry { Some(f) => f; None => st.call }
-    base_codec::json_obj([
-      ("said", match said { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }),
-      ("name", base_codec::json_str(name)),
-      ("hint", base_codec::json_str(step_hint)),
-      ("meta", base_codec::json_str(meta)),
-      ("failed", base_codec::json_bool(is_failed)),
-      ("call", base_codec::json_str(enriched)),
-      ("result", match result { None => base_codec::Json::Null; Some(r) => base_codec::json_str(hw_s(r, "text")) }),
-      ("entries", match st.result { Some(r) => hs_entries([base + first_call, base + r]); None => hs_entries([base + first_call]) }),
-      ("brief", base_codec::json_bool(hs_brief_of(call) || (match result { Some(r) => hs_brief_of(r); None => false }))),
-    ])
+    core_bus::TypedHistoryStep::{
+      said,
+      name,
+      hint: step_hint,
+      meta,
+      failed: is_failed,
+      call: enriched,
+      result: match result { None => None; Some(r) => Some(hw_s(r, "text")) },
+      entries: match st.result { Some(r) => hs_entries([base + first_call, base + r]); None => hs_entries([base + first_call]) },
+      brief: hs_brief_of(call) || (match result { Some(r) => hs_brief_of(r); None => false }),
+    }
   }
   let completed_of = fn(m : Int, want : String) -> Option[String] {
     let st = steps[m]
@@ -1032,7 +1033,7 @@ fn group_read(
     }
     hw_join(parts, "\n")
   }
-  let run_entries = fn(run : Array[Int]) -> base_codec::Json {
+  let run_entries = fn(run : Array[Int]) -> core_bus::Rows[Int64] {
     let entries : Array[Int] = []
     for m in run {
       entries.push(base + steps[m].call)
@@ -1059,7 +1060,7 @@ fn group_read(
     let slash = hw_last_index(file, "/")
     (if slash >= 0 { file.slice(slash + 1, file.length()) } else { file }, if slash > 0 { file.slice(0, slash) } else { "" })
   }
-  let coalesced_read = fn(run : Array[Int], file : String) -> base_codec::Json {
+  let coalesced_read = fn(run : Array[Int], file : String) -> core_bus::TypedHistoryStep {
     let (base_name, dir_name) = split_file(file)
     let mut range_text = i18n::tr(lang, "core-logic.history.read.times", args=[("n", run.length().to_string())])
     let mut min_start : Option[Double] = None
@@ -1084,19 +1085,9 @@ fn group_read(
       js_stringify(base_codec::json_obj([("Path", base_codec::json_str(file)), ("StartLine", base_codec::json_num(a)), ("EndLine", base_codec::json_num(b))]))
       _ => text(steps[run[0]].call)
     }
-    base_codec::json_obj([
-      ("said", base_codec::json_str(base_name + " · " + range_text)),
-      ("name", base_codec::json_str("Read")),
-      ("hint", base_codec::json_str(dir_name)),
-      ("meta", base_codec::json_str(if total >= 50.0 { fmt_duration(total, lang) } else { "" })),
-      ("failed", base_codec::json_bool(false)),
-      ("call", base_codec::json_str(merged_call)),
-      ("result", base_codec::json_str(run_result(run))),
-      ("entries", run_entries(run)),
-      ("brief", base_codec::json_bool(run_brief(run))),
-    ])
+    core_bus::TypedHistoryStep::{ said: Some(base_name + " · " + range_text), name: "Read", hint: dir_name, meta: if total >= 50.0 { fmt_duration(total, lang) } else { "" }, failed: false, call: merged_call, result: Some(run_result(run)), entries: run_entries(run), brief: run_brief(run) }
   }
-  let coalesced_edit = fn(run : Array[Int], file : String) -> base_codec::Json {
+  let coalesced_edit = fn(run : Array[Int], file : String) -> core_bus::TypedHistoryStep {
     let (base_name, dir_name) = split_file(file)
     let edits : Array[base_codec::Json] = []
     let pair = fn(o : String, n : String) -> base_codec::Json {
@@ -1145,19 +1136,9 @@ fn group_read(
     } else {
       text(steps[run[0]].call)
     }
-    base_codec::json_obj([
-      ("said", base_codec::json_str(i18n::tr(lang, "core-logic.history.edit.count", args=[("name", base_name), ("n", run.length().to_string())]))),
-      ("name", base_codec::json_str("Edit")),
-      ("hint", base_codec::json_str(dir_name)),
-      ("meta", base_codec::json_str(if total >= 50.0 { fmt_duration(total, lang) } else { "" })),
-      ("failed", base_codec::json_bool(false)),
-      ("call", base_codec::json_str(merged_call)),
-      ("result", base_codec::json_str(run_result(run))),
-      ("entries", run_entries(run)),
-      ("brief", base_codec::json_bool(run_brief(run))),
-    ])
+    core_bus::TypedHistoryStep::{ said: Some(i18n::tr(lang, "core-logic.history.edit.count", args=[("name", base_name), ("n", run.length().to_string())])), name: "Edit", hint: dir_name, meta: if total >= 50.0 { fmt_duration(total, lang) } else { "" }, failed: false, call: merged_call, result: Some(run_result(run)), entries: run_entries(run), brief: run_brief(run) }
   }
-  let out_rows : Array[base_codec::Json] = []
+  let out_rows : Array[core_bus::TypedHistoryRow] = []
   let mut idx = 0
   while idx < rows.length() {
     match rows[idx] {
@@ -1166,21 +1147,7 @@ fn group_read(
           Some(ft) if members.length() == 0 && thinking.length() > 0 && t == thinking[0] => ft
           _ => thought(t)
         }
-        out_rows.push(
-          base_codec::json_obj([
-            ("kind", base_codec::json_str("thought")),
-            (
-              "content",
-              base_codec::json_obj([
-                ("text", base_codec::json_str(cleaned)),
-                ("md", md),
-                ("first", base_codec::json_str(first)),
-                ("entries", hs_entries([base + t])),
-                ("brief", base_codec::json_bool(hs_brief_of(timeline[t]))),
-              ]),
-            ),
-          ]),
-        )
+        out_rows.push(core_bus::TypedHistoryRow::Thought(core_bus::TypedHistoryThought::{ text: cleaned, md, first, entries: hs_entries([base + t]), brief: hs_brief_of(timeline[t]) }))
       }
       HistRow::Step(s) => {
         let mut done = false
@@ -1203,12 +1170,7 @@ fn group_read(
                 }
               }
               if run.length() > 1 {
-                out_rows.push(
-                  base_codec::json_obj([
-                    ("kind", base_codec::json_str("step")),
-                    ("content", if want == "Read" { coalesced_read(run, file) } else { coalesced_edit(run, file) }),
-                  ]),
-                )
+                out_rows.push(core_bus::TypedHistoryRow::Step(if want == "Read" { coalesced_read(run, file) } else { coalesced_edit(run, file) }))
                 done = true
               }
             }
@@ -1216,20 +1178,13 @@ fn group_read(
           }
         }
         if !done {
-          out_rows.push(base_codec::json_obj([("kind", base_codec::json_str("step")), ("content", step(s))]))
+          out_rows.push(core_bus::TypedHistoryRow::Step(step(s)))
         }
       }
     }
     idx += 1
   }
-  base_codec::json_obj([
-    ("kind", base_codec::json_str("group")),
-    ("summary", base_codec::json_str(summary)),
-    ("title", base_codec::json_str(title)),
-    ("failures", base_codec::json_int(failed)),
-    ("pending", base_codec::json_int(pending)),
-    ("rows", base_codec::json_arr(out_rows)),
-  ])
+  core_bus::TypedHistoryGroup::{ summary, title, failures: failed.to_int64(), pending: pending.to_int64(), rows: core_bus::Rows::of(out_rows) }
 }
 
 /// `s.replace(needle, repl)`: the first alone.

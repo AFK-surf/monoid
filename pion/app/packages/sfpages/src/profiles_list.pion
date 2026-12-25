@@ -118,7 +118,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   }, same=sfbase::opt_station_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let station_states_now = signals::computed(fn(_) -> Option[ImmArray[core_bus::TypedProfileStateEntry]] {
     match station_view_now.get() {
-      Some(sv) => sv.profile_states
+      Some(sv) => collections::opt_map(sv.profile_states, fn(xs) { xs.items })
       Option::None => Option::None
     }
   }, same=fn(a, b) {
@@ -1137,6 +1137,10 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
     if !(d is Some(codec::Json::Object(_))) || state == "notReady" || state == "absent" {
       return Option::None
     }
+    let profile = match settings::field(d, "profile") {
+      Some(codec::Json::Object(m)) => codec::Json::Object(m)
+      _ => return Option::None
+    }
     let a = settings::field(d, "account")
     let members = settings::items(a, "items").copy()
     let mut after = settings::text(a, "cursor")
@@ -1152,7 +1156,7 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
     }
     Some(settings::obj([
       ("station", settings::str(settings::text(settings::field(d, "station"), "station"))),
-      ("profile", collections::opt_unwrap(settings::field(d, "profile"))),
+      ("profile", profile),
       ("members", codec::Json::Array(members)),
       ("more", if after != "" { codec::Json::True } else { codec::Json::False }),
     ]))

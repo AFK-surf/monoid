@@ -1,20 +1,13 @@
 // A token grants a relay identity only. This protocol exposes no station data or
 // application routes. The transport's authenticated key becomes the relay key.
-import { createHash } from "node:crypto";
 import { wall } from "../ops/fibers.ts";
 import type { Connection, Stream } from "./endpoint.ts";
 import { signRelayRecord, type SignedRelayRecord } from "./relay-records.ts";
 import { RelayEnrollment, type RelayRegistration } from "./enrollment.ts";
 import { Reader, writeLine } from "./wire.ts";
 
-export const ENROLLMENT_ALPN = Buffer.from("stillfail/mesh-enrollment/1");
-// app.monoid.build answers still.fail's workspaces as its guest (cloud/deploy.py `guests`): one cloud, so one scope,
-// named by still.fail's origin as the scopes kept before it.
-export function workspaceScope(origin: string, workspace: string): string {
-  const trimmed = origin.replace(/\/+$/, "");
-  const cloud = trimmed === "https://app.monoid.build" ? "https://app.still.fail" : trimmed;
-  return createHash("sha256").update("mesh-workspace/v1\0").update(cloud).update("\0").update(workspace).digest("hex");
-}
+export { ENROLLMENT_ALPN, workspaceScope } from "../../test/support/mesh/enrollment-scope.ts";
+
 export class EnrollmentDoor {
   #active = 0;
   readonly registry: RelayEnrollment;

@@ -328,3 +328,62 @@ test "path helpers, station exe ownership, node version validation, and stage ro
   debug_assert(is_old_app_dir_name("app", "app.old-12345"), "app.old-ts")
   debug_assert(!is_old_app_dir_name("app", "app.older"), "app.older ignored")
 }
+
+test "parse_service_template_rev, read_applied_template_rev, and read_staged_template_rev" {
+  debug_assert(parse_service_template_rev("#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=2\n") == Some("2"), "unix rev")
+  debug_assert(parse_service_template_rev("\u{FEFF}# STILLFAIL_SERVICE_TEMPLATE_REV=3\r\n") == Some("3"), "bom crlf rev")
+  debug_assert(parse_service_template_rev("#!/bin/sh\necho hi\n") is None, "missing rev")
+
+  let dir = join_path(default_work_dir(), "sa-rev-" + updater_sys::random_hex(6))
+  let run_dir = join_path(dir, "run")
+  let staged_bin = join_path(dir, "staged/bin")
+  debug_assert(updater_sys::mkdir_p(run_dir) && updater_sys::mkdir_p(staged_bin), "mkdir rev dirs")
+  debug_assert(read_applied_template_rev(run_dir) == "1", "missing file defaults to 1")
+  debug_assert(updater_sys::write_text_atomic(join_path(run_dir, "service-template-rev"), "2\n"), "write rev 2")
+  debug_assert(read_applied_template_rev(run_dir) == "2", "reads rev 2")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged_bin, "install.zh.sh"), "#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=3\n"), "write zh sh")
+  debug_assert(read_staged_template_rev(join_path(dir, "staged"), false) == Some("3"), "falls back to zh sh")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged_bin, "install.en.sh"), "#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=4\n"), "write en sh")
+  debug_assert(read_staged_template_rev(join_path(dir, "staged"), false) == Some("4"), "prefers en sh")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged_bin, "install.en.ps1"), "\u{FEFF}# comment\r\n# STILLFAIL_SERVICE_TEMPLATE_REV=5\r\n"), "write en ps1")
+  debug_assert(read_staged_template_rev(join_path(dir, "staged"), true) == Some("5"), "reads win ps1")
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "parse_station_apply_marker_bytes and read_binary_station_apply_abi handle valid, boundary, and invalid markers" {
+  debug_assert(station_apply_abi_version_tag() == "station-apply-abi=" + STATION_APPLY_ABI.to_string() + " rev=" + STATION_APPLY_REV.to_string(), "version tag matches constants")
+  debug_assert(parse_station_apply_marker_bytes(STATION_APPLY_ABI_MARKER.to_bytes()) == Some((STATION_APPLY_ABI, STATION_APPLY_REV)), "marker round-trip")
+  debug_assert(parse_station_apply_abi_bytes(STATION_APPLY_ABI_MARKER.to_bytes()) == Some(STATION_APPLY_ABI), "abi wrapper round-trip")
+  let p = "stillfail-station-apply-" + "abi="
+  debug_assert(parse_station_apply_marker_bytes(("xx" + p + "2;rev=1;yy").to_bytes()) == Some((2, 1)), "abi=2 rev=1")
+  debug_assert(parse_station_apply_marker_bytes((p + "99;rev=7;").to_bytes()) == Some((99, 7)), "abi=99 rev=7")
+  debug_assert(parse_station_apply_marker_bytes((p + "123456;rev=654321;").to_bytes()) == Some((123456, 654321)), "6 digits ok")
+  debug_assert(parse_station_apply_marker_bytes((p + "1234567;rev=1;").to_bytes()) is None, "7 abi digits rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;rev=1234567;").to_bytes()) is None, "7 rev digits rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + ";rev=1;").to_bytes()) is None, "empty abi digits rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;rev=;").to_bytes()) is None, "empty rev digits rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;").to_bytes()) is None, "missing rev rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;rev=1").to_bytes()) is None, "missing trailing semicolon rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2").to_bytes()) is None, "missing semicolon rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2x;rev=1;").to_bytes()) is None, "non-digit abi rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;rev=1x;").to_bytes()) is None, "non-digit rev rejected")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;bad=" + p + "42;rev=3;").to_bytes()) == Some((42, 3)), "skips invalid before valid")
+  debug_assert(parse_station_apply_marker_bytes("no marker here".to_bytes()) is None, "no marker")
+
+  let dir = join_path(default_work_dir(), "sa-abi-" + updater_sys::random_hex(6))
+  debug_assert(updater_sys::mkdir_p(dir), "mkdir abi dir")
+  let cross = join_path(dir, "cross.bin")
+  let marker = (p + "77;rev=5;").to_bytes()
+  let buf = Bytes::new(262144 + 64)
+  let off = 262144 - 10
+  for i in 0..<marker.length() {
+    buf[off + i] = marker[i]
+  }
+  debug_assert(updater_sys::write_file_atomic(cross, buf), "write boundary file")
+  debug_assert(read_binary_station_apply_abi(cross) == Some(77), "straddling 262144 boundary")
+  let empty = join_path(dir, "empty.bin")
+  debug_assert(updater_sys::write_text_atomic(empty, "plain binary"), "write plain file")
+  debug_assert(read_binary_station_apply_abi(empty) is None, "plain file has no abi")
+  debug_assert(read_binary_station_apply_abi(join_path(dir, "missing.bin")) is None, "missing file has no abi")
+  let _ = updater_sys::rm_rf(dir)
+}

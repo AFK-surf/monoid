@@ -234,7 +234,7 @@ test("the installer passes only the enrollment file path to the station CLI", ()
 
 test("an update hands over to the new release only when the running station says it can and its service is unchanged", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /if \[ -n "\$pid" \] && \[ -n "\$\(said handoff\)" \] && \[ -n "\$\(said renew\)" \] && same_service; then/);
+  assert.match(script, /if \[ -n "\$pid" \] && \[ -n "\$\(said handoff\)" \] && \[ -n "\$\(said renew\)" \] && same_service && \[ -z "\$force_restart" \]; then/);
   // The caller's PATH is not a change: an update from another shell (an agent's, the station's own) still hands over.
   assert.match(script, /without_path\(\) \{ sed -e 's#<key>PATH<\/key><string>\[\^<\]\*<\/string>##' -e '\/\^Environment=PATH=\/d'/);
   assert.match(script, /kill -USR2 "\$pid"/);
@@ -250,7 +250,7 @@ test("an update started inside the station restarts it in the background, and on
   // The drain waits for the caller's own turn: waiting on it there would wait on itself.
   assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && inside_station; then/);
   assert.match(script, /set -m\n(  #.*\n)*  \( trap '' HUP[\s\S]*?my_lock_pid=\$\(cat "\$lock_dir\/pid"[\s\S]*?restart_and_finish\n  \) > "\$cur\/run\/update\.log" 2>&1 < \/dev\/null &\n  bg_pid=\$!/);
-  assert.match(script, /cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION" && same_service; then/);
+  assert.match(script, /cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION" && same_service && \[ -z "\$force_restart" \]; then/);
 });
 
 test("the releases bucket serves the station's releases and the apps' builds, and nothing else", () => {

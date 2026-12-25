@@ -7,17 +7,30 @@ as an artifact, and a pull request, a queue run or main takes the one of the nea
 input changed since that commit, builds every test without running one (the queue cannot save main's caches) and saves
 the snapshot as its own. The Mac and Linux jobs of the station's `host_sessions` (`pipeline.yml`) each keep and take their
 own the same way, under a name that says all a snapshot does not: the platform, the compiler, the system and what the tests
-read.
+read. So does `station-host-macos`, the Mac's job of the station's other packages.
 
-  ci_core_reach.py check [--filtered] FILE [OUT]   exit 1 unless FILE is a verified snapshot and OUT, what the `pionc test`
+A pull request's own green run of `pion-client-core-test` leaves its snapshot too, for one reader: the queue's run of that
+same pull request, and only where all that can change a test's result is as it was (`inputs`). That run then tests what
+the snapshot does not hold, which is nothing, and `--affected-from` neither compiles nor links a package with no test to
+run: the same sources compiled in the run that left it. In doubt it tests as without it.
+
+  ci_core_reach.py check [--filtered | --deps-untested] FILE [OUT]   exit 1 unless FILE is a verified snapshot and OUT, what the `pionc test`
                                 that wrote it said, tells of no test that passed only when run again by itself. With
                                 `--filtered`, OUT is of a run beside it that a `--filter` narrowed: the one that wrote a
-                                snapshot leaves no test out
+                                snapshot leaves no test out. With `--deps-untested`, OUT may count packages the tested
+                                ones depend on and it did not test (`deps_skipped`): of those the snapshot says nothing
   ci_core_reach.py take FILE [NAME]   put the queue's snapshot of the nearest commit at FILE, and the commits from this one to
                                 that at FILE's name with `.commits` for its suffix; without one, or on any error, make no
-                                FILE (the tests then take main's cached one). NAME is the host_sessions snapshot's
-                                (`host-sessions-reach-`, `darwin-arm64-` or `linux-x64-`, and 64 hex); without it, the client core's. Always
+                                FILE (the tests then take main's cached one). NAME is a station job's snapshot's
+                                (`host-sessions-reach-`, `darwin-arm64-` or `linux-x64-`, and 64 hex, or
+                                `station-host-macos-reach-darwin-arm64-` and 64 hex); without it, the client core's. Always
                                 exits 0.
+  ci_core_reach.py inputs OUT   write to OUT all that can change what the client core's tests say here: the sources, the
+                                compiler, the linker, SQLite, the scripts, the workflow, the environment and the machine's
+                                image. Without all of it, no OUT. Always exits 0.
+  ci_core_reach.py take-pr DIR INPUTS   in the merge queue: put at DIR what the green run of this pull request's head left
+                                (`reach.json`, and `run`, its number), where its inputs are INPUTS; else say why not and
+                                make no DIR. Always exits 0.
   ci_core_reach.py pick QUEUE MAIN   say which snapshot to test against: QUEUE (as `take` left it), or MAIN (its commit
                                 in `commit` beside it) where that is of a nearer commit; nothing where neither is there
 """
@@ -26,12 +39,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
+import shlex
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,11 +56,33 @@ import ci_mq_artifact as mq  # noqa: E402
 
 NAME = "client-core-reach-"
 # (the platform is in the name: a snapshot does not say which made it, and one of Linux never stands for a Mac's)
-HOST_NAME = re.compile(r"host-sessions-reach-(?:darwin-arm64|linux-x64)-[0-9a-f]{64}")
+HOST_NAME = re.compile(r"(?:host-sessions-reach-(?:darwin-arm64|linux-x64)|station-host-macos-reach-darwin-arm64)-[0-9a-f]{64}")
 HOST_WORKFLOW = ".github/workflows/pipeline.yml"
 TAKE_SECONDS = 12.0
 MAX_BYTES = 64 << 20
 COMMITS = 50
+
+PR_NAME = "client-core-pr-reach"
+PR_REACH, PR_INPUTS = "reach.json", "inputs.json"
+# (some ten times what one is: a larger one is not worth the wait for it)
+PR_ARCHIVE_BYTES = 8 << 20
+# The pull request itself, as GitHub keeps it: its head now, every pull request ever opened from a branch of that name
+# (closed ones too), and whether it was ever of another base.
+PR_QUERY = """query($owner:String!,$name:String!,$number:Int!,$branch:String!){repository(owner:$owner,name:$name){
+pullRequest(number:$number){headRefOid headRefName baseRefName isCrossRepository
+timelineItems(first:1,itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){filteredCount}}
+pullRequests(first:1,headRefName:$branch){totalCount}}}"""
+QUEUE_REF = re.compile(r"refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}")
+# (the branches of this repository that a fork's pull request is checked on: a fork's code, whoever pushed it)
+FORK_BRANCH = "fork-pr-"
+# All that `pion-client-core-test` reads of the repository to build and run the tests, whole: a file of these that no test
+# reads costs a run of the tests, one left out could pass a test that would fail.
+SOURCES = (".github/actions/linux-linker", ".github/actions/node", ".github/workflows/pion-ui.yml", ".node-version",
+           "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "pion/app/scripts", "pion/base", "pion/client-core",
+           "pion/plugin_registry", "pion/plugin_sdk", "pion/rules", "pion/station/packages/sqlite_ffi",
+           "scripts/with-timeout.sh")
+# What the runner says of the one run, job or process. Every other variable is an input.
+RUN_ENV = re.compile(r"(?:GITHUB|RUNNER|ACTIONS|JOB)_.*|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|SHLVL|_")
 
 
 def check(raw: bytes) -> None:
@@ -68,7 +106,7 @@ class UnknownWords(ValueError):
     """pionc says what this script does not know: until it does, no snapshot is kept, and every run is slower."""
 
 
-def _check_json(result: dict, filtered: bool) -> None:
+def _check_json(result: dict, filtered: bool, deps_untested: bool) -> None:
     tests = result.get("tests")
     if not isinstance(tests, list) or not all(isinstance(t, dict) for t in tests):
         raise UnknownWords("`tests` is not a list of tests")
@@ -76,7 +114,9 @@ def _check_json(result: dict, filtered: bool) -> None:
     if type(reruns) is not int or reruns != 0 or any(t.get("isolated_rerun", False) is not False for t in tests):
         raise ValueError("a test passed only when run again by itself")
     counts = [result.get(k) for k in ("total", "passed", "failed", "deps_skipped")]
-    if (result.get("ok") is not True or any(type(n) is not int for n in counts) or counts != [len(tests), len(tests), 0, 0]
+    # (`deps_skipped` counts packages, not tests: each is beside the ones asked for, and in no snapshot of theirs)
+    if (result.get("ok") is not True or any(type(n) is not int for n in counts)
+            or counts[:3] != [len(tests), len(tests), 0] or not (counts[3] == 0 or deps_untested and counts[3] > 0)
             or any(t.get("ok") is not True for t in tests)):
         raise ValueError(f"not every test passed: ok, total, passed, failed, deps_skipped = {result.get('ok')}, {counts}")
     rs = result.get("reach_snapshot")
@@ -93,15 +133,15 @@ def _check_json(result: dict, filtered: bool) -> None:
         raise UnknownWords(f"unknown keys: {', '.join(unknown)}")
 
 
-def check_said(said: str, *, filtered: bool = False) -> None:
+def check_said(said: str, *, filtered: bool = False, deps_untested: bool = False) -> None:
     """pionc runs a test that failed among others once more by itself, and passes it if it passes then. Its snapshot
     holds that test as passed and says nothing of it: only the last line does (`; 1 isolated rerun`), or with `--json`
     that line's `isolated_reruns`."""
     results = [line for line in said.splitlines() if line.startswith(("test result: ", '{"ok":'))]
     if len(results) == 1 and results[0].startswith("{"):
-        _check_json(json.loads(results[0]), filtered)
+        _check_json(json.loads(results[0]), filtered, deps_untested)
         return
-    if filtered or len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
+    if filtered or deps_untested or len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
         raise ValueError(f"not one result with every test passed the first time: {results}")
 
 
@@ -124,16 +164,168 @@ def join(parts: list[tuple[bytes, str]]) -> bytes:
     return json.dumps({**whole, "packages": list(packages.values())}, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def _read(z: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bytes:
+    """What the archive holds as `entry`. `ZipFile.read` takes the size it names on trust and decompresses all there is
+    before it cuts it to that size."""
+    if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError(f"{entry.filename} is compressed in a way that is not taken: {entry.compress_type}")
+    if entry.file_size > MAX_BYTES:
+        raise ValueError(f"{entry.filename} is too large")
+    with z.open(entry) as f:
+        return f.read(entry.file_size + 1)
+
+
 def _snapshot(archive: Path, digest: str) -> bytes:
     if digest != "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest():
         raise ValueError("the archive does not have its recorded digest")
     with zipfile.ZipFile(archive) as z:
         (entry,) = z.infolist()
-        if entry.file_size > MAX_BYTES:
-            raise ValueError("the snapshot is too large")
-        raw = z.read(entry)
+        raw = _read(z, entry)
     check(raw)
     return raw
+
+
+def inputs(env, home: Path) -> dict[str, dict[str, str]]:
+    """All that can change what the tests say in this job, by kind and name; raises where one cannot be told."""
+    objects = subprocess.run(["git", "rev-parse", *(f"HEAD:{path}" for path in SOURCES)],
+                             check=True, capture_output=True, text=True, timeout=10).stdout.split()
+    if len(objects) != len(SOURCES) or not all(re.fullmatch(r"[0-9a-f]{40}", o) for o in objects):
+        raise ValueError(f"git names {objects} for {len(SOURCES)} paths")
+
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    tools = {"cc": digest(Path(shlex.split(env["CC"])[0]))}
+    # (the compiler, its backend, the runtime it links and the standard library it compiles. A path that names no compiler
+    # is refused before what stands beside it is read: beside a wrong one may be the whole of the machine's `/lib`)
+    pionc = Path(env["PIONC"])
+    if not pionc.is_file():
+        raise ValueError(f"no compiler at {pionc}")
+    for part in ("bin", "lib", "share"):
+        root = pionc.parent.parent / part
+        files = {str(p.relative_to(root)): digest(p) for p in sorted(root.rglob("*")) if p.is_file()}
+        if not files:
+            raise ValueError(f"no file in {root}")
+        tools[f"pionc {part}"] = hashlib.sha256(json.dumps(files).encode()).hexdigest()
+    for name, directory in (("sqlite", ".cache/pion-core-sqlite"), ("linker", ".cache/pion-linux-linker")):
+        # (either may be missing: the runner's own, of its image, is then used)
+        for path in sorted(p for p in (home / directory).rglob("*") if p.is_file()):
+            tools[f"{name} {path.relative_to(home / directory)}"] = digest(path)
+    # (not the CPU's model or instruction set, weighed and left out: the runners of the pull request and of the queue are
+    # seldom of one model, so none would be taken, and no test is to pass on one and fail on another)
+    machine = {"image": env["ImageOS"], "image version": env["ImageVersion"], "kernel": platform.release(),
+               "architecture": platform.machine(), "cpus": str(os.cpu_count())}
+    if not all(machine.values()):
+        raise ValueError(f"the machine does not say what it is: {machine}")
+    # (digests: a value is never uploaded)
+    environment = {k: hashlib.sha256(v.encode(errors="surrogateescape")).hexdigest() for k, v in env.items()
+                   if not RUN_ENV.fullmatch(k)}
+    return {"source": dict(zip(SOURCES, objects)), "tool": tools, "machine": machine, "environment": environment}
+
+
+def differ(a: dict, b: dict) -> list[str]:
+    """The names of what is not the same in two `inputs`."""
+    return sorted(f"{kind} {name}" for kind in {*a, *b} for name in {*a.get(kind, {}), *b.get(kind, {})}
+                  if a.get(kind, {}).get(name) != b.get(kind, {}).get(name))
+
+
+class NotTaken(Exception):
+    """Why the queue's run does not take the pull request's snapshot."""
+
+
+def _is_pr_run(run: dict, repo: str, sha: str) -> bool:
+    """A first run of `sha` by one pull request alone, from a branch of this repository, whose every job passed. One that
+    was run again is not: what passed only the second time is not tested."""
+    return (run["event"] == "pull_request" and run["head_sha"] == sha
+            and (run["status"], run["conclusion"]) == ("completed", "success")
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
+            and str(run["path"]).split("@")[0] == mq.WORKFLOW_PATH
+            and (run["head_repository"] or {}).get("full_name") == repo
+            and bool(run["head_branch"]) and not run["head_branch"].lower().startswith(FORK_BRANCH)
+            and len(run["pull_requests"]) == 1
+            and all(pr["head"]["sha"] == sha and pr["base"]["ref"] == "main"
+                    and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] for pr in run["pull_requests"]))
+
+
+def _gh_graphql(url: str, query: str, variables: dict, token: str, deadline: float) -> dict:
+    left = deadline - time.monotonic()
+    if left <= 0.5:
+        raise TimeoutError("no time left to ask GitHub")
+    req = urllib.request.Request(url, data=json.dumps({"query": query, "variables": variables}).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with mq._make_opener().open(req, timeout=left) as resp:
+        said = json.load(resp)
+    if said.get("errors"):
+        raise ValueError(f"GitHub's GraphQL: {said['errors']}")
+    return said["data"]
+
+
+def _check_pr(said: dict, number: int, sha: str, branch: str) -> None:
+    """Raise unless the run can only have been of what the pull request shows. The run wrote its own inputs by its own
+    workflow, and is found by its commit: run for another base, or for another pull request of the same branch, it may
+    have had a workflow that this one's changes do not show."""
+    pr = said["repository"]["pullRequest"]
+    if (pr["headRefOid"], pr["headRefName"], pr["baseRefName"], pr["isCrossRepository"]) != (sha, branch, "main", False):
+        raise NotTaken(f"#{number} is not of {branch} at {sha} into main")
+    if (changed := pr["timelineItems"]["filteredCount"]) != 0:
+        raise NotTaken(f"#{number} was of another base before ({changed} changes)")
+    if (opened := said["repository"]["pullRequests"]["totalCount"]) != 1:
+        raise NotTaken(f"{opened} pull requests were opened from {branch}, not #{number} alone")
+
+
+def take_pr(dest: Path, here: dict, repo: str, ref: str, token: str, api: str, *,
+            get=mq._gh_json, download=mq._gh_download, ask=_gh_graphql) -> int:
+    """Return the run whose snapshot is now in `dest`. Which run that is, GitHub alone says, never what it left."""
+    deadline = time.monotonic() + TAKE_SECONDS
+    queued = QUEUE_REF.fullmatch(ref)
+    if queued is None:
+        raise NotTaken(f"{ref} is not the queue's branch of one pull request")
+    number = int(queued[1])
+    sha = get(api, f"/repos/{repo}/git/ref/pull/{number}/head", token, deadline)["object"]["sha"]
+    listed = get(api, f"/repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100", token, deadline)["workflow_runs"]
+    of = [run for run in listed if str(run["path"]).split("@")[0] == mq.WORKFLOW_PATH
+          and any(pr["number"] == number for pr in run["pull_requests"])]
+    if not of:
+        raise NotTaken(f"no run of #{number}'s head {sha}")
+    # (the newest speaks for the head: an older green one does not hide that it failed since)
+    run = max(of, key=lambda run: run["id"])
+    if not _is_pr_run(run, repo, sha):
+        raise NotTaken(f"run {run['id']} of #{number} is not a first, green run of a branch of this repository "
+                       f"({run['status']}, {run['conclusion']}, attempt {run.get('run_attempt')}, {run['head_branch']})")
+    owner, _, name = repo.partition("/")
+    _check_pr(ask(os.environ.get("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql"), PR_QUERY,
+                  {"owner": owner, "name": name, "number": number, "branch": run["head_branch"]}, token, deadline),
+              number, sha, run["head_branch"])
+    artifacts = [a for a in get(api, f"/repos/{repo}/actions/runs/{int(run['id'])}/artifacts?name={PR_NAME}&per_page=100",
+                                token, deadline)["artifacts"]
+                 if a["name"] == PR_NAME and a["expired"] is False
+                 and (a["workflow_run"]["id"], a["workflow_run"]["head_sha"]) == (run["id"], sha)]
+    if len(artifacts) != 1:
+        raise NotTaken(f"run {run['id']} of #{number} left {len(artifacts)} snapshots")
+    size = artifacts[0]["size_in_bytes"]
+    if type(size) is not int or not 0 < size <= PR_ARCHIVE_BYTES:
+        raise NotTaken(f"run {run['id']} of #{number} left a snapshot of {size} bytes")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        archive, made = Path(tmp, "reach.zip"), Path(tmp, "made")
+        download(artifacts[0]["archive_download_url"], token, archive, deadline)
+        if artifacts[0]["digest"] != "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest():
+            raise ValueError("the archive does not have its recorded digest")
+        with zipfile.ZipFile(archive) as z:
+            entries = z.infolist()
+            if sorted(e.filename for e in entries) != sorted((PR_REACH, PR_INPUTS)):
+                raise ValueError("the archive holds other than a snapshot and its inputs")
+            held = {e.filename: _read(z, e) for e in entries}
+        raw, there = held[PR_REACH], json.loads(held[PR_INPUTS])
+        check(raw)
+        if there != here:
+            raise NotTaken(f"run {run['id']} of #{number} tested with other inputs: {', '.join(differ(there, here)) or 'of another form'}")
+        made.mkdir()
+        (made / PR_REACH).write_bytes(raw)
+        (made / "run").write_text(f"{run['id']}\n")
+        # (whole or not at all: whoever sees it may read it)
+        os.rename(made, dest)
+    return run["id"]
 
 
 def _is_queue_run(run: dict, repo: str, sha: str, workflow: str) -> bool:
@@ -150,7 +342,7 @@ def _is_queue_run(run: dict, repo: str, sha: str, workflow: str) -> bool:
 def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *, host: str | None = None,
          get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
     """Return the run whose snapshot is now at `dest`, and its commit: `sha`, or the nearest behind it. `host` names a
-    platform's host_sessions snapshot, taken in place of the client core's (whose name says `pin`)."""
+    station job's snapshot (`HOST_NAME`), taken in place of the client core's (whose name says `pin`)."""
     deadline = time.monotonic() + TAKE_SECONDS
     # (the pin is in the name: a snapshot says nothing of the compiler that made it)
     name, workflow = (NAME + pin, mq.WORKFLOW_PATH) if host is None else (host, HOST_WORKFLOW)
@@ -202,12 +394,13 @@ def _start(event: str, sha: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if argv[:2] == ["check", "--filtered"]:
+    how: dict[str, bool] = {}
+    if argv[:1] == ["check"] and argv[1:2] in (["--filtered"], ["--deps-untested"]):
         if len(argv) != 4:
             raise SystemExit(__doc__)
-        filtered, command, path, said = True, "check", argv[2], [argv[3]]
+        how = {argv[1][2:].replace("-", "_"): True}
+        command, path, said = "check", argv[2], [argv[3]]
     elif len(argv) >= 2:
-        filtered = False
         command, path, *said = argv
     else:
         raise SystemExit(__doc__)
@@ -215,7 +408,7 @@ def main(argv: list[str]) -> int:
         try:
             check(Path(path).read_bytes())
             for out in said:
-                check_said(Path(out).read_text(errors="replace"), filtered=filtered)
+                check_said(Path(out).read_text(errors="replace"), **how)
         except UnknownWords as e:
             print(f"::warning title=No test snapshot is kept until ci_core_reach.py knows what pionc says::{e}")
             return 1
@@ -228,9 +421,29 @@ def main(argv: list[str]) -> int:
         if picked is not None:
             print(picked)
         return 0
+    if command == "inputs" and not said:
+        try:
+            Path(path).unlink(missing_ok=True)
+            here = inputs(os.environ, Path.home())
+            Path(path).write_text(json.dumps(here, sort_keys=True))
+        except Exception as e:  # (without them, no snapshot is kept or taken)
+            print(f"client-core reach: cannot tell this job's inputs ({type(e).__name__}: {e})")
+        return 0
+    if command == "take-pr" and len(said) == 1:
+        env = os.environ
+        try:
+            run = take_pr(Path(path), json.loads(Path(said[0]).read_bytes()), env["GITHUB_REPOSITORY"], env["GITHUB_REF"],
+                          env["GITHUB_TOKEN"], env.get("GITHUB_API_URL", "https://api.github.com"))
+        except NotTaken as e:
+            print(f"client-core reach: the pull request's own snapshot is not used: {e}")
+        except Exception as e:  # (without it, the tests run)
+            print(f"client-core reach: the pull request's own snapshot is not used: {type(e).__name__}: {e}")
+        else:
+            print(f"client-core reach: snapshot of the pull request's own run {run}, whose inputs are this run's")
+        return 0
     if command != "take" or len(said) > 1 or (said and not HOST_NAME.fullmatch(said[0])):
         raise SystemExit(__doc__)
-    what = "host_sessions" if said else "client-core"
+    what = said[0].partition("-reach-")[0].replace("host-sessions", "host_sessions") if said else "client-core"
     env = os.environ
     try:
         took = take(Path(path), env["GITHUB_REPOSITORY"], _start(env["GITHUB_EVENT_NAME"], env["GITHUB_SHA"]),

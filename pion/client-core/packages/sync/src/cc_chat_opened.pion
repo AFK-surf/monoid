@@ -59,6 +59,9 @@ struct OpenedKeptState {
   entries : Map[String, OpenedKeptEntry]
   summaries : Map[String, OpenedSummaryHeld]
   summary_order : Array[String]
+  // (why each parent's summary was let go of, till one is held again)
+  summary_gone : Map[String, String]
+  summary_counts : Map[String, Int64]
   order : Array[String]
   mut next_id : Int64
 }
@@ -66,7 +69,7 @@ struct OpenedKeptState {
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
     fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
-    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], order: [], next_id: 0L }
+    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], summary_gone: Map::new(), summary_counts: Map::new(), order: [], next_id: 0L }
 }
 
 // The same target can change across a rollback. Only the exact source text identifies a parse.
@@ -469,7 +472,9 @@ fn ClientCore::advance_opened_lists(
     entry.chat_gen = gen_after
   }
   for key in k.summaries.keys() {
-    if k.summaries.get(key) is Some(h) && !h.advance_chat(station, prefix, touched_keys, drop_station_all, drop_raw, deleted, gen_before, gen_after) { k.drop_summary(key) }
+    if k.summaries.get(key) is Some(h) && !h.advance_chat(station, prefix, touched_keys, drop_station_all, drop_raw, deleted, gen_before, gen_after) {
+      k.drop_summary(key, why=if h.dirty_reqs.length() > SUMMARY_PATCH_MAX { "dirty_overflow" } else { "other" })
+    }
   }
   let touched_pages : Map[String, Bool] = Map::new()
   for pkey in self.chat_pages.keys() {
@@ -515,10 +520,8 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   if raw { for rk in touched { k.raw_rows.remove(rk) } }
   if raw { k.raw_opened_gen = og_after }
   for key in k.summaries.keys() {
-    if k.summaries.get(key) is Some(h) {
-      if hit.contains(h.split_raw) || (h.split_raw == "" && h.station == station) { k.drop_summary(key) }
-      else if h.opened_gen == og_before { h.opened_gen = og_after }
-    }
+    // One whose own list was written stays at the generation it read, and takes the new list as it is next asked.
+    if k.summaries.get(key) is Some(h) && !hit.contains(h.split_raw) && h.opened_gen == og_before { h.opened_gen = og_after }
   }
   for okey in k.entries.keys() {
     let entry = match k.entries.get(okey) { Some(e) => e; None => continue }

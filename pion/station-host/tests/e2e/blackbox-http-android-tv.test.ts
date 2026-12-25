@@ -13,7 +13,7 @@ import {
   certSha256Hex,
   computePairingSecretHash,
   generateClientCert,
-} from "../../../../station/src/devices/android-tv/cert.ts";
+} from "../../../../station/test/support/devices/android-tv/cert.ts";
 import {
   decodePairingMessage,
   decodeRemoteMessage,
@@ -24,8 +24,8 @@ import {
   pbMessage,
   pbString,
   pbVarint,
-} from "../../../../station/src/devices/android-tv/proto.ts";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+} from "../../../../station/test/support/devices/android-tv/proto.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -205,9 +205,9 @@ if (args[0] === "server" && args[1] === "nodaemon") {
 }
 
 test("blackbox HTTP: Android TV Remote v2 TLS :6467/:6466 pairing/control, cert pinning, ADB rebind & 4-byte HTTP+ADB demux", { skip, timeout: 60000 }, async () => {
-  const serverCert = await generateClientCert({ commonName: "Shield TV" });
+  const serverCert = await generateClientCert({ commonName: "Shield TV", nowMs: Date.now() });
   const serverX509 = new X509Certificate(serverCert.certPem);
-  const altCert = await generateClientCert({ commonName: "Rogue TV" });
+  const altCert = await generateClientCert({ commonName: "Rogue TV", nowMs: Date.now() });
   const pinSuffix = Buffer.from([0x3f, 0x9c]);
   let expectedPin = "";
 

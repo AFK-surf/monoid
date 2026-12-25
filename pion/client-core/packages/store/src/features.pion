@@ -7,30 +7,33 @@ import "base_codec"
 /// A feature's stage and how it is offered (`FeatureSpec`): `beta` on the test channel alone, never a switch;
 /// `experimental` off by default, an account-synced switch in 设置 › 实验性功能 (`beta_only`: its switch shown on the test
 /// channel alone; `default_on`: on until turned off, its explicit `false` kept). `station`: a `beta` feature whose
-/// code runs on the station, the station's channel deciding it.
+/// code runs on the station, the station's channel deciding it. `workspace`: an `experimental` one its workspace's
+/// managers turn on for everyone in it (`workspaceSettings.set`), no switch of its own; what a device chose of it before
+/// that was so stands where the workspace said nothing.
 pub struct FeatureSpec {
   pub id : String
   pub stage : String
   pub beta_only : Bool
   pub station : Bool
   pub default_on : Bool
+  pub workspace : Bool
 }
 
 /// `FEATURES`, in registry order.
 pub fn features() -> Array[FeatureSpec] {
   [
-    FeatureSpec::{ id: "board", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "cmdQuote", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "plugins", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "commaLook", stage: "experimental", beta_only: false, station: false, default_on: true },
-    FeatureSpec::{ id: "winTextPolish", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "telegram", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "inbox", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "remoteWorkspace", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "agentClickModel", stage: "experimental", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "monoidLink", stage: "experimental", beta_only: true, station: false, default_on: false },
-    FeatureSpec::{ id: "backupSlowTiming", stage: "beta", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", beta_only: false, station: true, default_on: false },
+    FeatureSpec::{ id: "board", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "cmdQuote", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "plugins", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: true },
+    FeatureSpec::{ id: "commaLook", stage: "experimental", beta_only: false, station: false, default_on: true, workspace: false },
+    FeatureSpec::{ id: "winTextPolish", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "telegram", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "inbox", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "remoteWorkspace", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "agentClickModel", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "monoidLink", stage: "experimental", beta_only: true, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "backupSlowTiming", stage: "beta", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", beta_only: false, station: true, default_on: false, workspace: false },
   ]
 }
 
@@ -47,6 +50,14 @@ fn feature_spec(registry : Array[FeatureSpec], id : String) -> Option[FeatureSpe
 pub fn is_experimental_feature(id : String, registry : Array[FeatureSpec] = features()) -> Bool {
   match feature_spec(registry, id) {
     Some(s) => s.stage == "experimental"
+    None => false
+  }
+}
+
+/// Whether feature `id` is one a workspace's managers turn on for everyone in it.
+pub fn is_workspace_feature(id : String, registry : Array[FeatureSpec] = features()) -> Bool {
+  match feature_spec(registry, id) {
+    Some(s) => s.workspace
     None => false
   }
 }
@@ -128,11 +139,12 @@ pub fn features_of(prefs : base_codec::Json, test_channel : Bool, registry : Arr
   base_codec::json_obj(fs)
 }
 
-/// `experimentalItemsOf`: the items visible in 设置 › 实验性功能 on this channel, in registry order.
+/// `experimentalItemsOf`: the items visible in 设置 › 实验性功能 on this channel, in registry order (none a
+/// workspace's managers decide: `workspace`).
 pub fn experimental_items_of(prefs : base_codec::Json, test_channel : Bool, registry : Array[FeatureSpec] = features()) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for s in registry {
-    if s.stage == "experimental" && (!s.beta_only || test_channel) {
+    if s.stage == "experimental" && !s.workspace && (!s.beta_only || test_channel) {
       out.push(base_codec::json_obj([("id", base_codec::json_str(s.id)), ("enabled", base_codec::json_bool(feature_enabled(s.id, prefs, test_channel, registry=registry)))]))
     }
   }

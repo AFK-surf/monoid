@@ -62,7 +62,7 @@ test "plugin view api: a view built for a newer app stops before anything is com
   plugin_views_clear()
 }
 
-test "plugin view api: an experimental view runs only while 实验性功能's plugins is on" {
+test "plugin view api: an experimental view runs only while its workspace's plugins are on" {
   plugin_views_clear()
   let bytes = pvt_wasm()
   let sha = pvt_sha()
@@ -70,7 +70,7 @@ test "plugin view api: an experimental view runs only while 实验性功能's pl
   let v = plugin_view_of("ws-api-alpha", "st1", "monoid.example.view-counter", "counter")
   let r = plugin_view_load(v, sha, fx::view_counter_manifest, fx::view_counter_granted, bytes)
   pvt_must(r == Err("api_alpha_disabled") && v.inst is None && plugin_view_memory(v) == 0L, "refused: " + pvt_stopped(v))
-  pvt_must(pva_words(v) == "This view is experimental. Turn on Workspace plugins in Experimental features to show it.", "said: " + pva_words(v))
+  pvt_must(pva_words(v) == "This view is experimental. It shows once a manager turns on Workspace plugins under Features for everyone on the Workspace page.", "said: " + pva_words(v))
   plugins_feature.set(true)
   pvt_must(plugin_view_load(v, sha, fx::view_counter_manifest, fx::view_counter_granted, bytes) is Ok(_), "on: it runs")
   plugin_views_clear()
@@ -82,7 +82,7 @@ test "plugin view api: OP_UI_INIT tells the view the API both speak and what thi
   let said = proto::json_text(proto::obj(pv_init_fields(v)))
   pvt_must(said.contains("\"hostApi\":\"v1alpha1\"") && said.contains("\"capabilities\":[\"ui.tree\",\"ui.patch_state\"]") && said.contains("\"state\":"), said)
   match proto::parse_manifest(fx::view_counter_manifest) {
-    Ok(m) => pvt_must(plugin_view_api(m) == Ok("v1alpha1"), "v1alpha1 both speak")
+    Ok(m) => pvt_must(plugin_view_api(m, "ws1") == Ok("v1alpha1"), "v1alpha1 both speak")
     Err(_) => panic("manifest")
   }
   plugin_views_clear()
@@ -111,6 +111,8 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
     "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
     "link: detail href label subtitle title url",
+    "rows: items items[].children items[].detail items[].icon items[].id items[].meta items[].meta[].icon items[].meta[].text items[].meta[].tone items[].note items[].open items[].openUrl items[].stats items[].stats[].text items[].stats[].tone items[].title items[].tone",
+    "patch: patch", "pages: items items[].children items[].title items[].width",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -183,6 +185,9 @@ test "widget contract: every type of the vocabulary, by each of its names, is dr
   samples.set("segmented", "\"key\":\"m\",\"options\":[\"A\",\"B\"],")
   samples.set("diff", "\"before\":\"old text\",\"after\":\"new text\",")
   samples.set("range_bar", "\"title\":\"Plan\",\"min\":0,\"max\":10,\"lanes\":[{\"label\":\"L1\",\"start\":2,\"end\":6}],")
+  samples.set("rows", "\"items\":[{\"id\":\"a\",\"title\":\"T\"}],")
+  samples.set("patch", "\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",")
+  samples.set("pages", "\"items\":[{\"title\":\"P\",\"children\":[\"a\"]}],")
   samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
   for t in viz_widget_vocabulary() {
     let names = t.0.split("|")

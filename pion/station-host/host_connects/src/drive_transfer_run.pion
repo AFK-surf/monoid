@@ -162,7 +162,10 @@ pub fn peer_source(t : DriveTransfer, ask : (String, String, base_codec::Json) -
       let got = ask(station, ws, base("drive.part", [("path", base_codec::json_str(path)), ("offset", base_codec::json_int64(offset))]))?
       let size = match station_common::json_int64_field(got, "size") { Some(s) => s; None => return Err(station + " answered no part of " + path) }
       let data = match station_common::json_str_field(got, "data") { Some(d) => d; None => return Err(station + " answered no part of " + path) }
-      let bytes = base_codec::base64_decode(data).unwrap_or(Bytes::new(0))
+      let bytes = match base_codec::base64_decode(data) {
+        Some(b) => b
+        None => return Err(station + " returned invalid data for " + path)
+      }
       Ok((bytes, size, station_common::json_int64_field(got, "mtime").unwrap_or(0L)))
     },
     release: fn(names : Array[String]) -> Result[Unit, String] {
@@ -288,16 +291,26 @@ fn DriveTransfers::run_steps_with_prot(self : DriveTransfers, prot : Array[Strin
           t.total = t.total + size - item.size
           item.size = size
         }
-        match drive_op_upload_with_prot(at.data, prot, viewer, t.to_root, to, id, t.at, size, bytes, false, t.anywhere, (at.now)()) {
+        if t.at < size && bytes.length() == 0 {
+          return Err(TransferFail::{ message: item.path + ": source ended before the file was complete", error_code: None })
+        }
+        let prev_at = t.at
+        match drive_op_upload_with_prot(at.data, prot, viewer, t.to_root, to, id, prev_at, size, bytes, false, t.anywhere, (at.now)()) {
           Ok((have, entry)) => {
-            t.copied = t.copied + have - t.at
+            t.copied = t.copied + have - prev_at
             t.at = have
             if entry.is_some() || t.at >= size { break }
+            if t.at <= prev_at {
+              return Err(TransferFail::{ message: item.path + ": upload made no progress", error_code: None })
+            }
           }
           // The station has less of it than this transfer thought (restarted before its last part was synced): from there.
           Err(e) if e.code == "upload_lost" && e.have.is_some() => {
             let have = e.have.unwrap_or(0L)
-            t.copied = t.copied - (t.at - have)
+            if have < 0L || have >= prev_at {
+              return Err(TransferFail::{ message: e.message, error_code: e.error_code })
+            }
+            t.copied = t.copied - (prev_at - have)
             t.at = have
             continue
           }

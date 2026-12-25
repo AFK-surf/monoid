@@ -8,10 +8,10 @@ import "utf16"
 
 // The workspace's own plugins as the made-up core says them (the `plugins` and `plugin` topics' shapes:
 // client/core-ts/src/shapes/plugins.ts), every one of them made up: five on Willow (ws1/st1) in each state a station
-// says, the workspace in safe mode and this device an owner's own trusted one. settings-plugins-resign: their registry
-// no owner signed (every plugin waits on it, as the core says them then); settings-plugins-member and
-// settings-plugin-member: this device a member's, which may change none of them. settings-plugins-offline and
-// settings-plugin-offline: Willow away, so the core holds nothing of them. settings-plugins-many: 70 of them, two pages.
+// says, the workspace in safe mode and this device an owner's own trusted one. settings-ws-plugins-resign: their registry
+// no owner signed (every plugin waits on it, as the core says them then); settings-ws-plugins-member and
+// settings-plugin-member: this device a member's, which may change none of them. settings-ws-plugins-offline and
+// settings-plugin-offline: Willow away, so the core holds nothing of them. settings-ws-plugins-many: 70 of them, two pages.
 
 ///|
 struct FixPlugin {
@@ -54,14 +54,18 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_signin_plugin, name: w("登录示例", "Sign-in view"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("用自己的账号登录，看自己是谁。", "Signs its person in with their own account and says who they are."), why: "", grants: [("net.http", ["https://api.example.com/*"], "Tier2Networked"), ("secret.signin", ["account", "Example", "example.com", "api.example.com"], "Tier2Networked"), ("ui.view", ["main_page", "Who am I"], "Tier1PureWorkspace")], traps: 0, views: [] })
   }
-  // (STILLFAIL_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, 实验性功能's `plugins` on: the pictures of
+  if fix_list_view(mode) {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: fix_list_plugin, name: w("草稿示例", "List view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("一页列表，点一行打开它的那一页。", "A page whose rows open a second page over it."), why: "", grants: [("ui.view", ["main_page", "Drafts"], "Tier1PureWorkspace")], traps: 0, views: [] })
+  }
+  // (STILLFAIL_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, the workspace's plugins on: the pictures of
   // 设置 › 插件 and a speech-to-text plugin's voice input)
   if fix_speech_plugins() {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.stt-batch", name: w("Whisper 本地转写", "Whisper, local"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: "", why: "", grants: [("net.http", ["http://127.0.0.1:8080/v1/audio/transcriptions"], "Tier2Networked")], traps: 0, views: [] })
     collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.stt-stream", name: w("实时语音转写", "Live transcription"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("说话时实时把语音转成文字。", "Turns speech into text as it is spoken."), why: "", grants: [("net.ws", ["wss://stt.example.com/v1/listen"], "Tier2Networked"), ("secret.inject", ["api_key", w("语音识别 API 密钥", "Speech-to-text API key"), "stt.example.com"], "Tier2Networked"), ("secret.inject", ["project_key", w("项目密钥", "Project key"), "stt.example.com"], "Tier2Networked")], traps: 0, views: [] })
   }
-  if mode.starts_with("settings-plugins-many") {
+  if mode.starts_with("settings-ws-plugins-many") {
     for i in 1..=65 {
       let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
       all.push(FixPlugin::{ id: "dev.example.tool-" + n, name: "Tool " + n, version: "1.0." + i.to_string(), tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: "", why: "", grants: [], traps: 0, views: [] })
@@ -89,10 +93,11 @@ fn fix_plugin_stt(id : String) -> Option[codec::Json] {
 }
 
 ///|
-/// Whether fixture `mode` begins with the workspace's plugins' switch on (实验性功能 `plugins`): their pages', but
-/// settings-plugins-off's and Bitwarden's own.
+/// Whether fixture `mode` begins with the workspace's plugins turned on for everyone in it (全员功能): their pages', an
+/// install's ask in a chat (but chat-plugin-off) and the pictures of speech-to-text plugins, not settings-plugins-off's
+/// and Bitwarden's own.
 fn fix_plugins_on(mode : String) -> Bool {
-  fix_plugin_views(mode) || mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden")
+  fix_speech_plugins() || fix_plugin_views(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") || mode.starts_with("settings-ws-plugins") || (mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden"))
 }
 
 ///|
@@ -101,9 +106,9 @@ let fix_view_plugin : String = "monoid.example.view-counter"
 
 ///|
 /// Whether fixture `mode` shows a plugin's view (plugin-view-…, settings-plugin-view…, or names one of the examples'): the
-/// counter among the plugins, 实验性功能's `plugins` on.
+/// counter among the plugins, the workspace's plugins on.
 pub fn fix_plugin_views(mode : String) -> Bool {
-  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin)
+  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin)
 }
 
 ///|
@@ -117,6 +122,16 @@ let fix_signin_granted : String = "[{\"key\":\"net.http\",\"params\":[\"https://
 /// Whether fixture `mode` has it: plugin-view-signin (its page as its rail's place, on a wide frame), or one naming it.
 fn fix_signin_view(mode : String) -> Bool {
   mode.starts_with("plugin-view-signin") || mode.contains(fix_signin_plugin)
+}
+
+///|
+/// The plugin whose page's rows open a second page over it (`pion/plugin_sdk/examples/view_list_demo`).
+let fix_list_plugin : String = "monoid.example.view-list"
+
+///|
+/// Whether fixture `mode` has it: plugin-view-list (its page as its rail's place, on a wide frame), or one naming it.
+fn fix_list_view(mode : String) -> Bool {
+  mode.starts_with("plugin-view-list") || mode.contains(fix_list_plugin)
 }
 
 ///|
@@ -144,6 +159,8 @@ pub fn fix_view_signin_call(mode : String, name : String, done : (Result[codec::
 fn fix_main_pages(id : String) -> Option[codec::Json] {
   if id == fix_signin_plugin {
     Some(codec::Json::Array([settings::obj([("id", settings::str("who")), ("title", settings::str("Who am I")), ("icon", settings::str("chart"))])]))
+  } else if id == fix_list_plugin {
+    Some(codec::Json::Array([settings::obj([("id", settings::str("drafts")), ("title", settings::str("Drafts")), ("icon", settings::str("file"))])]))
   } else {
     Option::None
   }
@@ -165,6 +182,8 @@ fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::
   let p = Some(params)
   let (manifest, wasm, granted) = if settings::text(p, "id") == fix_signin_plugin && fix_signin_view(mode) {
     (pfx::view_signin_manifest, pfx::view_signin_wasm_b64, fix_signin_granted)
+  } else if settings::text(p, "id") == fix_list_plugin && fix_list_view(mode) {
+    (pfx::view_list_manifest, pfx::view_list_wasm_b64, "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Drafts\"]}]")
   } else if settings::text(p, "id") == fix_view_plugin && fix_plugin_views(mode) {
     (pfx::view_counter_manifest, pfx::view_counter_wasm_b64, pfx::view_counter_granted)
   } else {
@@ -183,18 +202,18 @@ fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::
 ///|
 /// Whether the core holds nothing of the plugins in fixture `mode` (their station away since it was opened).
 fn fix_plugins_away(mode : String) -> Bool {
-  mode.starts_with("settings-plugins-offline") || mode.starts_with("settings-plugin-offline")
+  mode.starts_with("settings-ws-plugins-offline") || mode.starts_with("settings-plugin-offline")
 }
 
 ///|
 /// Whether fixture `mode` shows the plugins as a member sees them, or their registry no owner signed.
 fn fix_plugins_member(mode : String) -> Bool {
-  mode.starts_with("settings-plugins-member") || mode.starts_with("settings-plugin-member")
+  mode.starts_with("settings-ws-plugins-member") || mode.starts_with("settings-plugin-member")
 }
 
 ///|
 fn fix_plugins_resign(mode : String) -> Bool {
-  mode.starts_with("settings-plugins-resign")
+  mode.starts_with("settings-ws-plugins-resign")
 }
 
 ///|
@@ -284,7 +303,7 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       o.extend(fix_plugin_viewer(mode))
       o.push(("summary", settings::str(x.summary)))
       o.push(("why", settings::str(x.why)))
-      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
+      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else if x.id == fix_list_plugin { fix_view_sha(pfx::view_list_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
       o.push(("wasmSize", fix_num(48213)))
       // (the account who installed it, as the registry keeps it: a member's sub, 林's)
       o.push(("installedBy", settings::str("u1")))

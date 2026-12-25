@@ -316,32 +316,31 @@ test "session directory arguments: bounded prefix scans, the dirty journal in on
     for i in 0..<firsts.length() { pwd_insert(t, "u-" + i.to_string(), firsts[i] + "dir" + i.to_string() + "/ws", 10L + i.to_int64(), None) }
     Ok(())
   })
-  // Unready: wanted.
+  // Live-workspace fast path does not wait for `session_dir_rows` builder.
   match station_store::session_directory_arguments_with_need(db, ["node /fill/1/ws/a.js"], home) {
-    Ok((None, true)) => ()
-    _ => panic("an index not made wants its builder")
+    Ok((Some(m), false)) => debug_assert(m.get("node /fill/1/ws/a.js") == Some("fill-1"), "live path resolves immediately")
+    _ => panic("live workspace index should not wait for session_dir_rows builder")
   }
-  pwd_settle_dirs(db)
-  let firsts_rows = match db.all(station_store::SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(514)]) { Ok(r) => r; Err(e) => panic("firsts: " + e.message) }
+  let live_firsts_rows = match db.all(station_store::SESSION_DIR_LIVE_FIRSTS_SQL, [base_codec::json_int(514)]) { Ok(r) => r; Err(e) => panic("live firsts: " + e.message) }
   let seen : Array[String] = []
-  for r in firsts_rows { match sql_db::row_val(r, "ch") { Str(c) => seen.push(c); _ => () } }
+  for r in live_firsts_rows { match sql_db::row_val(r, "ch") { Str(c) => seen.push(c); _ => () } }
   debug_assert(seen.length() == firsts.length(), "each first character once: " + seen.length().to_string())
   // (in the index's order: `/` < `a` < CJK < U+D7FF < U+E000 < emoji < U+10FFFF)
   let order = ["/", "a", "b", "中", "\u{D7FF}", "\u{E000}", "\u{1F600}", "\u{10FFFF}"]
   for i in 0..<order.length() { debug_assert(seen[i] == order[i], "first " + i.to_string()) }
-  let plan = pwd_plan(db, station_store::SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(514)])
-  debug_assert(plan.contains("USING COVERING INDEX session_dir_root") && !plan.contains("SCAN session_dir_rows") && !plan.contains("SCAN sessions"), "seeks only: " + plan)
-  for sql in [station_store::SESSION_DIR_PREFIXES_SQL, station_store::SESSION_DIR_PREFIXES_D1_SQL] {
+  let live_plan = pwd_plan(db, station_store::SESSION_DIR_LIVE_FIRSTS_SQL, [base_codec::json_int(514)])
+  debug_assert(live_plan.contains("sessions_live_workspace") && !live_plan.contains("TEMP B-TREE"), "live firsts index only: " + live_plan)
+  for sql in [station_store::SESSION_DIR_LIVE_PREFIXES_SQL, station_store::SESSION_DIR_LIVE_PREFIXES_D1_SQL] {
     let prefixes = match db.all(sql, [base_codec::json_int(18)]) {
       Ok(rows) => rows
       Err(e) => panic(e.message)
     }
-    let expected = if sql == station_store::SESSION_DIR_PREFIXES_SQL { 18 } else { 9 }
-    debug_assert(prefixes.length() == expected, "bounded prefix scan")
+    let expected = if sql == station_store::SESSION_DIR_LIVE_PREFIXES_SQL { 18 } else { 9 }
+    debug_assert(prefixes.length() == expected, "bounded live prefix scan")
     let seeks = pwd_plan(db, sql, [base_codec::json_int(18)])
-    debug_assert(seeks.contains("USING COVERING INDEX session_dir_root") && !seeks.contains("SCAN session_dir_rows") && !seeks.contains("SCAN sessions") && !seeks.contains("TEMP B-TREE"), seeks)
+    debug_assert(seeks.contains("sessions_live_workspace") && !seeks.contains("TEMP B-TREE"), seeks)
   }
-  // A session not yet in the index (its first character in none of the rows) is found through the journal.
+  // Newly inserted live sessions are visible immediately without waiting for `session_dir_rows` or its builder.
   pwd_insert(db, "fresh", "ŝ/new/ws", 99L, None)
   pwd_insert(db, "fresh-2", "/data/fresh-2/ws", 98L, None)
   let lines = [
@@ -358,15 +357,13 @@ test "session directory arguments: bounded prefix scans, the dirty journal in on
   let mut shallow_asked = 0
   let mut prefixes_asked = 0
   let mut firsts_asked = 0
-  let mut initials_asked = 0
   let mut dirty_asked = 0
   let captured : Array[(String, Array[base_codec::Json])] = []
   db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
-    if sql == station_store::SESSION_DIR_PREFIXES_D1_SQL { shallow_asked += 1 }
-    if sql == station_store::SESSION_DIR_PREFIXES_SQL { prefixes_asked += 1 }
-    if sql == station_store::SESSION_DIR_FIRSTS_SQL { firsts_asked += 1 }
-    if sql.contains("root >= ?1 AND root < ?2") { initials_asked += 1 }
-    if sql == station_store::SESSION_DIR_DIRTY_WORKSPACES_SQL || sql.contains("FROM sessions WHERE key = ?1") { dirty_asked += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_PREFIXES_D1_SQL { shallow_asked += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_PREFIXES_SQL { prefixes_asked += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_FIRSTS_SQL { firsts_asked += 1 }
+    if sql == station_store::SESSION_DIR_DIRTY_SQL || sql == station_store::SESSION_DIR_DIRTY_WORKSPACES_SQL { dirty_asked += 1 }
     captured.push((sql, params))
   }))
   let (owners, wants) = match station_store::session_directory_arguments_with_need(db, lines, home) {
@@ -374,11 +371,11 @@ test "session directory arguments: bounded prefix scans, the dirty journal in on
     _ => panic("expected owners")
   }
   db.set_query_observer(None)
-  debug_assert(!wants, "a small journal wants no builder")
-  debug_assert(prefixes_asked == 1 && shallow_asked == 1 && firsts_asked == 0 && initials_asked == 0 && dirty_asked == 1, "two prefix scans and one journal read")
+  debug_assert(!wants, "live path never wants builder")
+  debug_assert(prefixes_asked == 1 && shallow_asked == 1 && firsts_asked == 0 && dirty_asked == 0, "two live prefix scans and zero journal reads")
   for c in captured {
     let p = pwd_plan(db, c.0, c.1)
-    debug_assert(!(p.contains("SCAN sessions") && !p.contains("USING INDEX")), "no scan of sessions: " + c.0 + " => " + p)
+    debug_assert(!(p.contains("SCAN sessions") && !p.contains("USING")), "no unindexed scan of sessions: " + c.0 + " => " + p)
   }
   debug_assert(owners.get(lines[0]) == Some("u-1"), "CJK")
   debug_assert(owners.get(lines[1]) == Some("u-2"), "four-byte")
@@ -386,8 +383,8 @@ test "session directory arguments: bounded prefix scans, the dirty journal in on
   debug_assert(owners.get(lines[3]) == Some("u-4"), "U+E000")
   debug_assert(owners.get(lines[4]) == Some("u-5"), "ASCII letter")
   debug_assert(owners.get(lines[5]) == Some("u-7"), "the letter after another")
-  debug_assert(owners.get(lines[6]) == Some("fresh"), "a journaled session's own first character")
-  debug_assert(owners.get(lines[7]) == Some("fresh-2"), "a journaled session")
+  debug_assert(owners.get(lines[6]) == Some("fresh"), "fresh session's own first character")
+  debug_assert(owners.get(lines[7]) == Some("fresh-2"), "fresh session")
   debug_assert(owners.get(lines[8]) == None, "none")
   // Lines past the bounds want no builder; a NUL, U+10FFFF in a line, too many characters likewise.
   debug_assert(station_store::session_directory_arguments_with_need(db, ["a\u{0}/b"], home) is Ok((None, false)), "NUL")
@@ -398,19 +395,40 @@ test "session directory arguments: bounded prefix scans, the dirty journal in on
   debug_assert(station_store::session_directory_arguments_with_need(db, [wide.to_string()], home) is Ok((None, false)), "more than 512 characters")
   let mut queries = 0
   db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
-    if sql == station_store::SESSION_DIR_ARGUMENTS_SQL { queries += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_ARGUMENTS_SQL { queries += 1 }
   }))
   match station_store::session_directory_arguments_with_need(db, ["x /usr/bin/z"], home) {
     Ok((Some(empty), false)) => debug_assert(empty.length() == 0 && queries == 0, "prune unrelated top-level directory")
     _ => panic("expected empty result")
   }
   db.set_query_observer(None)
-  // A journal past what is read over wants its builder.
+  // A burst of >64 new live sessions is still immediately visible without waiting for builder.
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<65 { pwd_insert(t, "burst-" + i.to_string(), "/burst/" + i.to_string(), 1L, None) }
+    for i in 0..<65 { pwd_insert(t, "burst-" + i.to_string(), "/burst/" + i.to_string() + "/ws", 100L + i.to_int64(), None) }
     Ok(())
   })
-  debug_assert(station_store::session_directory_arguments_with_need(db, lines, home) is Ok((None, true)), "dirty past 64 wants its builder")
+  match station_store::session_directory_arguments_with_need(db, ["run /burst/64/ws/cmd"], home) {
+    Ok((Some(m), false)) => debug_assert(m.get("run /burst/64/ws/cmd") == Some("burst-64"), "burst session visible immediately")
+    _ => panic("live workspace index should not block on burst > 64")
+  }
+  // Fallback path (legacy DB without `sessions_live_workspace`): `session_dir_rows` + dirty overlay still works.
+  debug_assert(db.exec("DROP INDEX sessions_live_workspace").is_ok(), "drop sessions_live_workspace for fallback check")
+  match station_store::session_directory_arguments_with_need(db, ["node /fill/1/ws/a.js"], home) {
+    Ok((None, true)) => ()
+    _ => panic("legacy fallback without session_dir_rows wants its builder")
+  }
+  pwd_settle_dirs(db)
+  let firsts_rows = match db.all(station_store::SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(514)]) { Ok(r) => r; Err(e) => panic("firsts: " + e.message) }
+  let seen_legacy : Array[String] = []
+  for r in firsts_rows { match sql_db::row_val(r, "ch") { Str(c) => seen_legacy.push(c); _ => () } }
+  debug_assert(seen_legacy.length() == firsts.length() + 1, "legacy each first character once")
+  let plan = pwd_plan(db, station_store::SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(514)])
+  debug_assert(plan.contains("USING COVERING INDEX session_dir_root") && !plan.contains("SCAN session_dir_rows") && !plan.contains("SCAN sessions"), "seeks only: " + plan)
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<65 { pwd_insert(t, "legacy-burst-" + i.to_string(), "/lburst/" + i.to_string(), 1L, None) }
+    Ok(())
+  })
+  debug_assert(station_store::session_directory_arguments_with_need(db, lines, home) is Ok((None, true)), "legacy dirty past 64 wants its builder")
   db.close()
 }
 
@@ -610,9 +628,9 @@ fn check_boundary_owners(roots : Array[String], shallow : Bool) -> Unit {
   let mut top = 0
   let mut firsts = 0
   db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
-    if sql == station_store::SESSION_DIR_PREFIXES_SQL { deep += 1 }
-    if sql == station_store::SESSION_DIR_PREFIXES_D1_SQL { top += 1 }
-    if sql == station_store::SESSION_DIR_FIRSTS_SQL { firsts += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_PREFIXES_SQL { deep += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_PREFIXES_D1_SQL { top += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_FIRSTS_SQL { firsts += 1 }
   }))
   let owners = match station_store::session_directory_arguments_with_need(db, lines, home) {
     Ok((Some(o), false)) => o
@@ -669,10 +687,10 @@ test "session directory arguments: prune system paths at both depths and fall ba
     let mut top = 0
     let mut prefixes = 0
     db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
-      if sql == station_store::SESSION_DIR_ARGUMENTS_SQL { args += 1 }
-      if sql == station_store::SESSION_DIR_FIRSTS_SQL { firsts += 1 }
-      if sql == station_store::SESSION_DIR_PREFIXES_SQL { prefixes += 1 }
-      if sql == station_store::SESSION_DIR_PREFIXES_D1_SQL { top += 1 }
+      if sql == station_store::SESSION_DIR_LIVE_ARGUMENTS_SQL { args += 1 }
+      if sql == station_store::SESSION_DIR_LIVE_FIRSTS_SQL { firsts += 1 }
+      if sql == station_store::SESSION_DIR_LIVE_PREFIXES_SQL { prefixes += 1 }
+      if sql == station_store::SESSION_DIR_LIVE_PREFIXES_D1_SQL { top += 1 }
     }))
     let owners = match station_store::session_directory_arguments_with_need(db, lines, "/home/me") {
       Ok((Some(o), false)) => o
@@ -689,4 +707,102 @@ test "session directory arguments: prune system paths at both depths and fall ba
     debug_assert(prefixes == 1 && top == expected_top, "prefix scan counts")
     db.close()
   }
+}
+
+test "session directory arguments: live workspace index ignores 5,000 archived rows and hotspot prefixes" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let home = "/home/me"
+  let hot = "/data/station/repos/monoid"
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<50 {
+      let ws = if i < 10 { hot } else { "/data/station/sessions/chat/c-" + i.to_string() + "/workspace" }
+      pwd_insert(t, "live-" + i.to_string(), ws, 1000L + i.to_int64(), None)
+    }
+    for i in 0..<5000 {
+      let ws = if i % 2 == 0 { hot } else { "/p" + (i % 25).to_string() + "/old/work/" + i.to_string() }
+      pwd_insert(t, "arch-" + i.to_string(), ws, i.to_int64(), Some(5000L + i.to_int64()))
+    }
+    Ok(())
+  })
+  let lines = [
+    "node /data/station/repos/monoid/index.js",
+    "sh /data/station/sessions/chat/c-42/workspace/run.sh",
+    "cat /p7/old/work/7/file.txt",
+    "ls /usr/bin/env",
+  ]
+  let mut deep = 0
+  let mut top = 0
+  let mut firsts = 0
+  let mut args = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql == station_store::SESSION_DIR_LIVE_PREFIXES_SQL { deep += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_PREFIXES_D1_SQL { top += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_FIRSTS_SQL { firsts += 1 }
+    if sql == station_store::SESSION_DIR_LIVE_ARGUMENTS_SQL { args += 1 }
+  }))
+  let owners = match station_store::session_directory_arguments_with_need(db, lines, home) {
+    Ok((Some(o), false)) => o
+    _ => panic("expected live workspace owners")
+  }
+  db.set_query_observer(None)
+  debug_assert(deep == 1 && top == 0 && firsts == 0 && args == 1, "archived prefixes must not overflow prefix scan")
+  debug_assert(owners.get(lines[0]) == Some("live-9"), "newest live owner on shared hot root")
+  debug_assert(owners.get(lines[1]) == Some("live-42"), "live session workspace")
+  debug_assert(owners.get(lines[2]) is None, "archived workspace must not match")
+  debug_assert(owners.get(lines[3]) is None, "system path must not match")
+  // Adding >64 new live sessions is visible immediately without waiting for builder.
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<70 {
+      pwd_insert(t, "new-live-" + i.to_string(), "/data/station/sessions/chat/new-" + i.to_string() + "/workspace", 2000L + i.to_int64(), None)
+    }
+    Ok(())
+  })
+  match station_store::session_directory_arguments_with_need(db, ["run /data/station/sessions/chat/new-69/workspace/a"], home) {
+    Ok((Some(m), false)) => debug_assert(m.get("run /data/station/sessions/chat/new-69/workspace/a") == Some("new-live-69"), "new live session visible without builder")
+    _ => panic("expected immediate visibility for >64 new live sessions")
+  }
+  db.close()
+}
+
+test "session directory lookup: session_at_dir wakes builder when unready or dirty > 64 with sessions_live_workspace active" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<35 {
+      pwd_insert(t, "s-" + i.to_string(), "/data/ws-" + i.to_string(), 100L + i.to_int64(), None)
+    }
+    Ok(())
+  })
+  debug_assert(db.has_schema("index", "sessions_live_workspace").unwrap_or(false), "sessions_live_workspace stays active")
+  let cache = ArchivedDirCache::new()
+  let h = ProcessWatchHandle::new(8)
+  let mut fired = 0
+  let on_need = fn() -> Unit {
+    fired += 1
+    h.signal_need_session_dir()
+  }
+  // 1. Missing session_dir_meta: signals builder and still returns fallback owner.
+  debug_assert(session_at_dir(db, "/data/ws-1/sub", cache, on_need_dir=on_need) == Some("s-1"), "fallback resolves s-1")
+  debug_assert(fired == 1, "unready lookup triggers on_need_dir")
+  debug_assert(h.next_need_session_dir(), "handle signalled need_session_dir when unready")
+  // 2. Settled index: resolves via session_directory_lookup without signalling builder.
+  pwd_settle_dirs(db)
+  debug_assert(session_at_dir(db, "/data/ws-2/sub", cache, on_need_dir=on_need) == Some("s-2"), "indexed lookup resolves s-2")
+  debug_assert(fired == 1, "settled lookup does not trigger on_need_dir")
+  // 3. Dirty journal > 64: signals builder again, then stops signalling once settled.
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<65 {
+      pwd_insert(t, "dirty-" + i.to_string(), "/data/dirty-" + i.to_string(), 200L + i.to_int64(), None)
+    }
+    Ok(())
+  })
+  debug_assert(session_at_dir(db, "/data/dirty-64/sub", cache, on_need_dir=on_need) == Some("dirty-64"), "dirty fallback resolves dirty-64")
+  debug_assert(fired == 2, "dirty > 64 triggers on_need_dir")
+  debug_assert(h.next_need_session_dir(), "handle signalled need_session_dir when dirty > 64")
+  pwd_settle_dirs(db)
+  debug_assert(session_at_dir(db, "/data/dirty-64/sub", cache, on_need_dir=on_need) == Some("dirty-64"), "re-settled lookup resolves dirty-64")
+  debug_assert(fired == 2, "re-settled lookup does not trigger on_need_dir")
+  h.stop()
+  db.close()
 }

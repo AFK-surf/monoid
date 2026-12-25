@@ -465,21 +465,34 @@ fn ts_cells(text : String) -> Array[Array[TermCell]] {
   lines
 }
 
-fn ts_run_json(text : String, s : TermStyle) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = [("text", base_codec::json_str(text))]
+fn ts_run(kb : StringBuilder, text : String, s : TermStyle) -> core_bus::TypedJobLogRun {
+  kb.write_string(text.length().to_string() + ":" + text)
+  let mut fg = ""
+  let mut bg = ""
+  let mut bold = false
+  let mut dim = false
+  let mut italic = false
+  let mut underline = false
   for k in s.keys {
+    kb.write_char('\u{1}')
+    kb.write_string(k)
     match k {
-      "fg" => match s.fg { Some(c) => out.push(("fg", base_codec::json_str(c))); None => () }
-      "bg" => match s.bg { Some(c) => out.push(("bg", base_codec::json_str(c))); None => () }
-      _ => out.push((k, base_codec::json_bool(true)))
+      "fg" => { fg = s.fg.unwrap_or(""); kb.write_string("=" + fg) }
+      "bg" => { bg = s.bg.unwrap_or(""); kb.write_string("=" + bg) }
+      "bold" => bold = true
+      "dim" => dim = true
+      "italic" => italic = true
+      "underline" => underline = true
+      _ => ()
     }
   }
-  base_codec::json_obj(out)
+  core_bus::TypedJobLogRun::{ text, fg, bg, bold, dim, italic, underline }
 }
 
-/// The text as shown a line at a time, each line its runs of one style (`terminalLines`).
-pub fn terminal_lines(text : String) -> Array[Array[base_codec::Json]] {
-  let out : Array[Array[base_codec::Json]] = []
+/// The text as shown a line at a time, each line its runs and its SGR-order-sensitive `(key, words)` overlap pair (`terminalLines`).
+pub fn terminal_lines_keyed(text : String) -> (Array[core_bus::Rows[core_bus::TypedJobLogRun]], Array[(String, String)]) {
+  let out : Array[core_bus::Rows[core_bus::TypedJobLogRun]] = []
+  let overlap : Array[(String, String)] = []
   for cells in ts_cells(text) {
     let runs : Array[(StringBuilder, TermStyle)] = []
     for cell in cells {
@@ -495,37 +508,33 @@ pub fn terminal_lines(text : String) -> Array[Array[base_codec::Json]] {
       sb.write_string(cell.ch)
       runs.push((sb, cell.style))
     }
-    let line : Array[base_codec::Json] = []
-    for r in runs {
-      let (sb, st) = r
-      line.push(ts_run_json(sb.to_string(), st))
+    let line : Array[core_bus::TypedJobLogRun] = Array::with_capacity(runs.length())
+    let kb = StringBuilder::new()
+    let wb = StringBuilder::new()
+    kb.write_char('[')
+    for i in 0..<runs.length() {
+      if i > 0 { kb.write_char(',') }
+      let (sb, st) = runs[i]
+      let s = sb.to_string()
+      wb.write_string(s)
+      line.push(ts_run(kb, s, st))
     }
-    out.push(line)
+    kb.write_char(']')
+    out.push(core_bus::Rows::of(line))
+    overlap.push((kb.to_string(), wb.to_string()))
   }
-  out
+  (out, overlap)
+}
+
+/// The text as shown a line at a time, each line its runs of one style (`terminalLines`).
+pub fn terminal_lines(text : String) -> Array[core_bus::Rows[core_bus::TypedJobLogRun]] {
+  terminal_lines_keyed(text).0
 }
 
 // ── log-lines.ts ──
 
-/// A line's words, its runs' text together.
-fn ll_words(line : Array[base_codec::Json]) -> String {
-  let sb = StringBuilder::new()
-  for r in line {
-    match cj_text(r, "text") {
-      Some(t) => sb.write_string(t)
-      None => ()
-    }
-  }
-  sb.to_string()
-}
-
-fn ll_key(line : Array[base_codec::Json]) -> String {
-  base_codec::json_stringify(base_codec::json_arr(line))
-}
-
 /// A read starting within a character can leave several leading U+FFFDs (EF BF BD in UTF-8).
-fn ll_cut(line : Array[base_codec::Json]) -> String {
-  let w = ll_words(line)
+fn ll_cut(w : String) -> String {
   let mut i = 0
   while i + 3 <= w.length() && w.code_unit_at(i) == 0xEF && w.code_unit_at(i + 1) == 0xBF && w.code_unit_at(i + 2) == 0xBD {
     i += 3
@@ -534,119 +543,125 @@ fn ll_cut(line : Array[base_codec::Json]) -> String {
 }
 
 /// The longest exact interior ending just before the old last line and the KMP links to all shorter ones.
-fn ll_interiors(was : Array[Array[base_codec::Json]], next : Array[Array[base_codec::Json]], size : Int) -> (Int, Array[Int]) {
+fn ll_interiors(was : Array[(String, String)], next : Array[(String, String)], size : Int) -> (Int, Array[Int]) {
   let pattern : Array[String] = Array::with_capacity(size)
   let failure : Array[Int] = Array::with_capacity(size)
   let advance = fn(start : Int, value : String) -> Int {
     let mut matched = start
     while value != pattern[matched] {
-      if matched == 0 {
-        return 0
-      }
+      if matched == 0 { return 0 }
       matched = failure[matched - 1]
     }
     matched + 1
   }
   for i in 0..<size {
-    let value = ll_key(next[i + 1])
+    let value = next[i + 1].0
     pattern.push(value)
     failure.push(if i == 0 { 0 } else { advance(failure[i - 1], value) })
   }
   let mut matched = 0
   for i in (was.length() - 1 - size)..<(was.length() - 1) {
-    matched = advance(matched, ll_key(was[i]))
+    matched = advance(matched, was[i].0)
   }
   (matched, failure)
 }
 
 /// The number the first of `next`'s lines has, given the lines said before of the same log (`firstNumber`).
-pub fn log_first_number(old : Option[(Double, Array[Array[base_codec::Json]])], next : Array[Array[base_codec::Json]]) -> Double {
-  let (from, was) = match old {
-    Some(o) => o
-    None => return 0.0
-  }
+pub fn log_first_number(old : Option[(Double, Array[(String, String)])], next : Array[(String, String)]) -> Double {
+  let (from, was) = match old { Some(o) => o; None => return 0.0 }
   let n = was.length()
   let mut k = if n < next.length() { n } else { next.length() }
-  if k == 0 {
-    return from + n.to_double()
-  }
-  let head = ll_key(next[0])
+  if k == 0 { return from + n.to_double() }
+  let head = next[0].0
   let mut cut : Option[String] = None
   let mut tried = false
   let mut failure : Option[Array[Int]] = None
   while k >= 2 {
     let i = n - k
-    let mut ok = ll_key(was[i]) == head
+    let mut ok = was[i].0 == head
     if !ok {
-      if cut.is_none() {
-        cut = Some(ll_cut(next[0]))
-      }
+      if cut.is_none() { cut = Some(ll_cut(next[0].1)) }
       let suffix = cut.unwrap_or("")
-      ok = suffix.length() > 0 && ll_words(was[i]).ends_with(suffix)
+      ok = suffix.length() > 0 && was[i].1.ends_with(suffix)
     }
     if ok {
-      if failure.is_some() {
-        return from + i.to_double()
-      }
+      if failure.is_some() { return from + i.to_double() }
       // Only index a second plausible start with at least two interior lines.
       if tried && k >= 4 {
         let size = k - 2
         let (matched, links) = ll_interiors(was, next, size)
-        if matched == size {
-          return from + i.to_double()
-        }
+        if matched == size { return from + i.to_double() }
         failure = Some(links)
         k = matched + 2
         continue
       }
       let mut j = 1
-      while j < k - 1 && ll_key(was[i + j]) == ll_key(next[j]) {
-        j += 1
-      }
-      if j == k - 1 {
-        return from + i.to_double()
-      }
+      while j < k - 1 && was[i + j].0 == next[j].0 { j += 1 }
+      if j == k - 1 { return from + i.to_double() }
       tried = true
     }
-    if k == 2 {
-      break
-    }
-    k = match failure {
-      Some(links) => links[k - 3] + 2
-      None => k - 1
-    }
+    if k == 2 { break }
+    k = match failure { Some(links) => links[k - 3] + 2; None => k - 1 }
   }
   let last = was[n - 1]
-  if ll_key(last) == head {
-    return from + (n - 1).to_double()
-  }
-  let prefix = ll_words(last)
-  if prefix.length() > 0 && ll_words(next[0]).starts_with(prefix) {
-    return from + (n - 1).to_double()
-  }
+  if last.0 == head { return from + (n - 1).to_double() }
+  let prefix = last.1
+  if prefix.length() > 0 && next[0].1.starts_with(prefix) { return from + (n - 1).to_double() }
   from + n.to_double()
 }
 
-/// What the link keeps of a job's log as its station says it now (`logged`): `{text, outputAt, from}`.
-pub fn log_logged(was : Option[base_codec::Json], text : String, output_at : base_codec::Json) -> base_codec::Json {
-  let old = match was {
-    Some(w) => match cj_get(w, "text") {
-      Some(base_codec::Json::Str(t)) => {
-        let from = match cj_num(w, "from") {
-          Some(f) => f
-          None => 0.0
-        }
-        Some((from, terminal_lines(t)))
-      }
-      _ => None
-    }
-    None => None
+/// A job's log kept in memory with its overlap `(key, words)` pairs and first line's number (`logged`).
+pub struct JobLogKept {
+  pub overlap : Array[(String, String)]
+  pub output_at : Option[Int64]
+  pub from : Double
+  pub last : Option[String]
+  pub lines : core_bus::Rows[core_bus::TypedJobLogLine]
+}
+
+fn jl_i54_opt(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(d, _) if d.is_finite() && d > 0.0 && d <= 9007199254740991.0 => Some(d.floor().to_int64())
+    _ => None
   }
-  base_codec::json_obj([
-    ("text", base_codec::json_str(text)),
-    ("outputAt", output_at),
-    ("from", base_codec::json_num(log_first_number(old, terminal_lines(text)))),
-  ])
+}
+
+fn jl_line_n(d : Double) -> Int {
+  if !d.is_finite() || d < 0.0 { 0 } else if d > 2147483647.0 { 2147483647 } else { d.floor().to_int() }
+}
+
+/// What the link keeps of a job's log as its station says it now (`logged`), reusing unchanged `TypedJobLogLine`s.
+pub fn log_logged(was : Option[JobLogKept], text : String, output_at : base_codec::Json) -> JobLogKept {
+  let (parsed, overlap) = terminal_lines_keyed(text)
+  let old_overlap = match was { Some(w) => Some((w.from, w.overlap)); None => None }
+  let from = log_first_number(old_overlap, overlap)
+  let prev_by_n : Map[Int, core_bus::TypedJobLogLine] = Map::new()
+  match was {
+    Some(w) => { for l in w.lines.items { prev_by_n.set(l.n, l) } }
+    None => ()
+  }
+  let lines : Array[core_bus::TypedJobLogLine] = Array::with_capacity(parsed.length())
+  for i in 0..<parsed.length() {
+    let n = jl_line_n(from + i.to_double())
+    let runs = parsed[i]
+    lines.push(match prev_by_n.get(n) {
+      Some(p) if p.runs == runs => p
+      _ => core_bus::TypedJobLogLine::{ n, runs }
+    })
+  }
+  let mut last = ""
+  let mut i = overlap.length() - 1
+  while i >= 0 && last.length() == 0 {
+    last = js_trim(overlap[i].1)
+    i -= 1
+  }
+  JobLogKept::{
+    overlap,
+    output_at: jl_i54_opt(output_at),
+    from,
+    last: if last.length() > 0 { Some(last) } else { None },
+    lines: core_bus::Rows::of(lines),
+  }
 }
 
 /// A time span in words (`jobs.ts` `span`).
@@ -672,55 +687,21 @@ pub fn job_ago(at : Double, now : Double, lang : String) -> String {
   i18n::tr(lang, "core-logic.jobs.ago", args=[("span", job_span(now - at, lang))])
 }
 
-/// A job's log as it goes out (`jobs.ts` `log`): its lines numbered from its first's (`from`), the last line with words
-/// (`last`) and when it last wrote (`said`); `asked` 1 sends no lines.
-pub fn job_log_shown(value : base_codec::Json, now : Double, asked : Double, lang : String) -> base_codec::Json {
-  if !cj_is_obj(value) {
-    return value
-  }
-  match (cj_get(value, "text"), cj_get(value, "lines")) {
-    (Some(base_codec::Json::Str(_)), _) => ()
-    (_, Some(base_codec::Json::Arr(_))) => return value
-    _ => ()
-  }
-  let all = terminal_lines(match cj_text(value, "text") { Some(t) => t; None => "" })
-  let from = match cj_num(value, "from") {
-    Some(f) => f
-    None => 0.0
-  }
-  let mut last = ""
-  let mut i = all.length() - 1
-  while i >= 0 && last.length() == 0 {
-    last = js_trim(ll_words(all[i]))
-    i -= 1
-  }
-  let at = match cj_num(value, "outputAt") {
-    Some(v) => if v > 0.0 { Some(v) } else { None }
-    None => None
-  }
-  let out : Array[(String, base_codec::Json)] = []
-  for kv in cj_fields(value) {
-    let (k, _) = kv
-    if k != "text" && k != "runs" && k != "from" && k != "lines" {
-      out.push(kv)
-    }
-  }
-  if asked != 1.0 {
-    let lines : Array[base_codec::Json] = []
-    for n in 0..<all.length() {
-      lines.push(base_codec::json_obj([("n", base_codec::json_num(from + n.to_double())), ("runs", base_codec::json_arr(all[n]))]))
-    }
-    out.push(("lines", base_codec::json_arr(lines)))
-  }
-  if last.length() > 0 {
-    out.push(("last", base_codec::json_str(last)))
-  }
-  if at.is_some() || last.length() > 0 {
-    let said = match at {
+/// A job's log as a typed view (`jobs.ts` `log`): `asked` 1 omits `lines`.
+pub fn job_log_view(kept : JobLogKept, now : Double, asked : Double, lang : String) -> core_bus::TypedJobLogView {
+  let said = if kept.output_at.is_some() || kept.last.is_some() {
+    Some(match kept.output_at {
       None => i18n::tr(lang, "core-logic.jobs.output")
-      Some(a) => i18n::tr(lang, "core-logic.jobs.output_at", args=[("ago", job_ago(a, now, lang))])
-    }
-    out.push(("said", base_codec::json_str(said)))
+      Some(a) => i18n::tr(lang, "core-logic.jobs.output_at", args=[("ago", job_ago(a.to_double(), now, lang))])
+    })
+  } else {
+    None
   }
-  base_codec::json_obj(out)
+  core_bus::TypedJobLogView::{
+    lines: if asked == 1.0 { None } else { Some(kept.lines) },
+    output_at: kept.output_at,
+    state: None,
+    last: kept.last,
+    said,
+  }
 }

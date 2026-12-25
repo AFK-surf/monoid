@@ -34,7 +34,7 @@ import "wasm_vm"
 // is touched.
 //
 // Before its module is audited or compiled, the view's API (`views.sidebar_applet`, `plugin_proto`'s surface_api.pion) is held to
-// what this app speaks, its alphas only while 实验性功能's `plugins` is on (plugin_view_api): one built for a newer app,
+// what this app speaks, its alphas only while its workspace's plugins are on (plugin_view_api): one built for a newer app,
 // an older one, or an experiment turned off stops it at once (`api_host_too_old`, `api_plugin_too_old`,
 // `api_alpha_disabled`), no module compiled, no memory held. `OP_UI_INIT` tells it what it runs under: `hostApi` (the
 // version both speak) and `capabilities` (plugin_view_capabilities), each a field a view built before may ignore.
@@ -96,6 +96,8 @@ pub struct PluginView {
   owner : String
   ws : String
   station : String
+  /// The window it is shown in, by its shell: its pages, its state and what it has under way are that window's alone.
+  shell : Int
   /// What its requests are asked through, as the page showing it has it.
   mut src : Option[Source]
   /// The manifest slot this view runs under (`sidebar_applet` or `main_page`).
@@ -131,6 +133,8 @@ pub struct PluginView {
   pub embed : signals::Signal[PluginViewEmbed]
   /// The view's title as its manifest says it.
   pub title : signals::Signal[String]
+  /// Its two pages, one over the other (plugin_view_pages.pion).
+  pages : PluginPages
   /// What it asked for that was refused (`ui_draft`, `kv_put`, …), the latest 16.
   pub refused : Array[String]
   /// What it logged, the latest 16.
@@ -165,25 +169,44 @@ fn plugin_view_owner(ws : String) -> String {
 }
 
 ///|
+/// The views `goes` names stopped (`why`) and forgotten, then `last` done with each. They are out of plugin_views before
+/// the first stops: a page still there, built again as one stops, begins its own anew, which is not let go of with them.
+fn plugin_views_let_go(goes : (PluginView) -> Bool, why : String, last : (PluginView) -> Unit) -> Unit {
+  let gone : Array[PluginView] = []
+  collections::arr_retain(plugin_views, fn(v) {
+    let go = goes(v)
+    if go { gone.push(v) }
+    !go
+  })
+  for v in gone {
+    plugin_view_stop(v, why)
+    last(v)
+  }
+}
+
+///|
 /// The views of account `owner` ("" for any), of workspace `ws` alone where said, stopped and forgotten with all they
 /// showed: signed out, or the workspace another account's.
 fn plugin_views_owner_left(owner : String, ws : String) -> Unit {
-  collections::arr_retain(plugin_views, fn(v) {
-    if (owner != "" && v.owner != owner) || (ws != "" && v.ws != ws) {
-      return true
-    }
-    plugin_view_stop(v, "")
+  plugin_views_let_go(fn(v) { (owner == "" || v.owner == owner) && (ws == "" || v.ws == ws) }, "", fn(v) {
     v.store.root_sig.set(codec::Json::Null)
     v.store.signals.clear()
-    false
   })
 }
 
 ///|
-/// The view `view` of plugin `plugin` of station `station` in workspace `ws`, made where it is not yet.
+/// The views of window `shell` stopped and forgotten: it closed.
+fn plugin_views_window_gone(shell : Int) -> Unit {
+  plugin_views_let_go(fn(v) { v.shell == shell }, "", fn(_) { () })
+}
+
+///|
+/// The view `view` of plugin `plugin` of station `station` in workspace `ws`, as the window in place has it, made where
+/// it is not yet.
 pub fn plugin_view_of(ws : String, station : String, plugin : String, view : String) -> PluginView {
   let owner = plugin_view_owner(ws)
-  let key = "plugin/" + owner + "/" + ws + "/" + station + "/" + plugin + "/" + view
+  let shell = current_shell()
+  let key = "plugin/" + (if shell == 0 { "" } else { "window-" + shell.to_string() + "/" }) + owner + "/" + ws + "/" + station + "/" + plugin + "/" + view
   for v in plugin_views {
     if v.key == key {
       return v
@@ -225,6 +248,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     owner,
     ws,
     station,
+    shell,
     src: Option::None,
     slot: "sidebar_applet",
     sha: "",
@@ -245,22 +269,28 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     state: signals::signal(PluginViewState::Loading),
     embed: signals::signal(PluginViewEmbed::None),
     title: signals::signal(""),
+    pages: plugin_pages_new(),
     refused: [],
     logs: [],
   }
-  store.on_event = Some(fn(ev) { plugin_view_event(v, ev) })
+  store.on_event = Some(fn(ev) {
+    plugin_view_event(v, ev, plugin_pages_pressed(v))
+  })
   plugin_views.push(v)
   v
 }
 
 ///|
-/// Every view stopped and let go of (实验性功能's `plugins` turned off, a run's end, tests): one a page still holds
+/// The views of every workspace whose plugins are off now (plugins_on) stopped and let go of.
+pub fn plugin_views_off() -> Unit {
+  plugin_views_let_go(fn(v) { !signals::untracked(fn() { plugins_on(v.ws) }) }, "disabled", fn(_) { () })
+}
+
+///|
+/// Every view stopped and let go of (a run's end, tests): one a page still holds
 /// never begins again.
 pub fn plugin_views_clear() -> Unit {
-  for v in plugin_views {
-    plugin_view_stop(v, "disabled")
-  }
-  plugin_views.clear()
+  plugin_views_let_go(fn(_) { true }, "disabled", fn(_) { () })
 }
 
 ///|
@@ -318,6 +348,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.asked = ""
   v.api_refused = ""
   v.embed.set(PluginViewEmbed::None)
+  plugin_pages_reset(v)
   v.state.set(PluginViewState::Stopped(why))
 }
 
@@ -359,6 +390,7 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
   pv_cut(v)
   plugin_view_drop(v)
   v.embed.set(PluginViewEmbed::None)
+  plugin_pages_reset(v)
   match pv_check(v, sha, manifest_text, granted, bytes) {
     // (one plugin_view_follow keeps, so the same entry is not asked for again while it is the one named)
     Err(PvRefused::Api(code)) => {
@@ -377,16 +409,16 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
       v.released = false
     }
   }
-  pv_run(v, proto::OP_UI_INIT, pv_init_fields(v))
+  pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0)
 }
 
 ///|
 /// What a view of `slot` (`sidebar_applet` or `main_page`) may run under here: `Ok` the API version both speak, else
 /// the refusal's code (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while
-/// 实验性功能's `plugins` is on.
-pub fn plugin_view_api_for(m : proto::Manifest, slot : String) -> Result[String, String] {
+/// workspace `ws`'s plugins are on (plugins_on).
+pub fn plugin_view_api_for(m : proto::Manifest, slot : String, ws : String) -> Result[String, String] {
   let point = "views." + slot
-  plugin_view_api_for_with(m, point, proto::api_supports_of(point), plugins_feature.untracked())
+  plugin_view_api_for_with(m, point, proto::api_supports_of(point), signals::untracked(fn() { plugins_on(ws) }))
 }
 
 ///|
@@ -405,9 +437,10 @@ pub fn plugin_view_api_for_with(m : proto::Manifest, point : String, supported :
 
 ///|
 /// What a sidebar applet's view may run under here: `Ok` the API version both speak, else the refusal's code
-/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while 实验性功能's `plugins` is on.
-pub fn plugin_view_api(m : proto::Manifest) -> Result[String, String] {
-  plugin_view_api_for(m, "sidebar_applet")
+/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while workspace
+/// `ws`'s plugins are on.
+pub fn plugin_view_api(m : proto::Manifest, ws : String) -> Result[String, String] {
+  plugin_view_api_for(m, "sidebar_applet", ws)
 }
 
 ///|
@@ -424,7 +457,7 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
   let fields = [("state", pv_state_proto(v))]
   match v.manifest {
     Some(m) =>
-    match plugin_view_api_for(m, v.slot) {
+    match plugin_view_api_for(m, v.slot, v.ws) {
       Ok(api) => fields.push(("hostApi", proto::js(api)))
       Err(_) => ()
     }
@@ -466,7 +499,7 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
 /// A view that did not open (Unopened) asked again for its tree.
 pub fn plugin_view_retry(v : PluginView) -> Unit {
   if v.state.untracked() is PluginViewState::Unopened(_) && v.bytes is Some(_) {
-    pv_run(v, proto::OP_UI_INIT, pv_init_fields(v)) |> ignore
+    pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0) |> ignore
   }
 }
 
@@ -496,7 +529,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   let check_slot = if slot != "" { slot } else { "sidebar_applet" }
   // (its API before its module is audited or its title said: one built for a newer app may import what this one
   // does not serve)
-  match plugin_view_api_for(asked, check_slot) {
+  match plugin_view_api_for(asked, check_slot, v.ws) {
     Err(code) => return Err(PvRefused::Api(code))
     Ok(_) => ()
   }
@@ -775,10 +808,10 @@ fn pv_stage() -> PvStage {
 }
 
 ///|
-/// Runs `op` with `fields` (and `nowMs`) as a press of its own.
-fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)]) -> Result[Unit, String] {
+/// Runs `op` with `fields` (and `nowMs`) as a chain of its own, `press` the person's it is of (0: none).
+fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)], press : Int) -> Result[Unit, String] {
   fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
-  pv_go(v, pv_chain(op), op, proto::json_text(proto::obj(fields)))
+  pv_go(v, pv_chain(op, press), op, proto::json_text(proto::obj(fields)))
 }
 
 ///|
@@ -793,7 +826,7 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
   let stage = pv_stage()
   match pv_steps(v, c, m, bytes, stage, op, req) {
     Ok(_) => {
-      pv_shown(v, stage)
+      pv_shown(v, stage, c.press)
       c.shown = true
       v.state.set(PluginViewState::Live)
       pv_send(v, c, stage.asks)
@@ -966,8 +999,8 @@ fn pv_put_all(into : collections::OrderedMap[String, codec::Json], from : collec
 }
 
 ///|
-/// What a press staged, shown: its state, then its tree.
-fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
+/// What a step staged, shown: its state, then its tree. `press`: the person's press it is of (0: none).
+fn pv_shown(v : PluginView, stage : PvStage, press : Int) -> Unit {
   // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
   // key: a key let go of after one added would make the one between too large)
   viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
@@ -977,6 +1010,9 @@ fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
       v.store.tree_ver.set(v.store.tree_ver.untracked() + 1)
     }
     _ => ()
+  }
+  if stage.root is Some(root) {
+    plugin_pages_said(v, root, press)
   }
   match stage.embed {
     Some(emb) =>
@@ -999,8 +1035,9 @@ fn pv_codec(j : proto::Json) -> codec::Json {
 }
 
 ///|
-/// A press in the view (viz_run_action_map's event): its `OP_UI_EVENT`, the view's state beside it.
-fn plugin_view_event(v : PluginView, ev : codec::Json) -> Unit {
+/// What happened in the view (viz_run_action_map's event for press `press` of the person's, or the app's own for none,
+/// 0): its `OP_UI_EVENT`, the view's state beside it.
+fn plugin_view_event(v : PluginView, ev : codec::Json, press : Int) -> Unit {
   match v.state.untracked() {
     PluginViewState::Live | PluginViewState::Failed(_) => ()
     _ => return
@@ -1016,7 +1053,7 @@ fn plugin_view_event(v : PluginView, ev : codec::Json) -> Unit {
     }
   }
   fields.push(("state", pv_state_proto(v)))
-  pv_run(v, proto::OP_UI_EVENT, [("event", proto::Json::Obj(fields))]) |> ignore
+  pv_run(v, proto::OP_UI_EVENT, [("event", proto::Json::Obj(fields))], press) |> ignore
 }
 
 ///|

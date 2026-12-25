@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "settings"
 import "sfapp"
 import "sfbase"
 import "sfdesk"
@@ -9,7 +10,7 @@ import "ui"
 
 // A workspace plugin's sidebar applet in the app (sfbase's plugin_view_node over the made-up core, the counter's real
 // module through `plugin.module`): a narrow screen's page of it from its plugin's page, the wide frame's sidebar of its
-// rail's place, stopping as its plugin may no longer run, and nothing of it, read or drawn, with 实验性功能's `plugins`
+// rail's place, stopping as its plugin may no longer run, and nothing of it, read or drawn, with the workspace's plugins
 // off.
 
 let pvw_plugin : String = "monoid.example.view-counter"
@@ -207,7 +208,7 @@ test "plugin views: the same module installed again with another manifest is loa
 }
 
 ///|
-test "plugin views: 实验性功能's plugins off (the default), the rail and sidebar read nothing of plugins and show none" {
+test "plugin views: the workspace's plugins off (the default), the rail and sidebar read nothing of plugins and show none" {
   let asked : Array[String] = []
   let calls : Array[String] = []
   let (t, src) = pvw_tester("home", 1440.0, asked, calls)
@@ -223,7 +224,7 @@ test "plugin views: plugins turned off with a view's page open stops it for good
   let (t, src) = pvw_tester("settings-plugin-view:st1#" + pvw_plugin + "/counter", 390.0, asked, calls)
   let v = pvw_view()
   if v.state.untracked() != sfbase::PluginViewState::Live || sfbase::plugin_view_memory(v) == 0L { panic("live before") }
-  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
+  (src.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
   asked.clear()
   calls.clear()
   t.draw()
@@ -292,7 +293,7 @@ test "plugin views: another place of the rail gone to, the applet is gone from t
 
 ///|
 fn pvw_plugins_off(src : sfbase::Source) -> Unit {
-  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
+  (src.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
 }
 
 ///|
@@ -616,4 +617,162 @@ test "plugin views: a plugin's page says whose account it uses and where it goes
   let (t, _) = pvw_tester("settings-plugin:st1#monoid.example.view-signin", 390.0, [], [])
   if !pvw_said(t).contains("使用各人自己的账号") || !pvw_said(t).contains("api.example.com") { panic("its permissions: " + pvw_said(t)) }
   if !(pvw_audit(t) == []) { panic("audit: " + pvw_audit(t).join(" ; ")) }
+}
+
+///|
+test "plugin views: on a phone, Settings > Plugins lists main_page views by title and opens them" {
+  let rewrite_json = fn(j : codec::Json) -> codec::Json {
+    let s = j.stringify()
+    if !s.contains(pvw_plugin) { return j }
+    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"title\":\"计数主视图\",\"icon\":\"chart\"}]")
+    match codec::parse_json(s2) {
+      Ok(v) => v
+      Err(_) => j
+    }
+  }
+  let base_fx = sffixture::fixture("settings-plugin:st1#" + pvw_plugin)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base_fx,
+    topic_read: fn(name, params) {
+      let r = (base_fx.topic_read)(name, params)
+      if name == "plugins" || name == "plugin" {
+        match r.value {
+          Some(v) => sfbase::Topic::{ ..r, value: Some(rewrite_json(v)) }
+          Option::None => r
+        }
+      } else {
+        r
+      }
+    },
+    read_bytes: fn(name, params, done) {
+      (base_fx.read_bytes)(name, params, fn(res) {
+        match res {
+          Ok((said, bytes)) =>
+          if name == "plugin.module" {
+            let mut s = said.stringify()
+            while s.contains("sidebar_applet") {
+              s = s.replace("sidebar_applet", "main_page")
+            }
+            match codec::parse_json(s) {
+              Ok(j) => done(Ok((j, bytes)))
+              Err(_) => panic("rewrite main_page manifest")
+            }
+          } else {
+            done(Ok((said, bytes)))
+          }
+          Err(e) => done(Err(e))
+        }
+      })
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:620@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugin:st1#" + pvw_plugin, src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("视图") is Option::None || t.find("计数主视图") is Option::None { panic("phone plugin detail lists main_page title: " + pvw_said(t)) }
+  t.tap_text("计数主视图")
+  t.run_for(ui::move_most_ms)
+  for w in ["计数", "+1", "重置"] {
+    if t.find(w) is Option::None { panic("phone main_page content rendered: " + w + ": " + pvw_said(t)) }
+  }
+  let bad = pvw_audit(t)
+  if bad.length() > 0 { panic("phone main_page layout audit: " + bad.join("; ")) }
+}
+
+let pvw_list_page : String = "settings-plugin-view:st1#monoid.example.view-list/drafts"
+
+fn pvw_list() -> sfbase::PluginView {
+  sfbase::plugin_view_of("ws1", "st1", "monoid.example.view-list", "drafts")
+}
+
+/// The pages of the app's stack that are the list's second.
+fn pvw_layers() -> Int {
+  collections::arr_filter(signals::untracked(fn() { sfbase::app.nav.pages() }), fn(p) { p is sfbase::Page::Setting(settings::Route::WorkspacePluginLayer(_, _)) }).length()
+}
+
+/// On the list alone: no second page on the stack nor open, its rows shown.
+fn pvw_on_list(t : ui::Tester, at : String) -> Unit {
+  t.run_for(ui::move_most_ms)
+  if pvw_layers() != 0 || sfbase::plugin_view_layered(pvw_list()) || t.find("周报模板") is Option::None || t.find("README") is Some(_) || pvw_said(t).contains("weekly.md") {
+    panic(at + ": the list alone, " + pvw_layers().to_string() + " over it: " + pvw_said(t))
+  }
+}
+
+///|
+test "plugin views: on a phone a row's page is pushed over the list, and every way back leaves it and tells the plugin" {
+  for w in [390.0, 320.0] {
+    let (t, _) = pvw_tester(pvw_list_page, w, [], [])
+    pvw_on_list(t, "opened")
+    if !(pvw_audit(t) == []) { panic("the list's audit: " + pvw_audit(t).join(" ; ")) }
+    let ways : Array[(String, () -> Unit)] = [
+      ("the system's back", fn() { t.back() }),
+      ("a swipe from the edge", fn() { t.back_gesture(2.0, true) }),
+      ("the top's button", fn() { t.click(.Link, label="返回") }),
+    ]
+    for way in ways {
+      t.tap_text("周报模板")
+      t.run_for(ui::move_most_ms)
+      if pvw_layers() != 1 || !pvw_said(t).contains("weekly.md") { panic(way.0 + ": its page: " + pvw_said(t)) }
+      if !(pvw_audit(t) == []) { panic("its page's audit: " + pvw_audit(t).join(" ; ")) }
+      // (a file unfolds in place, no page of its own)
+      t.tap_text("notes/weekly.md")
+      t.run_for(ui::move_most_ms)
+      if pvw_layers() != 1 || !pvw_said(t).contains("本周做完的") { panic(way.0 + ": its changes: " + pvw_said(t)) }
+      if !(pvw_audit(t) == []) { panic("its changes' audit: " + pvw_audit(t).join(" ; ")) }
+      (way.1)()
+      pvw_on_list(t, way.0)
+      if sfbase::plugin_view_value(pvw_list(), "at") != codec::Json::String("-1") { panic(way.0 + ": told") }
+    }
+    // (a swipe let go of stays)
+    t.tap_text("周报模板")
+    t.run_for(ui::move_most_ms)
+    t.back_gesture(2.0, false)
+    t.run_for(ui::move_most_ms)
+    if pvw_layers() != 1 || !sfbase::plugin_view_layered(pvw_list()) { panic("a swipe let go of: " + pvw_said(t)) }
+  }
+}
+
+///|
+test "plugin views: a plugin that hangs or fails on its second page is left all the same" {
+  for c in [(pvw_list_page, 390.0), ("plugin-view-list", 1440.0)] {
+    for how in ["卡住", "出错"] {
+      let (t, _) = pvw_tester(c.0, c.1, [], [])
+      t.tap_text("周报模板")
+      t.run_for(ui::move_most_ms)
+      t.tap_text(how)
+      t.run_for(ui::move_most_ms)
+      t.back()
+      pvw_on_list(t, c.0 + " " + how)
+    }
+  }
+}
+
+///|
+test "plugin views: the view stopped takes its second page off the stack" {
+  let (t, src) = pvw_tester(pvw_list_page, 390.0, [], [])
+  t.tap_text("周报模板")
+  t.run_for(ui::move_most_ms)
+  if pvw_layers() != 1 { panic("pressed: " + pvw_said(t)) }
+  pvw_plugins_off(src)
+  t.run_for(ui::move_most_ms)
+  if pvw_layers() != 0 { panic("stopped: its page is gone: " + pvw_said(t)) }
+}
+
+///|
+test "plugin views: on a wide frame the second page takes the list's place, a row back over it" {
+  let (t, _) = pvw_tester("plugin-view-list", 1440.0, [], [])
+  pvw_on_list(t, "wide")
+  t.tap_text("周报模板")
+  t.run_for(ui::move_most_ms)
+  if pvw_layers() != 0 || !sfbase::plugin_view_layered(pvw_list()) || !pvw_said(t).contains("weekly.md") || pvw_said(t).contains("release-checklist") { panic("in its place: " + pvw_said(t)) }
+  if !(pvw_audit(t) == []) { panic("audit: " + pvw_audit(t).join(" ; ")) }
+  t.tap_text("草稿")
+  pvw_on_list(t, "its row back")
+  t.tap_text("周报模板")
+  t.run_for(ui::move_most_ms)
+  t.back()
+  pvw_on_list(t, "the system's back")
 }

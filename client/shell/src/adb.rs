@@ -11,16 +11,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use embedded_io_async::Write as _;
+use embedded_io_async::{Read as _, Write as _};
 use libadb::keys::rsa::rand_core::OsRng;
 use libadb::keys::store;
 use libadb::transport::tls::MaybeTls;
 use libadb::{AdbKey, Connection, ConnectionConfig, Splittable, TlsClientConfig, TlsIdentity, TokioTcp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
 
 const CNXN: u32 = 0x4e58_4e43;
 const AUTH: u32 = 0x4854_5541;
@@ -100,16 +101,39 @@ async fn read_packet(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Opti
     Ok(Some(Packet { cmd, arg0, arg1, data }))
 }
 
+/// Send-safe read half of an adbd transport (concrete `MaybeTls<TokioTcp>` or an in-memory test double).
+trait DeviceRead: Send + 'static {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> impl std::future::Future<Output = Result<usize, String>> + Send;
+}
+
+/// Send-safe write half of an adbd transport.
+trait DeviceWrite: Send + 'static {
+    fn write_packet(&mut self, bytes: &[u8]) -> impl std::future::Future<Output = Result<(), String>> + Send;
+}
+
+struct TlsRead(<MaybeTls<TokioTcp> as Splittable>::ReadHalf);
+struct TlsWrite(<MaybeTls<TokioTcp> as Splittable>::WriteHalf);
+
+impl DeviceRead for TlsRead {
+    async fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        self.0.read(buf).await.map_err(|e| e.to_string())
+    }
+}
+
+impl DeviceWrite for TlsWrite {
+    async fn write_packet(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.0.write_all(bytes).await.map_err(|e| e.to_string())?;
+        self.0.flush().await.map_err(|e| e.to_string())
+    }
+}
+
 /// Bytes off adbd's session, what was read ahead of it first.
 struct DeviceReader<R> {
     ahead: Vec<u8>,
     read: R,
 }
 
-impl<R: embedded_io_async::Read> DeviceReader<R>
-where
-    R::Error: std::fmt::Display,
-{
+impl<R: DeviceRead> DeviceReader<R> {
     async fn fill(&mut self, buf: &mut [u8]) -> Result<bool, String> {
         let mut at = 0;
         while at < buf.len() {
@@ -120,7 +144,7 @@ where
                 at += n;
                 continue;
             }
-            let n = self.read.read(&mut buf[at..]).await.map_err(|e| e.to_string())?;
+            let n = self.read.read_chunk(&mut buf[at..]).await?;
             if n == 0 {
                 return if at == 0 { Ok(false) } else { Err("adbd's session ended inside a packet".into()) };
             }
@@ -280,6 +304,14 @@ impl Routes {
     }
 }
 
+struct HeldState {
+    closed: bool,
+    out: Option<mpsc::UnboundedSender<Packet>>,
+    routes: Routes,
+    reader: Option<AbortHandle>,
+    writer: Option<AbortHandle>,
+}
+
 /// The session held to adbd.
 struct Held {
     port: u16,
@@ -287,14 +319,163 @@ struct Held {
     version: u32,
     max: u32,
     banner: Vec<u8>,
-    out: mpsc::UnboundedSender<Packet>,
-    routes: Mutex<Routes>,
-    alive: AtomicBool,
+    state: Mutex<HeldState>,
+    closed: watch::Sender<bool>,
 }
 
 impl Held {
-    fn send(&self, p: Packet) {
-        let _ = self.out.send(p);
+    fn spawn<R: DeviceRead, W: DeviceWrite>(port: u16, version: u32, max: u32, banner: Vec<u8>, ahead: Vec<u8>, read: R, mut write: W) -> Arc<Held> {
+        let (out, mut outgoing) = mpsc::unbounded_channel::<Packet>();
+        let (closed, _) = watch::channel(false);
+        let h = Arc::new(Held {
+            port,
+            version,
+            max,
+            banner,
+            state: Mutex::new(HeldState { closed: false, out: Some(out), routes: Routes::default(), reader: None, writer: None }),
+            closed,
+        });
+        // What goes to adbd, one packet after another. Holds only a Weak<Held> so it cannot keep `out` alive.
+        let writer_held = Arc::downgrade(&h);
+        let writer = tokio::spawn(async move {
+            while let Some(p) = outgoing.recv().await {
+                if write.write_packet(&p.bytes()).await.is_err() {
+                    break;
+                }
+            }
+            if let Some(held) = writer_held.upgrade() {
+                held.close();
+            }
+        })
+        .abort_handle();
+        // What adbd says, to the station whose stream it is. Holds only a Weak<Held> so dropping Held stops it.
+        let reader_held = Arc::downgrade(&h);
+        let reader = tokio::spawn(async move {
+            let mut device = DeviceReader { ahead, read };
+            while let Ok(Some(p)) = device.packet().await {
+                let Some(held) = reader_held.upgrade() else {
+                    return;
+                };
+                held.dispatch_device_packet(p);
+            }
+            if let Some(held) = reader_held.upgrade() {
+                held.close();
+            }
+        })
+        .abort_handle();
+        h.attach_tasks(reader, writer);
+        h
+    }
+
+    fn attach_tasks(&self, reader: AbortHandle, writer: AbortHandle) {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            drop(state);
+            reader.abort();
+            writer.abort();
+        } else {
+            state.reader = Some(reader);
+            state.writer = Some(writer);
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.state.lock().unwrap().closed
+    }
+
+    fn subscribe_closed(&self) -> watch::Receiver<bool> {
+        self.closed.subscribe()
+    }
+
+    /// Close this held session once: mark closed, drop `out`, drain station routes, notify active servers, and abort
+    /// both transport tasks.
+    fn close(&self) {
+        let (out, sessions, reader, writer) = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            state.closed = true;
+            let out = state.out.take();
+            let sessions: Vec<_> = state.routes.sessions.drain().collect();
+            state.routes.ours.clear();
+            state.routes.theirs.clear();
+            state.routes.device.clear();
+            state.routes.reverse = None;
+            let reader = state.reader.take();
+            let writer = state.writer.take();
+            (out, sessions, reader, writer)
+        };
+        let _ = self.closed.send_replace(true);
+        drop(out);
+        drop(sessions);
+        if let Some(reader) = reader {
+            reader.abort();
+        }
+        if let Some(writer) = writer {
+            writer.abort();
+        }
+    }
+
+    fn register_session(&self, session: u64, to: mpsc::UnboundedSender<Packet>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return false;
+        }
+        state.routes.sessions.insert(session, to);
+        true
+    }
+
+    fn dispatch_device_packet(&self, p: Packet) {
+        let send = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            match state.routes.of_device(p) {
+                Ok((session, p)) => state.routes.sessions.get(&session).cloned().map(|to| (to, p)),
+                Err(Some(back)) => state.out.clone().map(|out| (out, back)),
+                Err(None) => None,
+            }
+        };
+        if let Some((tx, p)) = send {
+            let _ = tx.send(p);
+        }
+    }
+
+    fn send_from_station(&self, session: u64, p: Packet) {
+        let send = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            state.routes.of_station(session, p).and_then(|pkt| state.out.clone().map(|out| (out, pkt)))
+        };
+        if let Some((out, pkt)) = send {
+            let _ = out.send(pkt);
+        }
+    }
+
+    fn end_session(&self, session: u64) {
+        let (out, closes) = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            let closes = state.routes.end(session);
+            (state.out.clone(), closes)
+        };
+        if let Some(out) = out {
+            for p in closes {
+                let _ = out.send(p);
+            }
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -333,81 +514,78 @@ impl Adb {
         Ok(())
     }
 
-    /// The session to adbd at `port` held (started if none is, or the one held is to another port or has ended).
-    /// `unpaired` when adbd does not take the key.
-    pub(crate) async fn hold(&self, port: u16) -> Result<(), String> {
+    async fn hold_with<R, W, F, Fut>(&self, port: u16, connect: F) -> Result<(), String>
+    where
+        R: DeviceRead,
+        W: DeviceWrite,
+        F: FnOnce(u16) -> Fut,
+        Fut: std::future::Future<Output = Result<(u32, u32, Vec<u8>, Vec<u8>, R, W), String>>,
+    {
         let mut held = self.held.lock().await;
         if let Some(h) = held.as_ref() {
-            if h.port == port && h.alive.load(Ordering::SeqCst) {
+            if h.port == port && h.is_alive() {
                 return Ok(());
             }
-            h.alive.store(false, Ordering::SeqCst);
-            let sessions: Vec<_> = h.routes.lock().unwrap().sessions.drain().collect();
-            drop(sessions);
         }
-        *held = None;
-        let key = key(&self.dir)?;
-        let tls = tls_of(&key)?;
-        let socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
-        let _ = socket.set_nodelay(true);
-        let banner = format!("host::features={}", FEATURES.join(","));
-        let conn: Connection<MaybeTls<TokioTcp>> =
-            Connection::connect_tls_with_raw_banner_and_config(MaybeTls::plain(TokioTcp::new(socket)), key, banner.as_bytes(), &tls, ConnectionConfig::new())
-                .await
-                .map_err(|e| match e {
-                    libadb::Error::Auth(libadb::error::AuthError::TlsKeyNotTrusted) => "unpaired".to_string(),
-                    e => e.to_string(),
-                })?;
-        let (version, max) = (conn.protocol_version(), conn.max_payload());
-        let device_banner = station_banner(conn.device_banner().unwrap_or_default());
-        let (transport, ahead) = conn.into_parts();
-        let (read, mut write) = transport.split().map_err(|e| e.to_string())?;
-        let (out, mut outgoing) = mpsc::unbounded_channel::<Packet>();
-        let h = Arc::new(Held { port, version, max, banner: device_banner, out, routes: Mutex::new(Routes::default()), alive: AtomicBool::new(true) });
-        // What goes to adbd, one packet after another.
-        let writer = h.clone();
-        tokio::spawn(async move {
-            while let Some(p) = outgoing.recv().await {
-                if write.write_all(&p.bytes()).await.is_err() || write.flush().await.is_err() {
-                    break;
-                }
-            }
-            writer.alive.store(false, Ordering::SeqCst);
-        });
-        // What adbd says, to the station whose stream it is.
-        let reader = h.clone();
-        tokio::spawn(async move {
-            let mut device = DeviceReader { ahead: ahead.to_vec(), read };
-            while let Ok(Some(p)) = device.packet().await {
-                let routed = reader.routes.lock().unwrap().of_device(p);
-                match routed {
-                    Ok((session, p)) => {
-                        let to = reader.routes.lock().unwrap().sessions.get(&session).cloned();
-                        if let Some(to) = to {
-                            let _ = to.send(p);
-                        }
-                    }
-                    Err(Some(back)) => reader.send(back),
-                    Err(None) => {}
-                }
-            }
-            reader.alive.store(false, Ordering::SeqCst);
-            // The stations' sessions end with it.
-            let sessions: Vec<_> = reader.routes.lock().unwrap().sessions.drain().collect();
-            drop(sessions);
-        });
+        if let Some(old) = held.take() {
+            old.close();
+        }
+        let (version, max, device_banner, ahead, read, write) = connect(port).await?;
+        let h = Held::spawn(port, version, max, device_banner, ahead, read, write);
         *held = Some(h);
         Ok(())
     }
 
+    /// The session to adbd at `port` held (started if none is, or the one held is to another port or has ended).
+    /// `unpaired` when adbd does not take the key.
+    pub(crate) async fn hold(&self, port: u16) -> Result<(), String> {
+        let dir = &self.dir;
+        self.hold_with(port, |port| async move {
+            let key = key(dir)?;
+            let tls = tls_of(&key)?;
+            let socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
+            let _ = socket.set_nodelay(true);
+            let banner = format!("host::features={}", FEATURES.join(","));
+            let conn: Connection<MaybeTls<TokioTcp>> =
+                Connection::connect_tls_with_raw_banner_and_config(MaybeTls::plain(TokioTcp::new(socket)), key, banner.as_bytes(), &tls, ConnectionConfig::new())
+                    .await
+                    .map_err(|e| match e {
+                        libadb::Error::Auth(libadb::error::AuthError::TlsKeyNotTrusted) => "unpaired".to_string(),
+                        e => e.to_string(),
+                    })?;
+            let (version, max) = (conn.protocol_version(), conn.max_payload());
+            let device_banner = station_banner(conn.device_banner().unwrap_or_default());
+            let (transport, ahead) = conn.into_parts();
+            let (read, write) = transport.split().map_err(|e| e.to_string())?;
+            Ok((version, max, device_banner, ahead.to_vec(), TlsRead(read), TlsWrite(write)))
+        })
+        .await
+    }
+
     /// Whether a session to adbd is held now, and to which port.
     pub(crate) async fn state(&self) -> Option<u16> {
-        self.held.lock().await.as_ref().filter(|h| h.alive.load(Ordering::SeqCst)).map(|h| h.port)
+        let mut held = self.held.lock().await;
+        match held.as_ref() {
+            Some(h) if h.is_alive() => Some(h.port),
+            _ => {
+                *held = None;
+                None
+            }
+        }
     }
 
     /// A station's session: its end of a pipe, the other served here on the held session. Fails while none is held.
     pub(crate) async fn open(&self) -> Result<DuplexStream, String> {
-        let held = self.held.lock().await.clone().filter(|h| h.alive.load(Ordering::SeqCst)).ok_or("no adb session")?;
+        let held = {
+            let mut slot = self.held.lock().await;
+            match slot.as_ref() {
+                Some(h) if h.is_alive() => h.clone(),
+                _ => {
+                    *slot = None;
+                    return Err("no adb session".into());
+                }
+            }
+        };
         let (station, here) = tokio::io::duplex(2 * MAX_PAYLOAD as usize);
         let session = self.next.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(serve(held, session, here));
@@ -415,23 +593,52 @@ impl Adb {
     }
 }
 
+impl Drop for Adb {
+    fn drop(&mut self) {
+        if let Some(held) = self.held.get_mut().take() {
+            held.close();
+        }
+    }
+}
+
+/// Wait until `Held::close` has run (drops `watch::Ref` immediately so the future stays `Send`).
+async fn wait_closed(closed: &mut watch::Receiver<bool>) {
+    let _ = closed.wait_for(|&c| c).await;
+}
+
 /// One station's session, served on the held one until either ends.
 async fn serve(held: Arc<Held>, session: u64, pipe: DuplexStream) {
+    let mut closed = held.subscribe_closed();
     let (mut read, mut write) = tokio::io::split(pipe);
     // The station's CNXN, answered with the phone's at once: no AUTH, no STLS.
     let hello = loop {
-        match read_packet(&mut read).await {
+        let pkt = tokio::select! {
+            biased;
+            () = wait_closed(&mut closed) => {
+                let _ = write.shutdown().await;
+                return;
+            }
+            res = read_packet(&mut read) => res,
+        };
+        match pkt {
             Ok(Some(p)) if p.cmd == CNXN => break p,
             Ok(Some(_)) => continue,
             _ => return,
         }
     };
+    if !held.is_alive() {
+        let _ = write.shutdown().await;
+        return;
+    }
     let cnxn = Packet::new(CNXN, hello.arg0.min(held.version), hello.arg1.min(held.max), held.banner.clone());
     if write.write_all(&cnxn.bytes()).await.is_err() {
         return;
     }
     let (to, mut incoming) = mpsc::unbounded_channel::<Packet>();
-    held.routes.lock().unwrap().sessions.insert(session, to);
+    if !held.register_session(session, to) {
+        let _ = write.shutdown().await;
+        return;
+    }
     // What adbd says of this station's streams, to it.
     let writer = tokio::spawn(async move {
         while let Some(p) = incoming.recv().await {
@@ -441,24 +648,38 @@ async fn serve(held: Arc<Held>, session: u64, pipe: DuplexStream) {
         }
         let _ = write.shutdown().await;
     });
-    while let Ok(Some(p)) = read_packet(&mut read).await {
+    let mut held_closed = false;
+    loop {
+        let pkt = tokio::select! {
+            biased;
+            () = wait_closed(&mut closed) => {
+                held_closed = true;
+                break;
+            }
+            res = read_packet(&mut read) => res,
+        };
+        let Ok(Some(p)) = pkt else {
+            break;
+        };
         if matches!(p.cmd, CNXN | AUTH | STLS) {
             continue;
         }
-        let out = held.routes.lock().unwrap().of_station(session, p);
-        if let Some(out) = out {
-            held.send(out);
-        }
+        held.send_from_station(session, p);
     }
-    let closes = held.routes.lock().unwrap().end(session);
-    for p in closes {
-        held.send(p);
+    if held_closed {
+        drop(held);
+        let _ = writer.await;
+    } else {
+        held.end_session(session);
+        drop(held);
+        writer.abort();
     }
-    writer.abort();
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
 
     fn p(cmd: u32, arg0: u32, arg1: u32) -> Packet {
@@ -559,5 +780,290 @@ mod tests {
         let (cmd, arg0, arg1, len) = Packet::parse_header(bytes[..24].try_into().unwrap()).unwrap();
         assert_eq!((cmd, arg0, arg1, len), (WRTE, 3, 4, 2));
         assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), b'h' as u32 + b'i' as u32);
+    }
+
+    struct FakeRead {
+        rx: mpsc::UnboundedReceiver<Result<Vec<u8>, &'static str>>,
+        buf: Vec<u8>,
+        _on_drop: tokio::sync::oneshot::Sender<()>,
+    }
+
+    impl DeviceRead for FakeRead {
+        async fn read_chunk(&mut self, out: &mut [u8]) -> Result<usize, String> {
+            if out.is_empty() {
+                return Ok(0);
+            }
+            while self.buf.is_empty() {
+                match self.rx.recv().await {
+                    Some(Ok(chunk)) if chunk.is_empty() => continue,
+                    Some(Ok(chunk)) => self.buf = chunk,
+                    Some(Err(msg)) => return Err(msg.into()),
+                    None => return Ok(0),
+                }
+            }
+            let n = self.buf.len().min(out.len());
+            out[..n].copy_from_slice(&self.buf[..n]);
+            self.buf.drain(..n);
+            Ok(n)
+        }
+    }
+
+    struct FakeWrite {
+        written: mpsc::UnboundedSender<Vec<u8>>,
+        fail_writes: Arc<AtomicBool>,
+        _on_drop: tokio::sync::oneshot::Sender<()>,
+    }
+
+    impl DeviceWrite for FakeWrite {
+        async fn write_packet(&mut self, bytes: &[u8]) -> Result<(), String> {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err("write failed".into());
+            }
+            let _ = self.written.send(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    struct FakeDevice {
+        to_reader: Option<mpsc::UnboundedSender<Result<Vec<u8>, &'static str>>>,
+        from_writer: mpsc::UnboundedReceiver<Vec<u8>>,
+        fail_writes: Arc<AtomicBool>,
+        read_dropped: tokio::sync::oneshot::Receiver<()>,
+        write_dropped: tokio::sync::oneshot::Receiver<()>,
+    }
+
+    fn fake_device() -> (FakeRead, FakeWrite, FakeDevice) {
+        let (to_reader, rx) = mpsc::unbounded_channel();
+        let (written, from_writer) = mpsc::unbounded_channel();
+        let (read_drop_tx, read_dropped) = tokio::sync::oneshot::channel();
+        let (write_drop_tx, write_dropped) = tokio::sync::oneshot::channel();
+        let fail_writes = Arc::new(AtomicBool::new(false));
+        (
+            FakeRead { rx, buf: Vec::new(), _on_drop: read_drop_tx },
+            FakeWrite { written, fail_writes: fail_writes.clone(), _on_drop: write_drop_tx },
+            FakeDevice { to_reader: Some(to_reader), from_writer, fail_writes, read_dropped, write_dropped },
+        )
+    }
+
+    async fn hold_fake(adb: &Adb, port: u16) -> FakeDevice {
+        let (read, write, dev) = fake_device();
+        adb.hold_with(port, |_| async move { Ok((0x0100_0001, MAX_PAYLOAD, b"device::features=shell_v2".to_vec(), Vec::new(), read, write)) })
+            .await
+            .unwrap();
+        dev
+    }
+
+    async fn assert_dropped(rx: tokio::sync::oneshot::Receiver<()>, what: &str) {
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), rx).await;
+        assert!(matches!(res, Ok(Err(_))), "{what} was not dropped");
+    }
+
+    async fn station_cnxn(station: &mut DuplexStream) {
+        let hello = Packet::new(CNXN, 0x0100_0001, MAX_PAYLOAD, b"host::\0".to_vec());
+        station.write_all(&hello.bytes()).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(station))
+            .await
+            .expect("CNXN reply timed out")
+            .expect("CNXN read failed")
+            .expect("CNXN got unexpected EOF");
+        assert_eq!(reply.cmd, CNXN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_breaks_cycle_drops_held_and_stops_writer() {
+        let adb = Adb::new(PathBuf::from("/unused"));
+        let mut dev = hold_fake(&adb, 5555).await;
+        let held = adb.held.lock().await.clone().unwrap();
+        assert_eq!(Arc::weak_count(&held), 2, "reader and writer hold Weak<Held>");
+        let mut station = adb.open().await.unwrap();
+        station_cnxn(&mut station).await;
+
+        // adbd disconnects cleanly (EOF on reader).
+        dev.to_reader.take();
+
+        assert_dropped(dev.read_dropped, "reader half").await;
+        assert_dropped(dev.write_dropped, "writer half").await;
+        assert_eq!(Arc::weak_count(&held), 0, "reader and writer did not release Weak<Held>");
+        let eof = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut station))
+            .await
+            .expect("station did not see EOF on disconnect")
+            .unwrap();
+        assert_eq!(eof, None);
+        let weak = Arc::downgrade(&held);
+        drop(held);
+        assert_eq!(adb.state().await, None);
+        tokio::task::yield_now().await;
+        assert_eq!(weak.strong_count(), 0, "Held strong ref leaked after disconnect");
+        assert!(weak.upgrade().is_none(), "Held was not dropped after disconnect");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_adb_closes_active_session_and_stops_both_tasks() {
+        let adb = Adb::new(PathBuf::from("/unused"));
+        let dev = hold_fake(&adb, 5555).await;
+        let weak = {
+            let slot = adb.held.lock().await;
+            let h = slot.as_ref().unwrap();
+            assert_eq!(Arc::weak_count(h), 2, "reader and writer hold Weak<Held>");
+            Arc::downgrade(h)
+        };
+        let mut station = adb.open().await.unwrap();
+        station_cnxn(&mut station).await;
+
+        // Drop Adb while adbd connection is still live and idle.
+        drop(adb);
+
+        assert_dropped(dev.read_dropped, "reader half").await;
+        assert_dropped(dev.write_dropped, "writer half").await;
+        let eof = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut station))
+            .await
+            .expect("station did not see EOF on Adb drop")
+            .unwrap();
+        assert_eq!(eof, None);
+        tokio::task::yield_now().await;
+        assert_eq!(weak.strong_count(), 0, "Held strong ref leaked after Adb drop");
+        assert!(weak.upgrade().is_none(), "Held was not dropped after Adb drop");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hold_replacing_port_closes_old_connection_and_sessions() {
+        let adb = Adb::new(PathBuf::from("/unused"));
+        let mut dev1 = hold_fake(&adb, 5555).await;
+        let weak1 = Arc::downgrade(adb.held.lock().await.as_ref().unwrap());
+        let mut station1 = adb.open().await.unwrap();
+        station_cnxn(&mut station1).await;
+
+        // Verify packet flows on the first held session.
+        station1.write_all(&Packet::new(OPEN, 1, 0, b"shell:\0".to_vec()).bytes()).await.unwrap();
+        let sent1 = tokio::time::timeout(std::time::Duration::from_secs(5), dev1.from_writer.recv())
+            .await
+            .expect("first session packet timed out")
+            .expect("first writer closed early");
+        assert_eq!(Packet::parse_header(sent1[..24].try_into().unwrap()).unwrap().0, OPEN);
+
+        // Replace with a new port while the old connection is still open and idle.
+        let mut dev2 = hold_fake(&adb, 5556).await;
+        assert_eq!(adb.state().await, Some(5556));
+
+        assert_dropped(dev1.read_dropped, "old reader half").await;
+        assert_dropped(dev1.write_dropped, "old writer half").await;
+        let eof = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut station1))
+            .await
+            .expect("old station did not see EOF on port switch")
+            .unwrap();
+        assert_eq!(eof, None);
+        tokio::task::yield_now().await;
+        assert_eq!(weak1.strong_count(), 0, "old Held strong ref leaked on port switch");
+        assert!(weak1.upgrade().is_none(), "old Held was not dropped on port switch");
+
+        // Holding the same live port again is a no-op.
+        adb.hold_with::<FakeRead, FakeWrite, _, _>(5556, |_| async { panic!("should not reconnect live port") })
+            .await
+            .unwrap();
+
+        // New held session works cleanly in both directions.
+        let mut station2 = adb.open().await.unwrap();
+        station_cnxn(&mut station2).await;
+        station2.write_all(&Packet::new(OPEN, 2, 0, b"shell:\0".to_vec()).bytes()).await.unwrap();
+        let sent2 = tokio::time::timeout(std::time::Duration::from_secs(5), dev2.from_writer.recv())
+            .await
+            .expect("second session packet timed out")
+            .expect("second writer closed early");
+        let (cmd, ours, _, _) = Packet::parse_header(sent2[..24].try_into().unwrap()).unwrap();
+        assert_eq!(cmd, OPEN);
+        dev2.to_reader.as_ref().unwrap().send(Ok(Packet::new(OKAY, 42, ours, Vec::new()).bytes())).unwrap();
+        let okay = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut station2))
+            .await
+            .expect("OKAY from new held session timed out")
+            .unwrap()
+            .expect("unexpected EOF on new held session");
+        assert_eq!(okay, p(OKAY, 42, 2));
+
+        drop(adb);
+        assert_dropped(dev2.read_dropped, "new reader half").await;
+        assert_dropped(dev2.write_dropped, "new writer half").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn writer_error_drains_routes_and_stops_reader() {
+        let adb = Adb::new(PathBuf::from("/unused"));
+        let dev = hold_fake(&adb, 5555).await;
+        let held = adb.held.lock().await.clone().unwrap();
+        assert_eq!(Arc::weak_count(&held), 2, "reader and writer hold Weak<Held>");
+        let mut station = adb.open().await.unwrap();
+        station_cnxn(&mut station).await;
+
+        // Inject write failure while reader remains open and blocked.
+        dev.fail_writes.store(true, Ordering::SeqCst);
+        station.write_all(&Packet::new(OPEN, 1, 0, b"shell:\0".to_vec()).bytes()).await.unwrap();
+
+        assert_dropped(dev.write_dropped, "writer half").await;
+        assert_dropped(dev.read_dropped, "reader half").await;
+        assert_eq!(Arc::weak_count(&held), 0, "reader and writer did not release Weak<Held>");
+        assert!(held.state.lock().unwrap().routes.sessions.is_empty(), "routes.sessions was not drained on writer error");
+        let eof = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut station))
+            .await
+            .expect("station did not see EOF after writer error")
+            .unwrap();
+        assert_eq!(eof, None);
+        let weak = Arc::downgrade(&held);
+        drop(held);
+        assert_eq!(adb.state().await, None);
+        tokio::task::yield_now().await;
+        assert_eq!(weak.strong_count(), 0, "Held strong ref leaked after writer error");
+        assert!(weak.upgrade().is_none(), "Held was not dropped after writer error");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn serve_against_closed_held_fails_cleanly() {
+        let adb = Adb::new(PathBuf::from("/unused"));
+        let mut dev = hold_fake(&adb, 5555).await;
+        let held = adb.held.lock().await.clone().unwrap();
+
+        // Open a station pipe before disconnect, without sending CNXN yet (open -> serve race).
+        let mut pending_station = adb.open().await.unwrap();
+
+        // Disconnect adbd and wait for teardown.
+        dev.to_reader.take();
+        assert_dropped(dev.read_dropped, "reader half").await;
+        assert_dropped(dev.write_dropped, "writer half").await;
+
+        // Pending station session from open() must terminate cleanly without registering.
+        let eof1 = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut pending_station))
+            .await
+            .expect("pending station did not close when Held died before CNXN")
+            .unwrap();
+        assert_eq!(eof1, None);
+        assert!(held.state.lock().unwrap().routes.sessions.is_empty());
+
+        // A serve() starting against an already-closed Held with CNXN already queued must fail cleanly.
+        let (mut late_station, here) = tokio::io::duplex(2 * MAX_PAYLOAD as usize);
+        late_station
+            .write_all(&Packet::new(CNXN, 0x0100_0001, MAX_PAYLOAD, b"host::\0".to_vec()).bytes())
+            .await
+            .unwrap();
+        let task = tokio::spawn(serve(held.clone(), 99, here));
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("serve against closed Held hung")
+            .unwrap();
+        let eof2 = tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut late_station))
+            .await
+            .expect("late station did not see EOF")
+            .unwrap();
+        assert_eq!(eof2, None);
+        assert!(held.state.lock().unwrap().routes.sessions.is_empty());
+
+        // Direct registration after CNXN write against a closed Held is rejected atomically.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(!held.register_session(100, tx));
+        assert!(held.state.lock().unwrap().routes.sessions.is_empty());
+
+        let weak = Arc::downgrade(&held);
+        drop(held);
+        drop(adb);
+        tokio::task::yield_now().await;
+        assert_eq!(weak.strong_count(), 0, "Held strong ref leaked after serve against closed Held");
+        assert!(weak.upgrade().is_none(), "Held was not dropped after serve against closed Held");
     }
 }

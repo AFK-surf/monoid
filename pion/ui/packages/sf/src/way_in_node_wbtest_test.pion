@@ -96,7 +96,7 @@ test "a way-in button switching label and busy together keeps its spinner attach
   ui::set_view_app(fn(root) {
     root.box(fn(page) {
       page.width(.Is(Some(360.0)), loc="src/controls/way_in_node_wbtest.mbt:89:7-89:34@ui").padding(.Is((sign_in_side_w, 20.0, sign_in_side_w, 20.0)), loc="src/controls/way_in_node_wbtest.mbt:89:7-89:92@ui") |> ignore
-      way_in_button_node(page, fn() { label.get() }, fn() { }, solid=true, busy=fn() { busy.get() }, loc="src/controls/way_in_node_wbtest.mbt:90:7-90:102@ui") |> ignore
+      way_in_button_node(page, fn() { label.get() }, fn() { }, solid=true, busy=fn() { busy.get() }, busy_words=true, loc="src/controls/way_in_node_wbtest.mbt:90:7-90:102@ui") |> ignore
     }, loc="src/controls/way_in_node_wbtest.mbt:88:5-91:7@ui")
     |> ignore
   })
@@ -150,7 +150,7 @@ test "a way-in button keeps its content horizontally centered on every frame whe
     ui::set_view_app(fn(root) {
       root.box(fn(page) {
         page.width(.Is(Some(360.0)), loc="src/controls/way_in_node_wbtest.mbt:159:9-159:36@ui").padding(.Is((sign_in_side_w, 20.0, sign_in_side_w, 20.0)), loc="src/controls/way_in_node_wbtest.mbt:159:9-159:94@ui") |> ignore
-        way_in_button_node(page, fn() { label.get() }, fn() { }, solid=true, busy=fn() { busy.get() }, loc="src/controls/way_in_node_wbtest.mbt:160:9-160:104@ui") |> ignore
+        way_in_button_node(page, fn() { label.get() }, fn() { }, solid=true, busy=fn() { busy.get() }, busy_words=true, loc="src/controls/way_in_node_wbtest.mbt:160:9-160:104@ui") |> ignore
       }, loc="src/controls/way_in_node_wbtest.mbt:158:7-161:9@ui")
       |> ignore
     })

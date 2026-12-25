@@ -17,9 +17,9 @@ import {
 } from "../shared/box-keys.ts";
 // @ts-expect-error -- untyped Pion Wasm rules wrapper
 import * as pionRules from "../pion/rules/js/rules-wasm.mjs";
-import * as stSeal from "../station/src/secret-run/seal.ts";
-import * as stVault from "../station/src/vault/crypto.ts";
-import * as stPw from "../station/src/passwords/crypto.ts";
+import * as stSeal from "../station/test/support/secret-run/seal.ts";
+import * as stVault from "../station/test/support/vault/crypto.ts";
+import * as stPw from "../station/test/support/passwords/crypto.ts";
 
 const NOBLE: { pub: string; vaultSeal: string; passwordSeal: string; wrapped: string; recoveryPub: string; classicalRecoveryPub: string } =
   JSON.parse(readFileSync(new URL("./pq-vault-vectors.json", import.meta.url), "utf8"));

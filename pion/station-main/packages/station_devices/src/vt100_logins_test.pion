@@ -446,3 +446,75 @@ test "logins: its agent told when its page is the command's own on the station a
   let with_browser = login_told(LoginView::{ ..view, browser: true }, mgr.screen(v.id), None)
   t_assert(with_browser.contains("The person's browser step is ready"), "with a station browser: post the card")
 }
+
+test "logins: loopback callback decodes urlencoded GET and POST form_post state like URLSearchParams" {
+  // Direct callback_state_of decoding: %2B/%2F/%3D, + vs %20, UTF-8, encoded key, GET #fragment, POST literal #.
+  t_assert(t_opt_str(callback_state_of("GET", "/cb?code=1&state=tok%2B1%2F2%3D", None), Some("tok+1/2=")), "GET %2B/%2F/%3D")
+  t_assert(t_opt_str(callback_state_of("GET", "/cb?state=a+b%20c", None), Some("a b c")), "GET + and %20")
+  t_assert(t_opt_str(callback_state_of("GET", "/cb?state=caf%C3%A9", None), Some("caf\u{00E9}")), "GET UTF-8")
+  t_assert(t_opt_str(callback_state_of("GET", "/cb?%73tate=ok%2B1", None), Some("ok+1")), "GET encoded key")
+  t_assert(t_opt_str(callback_state_of("GET", "/cb?code=1&state=tok%2B1#frag", None), Some("tok+1")), "GET strips #fragment")
+  t_assert(callback_state_of("GET", "/cb#frag?state=fake", None) is None, "GET ignores ?state inside #fragment")
+  let post_hash_body = base_codec::base64_encode("code=1&state=tok#1%2B2%2F3%3D".to_bytes())
+  t_assert(t_opt_str(callback_state_of("POST", "/cb", Some(post_hash_body)), Some("tok#1+2/3=")), "POST keeps literal # and decodes %XX")
+  let post_plus_body = base_codec::base64_encode("state=a+b%20c".to_bytes())
+  t_assert(t_opt_str(callback_state_of("POST", "/cb", Some(post_plus_body)), Some("a b c")), "POST decodes + and %20")
+  let post_no_state = base_codec::base64_encode("code=1".to_bytes())
+  t_assert(t_opt_str(callback_state_of("POST", "/cb?state=q%2B1#f", Some(post_no_state)), Some("q+1")), "POST falls back to decoded GET query")
+  let post_empty_state = base_codec::base64_encode("state=".to_bytes())
+  t_assert(t_opt_str(callback_state_of("POST", "/cb?state=q%2B1", Some(post_empty_state)), Some("")), "POST empty state does not fall back")
+
+  // End-to-end LoginRun (loopback_of via url::Url::parse) -> LoginsManager::check_callback.
+  let starter = LoginStarter::{
+    by: LoginPerson::{ email: "alice@example.com", name: "Alice" },
+    workspace: Some("ws1"),
+    chat: Some("c1"),
+    chat_title: None,
+  }
+  let viewer = Some(InWorkspace::{ workspace: "ws1", home: true })
+
+  // 1) GET callback with %2B/%2F/%3D and #fragment.
+  let mgr1 = LoginsManager::new()
+  let v1 = match mgr1.start_words(["cli", "login"], starter, None, false, 1000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  match mgr1.get_run(v1.id) {
+    Some(run) => run.output("Open https://idp.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcb&state=tok%2B1%2F2%3D\r\n")
+    None => panic("missing run 1")
+  }
+  match mgr1.check_callback(v1.id, viewer, "GET", "/cb?code=ok&state=tok%2B1%2F2%3D#done", None) {
+    Ok(back) => t_assert(t_opt_str(back.state, Some("tok+1/2=")), "GET decoded state accepted")
+    Err(e) => t_assert(false, "GET valid percent-encoded state must succeed, got " + e.status.to_string() + ": " + e.message)
+  }
+  match mgr1.check_callback(v1.id, viewer, "GET", "/cb?code=ok&state=wrong%2B1", None) {
+    Err(e) => t_assert(e.status == 400 && e.message == "not this login's state", "GET mismatched state returns 400")
+    Ok(_) => t_assert(false, "GET mismatched state must fail")
+  }
+
+  // 2) GET callback with + as space vs %20 in OAuth URL.
+  let mgr2 = LoginsManager::new()
+  let v2 = match mgr2.start_words(["cli", "login-space"], starter, None, false, 1000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  match mgr2.get_run(v2.id) {
+    Some(run) => run.output("Open https://idp.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A43211%2Fcb&state=a%20b\r\n")
+    None => panic("missing run 2")
+  }
+  match mgr2.check_callback(v2.id, viewer, "GET", "/cb?code=ok&state=a+b", None) {
+    Ok(back) => t_assert(t_opt_str(back.state, Some("a b")), "GET + matches %20")
+    Err(e) => t_assert(false, "GET + must match %20, got " + e.status.to_string() + ": " + e.message)
+  }
+
+  // 3) POST form_post callback with literal # and percent-encoded characters.
+  let mgr3 = LoginsManager::new()
+  let v3 = match mgr3.start_words(["cli", "login-post"], starter, None, false, 1000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  match mgr3.get_run(v3.id) {
+    Some(run) => run.output("Open https://idp.example/authorize?response_mode=form_post&redirect_uri=http%3A%2F%2F127.0.0.1%3A43212%2Fcb&state=tok%231%2B2%2F3%3D\r\n")
+    None => panic("missing run 3")
+  }
+  match mgr3.check_callback(v3.id, viewer, "POST", "/cb", Some(post_hash_body)) {
+    Ok(back) => t_assert(back.post && t_opt_str(back.state, Some("tok#1+2/3=")), "POST form_post literal # and %XX accepted")
+    Err(e) => t_assert(false, "POST valid form_post state must succeed, got " + e.status.to_string() + ": " + e.message)
+  }
+  let bad_post_body = base_codec::base64_encode("code=1&state=tok#wrong".to_bytes())
+  match mgr3.check_callback(v3.id, viewer, "POST", "/cb", Some(bad_post_body)) {
+    Err(e) => t_assert(e.status == 400 && e.message == "not this login's state", "POST mismatched state returns 400")
+    Ok(_) => t_assert(false, "POST mismatched state must fail")
+  }
+}

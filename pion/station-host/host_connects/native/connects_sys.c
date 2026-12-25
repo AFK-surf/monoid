@@ -511,15 +511,33 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
   STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
       .hStdInput = nul, .hStdOutput = writer, .hStdError = nul }, .lpAttributeList = attrs };
   DWORD flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
-  if (!CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child)) goto done;
+  BOOL in_job = FALSE;
+  if (!IsProcessInJob(GetCurrentProcess(), NULL, &in_job)) goto done;
+  if (in_job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &limits, sizeof(limits), NULL) ||
+        !(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
+      flags |= CREATE_BREAKAWAY_FROM_JOB;
+  }
+  BOOL started = CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child);
+  // The station's job may let nobody leave it: Task Scheduler's, which holds every task of a person signed in, does not,
+  // and the installer's task is one. The process started then stays in it: that job ends nobody as the station does.
+  if (!started && GetLastError() == ERROR_ACCESS_DENIED && (flags & CREATE_BREAKAWAY_FROM_JOB)) {
+    // (made anew: a start may write to the line it is given)
+    free(line);
+    line = hc_runner_command_line(argv, argc);
+    if (!line) goto done;
+    started = CreateProcessW(program, line, NULL, NULL, TRUE, flags & ~(DWORD)CREATE_BREAKAWAY_FROM_JOB, env, dir,
+                             &startup.StartupInfo, &child);
+  }
+  if (!started) goto done;
   CloseHandle(writer);
   writer = NULL;
-  // The station's own job may let nobody leave it: Task Scheduler's, which holds every task of a person signed in, does
-  // not. The runner leaves the process started here only out of a job that allows it, so this one gets such a job within
-  // that; without one the runner still starts, and this process stays as long as it runs.
+  // The runner leaves the process started here only out of a job that allows it, so that one gets such a job of its own;
+  // without one the runner still starts, and that process stays as long as it runs.
   job = CreateJobObjectW(NULL, NULL);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK };
-  if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION leave = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK };
+  if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &leave, sizeof(leave)))
     AssignProcessToJobObject(job, child.hProcess);
   FILETIME began, e, k, u;
   if (!GetProcessTimes(child.hProcess, &began, &e, &k, &u) || ResumeThread(child.hThread) == (DWORD)-1) goto done;

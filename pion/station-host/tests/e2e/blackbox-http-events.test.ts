@@ -13,9 +13,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { RUNTIME_KINDS } from "./runtime-kinds.ts";
 
 setupRetireHarness();
 
@@ -705,10 +706,6 @@ test("blackbox HTTP: GET /events across station processes: a crash, a cut, basel
     await s.close();
   }
 });
-
-
-/// The runtimes a core of now says it speaks (station/src/agents/runtime.ts `RUNTIME_KINDS`), read from the source.
-const RUNTIME_KINDS: string[] = JSON.parse(/export const RUNTIME_KINDS[^=]*= (\[[^\]]*\])/.exec(readFileSync(join(import.meta.dirname, "../../../../station/src/agents/runtime.ts"), "utf8"))![1]!);
 
 // Each overview case owns its station. Start both now so their 10 s publication windows overlap,
 // and let each test report its own result in order.

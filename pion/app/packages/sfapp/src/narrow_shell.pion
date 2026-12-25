@@ -798,6 +798,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("adb/" + focus, fn(p, core, here, frame, _stint, _acts) {
       settings::adb_node(p, core, focus, on_back=core.pop, frame=frame, sub=fn() { here().sub })
     })
+    .Setting(.WsPlugins) =>
+    made("ws-plugins", fn(p, core, here, frame, _stint, _acts) { sfpages::ws_plugins_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Plugins) =>
     made("plugins", fn(p, core, here, frame, _stint, _acts) { sfpages::plugins_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Plugin(id)) =>
@@ -805,6 +807,10 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Setting(.WorkspacePluginView(plugin, view)) =>
     made("plugin-view/" + plugin + "/" + view, fn(p, core, here, frame, _stint, _acts) {
       sfpages::plugin_view_page_node(p, src, core, here, plugin, view, on_back=core.pop, frame=frame)
+    })
+    .Setting(.WorkspacePluginLayer(plugin, view)) =>
+    made("plugin-layer/" + plugin + "/" + view, fn(p, core, here, frame, _stint, _acts) {
+      sfpages::plugin_view_page_node(p, src, core, here, plugin, view, over=true, on_back=core.pop, frame=frame)
     })
     .Setting(settings::Route::Vault) => made("vault", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_node(p, core, here, on_back=core.pop, frame=frame) })
     // (by its vault and item: another's another page)

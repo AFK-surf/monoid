@@ -489,7 +489,8 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
       },
       fn(msg : String) -> Unit { io_eprintln(w, msg) },
     )
-    let _ = host_upkeep::stop_step(w, "copies and exporter", began)
+    let copied = host_upkeep::stop_step(w, "copies and exporter", began)
+    if stop_began.length() > 1 { stop_began[1] = copied }
   })
   if stop_res.is_err() {
     let late = match ended.try_recv() { Ok(v) => v; Err(_) => None }

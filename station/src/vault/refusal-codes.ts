@@ -5,63 +5,14 @@
 // alone, never a made-up code. The Pion twin is `pion/station-host/host_vault/src/refusal_codes.pion`.
 import { type NoticeCode, code } from "../ops/notice-code.ts";
 import { FARVIEW_UNSUPPORTED } from "./signin.ts";
+import { REQUEST_TEXTS, requestRefusalKey } from "../../test/support/vault/request-refusals.ts";
 
 const K = (key: string) => code(key);
 
-const REQUEST_TEXTS: [string[], string][] = [
-  [["this station no longer holds the request's box (the station process restarted cold): ask again", "the secret is gone (the station process restarted cold): the agent asks again"], "station.refused.request.lostOnColdStart"],
-  [["this station no longer holds the request's box (the host machine rebooted): ask again", "the secret is gone (the host machine rebooted): the agent asks again"], "station.refused.request.lostOnReboot"],
-  [
-    [
-      "no such request",
-      "no such request to rename an item of a vault",
-      "no such request to rename an item of the plain library",
-      "no such request to delete an item of a vault",
-      "no such request to delete an item of the plain library",
-      "no such cross-workspace browse request",
-      "no such request to keep a secret in a vault",
-      "no such request to keep a secret",
-      "no such request of the plain library",
-      "no such password request",
-    ],
-    "station.refused.request.gone",
-  ],
-  [["the request changed; try again"], "station.refused.request.changed"],
-  [
-    [
-      "this station no longer holds the request's box (it restarted): ask again",
-      "the secret is gone (the station restarted): the agent asks again",
-    ],
-    "station.refused.request.lostOnRestart",
-  ],
-  [
-    [
-      "only the vault's members decide its requests",
-      "only the item's owner decides its requests",
-      "only the person it is kept for decides it",
-      "only the owner decides cross-workspace secret requests",
-      "only the requested person can approve this password request",
-      "only the requested person can deny this password request",
-    ],
-    "station.refused.request.notYours",
-  ],
-];
-const REQUEST_BY_TEXT = new Map(REQUEST_TEXTS.flatMap(([texts, key]) => texts.map((t) => [t, key] as const)));
-const REQUEST_STATUS = /^the request is (granted|denied|expired|withdrawn)$/;
-
-const REQUEST_STATUS_KEYS: Record<string, string> = {
-  granted: "station.refused.request.granted",
-  denied: "station.refused.request.denied",
-  expired: "station.refused.request.expired",
-  withdrawn: "station.refused.request.withdrawn",
-};
-
 /// The code of a request's refusal text (`pending` has none), or none.
 export function requestRefusalCode(text: string): NoticeCode | undefined {
-  const key = REQUEST_BY_TEXT.get(text);
-  if (key !== undefined) return K(key);
-  const status = REQUEST_STATUS.exec(text)?.[1];
-  return status === undefined ? undefined : K(REQUEST_STATUS_KEYS[status]!);
+  const key = requestRefusalKey(text);
+  return key === undefined ? undefined : K(key);
 }
 
 const VAULT_TEXTS: [string[], string][] = [
@@ -193,7 +144,7 @@ export function signinRefusalCode(text: string): NoticeCode | undefined {
 /// Every sentence the tables above take as main's own (the legacy-code branches' and the sign-in ones too), for the test
 /// that finds each in the station's source: a sentence reworded there must be reworded here, or it loses its code.
 export const CLASSIFIED_TEXTS: string[] = [
-  ...REQUEST_BY_TEXT.keys(),
+  ...REQUEST_TEXTS.flatMap(([texts]) => texts),
   ...VAULT_BY_TEXT.keys(),
   ...INVALID_TEXTS.keys(),
   ...SIGNIN_TEXTS.keys(),

@@ -95,9 +95,6 @@ fn bus_id(id : Int64) -> Bool {
 fn emit_sub(core : sync::ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
   let gen = core.sub_wire_out_gen(topic)
   if core.try_sub_event_sink_with_gen(topic, ev, gen) { return }
-  let ev = if topic.name == "history" && ev is protocol::CoreEvent::Value(id, v, b) {
-    protocol::CoreEvent::Value(id, sync::materialize_raw_md_history(v, core.md_store.trees()), b)
-  } else { ev }
   if bus_said(ev, Some(gen)) {
     return
   }
@@ -123,62 +120,45 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
 }
 
 /// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last with the
-/// value it was read of (`views`), and of each `jobLog` its lines as last read, by their number (`job_log_memos`); let
-/// go of as the router says its base goes.
+/// value it was read of (`views`); let go of as the router says its base goes.
 struct RouterTyped {
   views : Map[Int64, (core_bus::TypedView, base_codec::Json)]
-  job_log_memos : Map[Int64, Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)]]
 }
 
 fn RouterTyped::new() -> RouterTyped {
-  RouterTyped::{ views: Map::new(), job_log_memos: Map::new() }
+  RouterTyped::{ views: Map::new() }
 }
 
 fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
   match id {
-    Some(i) => {
-      self.views.remove(i)
-      self.job_log_memos.remove(i)
-    }
-    None => {
-      self.views.clear()
-      self.job_log_memos.clear()
-    }
+    Some(i) => self.views.remove(i)
+    None => self.views.clear()
   }
 }
 
-/// `core`'s sinks of frames: onto the bus (`bus_sink`), a router's typed topics (`router_typed_topic`) whole and typed
-/// where the app asked for typed views (its router says no change of one: `protocol::Slice1Router::set_typed_whole`),
-/// holding `state`, never `core`.
+/// `core`'s sinks of frames: onto the bus (`bus_sink`), a router's typed topics (`router_typed_topic` or delta-capable
+/// view topics) whole and typed where the app asked for typed views (its router says no change of one:
+/// `protocol::Slice1Router::set_typed_whole`), holding `state`, never `core`.
 fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
-  let trees = core.md_store.trees()
   core.set_event_sink(bus_sink)
   core.router.set_typed_whole(fn(id : Int64, topic : protocol::Topic) -> Bool {
-    router_typed_topic(topic) && bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
+    (router_typed_topic(topic) || core_bus::is_view_topic(topic.name)) && bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
   }, fn(id : Option[Int64]) -> Unit { state.forget(id) })
   core.set_sub_event_sink(fn(topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
-    bus_router_sub_said(state, trees, topic, ev, gen)
+    bus_router_sub_said(state, topic, ev, gen)
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `drive`, `station`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`,
-/// `stationPart` for the six known parts (`archiving`, `profiles`, `machineLogins`, `logins`, `updates`, `copies`; unknown parts and `null` stay JSON)).
+/// The router's topics whose values go typed (`chatLetters`, `search`, `chatSearch`).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "jobLog" || topic.name == "drive" ||
-  topic.name == "station" ||
-  topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "history" ||
-  topic.name == "search" || topic.name == "chatSearch" ||
-  (topic.name == "stationPart" && (match topic.param("part") {
-    Some(base_codec::Json::Str("archiving")) | Some(base_codec::Json::Str("profiles")) | Some(base_codec::Json::Str("machineLogins")) |
-    Some(base_codec::Json::Str("logins")) | Some(base_codec::Json::Str("updates")) | Some(base_codec::Json::Str("copies")) => true
-    _ => false
-  }))
+  topic.name == "chatLetters" ||
+  topic.name == "search" || topic.name == "chatSearch"
 }
 
 /// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
 /// no change of what went last (true either way). False for any other frame, or with typed views off (said on the bus
 /// or as JSON).
-fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
   guard router_typed_topic(topic) && ev is protocol::CoreEvent::Value(id, v, None) && bus_id(id) else { return false }
   let bus = core_bus::active_gen()
   if !core_bus::typed_enabled() || bus <= 0 {
@@ -187,46 +167,12 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   }
   let prev = state.views.get(id)
   let view = match topic.name {
-    "station" =>
-    match v {
-      base_codec::Json::Obj(_) => core_bus::TypedView::Station(match prev { Some((core_bus::TypedView::Station(p), was)) => core_bus::typed_station_from_base(v, prev=p, was=was); _ => core_bus::typed_station_from_base(v) })
-      _ => {
-        // (what went typed is not what the app holds now: the same come back must be said)
-        state.forget(Some(id))
-        return false
-      }
-    }
-    "stationPart" =>
-    match topic.param("part") {
-      Some(base_codec::Json::Str(part)) =>
-      match (match prev { Some((core_bus::TypedView::StationPart(p), was)) => core_bus::typed_station_part_from_base(part, v, prev=p, was=was); _ => core_bus::typed_station_part_from_base(part, v) }) {
-        Some(sp) => core_bus::TypedView::StationPart(sp)
-        None => {
-          state.forget(Some(id))
-          return false
-        }
-      }
-      _ => {
-        state.forget(Some(id))
-        return false
-      }
-    }
-    "drive" => core_bus::TypedView::Drive(core_bus::typed_drive_from_base(v))
-    "chatThings" => core_bus::TypedView::ChatThings(core_bus::typed_chat_things_from_base(v))
     "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
-    "history" => {
-      let raw = fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }
-      core_bus::TypedView::History(match prev {
-        Some((core_bus::TypedView::History(p), was)) => core_bus::typed_history_from_base(v, Some(p), was=was, md_raw=Some(raw))
-        _ => core_bus::typed_history_from_base(v, None, md_raw=Some(raw))
-      })
-    }
     "search" => core_bus::TypedView::Search(match prev { Some((core_bus::TypedView::Search(p), was)) => core_bus::typed_search_from_base(v, prev=p, was=was); _ => core_bus::typed_search_from_base(v) })
     "chatSearch" => core_bus::TypedView::ChatSearch(match prev { Some((core_bus::TypedView::ChatSearch(p), was)) => core_bus::typed_chat_search_from_base(v, prev=p, was=was); _ => core_bus::typed_chat_search_from_base(v) })
     _ => {
-      let memo = match state.job_log_memos.get(id) { Some(m) => m; None => Map::new() }
-      state.job_log_memos.set(id, memo)
-      core_bus::TypedView::JobLog(core_bus::typed_job_log_from_base(v, memo))
+      state.forget(Some(id))
+      return false
     }
   }
   if prev is Some((w, _)) && core_bus::typed_view_same(w, view) {
@@ -239,24 +185,23 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   true
 }
 
-/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list, a `chat` or the
-/// `handover` of the app's own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing
+/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list or a
+/// `chat` of the app's own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing
 /// app's).
 fn typed_sub(sub : RuntimeSub) -> Bool {
-  (sub.topic.name == "chats" || sub.topic.name == "chat" || sub.topic.name == "handover") && bus_id(sub.id) && core_bus::typed_enabled()
+  (sub.topic.name == "chats" || sub.topic.name == "chat") && bus_id(sub.id) && core_bus::typed_enabled()
 }
 
 /// What went typed last for `sub` forgotten: the app holds none of it now, and the next goes whole.
 fn typed_forget(sub : RuntimeSub) -> Unit {
   sub.last_typed = None
   sub.last_typed_chat = None
-  sub.last_typed_handover = None
 }
 
 /// Runtime subscription `sub`'s value `v` said whole, typed: a `chats` list (`core_bus::typed_chats_from_base`, its rows
 /// read again only where they changed: `sub.chats_memo`), a `chat` (`core_bus::typed_chat_from_base`, its messages
-/// read again only where they changed: `sub.chat_memo`), the `handover` (`core_bus::typed_handover_from_base`). Where
-/// `changed` and the app holds what went last (`sub.last_typed`, `sub.last_typed_chat`, `sub.last_typed_handover`) and it shows the same, nothing goes, as no keyed change goes for none
+/// read again only where they changed: `sub.chat_memo`). Where
+/// `changed` and the app holds what went last (`sub.last_typed`, `sub.last_typed_chat`) and it shows the same, nothing goes, as no keyed change goes for none
 /// (`topics.pion`). False where the bus went off since `typed_sub` read it: nothing said, nothing noted as said, for the
 /// caller to say it as JSON.
 fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, changed : Bool = false) -> Bool {
@@ -276,14 +221,6 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
       return true
     }
     core_bus::TypedView::Chat(snap)
-  } else if sub.topic.name == "handover" {
-    let snap = core_bus::typed_handover_from_base(v)
-    let same = changed && (match sub.last_typed_handover { Some(was) => core_bus::typed_handover_same(was, snap); None => false })
-    sub.last_typed_handover = Some(snap)
-    if same {
-      return true
-    }
-    core_bus::TypedView::Handover(snap)
   } else {
     let snap = core_bus::typed_chats_from_base(v, sub.chats_memo)
     let same = changed && (match sub.last_typed { Some(was) => core_bus::typed_chats_same(was, snap); None => false })
@@ -301,8 +238,9 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
 
 /// Runtime subscription `sub`'s event `ev` said (`emit_sub`): where its values go typed (`typed_sub`) a value goes
 /// typed, and any change of it (`Delta`, a first one against what was kept) as its whole value now (`whole`),
-/// never a change the app could not apply to what it holds typed.
+/// never a change the app could not apply to what it holds typed. One made as a struct goes as it is.
 fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent, whole : Option[base_codec::Json] = None) -> Unit {
+  if ev is protocol::CoreEvent::View(_, view) { sub.last_view = Some(view) } else if ev is protocol::CoreEvent::Value(_, _, _) { sub.last_view = None }
   if typed_sub(sub) {
     match ev {
       protocol::CoreEvent::Value(id, v, b) => {

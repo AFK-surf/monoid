@@ -1,19 +1,35 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "json"
 import "settings"
 import "signals"
 
-// An agent's history (`history`) as its steps read it (sfpages' history_steps_node.pion): its items, each read of the
-// typed view the value came with (`core_bus::TypedHistoryView`) where it came so, else of its JSON as before; what every
-// item says the steps read without its JSON (its key, work, turn, entries, body's kind), an item read into the app's
-// JSON (chat_typed_decode) only as its row shows (`HistoryItem::json`).
+// An agent's history (`history`) as its steps read it (sfpages' history_steps_node.pion): its items, live steps,
+// phase, usage, and head fields read from the typed view (`core_bus::TypedHistoryView`) where it came so, else from
+// JSON as before; an item is converted into the app's JSON only as its row shows (`HistoryItem::json`).
 
 ///|
 /// An item of a history: as it came typed, or as JSON.
 pub enum HistoryItem {
   Typed(core_bus::TypedHistoryItem)
   Json(codec::Json)
+}
+
+///|
+/// A `history` view head as its steps read it (typed directly or decoded from JSON fallback).
+pub struct HistoryView {
+  pub items : Array[HistoryItem]
+  pub live : Array[core_bus::TypedHistoryLive]
+  pub phase : Option[core_bus::TypedHistoryPhase]
+  pub usage : Option[core_bus::Rows[core_bus::TypedUsageLine]]
+  pub usage_line : String
+  pub edge : String
+  pub empty : Bool
+  pub loaded : Bool
+  pub more : Bool
+  pub failed : String
+  pub older : String
 }
 
 ///|
@@ -45,20 +61,20 @@ pub fn HistoryItem::key(self : HistoryItem) -> String {
 
 ///|
 pub fn HistoryItem::work(self : HistoryItem) -> Bool {
-  match self { Typed(t) => t.work; Json(j) => settings::flag(Some(j), "work") }
+  match self { Typed(t) => t.work.unwrap_or(false); Json(j) => settings::flag(Some(j), "work") }
 }
 
 ///|
 /// Whether it begins a turn (its `turn` an object).
 pub fn HistoryItem::has_turn(self : HistoryItem) -> Bool {
-  match self { Typed(t) => t.has_turn; Json(j) => settings::field(Some(j), "turn") is Some(codec::Json::Object(_)) }
+  match self { Typed(t) => t.turn.is_some(); Json(j) => settings::field(Some(j), "turn") is Some(codec::Json::Object(_)) }
 }
 
 ///|
 /// When the turn it begins was (its `turn.time`), "" where it begins none.
 pub fn HistoryItem::turn_time(self : HistoryItem) -> String {
   match self {
-    Typed(t) => t.turn_time
+    Typed(t) => match t.turn { Some(tr) => tr.time.unwrap_or(""); Option::None => "" }
     Json(j) => {
       let turn = settings::field(Some(j), "turn")
       if turn is Some(codec::Json::Object(_)) { settings::text(turn, "time") } else { "" }
@@ -70,7 +86,7 @@ pub fn HistoryItem::turn_time(self : HistoryItem) -> String {
 /// The transcript entries it spans (its first and last), if it says.
 pub fn HistoryItem::entries(self : HistoryItem) -> Option[(Int, Int)] {
   match self {
-    Typed(t) => if t.has_entries { Some((t.entries_from, t.entries_to)) } else { Option::None }
+    Typed(t) => if t.entries.items.length() == 2 { Some((t.entries.items[0].to_int(), t.entries.items[1].to_int())) } else { Option::None }
     Json(j) =>
     match settings::field(Some(j), "entries") {
       Some(codec::Json::Array(xs)) if xs.length() == 2 =>
@@ -87,7 +103,14 @@ pub fn HistoryItem::entries(self : HistoryItem) -> Option[(Int, Int)] {
 /// Its body's kind (`body.kind`), and whether its body says messages (`body.content.messages`).
 pub fn HistoryItem::body_kind(self : HistoryItem) -> (String, Bool) {
   match self {
-    Typed(t) => (t.body_kind, t.body_messages)
+    Typed(t) =>
+    match t.body {
+      core_bus::TypedHistoryBody::Received(r) => ("received", r.messages.items.length() > 0)
+      core_bus::TypedHistoryBody::Text(_) => ("text", false)
+      core_bus::TypedHistoryBody::Post(_) => ("post", false)
+      core_bus::TypedHistoryBody::Mark(_) => ("mark", false)
+      core_bus::TypedHistoryBody::Group(_) => ("group", false)
+    }
     Json(j) => {
       let body = settings::field(Some(j), "body")
       (settings::text(body, "kind"), !settings::items(settings::field(body, "content"), "messages").is_empty())
@@ -96,24 +119,53 @@ pub fn HistoryItem::body_kind(self : HistoryItem) -> (String, Bool) {
 }
 
 ///|
-/// The item as JSON: one that came typed read into JSON now (counted: chat_typed_decoded).
+/// The item as JSON: one that came typed serialized directly now (counted: chat_typed_decoded).
 pub fn HistoryItem::json(self : HistoryItem) -> codec::Json {
   match self {
     Typed(t) => {
       chat_typed_decoded.v += 1
-      (chat_typed_decode.v)(t.raw)
+      match codec::parse_json(core_bus::strip_null_fields(json::to_string(t), keep_md_in_content=true)) {
+        Ok(j) => j
+        Err(_) => codec::Json::Null
+      }
     }
     Json(j) => j
   }
 }
 
 ///|
+/// The typed or JSON `history` value `v` read as a `HistoryView` (supports `view_mark()` string heads).
+pub fn history_view_of(v : Option[codec::Json]) -> Option[HistoryView] {
+  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::History(snap)) {
+    let items = collections::arr_map(snap.items.to_array(), fn(it) { HistoryItem::Typed(it) })
+    return Some(HistoryView::{
+      items, live: snap.live.to_array(), phase: snap.phase, usage: snap.usage,
+      usage_line: snap.usage_line.unwrap_or(""), edge: snap.edge, empty: snap.empty,
+      loaded: snap.loaded, more: snap.more.unwrap_or(false),
+      failed: snap.failed.unwrap_or(""), older: snap.older.unwrap_or(""),
+    })
+  }
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  let live = collections::arr_map(settings::items(v, "live"), fn(l) { core_bus::TypedHistoryLive::{ text: settings::text(Some(l), "text") } })
+  let phase = match settings::field(v, "phase") {
+    Some(p) if p is codec::Json::Object(_) => Some(core_bus::TypedHistoryPhase::{ phase: settings::text(Some(p), "phase"), text: settings::text(Some(p), "text"), since: settings::number(Some(p), "since").to_int64() })
+    _ => Option::None
+  }
+  let usage = match settings::field(v, "usage") {
+    Some(codec::Json::Array(xs)) => Some(core_bus::Rows::of(collections::arr_map(xs, fn(x) { core_bus::TypedUsageLine::{ label: settings::text(Some(x), "label"), value: settings::text(Some(x), "value") } })))
+    _ => Option::None
+  }
+  Some(HistoryView::{
+    items: collections::arr_map(settings::items(v, "items"), fn(j) { HistoryItem::Json(j) }),
+    live, phase, usage, usage_line: settings::text(v, "usageLine"),
+    edge: settings::text(v, "edge"), empty: settings::flag(v, "empty"),
+    loaded: settings::flag(v, "loaded"), more: settings::flag(v, "more"),
+    failed: settings::text(v, "failed"), older: settings::text(v, "older"),
+  })
+}
+
+///|
 /// The items of a `history` value `v`: those of its typed view where it came so, else read of its JSON.
 pub fn history_items_of(v : Option[codec::Json]) -> Array[HistoryItem] {
-  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::History(snap)) {
-    let out : Array[HistoryItem] = Array::with_capacity(snap.items.length())
-    for it in snap.items { out.push(HistoryItem::Typed(it)) }
-    return out
-  }
-  collections::arr_map(settings::items(v, "items"), fn(j) { HistoryItem::Json(j) })
+  match history_view_of(v) { Some(hv) => hv.items; Option::None => [] }
 }

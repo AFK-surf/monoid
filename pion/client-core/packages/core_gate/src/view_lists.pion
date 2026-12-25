@@ -32,7 +32,6 @@ fn summary_read(q : String, kind : String) -> Bool {
   if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active, st_run))") { return kind == "groups" || kind == "counts" }
   if !q.starts_with("SELECT ") { return false }
   if q.starts_with("SELECT b.station, sum(b.n), sum(b.run) FROM chat_counts AS b") || q.contains("SELECT count(*),sum(c.state IS 'run')") { return kind == "counts" }
-  if q.contains("FROM chat_ws_counts AS b") { return kind == "groups" }
   if q.starts_with("SELECT json_group_array(json_array(b.station,") && q.contains("FROM chat_counts AS b") { return kind == "groups" }
   if q.contains("SELECT count(*),sum(t.state IS 'run')") { return kind == "tagCounts" }
   if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active))") { return kind == (if q.contains("FROM chat_tag AS t") { "tagGroups" } else { "groups" }) }

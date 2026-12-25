@@ -150,8 +150,8 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     })
   }
   ui::paths_into(v, w.field, fn(paths) {
-    sfbase::files_into_many(draft, sfbase::finder_dragged(src, paths))
-  }, takes=fn() { writable() && sfbase::finder_by_station_in(settings::workspace_of(r.station)) })
+    sfbase::files_into_many(draft, sfbase::finder_dragged(src, settings::workspace_of(r.station), paths))
+  }, takes=fn() { writable() && sfbase::finder_by_station_in(src, settings::workspace_of(r.station)) })
   |> ui::files_into(w.field, fn(files) { if writable() { sfbase::picked_files_into(draft, files) } }, takes=writable)
   |> ignore
   // words_into has no takes callback. Disconnect the draft for the duration of a move.

@@ -1,0 +1,627 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Two parts of an `.mbui` tree a page of a plugin's is mostly made of (viz_widget_contract.pion's `rows` and `patch`):
+// a list whose rows are pressed whole, and one file's changes with their line numbers. What they are given is said as it
+// is, never read for `{…}` (a title and a line of code are somebody else's words, braces of their own and all).
+//
+// `rows`: `items`, each a row between hairlines: its `icon` (`tone` its ink), its `title`, quiet words beside it
+// (`detail`), a line under (`meta`: marks and words one after another), numbers (`stats`, each in its `tone`) and words
+// at its end (`note`). One with an `id` is pressed anywhere on it as a button of that id is; one with an `openUrl`
+// opens it (its mark says it leaves the app). One that says `open` (true or false) folds: its `children` are drawn
+// under it while it is open, and whether it is open is what is said of it, not what a press makes it.
+//
+// A row does one thing: one with both an `id` and an `openUrl` is a button of that id and opens nothing, and one whose
+// `openUrl` is no `https` address is no button. What a list holds in it is its `children` alone.
+//
+// `patch`: one file's changes as a unified diff has them.
+//
+// Both are held to what an app can draw at once (viz_cap_tree counts a list's rows as the tree's nodes), and what is left
+// out for it is said where it would have been.
+
+///|
+/// The lines of a patch drawn at once: what is more is asked for (`再显示 …`), as many each time.
+pub let viz_patch_step : Int = 300
+
+///|
+/// The most of one line of a patch drawn, in UTF-16 units: a minified file's line is thousands long.
+let viz_patch_line_most : Int = 2000
+
+///|
+/// The most lines of a patch read: more than anyone reads through here, and what follows is said to be left out.
+let viz_patch_lines_most : Int = 5000
+
+///|
+/// The lines the patches of one tree show at once, together: the ones after show theirs as they are asked for.
+let viz_tree_lines_most : Int = 6000
+
+///|
+/// The most of one text of a row drawn, in UTF-16 units, and of the parts of its line under and its numbers.
+let viz_rows_text_most : Int = 500
+
+///|
+let viz_rows_meta_most : Int = 12
+
+///|
+let viz_rows_stats_most : Int = 6
+
+///|
+/// A word this long, in UTF-16 units, may be wider than a phone's row (viz_rows_breaks).
+let viz_rows_long : Int = 20
+
+///|
+let viz_rows_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg)
+
+///|
+let viz_rows_plain_title : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg)
+
+///|
+/// Quiet words of a row that wrap (its meta's, its detail).
+let viz_rows_quiet : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
+
+///|
+/// Words at a row's end, on one line: a time, a number.
+let viz_rows_end : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+///|
+/// A row's room: its words in line with the list's, its ground under the pointer 8 out past them on both sides.
+fn viz_rows_row() -> ui::Style {
+  style_kept("viz_rows_row", fn() {
+    ui::style(row=true, w=.Full, px=.S2, py=.S2_5, mx=sf::room_of(-8.0), gap=.S3, align=.AStart, radius=viz_in_card_corner())
+  })
+}
+
+///|
+/// Node `m` as high as a line of `size` is, as large as the system has words now, what it holds in the line's middle: a
+/// mark stays by the first line of words that wrap.
+fn viz_rows_in_line(m : view::View, size : ui::TextSize) -> Unit {
+  sf::style_node(m, fn() { ui::style(row=true, align=.ACenter) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
+  m
+  .height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(size).1)) }), loc="src/sfbase/viz_rows.pion@stillfail")
+  .shrink(.Is(0.0), loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The ink of what is toned `tone`: `none` where it is not, or is toned by no name of ours.
+fn viz_rows_ink(tone : String, none : () -> Int64) -> Int64 {
+  if tone == "" { none() } else { viz_tone_color(tone, 0) }
+}
+
+///|
+/// Text `key` of `o`, no longer than viz_rows_text_most (cut, it ends in `…`).
+fn viz_rows_text(o : collections::OrderedMap[String, codec::Json], key : String) -> String {
+  viz_cut(viz_json_str(o, key, ""), viz_rows_text_most)
+}
+
+///|
+/// `s` with at most `most` UTF-16 units of it, `…` after them where there were more.
+fn viz_cut(s : String, most : Int) -> String {
+  if utf16::len(s) > most { utf16::clamped_view(s, end=most) + "…" } else { s }
+}
+
+///|
+/// Words that some of what is here was left out, in the ink of what is quiet.
+fn viz_not_all(parent : view::View) -> Unit {
+  parent.box(fn(b) {
+    sf::style_node(b, fn() { ui::style(w=.Full, py=.S2) }, loc="src/sfbase/viz_rows.pion@stillfail")
+    sf::words_node(b, fn() { sf::t("web-pages.viz.notAll") }, fn() { viz_rows_quiet }, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How many parts of a row after the ones shown were left out.
+fn viz_rows_more(parent : view::View, n : Int) -> Unit {
+  if n > 0 {
+    sf::words_node(parent, fn() { sf::t("web-pages.viz.moreParts", args=[("n", n.to_string())]) }, fn() { viz_rows_end }, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+  }
+}
+
+///|
+/// Words with a long one in them (a file's path, a repository's name) let to break after its marks, not in the middle
+/// of a name in it: a break of no width there.
+fn viz_rows_breaks(words : String) -> String {
+  let out : Array[String] = []
+  for w in words.split(" ") {
+    if utf16::len(w) < viz_rows_long {
+      out.push(w)
+      continue
+    }
+    let mut s = w
+    for m in ["/", "-", "_", ".", "#", ":"] {
+      s = s.replace(m, m + "\u{200B}")
+    }
+    out.push(s)
+  }
+  out.join(" ")
+}
+
+///|
+/// Words in `parent` in the ink of `tone` (their style's where there is none).
+fn viz_rows_toned(parent : view::View, words : String, look : ui::TextStyle, tone : String) -> Unit {
+  let words = viz_rows_breaks(words)
+  let w = sf::words_node(parent, fn() { words }, fn() { look }, loc="src/sfbase/viz_rows.pion@stillfail")
+  if tone != "" {
+    w.ink(.By(fn() { viz_tone_color(tone, 0) }), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+  }
+}
+
+///|
+/// Numbers one after another (`stats`), on one line.
+fn viz_rows_stats(parent : view::View, stats : Array[codec::Json]) -> Unit {
+  parent.box(fn(s) {
+    sf::style_node(s, fn() { ui::style(row=true, gap=.S2) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
+    s.shrink(.Is(0.0), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    for i, x in stats {
+      if i < viz_rows_stats_most && x is codec::Json::Object(o) {
+        viz_rows_toned(s, viz_rows_text(o, "text"), viz_rows_end, viz_json_str(o, "tone", ""))
+      }
+    }
+    viz_rows_more(s, stats.length() - viz_rows_stats_most)
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// `rows`: the list.
+fn viz_render_rows(parent : view::View, store : VizWidgetStore, hears : VizHears, obj : collections::OrderedMap[String, codec::Json], path : String, depth : Int, chat : Option[VizInline], in_row : Bool, in_card : Bool) -> Unit {
+  parent.box(fn(col) {
+    sf::style_node(col, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, in_row=in_row, loc="src/sfbase/viz_rows.pion@stillfail")
+    let mut first = true
+    for i, x in viz_json_arr(obj, "items") {
+      if x is codec::Json::Object(o) {
+        if !first {
+          col.box(fn(l) { sf::style_node(l, fn() { viz_hairline() }, loc="src/sfbase/viz_rows.pion@stillfail") }, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+        }
+        first = false
+        viz_rows_item(col, store, hears, o, path + "/i\{i}", depth, chat, in_card)
+      }
+    }
+    if viz_json_bool(obj, viz_cut_key, false) {
+      col.box(fn(l) { sf::style_node(l, fn() { viz_hairline() }, loc="src/sfbase/viz_rows.pion@stillfail") }, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+      viz_not_all(col)
+    }
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// One item of a list: its row, then what it holds while it is open.
+fn viz_rows_item(col : view::View, store : VizWidgetStore, hears : VizHears, o : collections::OrderedMap[String, codec::Json], path : String, depth : Int, chat : Option[VizInline], in_card : Bool) -> Unit {
+  let id = viz_json_str(o, "id", "")
+  // (what a press does is one thing: its id's, else the page it opens, where that is one a browser may be sent to)
+  let url = if id != "" { "" } else {
+    match viz_is_safe_https_url(viz_json_str(o, "openUrl", "")) {
+      Some(u) => u
+      Option::None => ""
+    }
+  }
+  let folds = viz_json_given(o, "open")
+  let open = viz_json_bool(o, "open", false)
+  let look = fn(row : view::View) { viz_rows_row_look(row, o, folds, open, id, url) }
+  if id == "" && url == "" {
+    col.box(fn(row) { look(row) }, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+  } else {
+    let parts : Array[String] = []
+    for key in ["title", "detail", "note"] {
+      let s = viz_rows_text(o, key)
+      if s != "" { parts.push(s) }
+    }
+    let label = parts.join("\n")
+    let pressed = fn(row : view::View) {
+      row.ground(.By(fn() { if row.press_shown() { ui::tree_theme().color(.TintStrong) } else { 0L } }), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+      sf::hover_ground_node(row, on=fn() { !row.press_shown() })
+      look(row)
+    }
+    // (the press alone, of all the item says: never its other keys read as an action's, nor its address as a template)
+    let act = fn(_v : view::View) {
+      if id == "" {
+        ui::open_url(url) |> ignore
+      } else {
+        viz_run_action(store, hears, collections::ordered_map_from_array([("id", codec::Json::String(id)), ("label", codec::Json::String(viz_json_str(o, "title", "")))]), chat?=chat)
+      }
+    }
+    if folds {
+      sf::action_box_node(col, fn() { label }, act, pressed, expanded=fn() { open }, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    } else {
+      sf::action_box_node(col, fn() { label }, act, pressed, label_is=label, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    }
+  }
+  if folds && open {
+    let children = viz_json_arr(o, "children")
+    if children.length() > 0 {
+      col.box(fn(body) {
+        sf::style_node(body, fn() { ui::style(w=.Full, gap=.S2, pt=.S0_5, pb=.S3) }, loc="src/sfbase/viz_rows.pion@stillfail")
+        for i, c in children {
+          viz_render_node(body, store, hears, c, path + "/c\{i}", depth + 1, chat?=chat, in_card=in_card)
+        }
+      }, loc="src/sfbase/viz_rows.pion@stillfail")
+      |> ignore
+    }
+  }
+}
+
+///|
+/// A line of a row: what `words` makes, and at its end, where both have the room, what `end` makes; under it where they
+/// have not, so neither is cut or squeezed by the other.
+fn viz_rows_line(col : view::View, words : (view::View) -> Unit, end : Option[(view::View) -> Unit]) -> Unit {
+  let group = fn(l : view::View, gap : ui::Space, last : Bool, make : (view::View) -> Unit) {
+    l.box(fn(g) {
+      g.wraps(.Is(Some(2.0)), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+      sf::style_node(g, fn() { ui::style(row=true, min_w=viz_zero_len, gap~, align=.AStart, justify=if last { .JEnd } else { .JStart }) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
+      // (to the row's end on a line of its own too: a list's marks stand one under another)
+      if last {
+        g.grow(.Is(1.0), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+      }
+      make(g)
+    }, loc="src/sfbase/viz_rows.pion@stillfail")
+    |> ignore
+  }
+  col.box(fn(l) {
+    l.wraps(.Is(Some(2.0)), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    sf::style_node(l, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AStart, justify=.JBetween) }, loc="src/sfbase/viz_rows.pion@stillfail")
+    group(l, .S3, false, words)
+    if end is Some(make) {
+      group(l, .S2, true, make)
+    }
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What a row shows: its marks at its start, then its title, and on its last line, at its end, its numbers, its words
+/// there (`note`) and what a press does.
+fn viz_rows_row_look(row : view::View, o : collections::OrderedMap[String, codec::Json], folds : Bool, open : Bool, id : String, url : String) -> Unit {
+  let title = viz_rows_text(o, "title")
+  let detail = viz_rows_text(o, "detail")
+  let note = viz_rows_text(o, "note")
+  let icon = viz_json_str(o, "icon", "")
+  let tone = viz_json_str(o, "tone", "")
+  let meta = viz_json_arr(o, "meta")
+  let stats = viz_json_arr(o, "stats")
+  sf::style_node(row, fn() { viz_rows_row() }, loc="src/sfbase/viz_rows.pion@stillfail")
+  let mark = fn(at : view::View, size : ui::TextSize, name : String, px : Double, ink : () -> Int64) {
+    at.box(fn(m) {
+      viz_rows_in_line(m, size)
+      sf::icon_node(m, name, px, .By(ink), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    }, loc="src/sfbase/viz_rows.pion@stillfail")
+    |> ignore
+  }
+  if folds {
+    mark(row, .Ui, if open { "chevron-down" } else { "chevron-right" }, 14.0, fn() { sf::theme().p.muted })
+  }
+  if icon != "" {
+    mark(row, .Ui, icon, 15.0, fn() { viz_rows_ink(tone, fn() { sf::theme().p.muted }) })
+  }
+  // (a list whose rows say more under their titles has its titles the stronger; a plain one's are as its words)
+  let title_words = if folds || meta.length() > 0 && icon == "" { viz_rows_title } else { viz_rows_plain_title }
+  // (goes further in, or out of the app; one that folds says so at its start)
+  let goes = if folds { "" } else if id != "" { "chevron-right" } else if url != "" { "external" } else { "" }
+  // (in the line it ends: a title's is higher than the one under)
+  let line : ui::TextSize = if meta.length() > 0 { .Meta } else { .Ui }
+  let end = fn(e : view::View) {
+    e.shrink(.Is(0.0), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    let part = fn(make : (view::View) -> Unit) {
+      e.box(fn(p) {
+        viz_rows_in_line(p, line)
+        make(p)
+      }, loc="src/sfbase/viz_rows.pion@stillfail")
+      |> ignore
+    }
+    if stats.length() > 0 {
+      part(fn(p) { viz_rows_stats(p, stats) })
+    }
+    if note != "" {
+      part(fn(p) { viz_rows_toned(p, note, viz_rows_end, "") })
+    }
+    if goes != "" {
+      mark(e, line, goes, 14.0, fn() { sf::theme().p.muted })
+    }
+  }
+  let end : Option[(view::View) -> Unit] = if stats.length() > 0 || note != "" || goes != "" { Some(end) } else { None }
+  let names = fn(l : view::View) {
+    viz_rows_toned(l, title, title_words, "")
+    if detail != "" {
+      viz_rows_toned(l, detail, viz_rows_quiet, "")
+    }
+  }
+  row.box(fn(col) {
+    sf::style_node(col, fn() { ui::style(w=sf::grow, min_w=viz_zero_len, gap=.S0_5) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
+    if meta.length() == 0 {
+      viz_rows_line(col, names, end)
+    } else {
+      viz_rows_line(col, names, None)
+      viz_rows_line(col, fn(l) {
+        for i, x in meta {
+          if i < viz_rows_meta_most && x is codec::Json::Object(m) {
+            viz_rows_meta(l, m)
+          }
+        }
+        viz_rows_more(l, meta.length() - viz_rows_meta_most)
+      }, end)
+    }
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// One part of a row's line under: its mark (in its tone), then its words (in it too where nothing marks them, or where
+/// they say something is wrong).
+fn viz_rows_meta(line : view::View, m : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let text = viz_rows_text(m, "text")
+  let icon = viz_json_str(m, "icon", "")
+  let tone = viz_json_str(m, "tone", "")
+  let words_tone = if icon == "" || ["red", "bad", "danger", "error", "rose"].contains(sf::lower(tone)) { tone } else { "" }
+  if icon == "" {
+    viz_rows_toned(line, text, viz_rows_quiet, words_tone)
+    return
+  }
+  line.box(fn(k) {
+    sf::style_node(k, fn() { ui::style(row=true, gap=.S1, align=.AStart) }, loc="src/sfbase/viz_rows.pion@stillfail")
+    k.box(fn(i) {
+      viz_rows_in_line(i, .Meta)
+      sf::icon_node(i, icon, 13.0, .By(fn() { viz_rows_ink(tone, fn() { sf::theme().p.muted }) }), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+    }, loc="src/sfbase/viz_rows.pion@stillfail")
+    |> ignore
+    viz_rows_toned(k, text, viz_rows_quiet, words_tone)
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A line of a patch: a hunk's head (`@`), one taken away (`-`), one added (`+`) or one that stays (` `), its number
+/// before and after (0: it has none there).
+#derive(Eq)
+pub struct VizPatchLine {
+  sign : Char
+  old : Int
+  new : Int
+  text : String
+}
+
+///|
+/// The number a hunk's head says at `at` (`12` or `12,3`), and its count (1 where it says none).
+fn viz_patch_range(s : String) -> Option[(Int, Int)] {
+  let ps = s.split(",")
+  let n = fn(t : String) -> Option[Int] {
+    if t == "" || t.length() > 9 { return Option::None }
+    let mut v = 0
+    let bs = t.to_bytes()
+    for i in 0..<bs.length() {
+      let d = bs[i].to_int() - 48
+      if d < 0 || d > 9 { return Option::None }
+      v = v * 10 + d
+    }
+    Some(v)
+  }
+  match ps.length() {
+    1 =>
+    match n(ps[0]) {
+      Some(a) => Some((a, 1))
+      None => None
+    }
+    2 =>
+    match (n(ps[0]), n(ps[1])) {
+      (Some(a), Some(b)) => Some((a, b))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+///|
+/// A hunk's head: where it begins and how many lines it has, before and after.
+fn viz_patch_head(line : String) -> Option[(Int, Int, Int, Int)] {
+  guard line.starts_with("@@ -") else { return Option::None }
+  let ps = line.split(" ")
+  guard ps.length() >= 4 && ps[2].starts_with("+") && ps[3].starts_with("@@") else { return Option::None }
+  match (viz_patch_range(utf16::substr(ps[1], start=1, end=utf16::len(ps[1]))), viz_patch_range(utf16::substr(ps[2], start=1, end=utf16::len(ps[2])))) {
+    (Some((a, an)), Some((b, bn))) => Some((a, an, b, bn))
+    _ => Option::None
+  }
+}
+
+///|
+/// The first `most` lines of `patch` (a line's end is `\n` or `\r\n`), and whether there are more.
+fn viz_patch_split(patch : String, most : Int) -> (Array[String], Bool) {
+  let bytes = patch.to_bytes()
+  // (looked for before it is taken apart: a text of a million empty lines makes no million strings)
+  let mut n = 0
+  let mut end = bytes.length()
+  let mut cut = false
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() == 10 {
+      n += 1
+      if n == most {
+        cut = i + 1 < bytes.length()
+        end = i
+        break
+      }
+    }
+  }
+  let kept = if end < bytes.length() { utf16::substr(patch, start=0, end=utf16::from_utf8_off(patch, end)) } else { patch }
+  let lines = kept.split("\n")
+  if !cut && n < most && lines.length() > 0 && lines[lines.length() - 1] == "" {
+    lines.pop() |> ignore
+  }
+  (collections::arr_map(lines, fn(l) { if l.ends_with("\r") { utf16::substr(l, start=0, end=utf16::len(l) - 1) } else { l } }), cut)
+}
+
+///|
+/// How many lines `patch` shows before more are asked for.
+fn viz_patch_first(patch : String) -> Int {
+  viz_patch_split(patch, viz_patch_step).0.length()
+}
+
+///|
+/// The lines of `patch`, one file's unified diff: each hunk's as many as its head counts (so a line that begins with
+/// `--` or `@@` in the file is one of its lines, its sign before it), what is before the first hunk or between two passed
+/// over. A head where a line of the hunk's was still to come begins the next: that one's count was wrong. Text with no
+/// hunk is its lines as they are, no number on them. And whether the patch goes on past viz_patch_lines_most.
+fn viz_patch_read(patch : String) -> (Array[VizPatchLine], Bool) {
+  let out : Array[VizPatchLine] = []
+  let (lines, cut) = viz_patch_split(patch, viz_patch_lines_most)
+  let mut hunk = false
+  let mut old = 0
+  let mut old_left = 0
+  let mut new = 0
+  let mut new_left = 0
+  for line in lines {
+    if viz_patch_head(line) is Some((a, an, b, bn)) {
+      old = a
+      old_left = an
+      new = b
+      new_left = bn
+      hunk = true
+      out.push(VizPatchLine::{ sign: '@', old: 0, new: 0, text: viz_patch_text(line) })
+      continue
+    }
+    if old_left <= 0 && new_left <= 0 {
+      continue
+    }
+    // (a line with no sign of a diff's before it is one that stays, whole: its first letter is the file's)
+    let sign = if line.starts_with("+") { '+' } else if line.starts_with("-") { '-' } else if line.starts_with("\\") { '\\' } else { ' ' }
+    let text = viz_patch_text(if sign != ' ' || line.starts_with(" ") { utf16::substr(line, start=1, end=utf16::len(line)) } else { line })
+    match sign {
+      '+' => {
+        out.push(VizPatchLine::{ sign, old: 0, new, text })
+        new += 1
+        new_left -= 1
+      }
+      '-' => {
+        out.push(VizPatchLine::{ sign, old, new: 0, text })
+        old += 1
+        old_left -= 1
+      }
+      // (`\ No newline at end of file`: said of the line before, none of the file's)
+      '\\' => ()
+      _ => {
+        out.push(VizPatchLine::{ sign, old, new, text })
+        old += 1
+        new += 1
+        old_left -= 1
+        new_left -= 1
+      }
+    }
+  }
+  if !hunk {
+    for line in lines {
+      out.push(VizPatchLine::{ sign: ' ', old: 0, new: 0, text: viz_patch_text(line) })
+    }
+  }
+  (out, cut)
+}
+
+///|
+/// A line as it is drawn: a tab four spaces, no longer than viz_patch_line_most.
+fn viz_patch_text(s : String) -> String {
+  let cut = viz_cut(s, viz_patch_line_most)
+  if cut.contains("\t") { cut.replace("\t", "    ") } else { cut }
+}
+
+///|
+/// `n` over `w` letters, at their end; 0 as so many spaces.
+fn viz_patch_number(n : Int, w : Int) -> String {
+  let s = if n == 0 { "" } else { n.to_string() }
+  let mut pad = ""
+  for _ in s.length()..<w {
+    pad = pad + " "
+  }
+  pad + s
+}
+
+///|
+/// `patch`: one file's changes, its numbers before and after and its signs in a column of their own, its code wrapped
+/// in what is left, the first viz_patch_step lines (none where viz_cap_patch says so) and a key for more.
+fn viz_render_patch(parent : view::View, obj : collections::OrderedMap[String, codec::Json], in_row : Bool) -> Unit {
+  let (lines, cut) = viz_patch_read(viz_json_str(obj, "patch", ""))
+  if lines.length() == 0 {
+    return
+  }
+  let mut most = 0
+  for l in lines {
+    if l.old > most { most = l.old }
+    if l.new > most { most = l.new }
+  }
+  let digits = if most == 0 { 0 } else { most.to_string().length() }
+  let shown = signals::signal(if viz_json_bool(obj, viz_shut_key, false) { 0 } else { viz_patch_step })
+  let steps = fn() {
+    let out : Array[Int] = []
+    let mut at = 0
+    while at < lines.length() && at < shown.get() {
+      out.push(at)
+      at += viz_patch_step
+    }
+    out
+  }
+  parent.box(fn(b) {
+    sf::style_node(b, fn() { viz_w_full() }, in_row=in_row, loc="src/sfbase/viz_rows.pion@stillfail")
+    b.show(at_once=true, fn() { shown.get() > 0 }, fn(k) {
+      sf::style_node(k, fn() { ui::style(w=.Full, clip=true, radius=.Md, border=.B0_5, border_color=.Line) }, loc="src/sfbase/viz_rows.pion@stillfail")
+      // (what is asked for more is put after what is there, none of it made again)
+      k.each(at_once=true, steps, fn(at) { at }, fn(part, at) {
+        sf::style_node(part, fn() { ui::style(w=.Full, px=.S3) }, loc="src/sfbase/viz_rows.pion@stillfail")
+        let from = at.untracked()
+        let to = if from + viz_patch_step < lines.length() { from + viz_patch_step } else { lines.length() }
+        for i in from..<to {
+          viz_patch_line_node(part, lines[i], digits)
+        }
+      }, loc="src/sfbase/viz_rows.pion@stillfail")
+    }, loc="src/sfbase/viz_rows.pion@stillfail")
+    b.show(fn() { shown.get() < lines.length() }, fn(more) {
+      sf::style_node(more, fn() { ui::style(row=true, pt=.S2) }, loc="src/sfbase/viz_rows.pion@stillfail")
+      sf::button_node(more, fn() {
+        let left = lines.length() - shown.get()
+        sf::t("web-pages.viz.patchMore", args=[("n", (if left > viz_patch_step { viz_patch_step } else { left }).to_string())])
+      }, fn() { shown.set(shown.untracked() + viz_patch_step) }, tone=.Plain, loc="src/sfbase/viz_rows.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/viz_rows.pion@stillfail")
+    if cut {
+      b.show(at_once=true, fn() { shown.get() >= lines.length() }, viz_not_all, loc="src/sfbase/viz_rows.pion@stillfail")
+    }
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn viz_patch_line_node(part : view::View, l : VizPatchLine, digits : Int) -> Unit {
+  part.box(fn(r) {
+    sf::style_node(r, fn() { ui::style(row=true, gap=.S2, align=.AStart) }, loc="src/sfbase/viz_rows.pion@stillfail")
+    // (its ground out to the box's edges, one line's right on the next's: one picture of the file, not blocks apart)
+    r
+    .margin(.Is((-12.0, 0.0, -12.0, 0.0)), loc="src/sfbase/viz_rows.pion@stillfail")
+    .padding(.Is((12.0, 1.5, 12.0, 1.5)), loc="src/sfbase/viz_rows.pion@stillfail")
+    .ground(.By(fn() {
+      let p = sf::theme().p
+      match l.sign { '+' => p.green_bg, '-' => p.red_bg, '@' => p.neutral_bg, _ => 0L }
+    }), loc="src/sfbase/viz_rows.pion@stillfail")
+    |> ignore
+    if l.sign != '@' && digits > 0 {
+      let gutter = viz_patch_number(l.old, digits) + " " + viz_patch_number(l.new, digits) + " " + (if l.sign == ' ' { " " } else { l.sign.to_string() })
+      r.box(fn(g) {
+        sf::style_node(g, fn() { ui::style(row=true) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
+        g.shrink(.Is(0.0), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+        sf::mono_line_node(g, fn() { gutter }, .Caption, fn() { sf::theme().p.muted }, loc="src/sfbase/viz_rows.pion@stillfail")
+      }, loc="src/sfbase/viz_rows.pion@stillfail")
+      |> ignore
+    }
+    r.box(fn(c) {
+      sf::style_node(c, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
+      sf::mono_words_node(c, fn() { l.text }, if l.sign == '@' { viz_patch_head_words } else { viz_patch_words }, loc="src/sfbase/viz_rows.pion@stillfail")
+    }, loc="src/sfbase/viz_rows.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/viz_rows.pion@stillfail")
+  |> ignore
+}
+
+///|
+let viz_patch_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg)
+
+///|
+let viz_patch_head_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)

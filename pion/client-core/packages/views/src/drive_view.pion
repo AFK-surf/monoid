@@ -1,8 +1,9 @@
 // A folder of a station's drive as the clients show it (the `drive` topic, `client/core-ts/src/drive.ts` `shown` with
-// `client/core-ts/src/drive-kind.ts`): each entry with what kind it is and what a press on it does, its size and time
-// in words, and the folder's count in a line.
+// `client/core-ts/src/drive-kind.ts`): each entry with what kind it is, its size and time in words; and a folder's count in
+// a line (`driveBrowse`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// What kind a file is by its extension (`EXT`; `ts` is put as video and then as code there, the last winning).
@@ -44,17 +45,6 @@ pub fn drive_kind_of(name : String) -> String {
   drive_ext_kind(ext)
 }
 
-/// What a press on an entry of a kind does (`opensOf`).
-pub fn drive_opens_of(kind : String) -> String {
-  match kind {
-    "folder" => "folder"
-    "text" | "markdown" => "read"
-    "video" | "audio" => "play"
-    "image" | "pdf" | "code" | "csv" | "html" | "subtitle" => "preview"
-    _ => "save"
-  }
-}
-
 /// A file's time (`driveTime`): 14:05 today, 9/27 this year, 2024/9/27 before.
 pub fn drive_time(ms : Int64, now_ms : Int64, utc_offset_min : Int) -> String {
   let (year, month, day, _, _, _) = local_parts(ms, utc_offset_min)
@@ -87,56 +77,38 @@ pub fn drive_count(folders : Int, files : Int, lang : String, hidden_only : Bool
   }
 }
 
-fn dv_num(j : base_codec::Json, k : String) -> Option[base_codec::Json] {
+/// A finite number of an entry, else 0.
+fn dv_num(j : base_codec::Json, k : String) -> Double {
   match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, r)) => Some(base_codec::Json::Num(n, r))
-    _ => None
+    Some(base_codec::Json::Num(n, _)) if n - n == 0.0 => n
+    _ => 0.0
   }
 }
 
-/// The `drive` topic's value as it goes out (`shown`), as its shape (`DriveFolder`, `DriveEntry`) has it.
-pub fn project_drive_folder(raw : base_codec::Json, now_ms : Int64, utc_offset_min : Int, lang : String = "zh") -> base_codec::Json {
+fn dv_str(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+/// The `drive` topic's value as it goes out (`shown`).
+pub fn project_drive_folder(raw : base_codec::Json, now_ms : Int64, utc_offset_min : Int) -> core_bus::TypedDriveView {
   let xs = match base_codec::json_get(raw, "entries") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  let entries : Array[base_codec::Json] = []
-  let mut folders = 0
-  for i in 0..<xs.length() {
-    let e = xs[i]
-    match e {
-      base_codec::Json::Obj(_) => ()
-      _ => continue
-    }
-    let dir = match base_codec::json_get(e, "dir") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    let name = match base_codec::json_get(e, "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    let size = match dv_num(e, "size") { Some(n) => n; None => base_codec::json_int(0) }
-    let mtime = match dv_num(e, "mtime") { Some(n) => n; None => base_codec::json_int(0) }
-    let mtime_ms = match mtime { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
-    let size_d = match size { base_codec::Json::Num(n, _) => n; _ => 0.0 }
-    let kind = if dir { "folder" } else { drive_kind_of(name) }
-    if dir {
-      folders += 1
-    }
-    entries.push(base_codec::json_obj([
-      ("name", base_codec::json_str(name)),
-      ("dir", base_codec::json_bool(dir)),
-      ("size", size),
-      ("mtime", mtime),
-      ("type", base_codec::json_str(match base_codec::json_get(e, "type") { Some(base_codec::Json::Str(s)) => s; _ => "" })),
-      ("kind", base_codec::json_str(kind)),
-      ("opens", base_codec::json_str(drive_opens_of(kind))),
-      ("sizeText", base_codec::json_str(if dir { "" } else { bytes_words(size_d) })),
-      ("timeText", base_codec::json_str(if mtime_ms > 0L { drive_time(mtime_ms, now_ms, utc_offset_min) } else { "" })),
-    ]))
+  let entries : Array[core_bus::TypedDriveEntry] = Array::with_capacity(xs.length())
+  for e in xs {
+    guard e is base_codec::Json::Obj(_) else { continue }
+    let dir = base_codec::json_get(e, "dir") is Some(base_codec::Json::Bool(true))
+    let name = dv_str(e, "name")
+    let size = dv_num(e, "size")
+    let mtime = dv_num(e, "mtime")
+    let at = mtime.to_int64()
+    entries.push(core_bus::TypedDriveEntry::{
+      name, dir, size, mtime, mime: dv_str(e, "type"),
+      kind: if dir { "folder" } else { drive_kind_of(name) },
+      size_text: if dir { "" } else { bytes_words(size) },
+      time_text: if at > 0L { drive_time(at, now_ms, utc_offset_min) } else { "" },
+    })
   }
-  let files = entries.length() - folders
-  base_codec::json_obj([
-    ("path", base_codec::json_str(match base_codec::json_get(raw, "path") { Some(base_codec::Json::Str(s)) => s; _ => "" })),
-    ("entries", base_codec::json_arr(entries)),
-    ("truncated", base_codec::json_bool(match base_codec::json_get(raw, "truncated") { Some(base_codec::Json::Bool(true)) => true; _ => false })),
-    ("folders", base_codec::json_int(folders)),
-    ("files", base_codec::json_int(files)),
-    ("countText", base_codec::json_str(drive_count(folders, files, lang))),
-  ])
+  core_bus::TypedDriveView::{ entries: core_bus::Rows::of(entries), truncated: base_codec::json_get(raw, "truncated") is Some(base_codec::Json::Bool(true)) }
 }

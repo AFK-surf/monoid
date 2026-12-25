@@ -611,6 +611,12 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     let k = vt_param_str(p, 0) + "\u{01}" + vt_param_str(p, 1)
     self.moved.remove(k)
     changed = 1
+  } else if stmt == store::sql_chat_held_at_move() {
+    let st = vt_param_str(p, 0)
+    let sess = vt_param_str(p, 1)
+    for c in self.chats {
+      if c.station == st && c.session == Some(sess) { rows.push(base_codec::json_arr([base_codec::json_int(1)])); break }
+    }
   } else if stmt == store::sql_chat_drop_session() {
     let st = vt_param_str(p, 0)
     let sess = vt_param_str(p, 1)

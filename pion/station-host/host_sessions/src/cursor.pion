@@ -168,6 +168,7 @@ fn cursor_exchange_on(
               let h = rpc_head(head)
               let id = field(h,"id")
               if !p.opened && id == "open" { return Err("other: oversized " + label + " reply") }
+              if p.opened && steers.skipped(id, input) { continue }
               let ended = field(h,"ev") == "end"
               let rejected = id.starts_with("prompt:") && !matches_null(prop(h,"error"))
               if p.opened && (ended || rejected) {

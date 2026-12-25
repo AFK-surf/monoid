@@ -160,6 +160,8 @@ export class CoreDirectory extends DurableObject<Env> {
       stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
+      resetRelays: () => this.#relays.resetRelays(),
+      resetLocks: () => this.#locks.resetLocks(),
       flushDevices: (force) => this.#locks.flushDevices(force),
       hubUrlFor: (hubEnabled) => this.#hub.urlForWorkspace(hubEnabled),
       enableHub: (workspace) => void this.#hub.setWorkspaceHub(workspace, true),
@@ -748,7 +750,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.moveExport();
   }
 
-  moveImport(tables: Record<string, Row[]>): Record<string, number> {
+  moveImport(tables: Record<string, Row[]>): Promise<Record<string, number>> {
     return this.#admin.moveImport(tables);
   }
 

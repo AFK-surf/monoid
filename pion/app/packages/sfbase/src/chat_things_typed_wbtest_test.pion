@@ -1,48 +1,23 @@
 import "codec"
 import "core_bus"
 
-test "chat things and pulls alone agree with JSON for duplicate keys, odd rows and missing files" {
-  let text = "{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1},\"media\":[],\"media\":[{\"key\":\"m\",\"seq\":2,\"by\":\"B\",\"createdAt\":11,\"updatedAt\":12,\"words\":\"hidden\",\"file\":{\"name\":\"old\",\"name\":\"M\",\"path\":\"P\",\"size\":8,\"width\":9,\"height\":10,\"thumbhash\":\"H\",\"owner\":\"O\",\"upload\":\"U\",\"duration\":7,\"frames\":6.5,\"held\":true,\"sub\":1,\"unsigned\":true}}],\"files\":[{\"file\":3},false,{\"file\":{\"name\":\"F\"}}],\"links\":[{\"site\":\"S\",\"url\":\"L\",\"count\":3,\"title\":\"X\"}],\"pulls\":[{\"number\":5.4,\"state\":\"open\",\"repository\":\"R\",\"peek\":\"A\",\"checks\":{\"failed\":2.7,\"passed\":1,\"pending\":2},\"time\":{\"createdAt\":{\"ago\":\"C\",\"full\":\"D\",\"until\":1,\"past\":true},\"updatedAt\":{\"ago\":\"E\",\"full\":\"G\"}}}],\"mediaDays\":[{\"day\":\"today\",\"groups\":[{\"clock\":\"12\",\"by\":\"Y\",\"seq\":77,\"words\":\"caption\",\"items\":[{\"key\":\"n\"},null]},false]},1]}"
-  let snap = core_bus::typed_chat_things_from_base(tt_base(text))
-  let head = tt_codec("{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1}}")
-  let was = chats_typed_lookup.v
-  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ChatThings(snap)) } else { Option::None } }
-  let pulls = chat_things_pulls_of(Some(head))
-  let plain = Some(tt_codec(text))
-  let fallback = chat_things_pulls_of(plain)
-  let kinds = ["media", "files", "links", "pulls", "other"]
-  let typed_kinds : Array[ImmArray[core_bus::TypedChatThing]] = []
-  let plain_kinds : Array[ImmArray[core_bus::TypedChatThing]] = []
+test "a chat's things told as a struct are read as their JSON is: each kind's list, how many there are, a file as an attachment" {
+  let row = fn(key : String, file : String) -> String {
+    "{\"key\":\"" + key + "\",\"seq\":1,\"by\":\"B\",\"url\":\"\",\"site\":\"\",\"title\":\"\",\"repository\":\"\",\"number\":5,\"count\":2,\"state\":\"open\",\"checksFailed\":2,\"createdAgo\":\"C\",\"updatedAgo\":\"E\",\"file\":" + file + "}"
+  }
+  let file = "{\"name\":\"M\",\"path\":\"P\",\"size\":8,\"width\":9,\"height\":10,\"thumbhash\":\"H\",\"owner\":\"O\",\"upload\":\"U\",\"duration\":7,\"frames\":6,\"held\":true}"
+  let text = "{\"whole\":true,\"counts\":{\"media\":1,\"files\":2,\"links\":3,\"pulls\":4},\"files\":[" + row("f", file) + "],\"links\":[" + row("l", "null") + "],\"pulls\":[" + row("p", "null") + "]," +
+  "\"mediaDays\":[{\"day\":\"D\",\"groups\":[{\"clock\":\"12\",\"by\":\"B\",\"words\":\"w\",\"items\":[" + row("m", file) + "]}]}]}"
+  let v = wtw_read("chatThings", text, chat_things_of)
+  let kinds = ["files", "links", "pulls", "media", "other"]
+  let said : Array[String] = []
   for k in kinds {
-    typed_kinds.push(chat_things_list_of(Some(head), k))
-    plain_kinds.push(chat_things_list_of(plain, k))
+    let xs = chat_things_list_of(v, k)
+    said.push(k + chat_things_count(v, k).to_string() + (if xs.length() > 0 { xs[0].key } else { "" }))
   }
-  let typed_media = chat_things_media_of(Some(head))
-  let plain_media = chat_things_media_of(plain)
-  let none_media = chat_things_media_of(Option::None)
-  chats_typed_lookup.v = was
-  if !physical_equal(typed_kinds[0], snap.media) || !physical_equal(typed_media.1, snap.media_days) { panic("typed rows copied") }
-  for i, got in typed_kinds {
-    if got != plain_kinds[i] { panic("kind \{i}") }
-  }
-  if typed_kinds[4].length() != 0 || typed_kinds[1].length() != 3 || typed_kinds[2].length() != 1 { panic("kinds") }
-  if typed_media.0 != true || plain_media != typed_media || none_media.0 || none_media.1.length() != 0 { panic("media alone") }
-  if pulls != typed_kinds[3] || fallback != pulls || pulls[0].checks_failed != 2 { panic("different rows") }
-  let files = typed_kinds[1]
-  let media = typed_kinds[0]
-  if files[0] != chat_thing_empty() || files[1] != chat_thing_empty() || chat_thing_file(media[0]).name != "M" || chat_thing_file(files[0]) != attachment_of(codec::Json::Null) || typed_media.1[0].groups[0].items[0].key != "n" { panic("file or day") }
-  if chat_thing_file(plain_kinds[1][2]).name != "F" || chat_things_list_of(Option::None, "media").length() != 0 { panic("no rows") }
-}
-
-test "the media grid uses the flat list alone to decide whether it is empty" {
-  for pair in [("{\"media\":[],\"mediaDays\":[{}]}", false), ("{\"media\":[{}],\"mediaDays\":[]}", true)] {
-    let snap = core_bus::typed_chat_things_from_base(tt_base(pair.0))
-    let head = tt_codec("{}")
-    let was = chats_typed_lookup.v
-    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ChatThings(snap)) } else { Option::None } }
-    let typed = chat_things_media_of(Some(head))
-    let plain = chat_things_media_of(Some(tt_codec(pair.0)))
-    chats_typed_lookup.v = was
-    if typed != plain || typed.0 != pair.1 || typed.1.length() != 0 { panic("media presence") }
-  }
+  if said.join(" ") != "files2f links3l pulls4p media1 other0" { panic("its kinds: " + said.join(" ")) }
+  let f = chat_thing_file(chat_things_list_of(v, "files")[0])
+  if f.name != "M" || f.path != "P" || f.size != 8.0 || f.width != 9.0 || f.height != 10.0 || f.thumbhash != "H" || f.owner != "O" || f.upload != "U" || f.duration != 7.0 || f.frames != 6 || !f.held { panic("its file") }
+  if chat_thing_file(chat_things_list_of(v, "links")[0]) != attachment_of(codec::Json::Null) { panic("no file") }
+  if chat_things_list_of(Option::None, "files").length() != 0 || chat_things_count(Option::None, "files") != 0 { panic("not read") }
 }

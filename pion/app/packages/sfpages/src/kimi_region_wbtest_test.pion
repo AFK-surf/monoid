@@ -41,17 +41,23 @@ test "new profile Kimi Code sign-in shows Global/China region switcher, restarts
   let job_global : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
     ("id", codec::Json::String("job-kimi-global")),
     ("job", codec::Json::Object(collections::ordered_map_from_array([
+      ("profile", codec::Json::String("")),
       ("state", codec::Json::String("needs_approval")),
       ("url", codec::Json::String("https://www.kimi.ai/code/authorize_device?user_code=HTLB-8G22")),
       ("userCode", codec::Json::String("HTLB-8G22")),
+      ("startedAt", codec::Json::Number(0.0, Option::None)),
+      ("expiresAt", codec::Json::Number(0.0, Option::None)),
     ]))),
   ]))
   let job_cn : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
     ("id", codec::Json::String("job-kimi-cn")),
     ("job", codec::Json::Object(collections::ordered_map_from_array([
+      ("profile", codec::Json::String("")),
       ("state", codec::Json::String("needs_approval")),
       ("url", codec::Json::String("https://www.kimi.com/code/authorize_device?user_code=G0WD-GU38")),
       ("userCode", codec::Json::String("G0WD-GU38")),
+      ("startedAt", codec::Json::Number(0.0, Option::None)),
+      ("expiresAt", codec::Json::Number(0.0, Option::None)),
     ]))),
   ]))
   let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=fn(s) {
@@ -177,17 +183,23 @@ test "Kimi Code region switch async race drops stale login.new response and prof
   let job_global : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
     ("id", codec::Json::String("job-kimi-global-late")),
     ("job", codec::Json::Object(collections::ordered_map_from_array([
+      ("profile", codec::Json::String("")),
       ("state", codec::Json::String("needs_approval")),
       ("url", codec::Json::String("https://www.kimi.ai/code/authorize_device?user_code=LATE-9999")),
       ("userCode", codec::Json::String("LATE-9999")),
+      ("startedAt", codec::Json::Number(0.0, Option::None)),
+      ("expiresAt", codec::Json::Number(0.0, Option::None)),
     ]))),
   ]))
   let job_cn : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
     ("id", codec::Json::String("job-kimi-cn-fast")),
     ("job", codec::Json::Object(collections::ordered_map_from_array([
+      ("profile", codec::Json::String("")),
       ("state", codec::Json::String("needs_approval")),
       ("url", codec::Json::String("https://www.kimi.com/code/authorize_device?user_code=FAST-1111")),
       ("userCode", codec::Json::String("FAST-1111")),
+      ("startedAt", codec::Json::Number(0.0, Option::None)),
+      ("expiresAt", codec::Json::Number(0.0, Option::None)),
     ]))),
   ]))
   let t = setting_tester(.NewProfile("ws1/st2"), 1280.0, over=fn(s) {
