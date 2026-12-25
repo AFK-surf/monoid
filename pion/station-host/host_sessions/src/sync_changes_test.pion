@@ -118,3 +118,97 @@ test "sync patch: with the pool full the changes are asked for again, never lost
     ds_must(sp_patch(home).unwrap_or("").contains("-before\n+after\n"), "brought back on a later try")
   })
 }
+
+fn sp_item(path : String, before : String, after : Option[String]) -> SyncPatchItem {
+  let after_imm : Option[ImmBytes] = match after {
+    Some(s) => Some(s.to_bytes().to_imm())
+    None => None
+  }
+  SyncPatchItem::{ path, old: git_blob_sha1(before.to_bytes()), mode: "100644", after: after_imm, after_mode: None }
+}
+
+test "sync patch: files matching .gitignore in items are still included in the patch" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-sp-ignore-" + host_shim::pid().to_string()
+  ds_rm_rf(root)
+  let dir = root + "/dir"
+  let scratch = root + "/scratch"
+  ds_write(dir + "/.gitignore", "*.log\n")
+  ds_write(dir + "/app.log", "old\n")
+  ds_write(dir + "/gone.log", "drop\n")
+  let items : Array[SyncPatchItem] = [
+    sp_item(".gitignore", "*.log\n", Some("*.log\n*.bak\n")),
+    sp_item("app.log", "old\n", Some("new\n")),
+    sp_item("gone.log", "drop\n", None),
+  ]
+  let res = build_sync_changes_patch(w, dir, "", scratch, items.to_imm(), host_runtime::CancelToken::new())
+  let scratch_left = station_sys::lstat_raw(scratch).is_some()
+  ds_rm_rf(root)
+  ds_must(!scratch_left, "scratch tree must be removed")
+  match res {
+    Ok(Some((patch, missing))) => {
+      ds_must(missing.length() == 0, "expected no missing files, got " + missing.join(", "))
+      ds_must(patch.contains("diff --git a/.gitignore b/.gitignore") && patch.contains("+*.bak\n"), "missing .gitignore hunk: " + patch)
+      ds_must(patch.contains("diff --git a/app.log b/app.log") && patch.contains("-old\n+new\n"), "missing gitignored modified file hunk: " + patch)
+      ds_must(patch.contains("diff --git a/gone.log b/gone.log") && patch.contains("deleted file mode") && patch.contains("-drop\n"), "missing gitignored deleted file hunk: " + patch)
+    }
+    Ok(None) => panic("expected patch, got Ok(None)")
+    Err(e) => panic("expected patch, got Err: " + e)
+  }
+}
+
+test "sync patch: global core.excludesFile does not drop files from the patch" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-sp-global-ignore-" + host_shim::pid().to_string()
+  ds_rm_rf(root)
+  let dir = root + "/dir"
+  let scratch = root + "/scratch"
+  let ignore_file = root + "/global.ignore"
+  let cfg_file = root + "/gitconfig"
+  ds_write(ignore_file, "*.tmp\n")
+  ds_write(cfg_file, "[core]\n\texcludesFile = " + ignore_file + "\n")
+  ds_write(dir + "/out.tmp", "before\n")
+  let items : Array[SyncPatchItem] = [sp_item("out.tmp", "before\n", Some("after\n"))]
+  let prev = station_sys::env_get("GIT_CONFIG_GLOBAL")
+  let _ = setenv("GIT_CONFIG_GLOBAL".as_cstr(), cfg_file.as_cstr(), 1)
+  let res = build_sync_changes_patch(w, dir, "", scratch, items.to_imm(), host_runtime::CancelToken::new())
+  match prev {
+    Some(v) => { let _ = setenv("GIT_CONFIG_GLOBAL".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("GIT_CONFIG_GLOBAL".as_cstr()) }
+  }
+  let scratch_left = station_sys::lstat_raw(scratch).is_some()
+  ds_rm_rf(root)
+  ds_must(!scratch_left, "scratch tree must be removed")
+  match res {
+    Ok(Some((patch, missing))) => {
+      ds_must(missing.length() == 0, "expected no missing files, got " + missing.join(", "))
+      ds_must(patch.contains("diff --git a/out.tmp b/out.tmp") && patch.contains("-before\n+after\n"), "missing globally ignored file hunk: " + patch)
+    }
+    Ok(None) => panic("expected patch, got Ok(None)")
+    Err(e) => panic("expected patch, got Err: " + e)
+  }
+}
+
+test "sync patch: failed git add returns Err and removes scratch instead of empty Ok" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-sp-add-fail-" + host_shim::pid().to_string()
+  ds_rm_rf(root)
+  let dir = root + "/dir"
+  let scratch = root + "/scratch"
+  ds_write(dir + "/f.txt", "before\n")
+  ds_write(scratch + "/.git/index.lock", "locked\n")
+  let items : Array[SyncPatchItem] = [sp_item("f.txt", "before\n", Some("after\n"))]
+  let res = build_sync_changes_patch(w, dir, "", scratch, items.to_imm(), host_runtime::CancelToken::new())
+  let scratch_left = station_sys::lstat_raw(scratch).is_some()
+  ds_rm_rf(root)
+  ds_must(!scratch_left, "scratch tree must be removed when git add fails")
+  match res {
+    Err(e) => ds_must(e.contains("git add"), "expected git add error, got: " + e)
+    Ok(None) => panic("expected Err on failed git add, got Ok(None)")
+    Ok(Some((patch, _))) => panic("expected Err on failed git add, got Ok(Some(patch=" + patch + "))")
+  }
+}
