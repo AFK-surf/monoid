@@ -26,6 +26,8 @@ struct BuilderConns {
   mut store : Option[KeptDb]
   index : Map[String, KeptDb]
   mut tick : Int64
+  // (the index files whose next build holds every row: comma_index_settled.pion)
+  keep_all : Map[String, Bool]
   // (how many were opened and how many taken again: for tests)
   mut opened : Int
   mut reused : Int
@@ -34,7 +36,7 @@ struct BuilderConns {
 }
 
 fn BuilderConns::new(stop~ : Option[IndexStop] = None) -> BuilderConns {
-  BuilderConns::{ store: None, index: Map::new(), tick: 0L, opened: 0, reused: 0, stop: stop }
+  BuilderConns::{ store: None, index: Map::new(), tick: 0L, keep_all: Map::new(), opened: 0, reused: 0, stop: stop }
 }
 
 // The file at `path` as the device and inode it is now; None when it cannot be told.
