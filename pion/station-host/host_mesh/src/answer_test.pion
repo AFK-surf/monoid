@@ -313,3 +313,105 @@ test "end_no_bytes closes ReadOnlyFile by default (sync ask_file zero fd leak) a
   debug_assert(ro3.pread(0L, 1L).is_err(), "closed reply queue closes ReadOnlyFile even when keep_on_no_bytes=true")
   let _ = station_sys::unlink(tmp)
 }
+
+// Compile-time guard: adding a `PlaneMessage` variant forces classifying it against `refuse_left`.
+fn plane_message_refuse_left_classified(msg : PlaneMessage) -> Bool {
+  match msg {
+    AskFile(_,_,_,_,_,_,_,_)
+    | ListControlled(_)
+    | AskControlled(_,_,_,_,_)
+    | AskControlledFile(_,_,_,_,_,_)
+    | Ask(_,_,_,_,_,_)
+    | AskBackground(_,_,_,_,_,_)
+    | AskMetered(_,_,_,_,_,_)
+    | ConnectorAsk(_,_,_,_)
+    | ConnectorStream(_,_,_,_,_,_)
+    | List(_,_,_)
+    | Fanout(_,_,_,_)
+    | MeshRosters(_)
+    | MeshOp(_,_,_)
+    | WaysRelays(_,_,_,_,_)
+    | RescueTarget(_,_,_)
+    | RescueDial(_,_,_,_)
+    | Forward(_,_)
+    | Roster(_,_)
+    | Rosters(_)
+    | DuplexPaths(_,_)
+    | LocalAsk(_,_,_,_,_)
+    | ToolMemberAsk(_,_,_,_,_)
+    | Stop(_)
+    | ReloadCloud(_)
+    | SwitchOrigin(_,_)
+    | CommitRigDue(_,_,_)
+    | PersistRigPendingLock(_,_,_)
+    | PersistRigFullPending(_,_,_)
+    | PersistRigPending(_,_,_,_,_,_,_)
+    | VerifyRigAdd(_,_,_)
+    | TakeRigAdd(_,_,_,_,_,_)
+    | RigAddRecovery(_)
+    | SetRigRevokeSink(_) => true
+    Completion(_,_,_,_)
+    | Serve(_,_,_,_,_,_,_)
+    | Answered(_,_,_)
+    | OutsideChat(_,_)
+    | ServeOutside(_,_)
+    | ReachShrunk
+    | ReachSaid
+    | Watch(_)
+    | WatchRostersLatch(_)
+    | WatchMemberAuthority(_)
+    | WatchSlots(_)
+    | WatchSaid(_)
+    | Members(_,_)
+    | MemberDuplex(_)
+    | DuplexWrite(_,_)
+    | DuplexFinish(_)
+    | DuplexReset(_,_)
+    | DuplexReadAck(_)
+    | DuplexClosed(_)
+    | Told(_,_,_,_)
+    | Streamed(_,_,_,_,_)
+    | More(_,_,_)
+    | MoreMany(_,_)
+    | ReadyForMore(_)
+    | Own(_)
+    | NetworkChanged
+    | ConnectorRetry(_,_)
+    | MeshWatch(_)
+    | LeafScopeUpdate(_,_)
+    | LeafAvailable(_)
+    | EnrollReply(_,_,_)
+    | EnrollWatchPush(_,_)
+    | EnrollWatchClose(_,_,_)
+    | ToolResult(_,_,_)
+    | ToolProcessStarted(_,_,_,_)
+    | OrgRpcResult(_,_,_,_)
+    | DeviceAdmitDone(_,_,_)
+    | RigTried(_,_,_)
+    | SendCloudFrame(_)
+    | ProbeWake => false
+  }
+}
+
+test "PlaneInbox::stop refuses queued ConnectorAsk and DuplexPaths without hanging" {
+  let inbox = PlaneInbox::new()
+  let cq = ReplyQueue::new(1)
+  debug_assert(inbox.connector_ask_to("w1", "connect.list", base_codec::json_obj([]), Reply::{ queue: cq, token: 42L, wake: 0L }), "enqueue ConnectorAsk")
+  let dq : Channel[String] = Channel::new(1)
+  debug_assert(inbox.input.send(PlaneMessage::DuplexPaths(9L, dq)), "enqueue DuplexPaths")
+  let t0 = clock_monotonic_us() / 1000L
+  inbox.stop(80L)
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  debug_assert(elapsed < 500L, "PlaneInbox::stop must return promptly: " + elapsed.to_string() + " ms")
+  match cq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 42L && match r.result { Err(e) => e == "station mesh stopped"; _ => false }, "ConnectorAsk refused with station mesh stopped")
+    _ => panic("ConnectorAsk must receive refusal on PlaneInbox::stop")
+  }
+  match dq.try_recv() {
+    Ok(Some(paths)) => debug_assert(paths == "[]", "DuplexPaths answered with empty array, got: " + paths)
+    _ => panic("DuplexPaths must receive [] on PlaneInbox::stop")
+  }
+  // Ensure the exhaustive classifier stays referenced by tests.
+  debug_assert(plane_message_refuse_left_classified(PlaneMessage::ConnectorAsk("w1", "connect.list", "{}", Reply::{ queue: cq, token: 1L, wake: 0L })), "ConnectorAsk classified")
+  debug_assert(plane_message_refuse_left_classified(PlaneMessage::DuplexPaths(1L, dq)), "DuplexPaths classified")
+}

@@ -108,3 +108,182 @@ test "move: shutdown wakes paused senders without admitting a final hold" (w : W
   debug_assert(wait.recv() is None,"shutdown released the channel")
   debug_assert(m.pause_check("h",w18s_en_words(),true).is_err(),"never held on shutdown")
 }
+
+test "move_turns: MoveHandle::stop exits immediately with queued Pending and unanswered ConnectorAsk" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("move-turn-stop-pending")
+  hs_config(dir, false, false)
+  hs_store(dir).db.close()
+  let out = host_upkeep::handover_dir(dir) + "/out"
+  debug_assert(station_sys::mkdir_p(out), "mkdir out")
+  let meta = "{\"v\":1,\"id\":\"ho-stop-1\",\"to\":\"st-b\",\"toName\":\"There\",\"ws\":\"ws1\",\"keys\":[\"chat:s1\"],\"step\":\"files\"}"
+  debug_assert(station_sys::write_file_atomic(out + "/ho-stop-1.json", meta.to_bytes()), "write owed handover")
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    let m = idle_mover()
+    let plane = host_mesh::PlaneInbox::new()
+    // Queue a Pending item before turn_loop reaches its main loop.
+    m.note("directory", "api")
+    let saw_list = AtomicInt::new(0)
+    let saw_ask = AtomicInt::new(0)
+    let done : Channel[Int64] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+        Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+      }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+          Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+          Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, _to)) => {
+            // Trigger shutdown while initial settle_all is waiting on an unanswered Ask.
+            // Do NOT answer `_to`: stop_token propagation must unblock ask_station immediately.
+            saw_ask.store(1)
+            m.stop()
+          }
+          Some(host_mesh::PlaneMessage::List(_, _, _)) => saw_list.store(1)
+          _ => ()
+        }
+      }
+    })
+    let t0 = clock_monotonic_us() / 1000L
+    spawn(s, fn() -> Unit {
+      m.turn_loop(w, dir, plane, box)
+      let _ = done.send(clock_monotonic_us() / 1000L - t0)
+    })
+    match done.recv_timeout(5000L) {
+      Ok(Some(elapsed)) => debug_assert(elapsed < 500L, "turn_loop must exit quickly after MoveHandle::stop(): " + elapsed.to_string() + " ms")
+      _ => panic("turn_loop hung after MoveHandle::stop()")
+    }
+    debug_assert(saw_ask.load() == 1, "settle_all reached ask_station before stop")
+    debug_assert(saw_list.load() == 0, "queued Pending must not run after stop")
+    debug_assert(m.pending.with_lock(fn(pm) { pm.contains("directory") }), "queued Pending must remain untouched when turn_loop exits on stop")
+    plane.input.close()
+  })
+  // Also verify an in-flight unanswered ConnectorAsk unblocks immediately on MoveHandle::stop().
+  scope(w, fn(s : Scope) -> Unit {
+    let m = idle_mover()
+    let plane = host_mesh::PlaneInbox::new()
+    let saw_conn : Channel[Bool] = Channel::new(1)
+    let conn_res : Channel[Result[String, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::ConnectorAsk(_, _, _, _reply)) => {
+            // Intentionally drop reply to simulate an unresponsive plane.
+            let _ = saw_conn.send(true)
+          }
+          _ => ()
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let r = match plane.connector_ask(m.stop_token, "w1", "connect.list", base_codec::json_obj([])) {
+        Ok(j) => Ok(base_codec::json_stringify(j))
+        Err(e) => Err(e)
+      }
+      let _ = conn_res.send(r)
+    })
+    debug_assert(saw_conn.recv_timeout(2000L) is Ok(Some(true)), "ConnectorAsk reached plane inbox")
+    let t0 = clock_monotonic_us() / 1000L
+    m.stop()
+    match conn_res.recv_timeout(2000L) {
+      Ok(Some(Err(_))) => {
+        let elapsed = clock_monotonic_us() / 1000L - t0
+        debug_assert(elapsed < 500L, "connector_ask must abort promptly on stop_token cancel: " + elapsed.to_string() + " ms")
+      }
+      _ => panic("connector_ask did not abort immediately on MoveHandle::stop()")
+    }
+    plane.input.close()
+  })
+}
+
+test "move_turns: stop_token cancels uses_there and retries_due_with while user stop_turn does not exit turn_loop" (w : World) {
+  station_sys::set_world(w)
+  let lang = w18s_en_words()
+  let stopping_words = lang.tr("station.move.why.stopping", [])
+  // 1) uses_there aborts immediately when stop_token is cancelled despite unanswered Ask.
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let plane = host_mesh::PlaneInbox::new()
+    let got_ask : Channel[Bool] = Channel::new(1)
+    let res_ch : Channel[Result[Int, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+        Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+      }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+          Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, _)) => { let _ = got_ask.send(true) }
+          _ => ()
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let _ = res_ch.send(uses_there(lang, plane, "ws1", stop=stop)("st-b", "ws1", "share-1"))
+    })
+    debug_assert(got_ask.recv_timeout(2000L) is Ok(Some(true)), "uses_there sent Ask")
+    let t0 = clock_monotonic_us() / 1000L
+    host_runtime::cancel(stop)
+    match res_ch.recv_timeout(2000L) {
+      Ok(Some(Err(e))) => {
+        let elapsed = clock_monotonic_us() / 1000L - t0
+        debug_assert(elapsed < 500L, "uses_there must abort quickly: " + elapsed.to_string() + " ms")
+        debug_assert(e == stopping_words, "uses_there must report stopping, got: " + e)
+      }
+      _ => panic("uses_there did not return Leaving on stop_token cancel")
+    }
+    plane.input.close()
+  })
+  // 2) retries_due_with stops iterating peers once stop_token is cancelled.
+  let mh = idle_mover()
+  mh.exchanged_at(0L, "peer-a", false)
+  mh.exchanged_at(0L, "peer-b", false)
+  let mut calls = 0
+  let _ = mh.retries_due_with(1000L, fn(_p : String) -> Unit {
+    calls += 1
+    mh.stop()
+  })
+  debug_assert(calls == 1, "retries_due_with must stop after MoveHandle::stop(), got: " + calls.to_string())
+  // 3) User stop_turn sets stopping() without shutting_down(), so turn_loop keeps serving Pending until close.
+  let dir = hs_dir("move-turn-user-stop")
+  hs_config(dir, false, false)
+  hs_store(dir).db.close()
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    let m2 = idle_mover()
+    debug_assert(m2.take("ws1") && m2.stop_turn("ws1", "lin@example.com"), "user stop_turn active")
+    debug_assert(m2.stopping() && !m2.shutting_down(), "stopping() is distinct from shutting_down()")
+    let plane = host_mesh::PlaneInbox::new()
+    let saw_pending : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+        Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+      }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+          Some(host_mesh::PlaneMessage::Roster(_, to)) => {
+            let _ = saw_pending.send(true)
+            to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"}]}"))
+          }
+          _ => ()
+        }
+      }
+    })
+    m2.pending.with_lock(fn(pm) { pm.set("rosters", "") })
+    let _ = m2.turns.send(Pending)
+    m2.turns.close()
+    m2.turn_loop(w, dir, plane, box)
+    debug_assert(m2.pending.with_lock(fn(pm) { !pm.contains("rosters") }), "user stop_turn must not drop Pending in turn_loop")
+    let _ = saw_pending.try_recv()
+    plane.input.close()
+  })
+}
