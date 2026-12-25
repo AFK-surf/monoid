@@ -506,6 +506,14 @@ test("the owners kept for chats that moved away go with the library, those of an
     [["broken", "{"], ["home", now], ["named", now], ["none", null], ["other", kept]]);
 });
 
+test("a table of moved chats from before the owners were kept there is no reason not to give a library its new name", async (t) => {
+  const w = world(t);
+  w.db.exec(`CREATE TABLE station_home_ws (id INTEGER PRIMARY KEY, home TEXT); CREATE TABLE handed_over (session TEXT PRIMARY KEY, ws TEXT);`);
+  await w.ask(linOld, "PUT", "/vault/plain", itemOf());
+  assert.equal((await w.ask(mei, "GET", "/vault/plain")).status, 200);
+  assert.notEqual(w.owner(), OLD);
+});
+
 test("an account that comes with no email is given nothing", async (t) => {
   const w = world(t);
   const a = await w.ask({ sub: "acct-kai", email: "" }, "GET", "/vault/plain");
