@@ -32,10 +32,11 @@ fn MoveHandle::size_said(self : MoveHandle, data : String, home : String, ws : S
 }
 
 fn MoveHandle::measure_sizes_asked(self : MoveHandle, w : World, data : String, box : host_runtime::Mailbox[Request]) -> Unit {
+  let stop = self.stop_token
   while self.size_wake.wait() {
     self.sizes.measure_asked(
       data + "/stillfail.db",
-      fn(key : String) -> Option[Double] { light_move_bytes(data, key) },
+      fn(key : String) -> Option[Double] { light_move_bytes(data, key, stopped=fn() -> Bool { host_runtime::cancelled(stop) }) },
       fn() -> Int64 { clock_monotonic_us() / 1000L },
       fn() -> Unit { if box.send(Request::Moved("")) { wake() } },
       log_warn=Some(fn(msg : String) -> Unit { io_eprintln(w, msg) }),
@@ -46,12 +47,12 @@ fn MoveHandle::measure_sizes_asked(self : MoveHandle, w : World, data : String, 
 
 // What the light move of chat `key` sends: its rows, made as the hand-over makes them. None for a chat whose thread is
 // another service's (its messages stay there) or whose rows could not be read.
-fn light_move_bytes(data : String, key : String) -> Option[Double] {
+fn light_move_bytes(data : String, key : String, stopped~ : () -> Bool = fn() -> Bool { false }) -> Option[Double] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return None }
   let thread = handoff_native_thread(db, key)
   db.close()
   let id = match thread { Ok(Some(r)) => int_column(r, "id"); _ => return None }
-  match handoff_chat_export_pages_ro_full(data, key, id) {
+  match handoff_chat_export_pages_ro_full(data, key, id, stopped=stopped) {
     Ok((pages, _, _)) => {
       let mut bytes = 0.0
       for p in pages { bytes += base_codec::json_stringify(p).to_bytes().length().to_double() }

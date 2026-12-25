@@ -91,41 +91,25 @@ fn MoveHandle::heard_told(self : MoveHandle, req : host_mesh::PeerRequest) -> Un
 }
 
 // Step `told` asked of station `peer` (`request`, told.ts `asked`), waited on to its end: its result, or what it failed
-// with, or a failure as `stop` is cancelled (the step goes on there); asked again as it is told nothing for TOLD_SILENT_MS. A station from before told steps answers with its result.
-fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json,String] {
+// with, or a failure as `stop` is cancelled or this part stops (the step goes on there); asked again as it is told nothing
+// for TOLD_SILENT_MS (`step_waited`). `file` asks it instead where the request goes with a file's bytes, sent whole again
+// with each ask.
+fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), file~ : Option[(host_runtime::CancelToken) -> Result[base_codec::Json,(String, Bool)]] = None) -> Result[base_codec::Json,String] {
   let ch : Channel[String] = Channel::new(16)
   let at = step_at(peer,told)
   self.waiting.with_lock(fn(m) {
     m.set(at,ch)
   })
   let forget = fn() -> Unit { self.waiting.with_lock(fn(m) { let _ = m.remove(at) }) }
-  let mut asking = true
-  while true {
-    if asking {
-      asking = false
-      match ask_station(lang,plane,ws,peer,request,None,stop=stop) {
-        Ok(a) => {
-          let under_way = match base_codec::json_get(a,"under") { Some(Bool(true)) => field(a,"told") == told; _ => false }
-          if !under_way { forget(); return Ok(a) }
-        }
-        Err(e) => { forget(); return Err(e) }
-      }
+  let stop = host_runtime::CancelToken::any(stop,self.stop_token)
+  let r = step_waited(ch,stop,told,move_words(lang,"station.move.why.stopping",[]),fn() -> Result[base_codec::Json,(String, Bool)] {
+    match file {
+      Some(send) => send(stop)
+      None => ask_station_said(lang,plane,ws,peer,request,stop=stop)
     }
-    match host_runtime::wait_until(ch,stop,TOLD_SILENT_MS) {
-      Got(text) => {
-        let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => continue }
-        match base_codec::json_get(said,"ended") {
-          Some(Bool(true)) => { forget(); return if field(said,"error") != "" { Err(field(said,"error")) } else { Ok(base_codec::json_get(said,"result").unwrap_or(base_codec::json_null())) } }
-          _ => ()
-        }
-      }
-      Closed | Stopped => { forget(); return Err(move_words(lang,"station.move.why.stopping",[])) }
-      // (told nothing that long: asked again, its answer `under` or its end)
-      Late => asking = true
-    }
-  }
+  })
   forget()
-  Err(move_words(lang,"station.move.why.stopping",[]))
+  r
 }
 
 // How chat `key` handed toward station `to` ended (host_upkeep `hand_end`): a `move.back` asked again after this

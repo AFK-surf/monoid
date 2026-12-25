@@ -79,6 +79,7 @@ pub fn MoveSizes::measure_asked(self : MoveSizes, db_path : String, light_of : (
     let stamps = stamp.split("\n")
     let got = match measure_batch(self.data, db_path, stale, log_warn, cancelled) { Some(m) => m; None => return }
     let light = light_of(id)
+    if is_cancelled(cancelled) { return }
     self.state.with_lock(fn(m) {
       for i in 0..<keys.length() {
         match got.get(keys[i]) { Some(g) if i < stamps.length() => self.measured_locked(m, keys[i], stamps[i], g); _ => () }

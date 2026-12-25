@@ -391,10 +391,12 @@ fn handoff_chat_export_pages_ro(
   Ok((pages, max_n))
 }
 
+// `stopped`, looked at before each page: Err once it says so.
 fn handoff_chat_export_pages_ro_full(
   data : String,
   key : String,
   thread_id : Int64,
+  stopped~ : () -> Bool = fn() -> Bool { false },
 ) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -411,6 +413,7 @@ fn handoff_chat_export_pages_ro_full(
   let key_j = base_codec::json_str(key)
   let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
   let push_table_rows = fn(table : String, rows : Array[Map[String, base_codec::Json]]) -> Result[Unit, String] {
+    if stopped() { return Err("the station is stopping") }
     if rows.length() == 0 { return Ok(()) }
     let mut cur : Array[base_codec::Json] = []
     let mut cur_bytes = 0
