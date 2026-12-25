@@ -171,7 +171,10 @@ fn Workbench::reset_input(self : Workbench, placeholder : String, masked : Bool)
   self.result_error = false
 }
 
-fn Workbench::clear_chat(self : Workbench, actions : Array[Action]) -> Unit {
+fn Workbench::clear_chat(self : Workbench, actions : Array[Action], save_draft : Bool = true) -> Unit {
+  if save_draft {
+    for action in self.save_draft() { actions.push(action) }
+  }
   if self.overlay is Overlay::NewChat {
     for action in self.close_new() { actions.push(action) }
   }
@@ -228,7 +231,7 @@ pub fn Workbench::open_chat(self : Workbench, target : ChatTarget, seq : Option[
     if seq is Some(at) { return self.jump_to(at) }
     return []
   }
-  let actions = self.save_draft()
+  let actions = []
   self.clear_chat(actions)
   self.anchor_seq = seq
   self.anchor_requested = false
@@ -248,7 +251,8 @@ pub fn Workbench::save_draft(self : Workbench) -> Array[Action] {
   [call("draft.put", [("station", str(target.station)), ("chat", str(session)), ("text", str(self.composer.text())), ("quotes", codec::Json::Array(self.quote))])]
 }
 
-fn Workbench::leave_workspace(self : Workbench, actions : Array[Action]) -> Unit {
+fn Workbench::leave_workspace(self : Workbench, actions : Array[Action], save_draft : Bool = true) -> Unit {
+  self.clear_chat(actions, save_draft=save_draft)
   if self.workspace != "" {
     actions.push(drop("chats", self.chat_scope()))
     actions.push(drop("stations", [("scope", str(self.workspace))]))
@@ -259,7 +263,6 @@ fn Workbench::leave_workspace(self : Workbench, actions : Array[Action]) -> Unit
       _ => ()
     }
   }
-  self.clear_chat(actions)
   self.workspace = ""
   self.chats = codec::Json::Null
   self.lock_view = codec::Json::Null
@@ -319,7 +322,7 @@ pub fn Workbench::topic(self : Workbench, name : String, params : codec::Json, v
       let accounts = richtext::items(value)
       if accounts.length() == 0 {
         let actions = []
-        self.leave_workspace(actions)
+        self.leave_workspace(actions, save_draft=false)
         self.mode = Mode::Auth
         self.account = ""
         self.viewer = ""
@@ -330,7 +333,7 @@ pub fn Workbench::topic(self : Workbench, name : String, params : codec::Json, v
         let active = words(accounts[0], "sub")
         let actions = []
         if self.account != "" && self.account != active {
-          self.leave_workspace(actions)
+          self.leave_workspace(actions, save_draft=false)
           self.workspaces = []
         }
         if self.mode is Mode::Auth || self.mode is Mode::Loading {
