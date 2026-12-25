@@ -1,10 +1,11 @@
+import "sf"
 import "signals"
 import "ui"
 import "view"
 
-// The cards with something to press that a window's toast stands over, never on: a chat's failed move, a move under way
-// at its foot, a turn to try again. Each says where it is laid out while it is there (toast_keeps_off); the toast's
-// place reads them (toast_over_cards).
+// The cards and bottom overlays with something to press that a window's toast stands over, never on: a chat's failed
+// move, a move under way at its foot, a turn to try again, a viewer's 查看原图 offer. Each says where it is laid out
+// while it is visible (toast_keeps_off); the toast's place reads them (toast_over_cards).
 
 ///|
 struct ToastCard {
@@ -59,8 +60,12 @@ pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option
 /// never with its top higher than `top_min` (then where it was: a card leaving no room over it under the safe area).
 pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Double) -> Double {
   toast_cards_told.get() |> ignore
-  let top_page = app.nav.top()
-  let preview = preview_open()
+  let wid = ui::reactive_window_id()
+  let top_page = match window_here_page(wid) {
+    Some(p) => Some(p)
+    Option::None => Some(app.nav.top())
+  }
+  let chat_covered = preview_open() || viz_full.get() is Some(_) || tab_full.get() is Some(_) || sf::opaque_layer_open() || sf::presenting()
   let gap = ui::Space::px(.S2)
   let mut at = line
   for _ in toast_cards {
@@ -69,11 +74,11 @@ pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Doub
       if c.tree != tree { continue }
       match c.chat {
         Some((st, sess)) =>
-        if preview {
+        if chat_covered {
           continue
         } else {
           match top_page {
-            Page::Chat(open) if open.station == st && open.session == sess => ()
+            Some(Page::Chat(open)) if open.station == st && open.session == sess => ()
             _ => continue
           }
         }
