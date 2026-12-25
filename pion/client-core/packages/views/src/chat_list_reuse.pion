@@ -7,6 +7,7 @@
 // outside SQLite that shapes a row or the body is checked here too, or a list read again shows it stale.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -26,32 +27,31 @@ struct ListMade {
   /// The rows read, each `(station, id, thread, db_unread)`.
   rows : Array[(String, String, Option[Int], Option[Int])]
   /// The body before `prepare_body`.
-  raw : base_codec::Json
+  raw : core_bus::TypedChatsView
   /// Visible rows with an opener or a model name that depends on a profile.
-  opener_in : Array[base_codec::Json]
-  opener_out : Array[base_codec::Json]
+  opener_in : Array[core_bus::TypedChatItem]
+  opener_out : Array[core_bus::TypedChatItem]
 }
 
 /// Only some rows need a second lookup. The text is a cheap filter here.
 /// The raw model ID and provider must still match before changing a mark.
-pub fn row_needs_model_profile(row : base_codec::Json) -> Bool {
-  if is_filed_stub(row) { return false }
-  for a in j_arr(row, "agents") {
-    if j_str(a, "runtime") == "acp" || j_str(a, "agentText").starts_with("k3") { return true }
+pub fn row_needs_model_profile(row : core_bus::TypedChatItem) -> Bool {
+  for a in row.agents.items {
+    if a.runtime == "acp" || a.agent_text.starts_with("k3") { return true }
   }
   false
 }
 
 /// Recheck rows that can change without a chat write, even if their
 /// opener or model profile was missing on the previous read.
-fn keep_opener_pairs(in_rows : Array[base_codec::Json], out_rows : Array[base_codec::Json]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+fn keep_opener_pairs(in_rows : Array[core_bus::TypedChatItem], out_rows : Array[core_bus::TypedChatItem], slim : Map[String, Int]) -> (Array[core_bus::TypedChatItem], Array[core_bus::TypedChatItem]) {
   if in_rows.length() != out_rows.length() { return (in_rows, out_rows) }
-  let ins : Array[base_codec::Json] = []
-  let outs : Array[base_codec::Json] = []
+  let ins : Array[core_bus::TypedChatItem] = []
+  let outs : Array[core_bus::TypedChatItem] = []
   for i in 0..<out_rows.length() {
     // (a stub names no opener and no model)
-    if is_filed_stub(in_rows[i]) { continue }
-    if !physical_equal(in_rows[i], out_rows[i]) || base_codec::json_get(in_rows[i], "opener").is_some() || row_needs_model_profile(in_rows[i]) {
+    if slim.contains(memo_key(in_rows[i].station, in_rows[i].id)) { continue }
+    if !physical_equal(in_rows[i], out_rows[i]) || in_rows[i].opener.is_some() || row_needs_model_profile(in_rows[i]) {
       ins.push(in_rows[i])
       outs.push(out_rows[i])
     }
@@ -150,9 +150,9 @@ fn ListReads::body_again(
   db : sql::Sql,
   stations : Array[String],
   marks : ViewerMarks,
-  row_openers : Option[(Array[base_codec::Json]) -> Array[base_codec::Json]],
-  prepare_body : Option[(base_codec::Json) -> base_codec::Json],
-) -> Option[base_codec::Json] {
+  row_openers : Option[(Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem]],
+  prepare_body : Option[(core_bus::TypedChatsView) -> core_bus::TypedChatsView],
+) -> Option[core_bus::TypedChatsView] {
   let made = match self.made { Some(m) => m; None => return None }
   if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !reuse_trusted(db) || !physical_equal(made.db, db) || made.losses != db.soon_rollback_count() {
     return None
@@ -164,7 +164,7 @@ fn ListReads::body_again(
     let again = resolve(made.opener_in.copy())
     if again.length() != made.opener_out.length() { return None }
     for i in 0..<again.length() {
-      if !physical_equal(again[i], made.opener_out[i]) && !base_codec::json_eq(again[i], made.opener_out[i]) { return None }
+      if !physical_equal(again[i], made.opener_out[i]) && again[i] != made.opener_out[i] { return None }
     }
   }
   let body = match prepare_body { Some(prepare) => prepare(made.raw); None => made.raw }

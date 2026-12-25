@@ -279,3 +279,40 @@ test "chat_find Rest: unfinished rows keep reading until maintenance answers" {
   cf_must(cold.length() == 1 && warm.contains("1/" + cold[0]), "same final menu after settling")
   core.stop()
 }
+
+test "off-bus search and chatSearch hold their last value under find_partial and find_defer" {
+  for topic in ["chatSearch", "search"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = cfp_core_disjoint(rt, s, "rest-defer-" + topic, 1536)
+    cfr_seed(core, "thread >= 1524")
+    let sub_id = if topic == "chatSearch" { 95L } else { 96L }
+    let ask = if topic == "chatSearch" {
+      cfp_menu(95, "alpha beta")
+    } else {
+      "{\"id\":96,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"alpha beta\"}}"
+    }
+    let first = cfp_wire(core, ask)
+    cf_must(first.contains("\"reading\":true"), topic + " partial first")
+    let mut turn = 0
+    while core.chat_find_turn() {
+      turn += 1
+      cf_must(turn < 32, topic + " did not settle")
+    }
+    cf_must(core.router.active_sub_view(sub_id).is_none() && core.router.active_sub_value(sub_id).is_some(), topic + " off-bus holds last_value")
+    let prev = match core.router.active_sub_value(sub_id) {
+      Some(v) => v
+      None => panic(topic + " missing initial active value")
+    }
+    cfr_move(core, 1529, "alpha beta changed")
+    let refreshed = core.router.refresh_sub(sub_id)
+    cf_must(core.station_searches.find_walks.length() > 0 && refreshed.is_none(), topic + " partial refresh suppressed while deferring")
+    match core.router.active_sub_value(sub_id) {
+      Some(after) => cf_must(physical_equal(after, prev), topic + " previous value kept intact")
+      None => panic(topic + " lost active value")
+    }
+    let _ = cfp_wire(core, cfp_drop(sub_id.to_int()))
+    let _ = core.drain_pending_wire_events()
+    core.stop()
+  }
+}

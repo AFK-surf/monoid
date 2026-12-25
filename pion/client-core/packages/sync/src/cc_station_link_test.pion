@@ -6,6 +6,7 @@
 // `chat.dismissMoveFailed` on the list as on the chat's page.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -288,9 +289,9 @@ test "chats overview ticks reuse already dressed rows and read only the header" 
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS))] }
   let first = ch_topic(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\"}")
   lt_must(base_codec::json_stringify(first).contains("move refused"), "first list marks the failed move")
-  let read = fn() -> base_codec::Json {
+  let read = fn() -> core_bus::TypedChatsView {
     match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=Some([]), header_only=true) {
-      Some(protocol::CoreEvent::Value(_, value, _)) => value
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(value))) => value
       _ => panic("no chats value")
     }
   }
@@ -300,17 +301,17 @@ test "chats overview ticks reuse already dressed rows and read only the header" 
     sim_db.ran.clear()
     core.rows_memo.reset_counters()
     let now = read()
-    lt_must(physical_equal(ch_at(before, ["days"]), ch_at(now, ["days"])), "volatile overview preserves the exact decorated days")
+    lt_must(physical_equal(before.days, now.days), "volatile overview preserves the exact decorated days")
     lt_must(core.rows_memo.rows_made == 0 && core.rows_memo.json_reads == 0, "volatile overview makes and reads zero row payloads")
     lt_must(!sim_db.ran.join("\n").contains("FROM chat ") && !sim_db.ran.join("\n").contains("FROM meta"), "header skips chat SQL and move dismissal reads")
-    lt_must(protocol::json_equal(ch_at(now, ["glyph", "running"]), base_codec::json_int(tick)), "header shows the current running count")
-    lt_must((ch_at(now, ["projects"]) is base_codec::Json::Bool(true)) == (tick >= 3), "header reflects project availability")
+    lt_must(match now.glyph { Some(g) => g.running == Some(tick.to_int64()); None => false }, "header shows the current running count")
+    lt_must((now.projects == Some(true)) == (tick >= 3), "header reflects project availability")
   }
   commit(overview(5, "[\"U1\"]", "null"))
   let moved = read()
-  lt_must(!base_codec::json_stringify(moved).contains("move refused"), "move changes still update the visible row")
+  lt_must(!core_bus::chats_view_to_json(moved).contains("move refused"), "move changes still update the visible row")
   commit(overview(5, "[\"U1\",\"U2\"]", "null"))
-  lt_must(!physical_equal(ch_at(moved, ["days"]), ch_at(read(), ["days"])), "Slack viewer changes invalidate the rows")
+  lt_must(!physical_equal(moved.days, read().days), "Slack viewer changes invalidate the rows")
   let clock = [0L]
   let now = fn() -> Int64 { clock[0] += 60L; clock[0] }
   let header = ChatListWork::new(now)

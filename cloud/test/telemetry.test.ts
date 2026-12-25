@@ -235,6 +235,50 @@ test("a station's log goes on to Cloud Logging, signed with its key; a member's 
   }
 });
 
+test("malformed OTLP resourceLogs payloads return 400 without crashing or reaching Google", async (t) => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  t.after(() => h.close());
+  const station = await enrolled(h);
+  const sendLogs = async (payload: unknown) => {
+    const body = JSON.stringify(payload);
+    return h.fetch("/v1/telemetry/logs", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await signed(h, station, body)) },
+      body,
+      cf: { asn: 4134, asOrganization: "Chinanet", country: "CN" },
+    } as RequestInit);
+  };
+  const malformed: unknown[] = [
+    { resourceLogs: [123] },
+    { resourceLogs: [[]] },
+    { resourceLogs: [{ resource: "bad" }] },
+    { resourceLogs: [{ resource: [] }] },
+    { resourceLogs: [{ scopeLogs: "abc" }] },
+    { resourceLogs: [{ scopeLogs: [123] }] },
+    { resourceLogs: [{ scopeLogs: [[]] }] },
+    { resourceLogs: [{ scopeLogs: [{ logRecords: "x".repeat(3000) }] }] },
+  ];
+  for (const payload of malformed) {
+    const response = await sendLogs(payload);
+    assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.deepEqual(await response.json(), { error: "invalid_request" });
+  }
+  const tooMany = await sendLogs({ resourceLogs: [{ scopeLogs: [{ logRecords: Array.from({ length: 1001 }, () => ({})) }] }] });
+  assert.equal(tooMany.status, 413);
+  assert.deepEqual(await tooMany.json(), { error: "too_large" });
+  assert.equal(google.got.length, 0);
+
+  // An unrelated resourceSpans field does not interfere with resourceLogs forwarding.
+  const mixed = await sendLogs({
+    resourceSpans: [123],
+    resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: "1", severityText: "INFO", body: { stringValue: "ok" } }] }] }],
+  });
+  assert.equal(mixed.status, 202);
+  assert.equal(google.got.length, 1);
+  assert.deepEqual(google.got[0]!.body.resourceLogs[0].resource.attributes.filter((a: any) => a.key === "gcp.project_id"), [{ key: "gcp.project_id", value: { stringValue: "stillfail-test" } }]);
+});
+
 test("a signed-in client's spans use up none of its account's requests a minute, and a token not good is refused", async () => {
   // (they have their own budget, by sender: a person's devices sending theirs had the account system refuse the rest)
   const google = fakeGoogle();

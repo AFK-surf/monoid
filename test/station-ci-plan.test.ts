@@ -1,5 +1,6 @@
-// Which changes to CI run the station's tests (check-station, check-station-pr) and a branch's release smoke:
-// scripts/plan.sh's station_ci and release_ci, and the comparison of pipeline.yml they ask, scripts/pipeline-closure.rb.
+// Which changes to CI run a branch's jobs: what pipeline.yml, changed, turns on (scripts/plan.sh's pipeline_flags, by the
+// comparison of scripts/pipeline-closure.rb), and the other files that run the station's tests (check-station,
+// check-station-pr) and the release smoke (station_ci and release_ci).
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -56,11 +57,13 @@ const run = (command: string, args: string[], env: NodeJS.ProcessEnv, stdin = ""
       (error, stdout) => resolve({ code: error ? Number(error.code ?? 1) : 0, stdout }));
     child.stdin!.end(stdin);
   });
-async function same(base: string, head: string): Promise<boolean> {
-  const { code, stdout } = await run("ruby", ["--disable-gems", join(root, "scripts/pipeline-closure.rb"), base, head, "check-station", "check-station-pr"], {});
-  assert.equal(stdout, code === 0 ? "same\n" : "", "says same exactly when it exits 0");
-  return code === 0;
+/** The groups of jobs (`name=job,job`) that pipeline.yml runs alike at the two commits; null: it could not read one. */
+async function alike(base: string, head: string, ...groups: string[]): Promise<string[] | null> {
+  const { code, stdout } = await run("ruby", ["--disable-gems", join(root, "scripts/pipeline-closure.rb"), base, head, ...groups], {});
+  if (code !== 0) assert.equal(stdout, "", "names none when it fails");
+  return code === 0 ? stdout.split("\n").slice(0, -1) : null;
 }
+const same = async (base: string, head: string) => (await alike(base, head, "tests=check-station,check-station-pr"))?.length === 1;
 async function plan(changed: string[], range: string, env: NodeJS.ProcessEnv = {}) {
   const { code, stdout } = await run("bash", [join(root, "scripts/plan.sh")],
     { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1", PLAN_SOURCE: "", range, ...env }, changed.join("\n") + "\n");
@@ -112,7 +115,8 @@ test("a change to what the station's tests run on runs them", async () => {
   cases.push(["on", commit(edit("default: false", "default: true", "\n  workflow_dispatch:\n"))]);
   cases.push(["concurrency", commit(edit("cancel-in-progress: ", "cancel-in-progress: true # "))]);
   for (const added of ["defaults: { run: { shell: sh } }", "run-name: x"]) cases.push([added, commit(edit("\njobs:\n", `\n${added}\njobs:\n`))]);
-  for (const [what, head] of cases) assert.equal(await same(base, head), false, what);
+  const said = await Promise.all(cases.map(([, head]) => same(base, head)));
+  assert.deepEqual(cases.filter((_, i) => said[i]).map(([what]) => what), []);
 });
 
 test("jobs needed at any depth, merge keys and what Ruby and GitHub read apart are compared", async () => {
@@ -143,9 +147,17 @@ test("what cannot be compared runs the station's tests", async () => {
   ] as const) assert.equal(await same(a, b), false, what);
 });
 
+test("each group is compared by itself, and one that cannot be is not said alike", async () => {
+  const groups = ["one=check-station", "two=check-mac,helper-tests", "gone=nowhere", "three=check-station-pr"];
+  assert.deepEqual(await alike(base, elsewhere, ...groups), ["one", "two", "three"]);
+  assert.deepEqual(await alike(base, stationJob, ...groups), ["two", "three"]);
+  assert.deepEqual(await alike(base, commit(edit("\nenv:\n", "\nenv:\n  ADDED: '1'\n")), ...groups), [], "what is said for every job");
+  for (const [a, b] of [[base, invalid], [missing, base]] as const) assert.equal(await alike(a, b, ...groups), null);
+  for (const bad of [[], ["one"], ["one="], ["=check-mac"]]) assert.equal(await alike(base, elsewhere, ...bad), null, `groups ${bad}`);
+});
+
 test("the plan runs the station's tests for a change to CI only where it reaches them", async () => {
-  const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" };
-  for (const env of [{}, pr]) {
+  await Promise.all([{}, pr].map(async (env) => {
     const tests = async (changed: string[], range: string, more: NodeJS.ProcessEnv = {}) => (await plan(changed, range, { ...env, ...more })).station_tests;
     const range = `${base}..${elsewhere}`;
     assert.equal(await tests([FILE], range), "false", "other jobs alone");
@@ -158,7 +170,7 @@ test("the plan runs the station's tests for a change to CI only where it reaches
       assert.equal(await tests([FILE], bad), "true", `range ${bad}`);
     }
     assert.equal(await tests([FILE], range, { PATH: withoutRuby() }), "true", "no Ruby");
-  }
+  }));
   const mixed = await plan([FILE, "station/test/a.test.ts"], `${base}..${elsewhere}`, pr);
   assert.deepEqual([mixed.station_tests, mixed.station_tests_pr], ["false", "true"], "a PR's own station tests still run");
   assert.equal((await plan([FILE, "station/src/cli.ts"], `${base}..${elsewhere}`)).station_tests, "true", "the station's own change in the queue");
@@ -202,23 +214,124 @@ const queue = { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-rea
 const byHand = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/feat/x" };
 const smoke = async (changed: string[], range: string, env: NodeJS.ProcessEnv) => (await plan(changed, range, env)).release_smoke;
 
-test("a change to any job the release smoke runs, or to one it needs, runs it; one to every other job does not", async () => {
+// What pipeline.yml alone turns on: scripts/plan.sh's list, a flag and its jobs a line.
+const listed = new Map(execFileSync("bash", ["-c", 'PLAN_SOURCE=1; . "$0"; printf "%s\\n" "${pipeline_flags[@]}"', join(root, "scripts/plan.sh")], { encoding: "utf8" })
+  .trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).split(",")] as const));
+const flags = [...listed.keys()];
+const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" };
+/** Those a pull request leaves to the queue. */
+const queueAlone = new Set(flags.filter((flag) => !["station_tests", "pion_scale", "station_host_sessions"].includes(flag)));
+const on = (said: Record<string, string>) => flags.filter((flag) => {
+  assert.match(said[flag] ?? "", /^(true|false)$/, flag);
+  return said[flag] === "true";
+});
+
+test("the plan lists every flag pipeline.yml turns on for a branch, with every job that reads it", async () => {
+  const jobs = read(FILE).jobs as Record<string, Job & { if?: string }>;
+  const readers = (flag: string) => Object.keys(jobs).filter((name) => new RegExp(`needs\\.plan\\.outputs\\.${flag}\\b`).test(JSON.stringify(jobs[name])));
+  // (gate runs whatever the plan says, and reads the flags only to hold their jobs to them)
+  assert.match(jobs.gate!.if!, /^always\(\)/);
+  for (const [flag, own] of listed) {
+    const expected = [...readers(flag), ...(flag === "station_tests" ? readers("station_tests_pr") : [])].filter((name) => name !== "gate");
+    assert.deepEqual([...own].sort(), expected.sort(), flag);
+  }
+  // (a flag read another way would be missed above)
+  for (const [name, job] of Object.entries(jobs)) {
+    assert.doesNotMatch(JSON.stringify(job), /needs\.plan\.outputs(?!\.\w)|needs\.plan(?!\.(outputs|result)\b)|needs(\[|\.\*)/, name);
+    if (name !== "gate") assert.doesNotMatch(JSON.stringify(job), /toJSON\(\s*needs/i, name);
+  }
+  // Whatever else a change to pipeline.yml turns on, compared or not: tui is main's alone, and the others' jobs check
+  // the file itself. station_host_macos is any of the three shards, and no job reads it.
+  const apart = ["check_base", "check_base_g3", "check_linux", "station_host_macos", "tui"];
+  for (const flag of ["station_host_macos"]) assert.deepEqual(readers(flag), []);
+  for (const name of readers("tui")) assert.match(jobs[name]!.if!, /github\.ref == 'refs\/heads\/main' &&/, name);
+  const [without, with_] = await Promise.all([["docs/a.md"], [FILE]].map((changed) => plan(changed, "x..y")));
+  const turned = Object.keys(with_!).filter((key) => with_![key] === "true" && without![key] !== "true");
+  assert.deepEqual(turned.filter((key) => !listed.has(key)).sort(), apart);
+  assert.deepEqual(flags.filter((flag) => !turned.includes(flag)), []);
+});
+
+test("a change to a job of pipeline.yml turns on the flags of the jobs that are it or need it, and no other", async () => {
   const jobs = read(FILE).jobs as Record<string, Job>;
-  // (whatever job reads release_smoke: one added to pipeline.yml and not to release_ci fails here)
-  const own = Object.keys(jobs).filter((name) => JSON.stringify(jobs[name]).includes("needs.plan.outputs.release_smoke"));
-  for (const name of ["app-web", "static", "mac-build", "desktop-updater-mac", "desktop-build", "desktop"]) assert.ok(own.includes(name), name);
-  const closure = needed(jobs, own);
-  for (const name of ["plan", "api", "natives-mac"]) assert.ok(closure.has(name), name);
+  const closures = new Map([...listed].map(([flag, own]) => [flag, needed(jobs, own)]));
+  for (const [flag, name] of [["release_smoke", "api"], ["check_mac", "natives-mac"], ["station_host_sessions", "natives-build-linux"], ["helper_tests", "plan"]] as const) {
+    assert.ok(closures.get(flag)!.has(name), `${flag} needs ${name}`);
+  }
   const touched = (names: string[]) => commit(names.reduce((text, name) => {
     assert.equal(text.split(`\n  ${name}:\n`).length, 2, `${name} is there once`);
     return text.replace(`\n  ${name}:\n`, `\n  ${name}:\n    touched: '1'\n`);
   }, pipeline));
-  const others = touched(Object.keys(jobs).filter((name) => !closure.has(name)));
-  for (const env of [queue, byHand]) assert.equal(await smoke([FILE], `${base}..${others}`, env), "false", "every other job");
-  const heads = [...closure].map((name) => [name, touched([name])] as const);
-  heads.push(["env", commit(edit("\nenv:\n", "\nenv:\n  ADDED: '1'\n"))], ["on", commit(edit("default: false", "default: true", "\n  workflow_dispatch:\n"))]);
-  const said = await Promise.all(heads.map(([, head], i) => smoke([FILE], `${base}..${head}`, i % 2 ? queue : byHand)));
-  assert.deepEqual(heads.filter((_, i) => said[i] !== "true").map(([what]) => what), []);
+  const reached = [...new Set([...closures.values()].flatMap((names) => [...names]))];
+  const cases = reached.map((name) => [name, touched([name]), flags.filter((flag) => closures.get(flag)!.has(name))] as const);
+  cases.push(["every other job", touched(Object.keys(jobs).filter((name) => !reached.includes(name))), []]);
+  cases.push(["env", commit(edit("\nenv:\n", "\nenv:\n  ADDED: '1'\n")), flags]);
+  cases.push(["on", commit(edit("default: false", "default: true", "\n  workflow_dispatch:\n")), flags]);
+  // (the queue and a run by hand plan alike: every other case each)
+  for (const envs of [[queue, byHand], [pr]]) {
+    const env = (i: number) => envs[i % envs.length]!;
+    const said = await Promise.all(cases.map(([, head], i) => plan([FILE, "docs/a.md"], `${base}..${head}`, env(i))));
+    for (const [i, [what, , expected]] of cases.entries()) {
+      assert.deepEqual(on(said[i]!), env(i) === pr ? expected.filter((flag) => !queueAlone.has(flag)) : expected, `${env(i).GITHUB_EVENT_NAME}: ${what}`);
+    }
+  }
+});
+
+test("a change to pipeline.yml that reaches no job leaves what the other files turn on", async () => {
+  const range = `${base}..${elsewhere}`;
+  const hosts = ["station_host_macos_unit", "station_host_macos_sessions", "station_host_macos_build", "station_host_sessions"];
+  for (const [path, expected] of [
+    [".github/actions/setup/action.yml", ["station_tests", "release_smoke", "launcher_windows", "check_mac", "win_installer_test"]],
+    [".github/workflows/new.yml", ["launcher_windows", "check_mac", "win_installer_test"]],
+    [".github/workflows/scale-corpus.yml", ["pion_scale"]],
+    [".github/actions/pion-cas/action.yml", ["station_tests", "launcher_windows", "check_mac", "win_installer_test", ...hosts]],
+    ["station/native/helper/a.swift", ["station_tests", "check_mac", "helper_tests"]],
+    ["station/native/screen/src/main.rs", ["station_tests", "launcher_windows"]],
+    ["cloud/test/install-windows.test.ts", ["win_installer_test"]],
+    ["pion/client-core/packages/store/src/a.pion", ["pion_scale"]],
+    ["scripts/host-sessions-guards.sh", hosts],
+    ["pion/station-host/host_sessions/src/a_test.pion", ["station_host_macos_sessions", "station_host_sessions"]],
+  ] as const) {
+    const [alone, beside] = await Promise.all([[path], [path, FILE]].map((changed) => plan(changed, range, queue)));
+    assert.deepEqual(on(beside!), on(alone!), path);
+    for (const flag of expected) assert.ok(on(beside!).includes(flag), `${path}: ${flag}`);
+  }
+});
+
+test("every flag is on when pipeline.yml cannot be compared, and one Ruby compares them all", async () => {
+  const range = `${base}..${elsewhere}`;
+  const ways: [string, string, NodeJS.ProcessEnv][] = [["no Ruby", range, { PATH: withoutRuby() }]];
+  for (const bad of ["", "all", "x..y", `${base}...${elsewhere}`, `${base}..HEAD`, `${"0".repeat(40)}..${elsewhere}`, `${base}..${invalid}`, `${missing}..${base}`]) ways.push([`range ${bad}`, bad, {}]);
+  for (const env of [queue, byHand]) {
+    const said = await Promise.all(ways.map(([, bad, more]) => plan([FILE], bad, { ...env, ...more })));
+    for (const [i, [what]] of ways.entries()) assert.deepEqual(on(said[i]!), flags, `${env.GITHUB_EVENT_NAME}: ${what}`);
+    const sourced = await run("bash", ["-c", `PLAN_SOURCE=1; . "$0"; changed=${FILE}; range=${range}; decide; print`, join(root, "scripts/plan.sh")], env);
+    for (const flag of flags) assert.ok(sourced.stdout.includes(`\n${flag}=true\n`), `one path at a time: ${flag}`);
+  }
+  // (a job the plan asks for that is no longer there: its own flag alone)
+  assert.deepEqual(on(await plan([FILE], `${base}..${commit(edit("\n  helper-tests:\n", "\n  helper-changed:\n"))}`, queue)), ["helper_tests"]);
+
+  // main skips nothing for it: what it plans is what it plans when it cannot compare
+  const bin = mkdtempSync(join(repo, "ruby-"));
+  const calls = join(bin, "calls");
+  const ruby = execFileSync("sh", ["-c", "command -v ruby"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "ruby"), `#!/bin/sh\necho x >> '${calls}'\nexec '${ruby}' "$@"\n`, { mode: 0o755 });
+  const count = async (changed: string[], env: NodeJS.ProcessEnv, compared = range) => {
+    writeFileSync(calls, "");
+    const { range: _, ...said } = await plan(changed, compared, { ...env, PATH: `${bin}:${process.env.PATH}` });
+    return { said, rubies: readFileSync(calls, "utf8").length / 2 };
+  };
+  for (const GITHUB_EVENT_NAME of ["schedule", "workflow_dispatch"]) {
+    const main = { GITHUB_EVENT_NAME, GITHUB_REF: "refs/heads/main" };
+    const { said, rubies } = await count([FILE], main);
+    assert.equal(rubies, 0, "main compares nothing");
+    assert.deepEqual(said, (await count([FILE], main, "x..y")).said);
+    assert.equal(said.station_host_sessions, "true");
+    assert.equal(said.helper_tests, "true");
+  }
+  for (const env of [queue, byHand, pr]) {
+    assert.equal((await count([FILE], env)).rubies, 1);
+    assert.equal((await count(["docs/a.md", ".github/actions/setup/action.yml"], env)).rubies, 0, "pipeline.yml as it was");
+  }
 });
 
 test("a run by hand smokes the release for what the queue does, and always on a release branch or when asked", async () => {
@@ -234,26 +347,13 @@ test("a run by hand smokes the release for what the queue does, and always on a 
   assert.equal(await smoke(["docs/a.md"], range, { ...byHand, GITHUB_REF: "refs/heads/feat/release/x" }), "false", "a branch named like one");
   assert.equal(await smoke(["docs/a.md"], range, { ...byHand, RELEASE_SMOKE: "true" }), "true", "asked");
   for (const no of ["false", ""]) assert.equal(await smoke(["docs/a.md"], range, { ...byHand, RELEASE_SMOKE: no }), "false", `not asked (${no})`);
+  for (const env of [queue, byHand]) assert.equal(await smoke(["docs/a.md"], "all", env), "true", "no base commit");
   // main releases for real, and a PR leaves it to the queue
   assert.equal(await smoke([FILE], "all", { ...byHand, GITHUB_REF: "refs/heads/main", RELEASE_SMOKE: "true" }), "false", "main");
   assert.equal(await smoke([FILE, "scripts/release.sh"], "all", { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }), "false", "a PR");
 
-  const { on, true: yes, jobs } = read(FILE);
-  assert.deepEqual([(on ?? yes).workflow_dispatch.inputs.release_smoke].map(({ type, default: usual }) => [type, usual]), [["boolean", false]]);
+  const { on: events, true: yes, jobs } = read(FILE);
+  assert.deepEqual([(events ?? yes).workflow_dispatch.inputs.release_smoke].map(({ type, default: usual }) => [type, usual]), [["boolean", false]]);
   const step = (jobs.plan.steps as Step[]).find((s) => s.run?.includes("bash scripts/plan.sh"));
   assert.equal(step?.env?.RELEASE_SMOKE, "${{ inputs.release_smoke }}", "the input reaches scripts/plan.sh");
-});
-
-test("a release smoke whose change cannot be compared runs", async () => {
-  for (const env of [queue, byHand]) {
-    assert.equal(await smoke(["docs/a.md"], "all", env), "true", "no base commit");
-    for (const bad of ["", "x..y", `${base}...${elsewhere}`, `${"0".repeat(40)}..${elsewhere}`, `${base}..${invalid}`, `${base}..${missing}`]) {
-      assert.equal(await smoke([FILE], bad, env), "true", `range ${bad}`);
-    }
-    assert.equal(await smoke([FILE], `${base}..${elsewhere}`, { ...env, PATH: withoutRuby() }), "true", "no Ruby");
-    const sourced = await run("bash", ["-c", `PLAN_SOURCE=1; . "$0"; changed=${FILE}; range=${base}..${elsewhere}; decide; echo "$release_smoke"`, join(root, "scripts/plan.sh")], env);
-    assert.equal(sourced.stdout, "true\n", "one path at a time");
-  }
-  // (a job the plan asks for that is no longer there)
-  assert.equal(await smoke([FILE], `${base}..${commit(edit("\n  desktop-updater-mac:\n", "\n  desktop-updater-changed:\n"))}`, queue), "true", "a job gone");
 });

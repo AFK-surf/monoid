@@ -1,0 +1,63 @@
+import "base_codec"
+import "core_bus"
+
+fn tv_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("tv_parse: " + e + " in " + text)
+  }
+}
+
+fn tv_chats_json(v : core_bus::TypedChatsView) -> base_codec::Json {
+  tv_parse(core_bus::chats_view_to_json(v))
+}
+
+fn tv_chats_from_json(j : base_codec::Json) -> core_bus::TypedChatsView {
+  let text = base_codec::json_stringify(j)
+  match core_bus::view_read("chats", text) {
+    Some(core_bus::TypedView::Chats(v)) => v
+    _ => panic("tv_chats_from_json failed: " + text)
+  }
+}
+
+fn tv_item_json(v : core_bus::TypedChatItem) -> base_codec::Json {
+  tv_parse(core_bus::chat_item_to_json(v))
+}
+
+fn tv_item_from_json(j : base_codec::Json) -> core_bus::TypedChatItem {
+  let text = base_codec::json_stringify(j)
+  match core_bus::chat_item_from_json(text) {
+    Some(v) => v
+    None => panic("tv_item_from_json failed: " + text)
+  }
+}
+
+fn tv_search_json(v : core_bus::TypedSearchView) -> base_codec::Json {
+  tv_parse(core_bus::search_view_to_json(v))
+}
+
+fn tv_moving_json(v : Option[core_bus::TypedChatMoving]) -> Option[base_codec::Json] {
+  match v {
+    Some(m) => Some(tv_parse(core_bus::chat_moving_to_json(m)))
+    None => None
+  }
+}
+
+fn tv_move_failed_json(v : Option[core_bus::TypedMoveFailed]) -> Option[base_codec::Json] {
+  match v {
+    Some(f) => Some(tv_parse(core_bus::move_failed_to_json(f)))
+    None => None
+  }
+}
+
+fn tv_dummy_chats() -> core_bus::TypedChatsView {
+  core_bus::TypedChatsView::{
+    stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, more: None,
+    trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None,
+    interrupted: None, folders: None, projects: None, projects_writable: None,
+  }
+}
+
+fn tv_dummy_item(id : String = "x") -> core_bus::TypedChatItem {
+  core_bus::TypedChatItem::empty(id, id, "s", "S", id, false)
+}

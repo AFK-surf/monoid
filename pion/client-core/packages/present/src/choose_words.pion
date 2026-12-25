@@ -513,7 +513,7 @@ pub fn compact_number(n : Double) -> String {
 }
 
 /// `format.ts` `timeUntil`: 1 分钟内, 40 分钟后, 3 小时后, 2 天后.
-fn time_until(ms : Double, now : Int64, lang : String) -> String {
+pub fn time_until(ms : Double, now : Int64, lang : String) -> String {
   let raw = ch_round((ms - now.to_double()) / 60000.0)
   let minutes = if raw < 0L { 0L } else { raw }
   if minutes < 60L {

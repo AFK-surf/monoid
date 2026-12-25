@@ -115,6 +115,36 @@ test("WorkerSubMux routes calls once and hands back a refused composer's picked 
   assert.equal(mux.routed, 0);
 });
 
+test("WorkerSubMux releases orphaned composer.add picked files on error after disconnect and forgets them on ok or clear", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  const rejected = mux.inbound(1, { id: 6, call: "composer.add" }, [41, 42])[0]!.id as number;
+  const accepted = mux.inbound(1, { id: 7, call: "composer.add" }, [43])[0]!.id as number;
+  const plain = mux.inbound(1, { id: 8, call: "chat.send" })[0]!.id as number;
+  assert.equal(mux.routed, 3);
+
+  assert.deepEqual(mux.disconnect(1), []);
+  assert.equal(mux.routed, 0);
+
+  // Non-terminal frames do not clear or release orphaned entries.
+  assert.equal(mux.outbound({ id: rejected, progress: 1 }), undefined);
+  // Error returns only the release list and clears the entry.
+  assert.deepEqual(mux.outbound({ id: rejected, error: "no" }), { release: [41, 42] });
+  assert.equal(mux.outbound({ id: rejected, error: "no" }), undefined);
+  // Ok clears the entry without releasing (core now owns the Blobs).
+  assert.equal(mux.outbound({ id: accepted, ok: true }), undefined);
+  assert.equal(mux.outbound({ id: accepted, error: "late" }), undefined);
+  // Plain calls without picked files stay ignored.
+  assert.equal(mux.outbound({ id: plain, error: "no" }), undefined);
+
+  // clear() also drops orphaned entries.
+  mux.connect(2);
+  const cleared = mux.inbound(2, { id: 1, call: "composer.add" }, [99])[0]!.id as number;
+  mux.disconnect(2);
+  mux.clear();
+  assert.equal(mux.outbound({ id: cleared, error: "no" }), undefined);
+});
+
 test("WorkerSubMux lets go of a tab's subscriptions, calls and keeping subscriptions as it disconnects", () => {
   const mux = new WorkerSubMux();
   mux.connect(1);

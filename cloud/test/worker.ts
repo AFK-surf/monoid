@@ -833,6 +833,43 @@ export class Directory extends ProductionDirectory {
     this.#holdingTarget = null;
     this.#lateSend.go();
   }
+  #lateRevoke = new LateOpening();
+  #revokingSub: string | null = null;
+  #revokeWasBlocked: boolean | null = null;
+  #upsertDuringRevoke = false;
+  holdRevokeSessions() {
+    this.#lateRevoke = new LateOpening();
+    this.#lateRevoke.hold();
+    this.#revokingSub = null;
+    this.#revokeWasBlocked = null;
+    this.#upsertDuringRevoke = false;
+  }
+  revokeSessionsHeld() {
+    return this.#lateRevoke.held();
+  }
+  letRevokeSessions() {
+    this.#lateRevoke.go();
+  }
+  revokeRaceInfo() {
+    return {
+      wasBlocked: this.#revokeWasBlocked,
+      upsertDuringRevoke: this.#upsertDuringRevoke,
+    };
+  }
+  override async revokeSessions(sub: string, sids: string[] | null): Promise<void> {
+    const id = this.env.ACCOUNTS.idFromName(sub).toString();
+    this.#revokingSub = sub;
+    this.#revokeWasBlocked = (accountBlocking.get(id) ?? 0) > 0;
+    try {
+      await this.#lateRevoke.through(super.revokeSessions(sub, sids));
+    } finally {
+      if (this.#revokingSub === sub) this.#revokingSub = null;
+    }
+  }
+  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): void {
+    if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
+    super.upsertUser(identity, proof);
+  }
   watchSend(target: string) {
     this.#sentResults.delete(target);
   }
@@ -1465,12 +1502,35 @@ export class Station extends ProductionStation {
   }
 }
 
+/** Active `Account` `blockConcurrencyWhile` depth by Durable Object id string (read by `Directory` in race tests). */
+const accountBlocking = new Map<string, number>();
+
 export class Account extends ProductionAccount {
   storedProof() {
     return Object.hasOwn(this.ctx.storage.kv.get<object>("account")!, "proof");
   }
+  /** When this account's session alarm is set to go off (ms), or null. */
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
+    const id = ctx.id.toString();
+    const block = ctx.blockConcurrencyWhile.bind(ctx);
+    Object.defineProperty(ctx, "blockConcurrencyWhile", {
+      configurable: true,
+      value: <T>(callback: () => Promise<T>): Promise<T> =>
+        block(async () => {
+          accountBlocking.set(id, (accountBlocking.get(id) ?? 0) + 1);
+          try {
+            return await callback();
+          } finally {
+            const left = (accountBlocking.get(id) ?? 1) - 1;
+            if (left <= 0) accountBlocking.delete(id);
+            else accountBlocking.set(id, left);
+          }
+        }),
+    });
     super(ctx, isolatedEnv(env));
   }
   #losing = new Losing();
@@ -1601,10 +1661,6 @@ export class Account extends ProductionAccount {
   /** The session alarm, run by the test after it expires a session. */
   sweepSessions() {
     return this.alarm();
-  }
-  /** When the Account's alarm is set to go off (ms), or null. */
-  alarmAt() {
-    return this.ctx.storage.getAlarm();
   }
   /** Moves the session's last rotation `seconds` into the past (past its retry window, say). */
   age(id: string, seconds: number) {
@@ -1783,6 +1839,7 @@ export default {
       bucketFails = null;
       bucketCalls = [];
       statusLosing.lose(0);
+      accountBlocking.clear();
       changelogStats = { calls: 0, notModified: 0, full: 0 };
       fixesAsked = 0;
       socketsAt("objects");

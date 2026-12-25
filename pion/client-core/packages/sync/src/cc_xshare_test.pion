@@ -3,6 +3,7 @@
 // rebuilds whoever answers it: through the wire, over stand-in stations that hold their replies, on a virtual clock.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -416,6 +417,7 @@ test "chats: rows the stations' marks touched are rebuilt whoever answers the to
   let topic = protocol::Topic::{ name: "chats", params: [] }
   let titles = fn(ev : Option[protocol::CoreEvent]) -> String {
     match ev {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
       _ => "no value"
     }
@@ -569,6 +571,7 @@ test "chats: a list of one workspace takes only its own dirty rows, another's re
   let list = fn(ws : String, keys : Option[Array[(String, String)]]) -> String {
     let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(ws))] }
     match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=keys) {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
       _ => "no value"
     }

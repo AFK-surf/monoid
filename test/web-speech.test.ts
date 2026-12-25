@@ -116,3 +116,123 @@ test("the browser can still withdraw the last words between stop and end", (t) =
   rec.onend!();
   assert.deepEqual(said.slice(1), [{ event: "partial", text: "send it" }, { event: "final", text: "send it" }, { event: "ended" }]);
 });
+
+test("a throwing SpeechRecognition.stop on commit ends cleanly, clears handlers, and does not wedge dictation", (t) => {
+  const said: Record<string, unknown>[] = [];
+  const created: FakeRecognition[] = [];
+  let failStop = true;
+  class FakeRecognition {
+    continuous = false;
+    interimResults = false;
+    lang = "";
+    onstart: (() => void) | null = null;
+    onresult: ((e: unknown) => void) | null = null;
+    onerror: ((e: unknown) => void) | null = null;
+    onend: (() => void) | null = null;
+    constructor() {
+      created.push(this);
+    }
+    start() {}
+    stop() {
+      if (failStop) throw new DOMException("recognition not started", "InvalidStateError");
+    }
+    abort() {
+      if (failStop) throw new DOMException("already aborted", "InvalidStateError");
+    }
+  }
+  const g = globalThis as Record<string, unknown>;
+  const wasStd = g.SpeechRecognition;
+  const wasWebkit = g.webkitSpeechRecognition;
+  g.SpeechRecognition = FakeRecognition;
+  delete g.webkitSpeechRecognition;
+  t.after(() => {
+    if (wasStd === undefined) delete g.SpeechRecognition;
+    else g.SpeechRecognition = wasStd;
+    if (wasWebkit === undefined) delete g.webkitSpeechRecognition;
+    else g.webkitSpeechRecognition = wasWebkit;
+  });
+
+  const input = new SpeechInput((_c, json) => said.push(JSON.parse(json)));
+  assert.equal(input.tell("speech.start", JSON.stringify({ mode: "native", locale: "en-US" })), true);
+  assert.equal(created.length, 1);
+  const first = created[0]!;
+  assert.notEqual(first.onstart, null);
+
+  assert.doesNotThrow(() => {
+    assert.equal(input.tell("speech.stop", JSON.stringify({ reason: "commit" })), true);
+  });
+  assert.deepEqual(said, [{ event: "ended" }]);
+  assert.equal(first.onstart, null, "onstart cleared on cleanup");
+  assert.equal(first.onresult, null, "onresult cleared on cleanup");
+  assert.equal(first.onerror, null, "onerror cleared on cleanup");
+  assert.equal(first.onend, null, "onend cleared on cleanup");
+
+  // Follow-up stop is a no-op once #open is cleared.
+  assert.equal(input.tell("speech.stop", JSON.stringify({ reason: "commit" })), true);
+  assert.deepEqual(said, [{ event: "ended" }]);
+
+  // A fresh dictation session starts cleanly after the failed stop.
+  failStop = false;
+  assert.equal(input.tell("speech.start", JSON.stringify({ mode: "native", locale: "en-US" })), true);
+  assert.equal(created.length, 2);
+  const second = created[1]!;
+  second.onstart!();
+  assert.deepEqual(said, [{ event: "ended" }, { event: "started" }]);
+  input.tell("speech.stop", JSON.stringify({ reason: "cancel" }));
+  assert.equal(second.onstart, null, "onstart cleared on cancel");
+  assert.deepEqual(said, [{ event: "ended" }, { event: "started" }, { event: "ended" }]);
+});
+
+test("synchronous teardown errors in track.stop and AudioContext.close do not break speech.stop", async (t) => {
+  const said: Record<string, unknown>[] = [];
+  let secondTrackStopped = false;
+  const tracks = [
+    {
+      stop() {
+        throw new Error("track already ended");
+      },
+    },
+    {
+      stop() {
+        secondTrackStopped = true;
+      },
+    },
+  ];
+  const stream = { getTracks: () => tracks };
+  const node = { connect: (n: unknown) => n, onaudioprocess: null as unknown };
+  class FakeContext {
+    state = "running";
+    sampleRate = 48_000;
+    destination = {};
+    createMediaStreamSource() {
+      return { connect: (n: unknown) => n };
+    }
+    createScriptProcessor() {
+      return node;
+    }
+    close() {
+      throw new DOMException("already closed", "InvalidStateError");
+    }
+  }
+  const g = globalThis as Record<string, unknown>;
+  const wasNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const wasCtx = g.AudioContext;
+  Object.defineProperty(globalThis, "navigator", { value: { mediaDevices: { getUserMedia: async () => stream } }, configurable: true });
+  g.AudioContext = FakeContext;
+  t.after(() => {
+    if (wasNav) Object.defineProperty(globalThis, "navigator", wasNav);
+    else delete g.navigator;
+    g.AudioContext = wasCtx;
+  });
+
+  const input = new SpeechInput((_c, json) => said.push(JSON.parse(json)));
+  input.tell("speech.start", JSON.stringify({ mode: "pcm", locale: "" }));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.deepEqual(said, [{ event: "started" }]);
+
+  assert.doesNotThrow(() => {
+    input.tell("speech.stop", JSON.stringify({ reason: "cancel" }));
+  });
+  assert.equal(secondTrackStopped, true, "remaining tracks still stopped");
+  assert.deepEqual(said, [{ event: "started" }, { event: "ended" }]);
+});

@@ -3155,7 +3155,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
               } else {
-                visit("pion/station-host/tests/windows_lifecycle.mjs");
+                for (const name of ["lifecycle", "terminal"]) visit("pion/station-host/tests/windows_" + name + ".mjs");
                 for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
               }
             }
@@ -4176,11 +4176,20 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
   const repoRoot = join(import.meta.dirname, "..");
   const dir = mkdtempSync(join(tmpdir(), "inline-guards-"));
   try {
-    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "sparse", "ts"]) {
-      if (linux === "true" && (fail === "fetch" || fail === "sparse" || fail === "ts")) continue;
+    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "hang", "hang-once", "sparse", "ts"]) {
+      if (linux === "true" && (fail === "fetch" || fail.startsWith("hang") || fail === "sparse" || fail === "ts")) continue;
       const body = scriptWithStub("echo natives-ran >> \"$RUNNER_TEMP/trace\"\necho natives-ran\ntouch \"$RUNNER_TEMP/natives-ran\"");
       const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
         sleep() { :; }
+        timeout() {
+          [ "$1 $2 $3 $4" = "-k 5 45 git" ] || return 2
+          shift 3
+          case "$FAIL" in
+            hang) echo fetch >> "$RUNNER_TEMP/trace"; return 124 ;;
+            hang-once) if [ ! -e "$RUNNER_TEMP/hung" ]; then : > "$RUNNER_TEMP/hung"; echo fetch >> "$RUNNER_TEMP/trace"; return 124; fi ;;
+          esac
+          "$@"
+        }
         git() {
           case "$1" in
             merge-base) echo parent ;;
@@ -4215,11 +4224,19 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
       const trace = existsSync(join(dir, "trace")) ? readFileSync(join(dir, "trace"), "utf8").trim().split("\n").filter(Boolean) : [];
       rmSync(join(dir, "trace"), { force: true });
       rmSync(join(dir, "natives-ran"), { force: true });
-      assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
+      rmSync(join(dir, "hung"), { force: true });
+      assert.equal(r.status, fail && fail !== "hang-once" ? 1 : 0, r.stderr + r.stdout);
+      assert.deepEqual(r.stdout.match(/^tree-fetch: .*$/gm) ?? [], {
+        fetch: [1, 2, 3].map((i) => `tree-fetch: attempt ${i} of 3 failed (exit 1)`),
+        hang: [1, 2, 3].map((i) => `tree-fetch: attempt ${i} of 3 was still running after 45 s: stopped`),
+        "hang-once": ["tree-fetch: attempt 1 of 3 was still running after 45 s: stopped"],
+      }[fail] ?? []);
       const want = linux === "true"
         ? ["changelog", "natives-ran", "stable", "undone"]
-        : fail === "fetch"
+        : fail === "fetch" || fail === "hang"
           ? ["changelog", "fetch", "fetch", "fetch", "natives-ran", "stable", "undone"]
+          : fail === "hang-once"
+            ? ["changelog", "fetch", "fetch", "natives-ran", "sparse", "stable", "ts", "undone"]
           : fail === "sparse"
             ? ["changelog", "fetch", "natives-ran", "sparse", "stable", "undone"]
             : ["changelog", "fetch", "natives-ran", "sparse", "stable", "ts", "undone"];
@@ -4229,7 +4246,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
         assert.ok(trace.indexOf("natives-ran") < trace.indexOf("sparse"), "natives before sparse");
         assert.ok(trace.indexOf("sparse") < trace.indexOf("ts"), "sparse before ts");
       }
-      if (fail === "fetch") assert.ok(!trace.includes("sparse") && !trace.includes("ts"), "fetch failure skips sparse and ts");
+      if (fail === "fetch" || fail === "hang") assert.ok(!trace.includes("sparse") && !trace.includes("ts"), "fetch failure skips sparse and ts");
       if (fail === "sparse") assert.ok(!trace.includes("ts"), "sparse failure skips ts");
     }
 
@@ -4239,6 +4256,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
     execFileSync("mkfifo", [readyFifo]);
     const body = scriptWithStub('read -r _ < "$READY_FIFO"\nfalse\necho SHOULD_NOT_RUN');
     const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      timeout() { shift 3; "$@"; }
       git() {
         case "$1" in
           merge-base) echo parent ;;

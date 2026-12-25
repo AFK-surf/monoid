@@ -30,9 +30,9 @@ fn search_window(topic : protocol::Topic) -> SearchWindow {
   }
 }
 
-fn search_page(rows : Array[base_codec::Json], skip : Int, limit : Int) -> Array[base_codec::Json] {
+fn search_page[T](rows : Array[T], skip : Int, limit : Int) -> Array[T] {
   if skip == 0 { return search_take(rows, limit) }
-  let out : Array[base_codec::Json] = []
+  let out : Array[T] = []
   for i in skip..<rows.length() {
     if out.length() >= limit { break }
     out.push(rows[i])

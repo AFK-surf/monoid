@@ -1,0 +1,154 @@
+// Deterministic unit tests for `feishu_user_email` precedence and `feishu-unions.json` strict scoping/bounds.
+
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+fn fu_test_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-fu-" + tag + "-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn fu_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+}
+
+fn feishu_unions_drop_cache(data : String) -> Unit {
+  let path = feishu_unions_path(data)
+  if path == "" { return }
+  let lk = fu_path_lock(path)
+  lk.with_lock(fn(_) {
+    FU_STATES.with_lock(fn(m) { let _ = m.remove(path) })
+  })
+}
+
+test "feishu_user_email prefers trimmed lower-cased enterprise_email and falls back to email" {
+  debug_assert(
+    feishu_user_email(fu_json("{\"enterprise_email\":\"  Alice.Ent@Example.COM \",\"email\":\"alice@example.com\"}")) == "alice.ent@example.com",
+    "enterprise_email takes precedence",
+  )
+  debug_assert(
+    feishu_user_email(fu_json("{\"enterprise_email\":\"   \",\"email\":\"  Bob@Example.ORG \"}")) == "bob@example.org",
+    "blank enterprise_email falls back to email",
+  )
+  debug_assert(feishu_user_email(fu_json("{}")) == "", "missing emails yield empty")
+}
+
+test "feishu_unions scopes strictly by (domain, tenant_key, union_id), persists, fails closed on ambiguity, and caps at 4096" (w : World) {
+  station_sys::set_world(w)
+  let dir = fu_test_dir("scope")
+
+  // Invalid domain, missing tenant, cli_ bots, and delimiter tokens fail closed.
+  debug_assert(!feishu_unions_note(dir, "", "tn_acme", "ou_a1", "on_alice", now_ms=10L), "empty domain rejected")
+  debug_assert(!feishu_unions_note(dir, "evil", "tn_acme", "ou_a1", "on_alice", now_ms=10L), "unknown domain rejected")
+  debug_assert(!feishu_unions_note(dir, "feishu", "", "ou_a1", "on_alice", now_ms=10L), "empty tenant rejected")
+  debug_assert(!feishu_unions_note(dir, "feishu", "tn_acme", "cli_bot1", "on_alice", now_ms=10L), "cli_ bot rejected")
+  debug_assert(!feishu_unions_note(dir, "feishu", "tn_acme", "ou:bad", "on_alice", now_ms=10L), "colon rejected")
+  debug_assert(!feishu_unions_note(dir, "feishu", "tn_acme", "ou_a1", "on@bad", now_ms=10L), "at rejected")
+
+  // Same `(feishu, tn_acme, on_alice)` links `ou_app1` and `ou_app2`.
+  debug_assert(feishu_unions_note(dir, "FEISHU", "tn_acme", "ou_app1", "on_alice", now_ms=100L), "note app1")
+  debug_assert(!feishu_unions_note(dir, "feishu", "tn_acme", "ou_app1", "on_alice", now_ms=101L), "idempotent note")
+  debug_assert(feishu_unions_note(dir, "feishu", "tn_acme", "ou_app2", "on_alice", now_ms=102L), "note app2")
+
+  // Different tenant (`tn_other`) and different domain (`lark`) must NEVER collide with `(feishu, tn_acme)`.
+  debug_assert(feishu_unions_note(dir, "feishu", "tn_other", "ou_other_tenant", "on_alice", now_ms=103L), "note other tenant")
+  debug_assert(feishu_unions_note(dir, "lark", "tn_acme", "ou_lark", "on_alice", now_ms=104L), "note lark")
+
+  // Persist + reload round-trip.
+  feishu_unions_drop_cache(dir)
+  debug_assert(feishu_union_of(dir, "feishu", "tn_acme", "ou_app1") == "on_alice", "reloaded union_id")
+  debug_assert(feishu_union_of(dir, "lark", "tn_acme", "ou_app1") == "", "domain isolation on union_of")
+  debug_assert(feishu_union_of(dir, "feishu", "tn_other", "ou_app1") == "", "tenant isolation on union_of")
+
+  let peers_exact = feishu_union_peers(dir, "ou_app1", domain="feishu", tenant_key="tn_acme")
+  debug_assert(peers_exact == ["ou_app2"], "exact same-scope peer only")
+  debug_assert(feishu_union_peers(dir, "ou_app1", domain="lark", tenant_key="tn_acme") == [], "lark domain excluded")
+  debug_assert(feishu_union_peers(dir, "ou_app1", domain="feishu", tenant_key="tn_other") == [], "other tenant excluded")
+  debug_assert(feishu_union_peers(dir, "ou_app1", domain="invalid", tenant_key="tn_acme") == [], "invalid domain fails closed")
+  debug_assert(feishu_union_peers(dir, "ou_other_tenant", domain="feishu", tenant_key="tn_other") == [], "other tenant isolated")
+  debug_assert(feishu_union_peers(dir, "ou_lark", domain="lark", tenant_key="tn_acme") == [], "lark isolated")
+
+  // Omitted domain/tenant succeeds ONLY when open_id belongs to a single unique scope.
+  debug_assert(feishu_union_peers(dir, "ou_app1") == ["ou_app2"], "unique scope resolves when omitted")
+  debug_assert(feishu_unions_note(dir, "feishu", "tn_second", "ou_ambig", "on_u1", now_ms=105L), "ambig scope 1")
+  debug_assert(feishu_unions_note(dir, "feishu", "tn_second", "ou_ambig_p1", "on_u1", now_ms=106L), "ambig peer 1")
+  debug_assert(feishu_unions_note(dir, "lark", "tn_second", "ou_ambig", "on_u2", now_ms=107L), "ambig scope 2")
+  debug_assert(feishu_unions_note(dir, "lark", "tn_second", "ou_ambig_p2", "on_u2", now_ms=108L), "ambig peer 2")
+  debug_assert(feishu_union_peers(dir, "ou_ambig") == [], "multi-scope open_id fails closed when omitted")
+  debug_assert(feishu_union_peers(dir, "ou_ambig", domain="feishu", tenant_key="tn_second") == ["ou_ambig_p1"], "explicit scope disambiguates")
+
+  // Eviction cap: verify entry count stays <= FEISHU_UNIONS_CAP and oldest rows are evicted.
+  let cap_dir = fu_test_dir("cap")
+  for i in 0..<(FEISHU_UNIONS_CAP + 4) {
+    let _ = feishu_unions_note(cap_dir, "feishu", "tn_cap", "ou_" + i.to_string(), "on_" + i.to_string(), now_ms=1000L + i.to_int64())
+  }
+  feishu_unions_drop_cache(cap_dir)
+  debug_assert(feishu_union_of(cap_dir, "feishu", "tn_cap", "ou_0") == "", "oldest entry evicted")
+  debug_assert(feishu_union_of(cap_dir, "feishu", "tn_cap", "ou_" + (FEISHU_UNIONS_CAP + 3).to_string()) == "on_" + (FEISHU_UNIONS_CAP + 3).to_string(), "newest entry retained")
+  let raw = match station_sys::read_file_strict_capped(cap_dir + "/feishu-unions.json", FEISHU_UNIONS_MAX_BYTES) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read feishu-unions.json")
+  }
+  match base_codec::json_parse(raw) {
+    Ok(j) => match base_codec::json_get(j, "entries") {
+      Some(Arr(es)) => debug_assert(es.length() == FEISHU_UNIONS_CAP, "persisted entries capped at 4096, got " + es.length().to_string())
+      _ => panic("missing entries array")
+    }
+    Err(e) => panic(e)
+  }
+
+  // An entry older than every retained row is evicted immediately and returns false without overwriting.
+  debug_assert(!feishu_unions_note(cap_dir, "feishu", "tn_cap", "ou_stale", "on_stale", now_ms=1L), "immediately-evicted entry returns false")
+  debug_assert(feishu_union_of(cap_dir, "feishu", "tn_cap", "ou_stale") == "", "stale entry not retained")
+}
+
+test "feishu_unions fails closed on corrupt or oversized file without overwriting disk" (w : World) {
+  station_sys::set_world(w)
+  let dir = fu_test_dir("corrupt")
+  let path = dir + "/feishu-unions.json"
+  let corrupt = "{not json"
+  debug_assert(station_sys::write_file_atomic(path, corrupt.to_bytes(), mode=384), "write corrupt")
+  debug_assert(feishu_union_of(dir, "feishu", "tn_c", "ou_c1") == "", "corrupt union_of fails closed")
+  debug_assert(feishu_union_peers(dir, "ou_c1", domain="feishu", tenant_key="tn_c") == [], "corrupt peers fail closed")
+  debug_assert(!feishu_unions_note(dir, "feishu", "tn_c", "ou_c1", "on_c1", now_ms=50L), "corrupt note refuses overwrite")
+  let after = match station_sys::read_file_strict_capped(path, FEISHU_UNIONS_MAX_BYTES) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("re-read corrupt")
+  }
+  debug_assert(after == corrupt, "corrupt file preserved untouched")
+
+  let bad_schema_dir = fu_test_dir("schema")
+  let bad_schema_path = bad_schema_dir + "/feishu-unions.json"
+  let bad_schema = "{\"v\":1,\"entries\":{}}"
+  debug_assert(station_sys::write_file_atomic(bad_schema_path, bad_schema.to_bytes(), mode=384), "write bad schema")
+  debug_assert(!feishu_unions_note(bad_schema_dir, "feishu", "tn_c", "ou_c1", "on_c1", now_ms=50L), "bad schema note refuses overwrite")
+  let after_schema = match station_sys::read_file_strict_capped(bad_schema_path, FEISHU_UNIONS_MAX_BYTES) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("re-read bad schema")
+  }
+  debug_assert(after_schema == bad_schema, "bad schema file preserved untouched")
+}
+
+test "connect_config normalizes legacy blank and uppercase feishu.domain without coercing invalid values" (w : World) {
+  station_sys::set_world(w)
+  let dir = fu_test_dir("domain")
+  let cfg_json = "{\"connects\":[" +
+  "{\"id\":\"fs_omitted\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\"}}," +
+  "{\"id\":\"fs_blank\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_2\",\"appSecret\":\"sec_2\",\"domain\":\"   \"}}," +
+  "{\"id\":\"fs_upper\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_3\",\"appSecret\":\"sec_3\",\"domain\":\" LARK \"}}," +
+  "{\"id\":\"fs_bad\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_4\",\"appSecret\":\"sec_4\",\"domain\":\"evil\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
+  let cfgs = read_connects_config_path(dir)
+  debug_assert(cfgs.length() == 4, "expected 4 connects")
+  debug_assert(cfgs[0].feishu_domain == "feishu", "omitted domain defaults to feishu")
+  debug_assert(cfgs[1].feishu_domain == "feishu", "blank domain defaults to feishu")
+  debug_assert(cfgs[2].feishu_domain == "lark", "uppercase LARK normalized to lark")
+  debug_assert(cfgs[3].feishu_domain == "evil", "invalid domain preserved so union index fails closed")
+  debug_assert(feishu_union_domain(cfgs[3].feishu_domain) == "", "invalid domain fails closed")
+}

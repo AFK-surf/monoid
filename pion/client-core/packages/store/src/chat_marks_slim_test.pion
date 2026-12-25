@@ -1,4 +1,6 @@
 import "base_codec"
+import "effect"
+import "shell"
 import "sql"
 
 // `chat_marks_slim_json` reads only the fields it keeps and writes what keeping them of the record read whole writes.
@@ -140,4 +142,64 @@ test "marks rows held parsed are held once each, at most MARKS_ROW_PENDING_MOST,
   if q.fills.length() != 0 || q.seen.length() != 0 { panic("chat_marks_slim_test: clear") }
   db.close()
   other.close()
+}
+
+test "ensure_chat_marks_row caches on top-level commit without sql.inTransaction and skips cache inside transactions" {
+  let mut in_tx = false
+  let mut in_tx_asks = 0
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))])) }
+      if op == "sql.close" { return shell::AskResult::Ok(base_codec::json_null()) }
+      if op == "sql.inTransaction" {
+        in_tx_asks += 1
+        return shell::AskResult::Ok(base_codec::json_bool(in_tx))
+      }
+      if op == "sql.exec" {
+        let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if stmt == "BEGIN IMMEDIATE" {
+          if in_tx { return shell::AskResult::Err(shell::ShellError::{ message: "cannot start a transaction within a transaction" }) }
+          in_tx = true
+        }
+        if stmt == "COMMIT" || stmt == "ROLLBACK" { in_tx = false }
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      shell::AskResult::Ok(base_codec::json_arr([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct-marks-open-no-intx") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  ensure_chat_marks_row(db)
+  if in_tx_asks != 0 {
+    panic("ensure_chat_marks_row must not ask sql.inTransaction: " + in_tx_asks.to_string())
+  }
+  if !db.verified_tables.contains(CHAT_MARKS_ROW) {
+    panic("ensure_chat_marks_row must cache CHAT_MARKS_ROW after top-level commit")
+  }
+  db.verified_tables.remove(CHAT_MARKS_ROW)
+
+  // Inside an open deferred soon batch, ensure_chat_marks_row runs under a savepoint and must not cache CHAT_MARKS_ROW.
+  let soon_res = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ensure_chat_marks_row(db)
+    sql::SqlResult::Ok(())
+  })
+  if !(soon_res is sql::SqlResult::Ok(_)) { panic("soon batch failed") }
+  if db.verified_tables.contains(CHAT_MARKS_ROW) {
+    panic("ensure_chat_marks_row must not cache CHAT_MARKS_ROW while deferred batch is open")
+  }
+  db.rollback_soon()
+
+  // Inside an explicit outer transaction, BEGIN IMMEDIATE fails so CHAT_MARKS_ROW is not cached.
+  if !(db.exec("BEGIN IMMEDIATE") is sql::SqlResult::Ok(_)) { panic("begin outer tx") }
+  ensure_chat_marks_row(db)
+  if db.verified_tables.contains(CHAT_MARKS_ROW) {
+    panic("ensure_chat_marks_row must not cache CHAT_MARKS_ROW when outer transaction is open")
+  }
+  let _ = db.exec("ROLLBACK")
+  db.close()
 }

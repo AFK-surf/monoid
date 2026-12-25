@@ -183,3 +183,49 @@ test "session.deletePreview + cascade: multi-hop boomerang st1 -> st2 -> st1 run
   let _ = rt.run_ready()
   sdt_is(ch_at(ch_later(core, 2), ["ok"]), "{\"deleted\":3,\"rootKept\":false}", "boomerang cascade done")
 }
+
+test "session.delete cascade: rejects hop above Int32 max and dispatches large sparse hops descending" {
+  let rt = effect::Runtime::new()
+  let (core, maple, elm, oak) = sdt_core(rt)
+  let bad_targets = "[{\"station\":\"" + ch_st("st2") + "\",\"keys\":[\"leaf\"],\"hop\":2147483648}]"
+  let bad_ev = ch_call(core, 1, "session.delete", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"k\",\"cascade\":true,\"targets\":" + bad_targets + "}")
+  match bad_ev {
+    Some(j) => ch_must(ch_text(j, ["error", "code"]) == "invalid_params", "hop above Int32 max rejected: " + base_codec::json_stringify(j))
+    None => panic("expected synchronous invalid_params for hop=2147483648")
+  }
+  ch_must(maple.count("POST", "/sessions/delete") == 0 && elm.count("POST", "/sessions/delete") == 0, "no delete sent for invalid hop")
+
+  let sparse_targets = "[{\"station\":\"" + ch_st("st3") + "\",\"keys\":[\"mid\"],\"hop\":2},{\"station\":\"" + ch_st("st2") + "\",\"keys\":[\"leaf\"],\"hop\":2000000000},{\"station\":\"" + ch_st("st1") + "\",\"keys\":[\"a1\"],\"hop\":0}]"
+  ch_must(ch_call(core, 2, "session.delete", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"k\",\"cascade\":true,\"targets\":" + sparse_targets + "}").is_none(), "sparse cascade async")
+  let _ = rt.run_ready()
+  // Wave hop=2000000000 on st2 runs first; st3 and st1 wait.
+  ch_must(elm.body_of("POST", "/sessions/delete") == "{\"subchats\":[\"leaf\"]}", "highest sparse hop runs first")
+  ch_must(oak.count("POST", "/sessions/delete") == 0 && maple.count("POST", "/sessions/delete") == 0, "lower waves wait")
+  elm.answer("POST", "/sessions/delete", 200, "{\"ok\":true,\"deleted\":[\"leaf\"],\"skipped\":[],\"rootKept\":false}")
+  let _ = rt.run_ready()
+  // Wave hop=2 on st3 runs second; st1 waits.
+  ch_must(oak.body_of("POST", "/sessions/delete") == "{\"subchats\":[\"mid\"]}", "hop=2 wave runs second")
+  ch_must(maple.count("POST", "/sessions/delete") == 0, "root waits for hop=2 wave")
+  oak.answer("POST", "/sessions/delete", 200, "{\"ok\":true,\"deleted\":[\"mid\"],\"skipped\":[],\"rootKept\":false}")
+  let _ = rt.run_ready()
+  // Wave hop=0 on st1 runs last with root.
+  ch_must(maple.body_of("POST", "/sessions/delete") == "{\"root\":\"k\",\"subchats\":[\"a1\"]}", "root wave runs last")
+  maple.answer("POST", "/sessions/delete", 200, "{\"ok\":true,\"deleted\":[\"a1\",\"k\"],\"skipped\":[],\"rootKept\":false}")
+  let _ = rt.run_ready()
+  sdt_is(ch_at(ch_later(core, 2), ["ok"]), "{\"deleted\":3,\"rootKept\":false}", "sparse hop cascade done")
+}
+
+test "session.deletePreview: Int32-max remote depth truncates without overflow and counts saturate" {
+  let rt = effect::Runtime::new()
+  let (core, maple, elm, oak) = sdt_core(rt)
+  ch_must(ch_call(core, 1, "session.deletePreview", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"k\"}").is_none(), "preview async")
+  let _ = rt.run_ready()
+  maple.answer("POST", "/sessions/subchats", 200, "{\"items\":[{\"root\":\"k\",\"deletable\":[\"a1\"],\"protected\":{\"held\":2147483647,\"moving\":1},\"remote\":[{\"station\":\"st2\",\"session\":\"b1\",\"depth\":1}]}]}")
+  let _ = rt.run_ready()
+  elm.answer("POST", "/sessions/subchats", 200, "{\"items\":[{\"root\":\"b1\",\"deletable\":[\"b1\"],\"remote\":[{\"station\":\"st3\",\"session\":\"c1\",\"depth\":2147483647},{\"station\":\"st3\",\"session\":\"c2\",\"depth\":2147483648}]}]}")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/sessions/subchats") == 0, "overflowing remote depth must not query st3")
+  let got = ch_at(ch_later(core, 1), ["ok"])
+  sdt_is(ch_at(got, ["truncatedCount"]), "2", "remote depth overflow counted as truncated")
+  sdt_is(ch_at(got, ["protectedCount"]), "2147483647", "protected count saturates at Int32 max")
+}

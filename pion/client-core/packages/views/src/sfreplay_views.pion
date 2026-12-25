@@ -71,7 +71,7 @@ pub fn project_chat_row(
   now_ms : Int64,
   lang : String = "zh",
   allow_station : Option[(String) -> Bool] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[Option[core_bus::TypedChatItem]] {
   match project_chat_row_with_source(db, station, session, briefs, marks, now_ms, lang, allow_station, true) {
     sql::SqlResult::Ok((row, _)) => sql::SqlResult::Ok(row)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -95,9 +95,9 @@ pub fn project_chat_row_with_source(
   fails_gone : Option[(String) -> Array[String]] = None,
   places : Option[Array[(String, Option[String])]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
-) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
+) -> sql::SqlResult[(Option[core_bus::TypedChatItem], base_codec::Json)] {
   match allow_station {
-    Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
+    Some(pred) => if !pred(station) { return sql::SqlResult::Ok((None, base_codec::Json::Null)) }
     None => ()
   }
   // Follow moved-chat pointer if present.
@@ -117,12 +117,12 @@ pub fn project_chat_row_with_source(
     _ => ()
   }
   match allow_station {
-    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
+    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok((None, base_codec::Json::Null)) }
     None => ()
   }
   let rec_opt = chat_record_for_session(db, cur_st, cur_sess)
   let rec = match rec_opt {
-    None => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
+    None => return sql::SqlResult::Ok((None, base_codec::Json::Null))
     Some(r) => r
   }
   let gone = match fails_gone { Some(of) => of(cur_st); None => [] }
@@ -135,16 +135,42 @@ pub fn project_chat_row_with_source(
 /// `row` (a list's row made of `raw`) with what of its record a chat's row as `ChatItem` says and the list's
 /// (`ListedChat`) does not (`views.ts` `LIST_ROW_READ`, as `#listRow` takes it): whether the viewer kept it from
 /// archiving and silenced it (`chat-row.ts` `rowFor` puts both in of the viewer's marks).
-pub fn row_record_taken(row : base_codec::Json, raw : base_codec::Json) -> base_codec::Json {
-  let mut out = row
-  match out { base_codec::Json::Obj(_) => (); _ => return out }
-  for k in ["kept", "muted", "mentionedSeq"] {
-    match base_codec::json_get(raw, k) {
-      Some(v) => out = nv_set(out, k, v)
-      None => ()
+pub fn row_record_taken(row : core_bus::TypedChatItem, raw : base_codec::Json) -> core_bus::TypedChatItem {
+  let kept = match j_opt_bool(raw, "kept") { Some(b) => Some(b); None => row.kept }
+  let muted = match j_opt_bool(raw, "muted") { Some(b) => Some(b); None => row.muted }
+  let mentioned_seq = match j_opt_int64(raw, "mentionedSeq") { Some(n) => Some(n); None => row.mentioned_seq }
+  core_bus::TypedChatItem::{ ..row, kept, muted, mentioned_seq }
+}
+
+fn typed_decision_options(options : Option[Array[base_codec::Json]]) -> core_bus::Rows[core_bus::TypedDecisionOption] {
+  let out : Array[core_bus::TypedDecisionOption] = []
+  match options {
+    Some(xs) => {
+      for x in xs {
+        out.push(core_bus::TypedDecisionOption::{
+          label: j_str(x, "label"),
+          detail: j_opt_str_any(x, "detail"),
+          recommended: j_opt_bool(x, "recommended"),
+          closes: j_opt_bool(x, "closes"),
+        })
+      }
+    }
+    None => ()
+  }
+  core_bus::Rows::of(out)
+}
+
+fn typed_row_watch(agents : Array[session_state::RawSession], fallback : Option[base_codec::Json], lang : String) -> Option[core_bus::TypedRowWatch] {
+  match row_watch(agents, lang) {
+    Some(w) => Some(core_bus::TypedRowWatch::{ text: j_str(w, "text"), ask: j_str(w, "ask") })
+    None => match fallback {
+      Some(base_codec::Json::Obj(fs)) => {
+        let w = base_codec::Json::Obj(fs)
+        Some(core_bus::TypedRowWatch::{ text: j_str(w, "text"), ask: j_str(w, "ask") })
+      }
+      _ => None
     }
   }
-  out
 }
 
 pub fn project_chat_row_of_record(
@@ -165,9 +191,9 @@ pub fn project_chat_row_of_record(
   changing : Option[(Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay])] = None,
   has_draft : Option[Bool] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
-) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
+) -> sql::SqlResult[(Option[core_bus::TypedChatItem], base_codec::Json)] {
   if json_is_archived(raw) {
-    return sql::SqlResult::Ok((base_codec::Json::Null, raw))
+    return sql::SqlResult::Ok((None, raw))
   }
   // (what it asks as the station settles it, answered from anywhere: `answered_here.pion`; the record as kept handed
   // back as it is, so what reads its agents (`chatWatch`'s streams) never takes the answer's queued agent for at work)
@@ -202,7 +228,7 @@ pub fn project_chat_row_of_record(
     None => ()
   }
   match overlay.archive_override {
-    Some(true) => return sql::SqlResult::Ok((base_codec::Json::Null, kept))
+    Some(true) => return sql::SqlResult::Ok((None, kept))
     _ => ()
   }
 
@@ -244,11 +270,11 @@ pub fn project_chat_row_of_record(
     fails_gone~,
   )
   if eff_archived {
-    return sql::SqlResult::Ok((base_codec::Json::Null, kept))
+    return sql::SqlResult::Ok((None, kept))
   }
   let row_j = row_record_taken(row_j, raw)
   if !menu {
-    return sql::SqlResult::Ok((row_j, kept))
+    return sql::SqlResult::Ok((Some(row_j), kept))
   }
   // Enrich with whole-row menu flags strictly aligned with `views.ts:3637,3731-3743` (`#rowMenu`):
   // - `mayShare`: viewer has at least one other workspace AND (starter || owner || admin)
@@ -329,64 +355,55 @@ pub fn project_chat_row_of_record(
   let is_admin = ws_role == "owner" || ws_role == "admin"
   let creator = base_codec::json_get(raw, "creator").unwrap_or(base_codec::json_null())
   let starter = is_viewer_person(creator, marks)
-  let watch = row_watch(session_state::raw_sessions_of_row(raw), lang)
-  let is_pending = j_bool(raw, "pending") || j_bool(row_j, "pending")
-  let extra : Array[(String, base_codec::Json)] = match row_j {
-    base_codec::Json::Obj(fs) => {
-      let copy : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        if fs[i].0 != "swipeArchive" || brief.offline_text.is_none() {
-          copy.push(fs[i])
-        }
-      }
-      copy
-    }
-    _ => []
-  }
-  if j_bool(raw, "archiveReminderDismissed") {
-    extra.push(("kept", base_codec::json_bool(true)))
-  }
+  let raw_agents = session_state::raw_sessions_of_row(raw)
+  let is_pending = j_bool(raw, "pending") || row_j.pending == Some(true)
+  let mut swipe_archive = if brief.offline_text.is_some() { None } else { row_j.swipe_archive }
+  let mut swipe_ask = row_j.swipe_ask
+  let mut may_share = row_j.may_share
+  let mut may_publish = row_j.may_publish
+  let mut deletable = row_j.deletable
+  let mut has_opened = row_j.has_opened
+  let mut may_move = row_j.may_move
+  let watch = row_watch(raw_agents, lang)
   if !is_pending {
     if brief.offline_text.is_none() {
       let starter_name = if starter { None } else { archive_starter_name(creator, members, lang) }
-      push_opt_str(extra, "swipeAsk", swipe_archive_ask(raw, watch, starter_name, lang))
+      swipe_ask = swipe_archive_ask(raw, watch, starter_name, lang)
     }
     // (its starter as `#rowMenu` takes one: creator's id matching viewer's email or linked Slack/Feishu identity, never an email alone)
     let menu_starter = is_xshare_starter_person(creator, marks.me, marks.xshare_slack_users(cur_st))
     if has_other_workspace && (menu_starter || is_admin) {
-      extra.push(("mayShare", base_codec::json_bool(true)))
+      may_share = Some(true)
     }
     if thread_opt.is_some() && ws_role != "viewer" {
-      extra.push(("mayPublish", base_codec::json_bool(true)))
+      may_publish = Some(true)
     }
     if j_bool(raw, "ownsSession") && ws_role != "viewer" {
-      extra.push(("deletable", base_codec::json_bool(true)))
+      deletable = Some(true)
       if opened_counts(raw).0 > 0 {
-        extra.push(("hasOpened", base_codec::json_bool(true)))
+        has_opened = Some(true)
       }
     }
     if is_admin {
-      extra.push(("mayMove", base_codec::json_bool(true)))
+      may_move = Some(true)
     }
   }
-  match card_of_row(raw) {
+  let decision : Option[core_bus::TypedRowDecision] = match card_of_row(raw) {
     Some(waiting) => {
       let raw_card = base_codec::json_get(waiting, "card").unwrap_or(base_codec::json_null())
       let (card, options) = project_card(raw_card, lang=lang)
       let message = base_codec::json_get(waiting, "message").unwrap_or(base_codec::json_null())
-      let fields : Array[(String, base_codec::Json)] = [
-        ("seq", base_codec::json_get(waiting, "seq").unwrap_or(base_codec::json_null())),
-        ("card", card),
-        ("options", base_codec::json_arr(options.unwrap_or([]))),
-      ]
-      if j_bool(waiting, "dismissed") {
-        fields.push(("dismissed", base_codec::json_bool(true)))
-      } else {
-        fields.push(("text", base_codec::json_str(decision_line(j_str(message, "text"), lang))))
-      }
-      extra.push(("decision", base_codec::json_obj(fields)))
+      let dismissed = if j_bool(waiting, "dismissed") { Some(true) } else { None }
+      let text = if dismissed.is_some() { None } else { Some(decision_line(j_str(message, "text"), lang)) }
+      Some(core_bus::TypedRowDecision::{
+        seq: j_opt_int64(waiting, "seq").unwrap_or(0L),
+        options: typed_decision_options(options),
+        card: Some(core_bus::from_base(card)),
+        dismissed,
+        text,
+      })
     }
-    None => ()
+    None => row_j.decision
   }
   // What waits on the viewer, card or need, by its post (`views.ts` `#chatRow` whole's `askSeq`, `forViewer`): its
   // menu's 忽略待处理 (a need has no `decision` to say it); what the viewer let go of from here laid over it first.
@@ -402,19 +419,26 @@ pub fn project_chat_row_of_record(
     }
   }
   let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
-  match decision_for_viewer(asked_of, me_json) {
-    Some(d) => match base_codec::json_get(d, "seq") {
-      Some(base_codec::Json::Num(n, repr)) => extra.push(("askSeq", base_codec::Json::Num(n, repr)))
-      _ => ()
-    }
-    None => ()
+  let ask_seq = match decision_for_viewer(asked_of, me_json) {
+    Some(d) => match j_opt_int64(d, "seq") { Some(n) => Some(n); None => row_j.ask_seq }
+    None => row_j.ask_seq
   }
-  let shown_watch = match watch { Some(w) => Some(w); None => base_codec::json_get(raw, "watch") }
-  match shown_watch {
-    Some(w) => extra.push(("watch", w))
-    None => ()
-  }
-  sql::SqlResult::Ok((base_codec::json_obj(extra), kept))
+  let kept_flag = if j_bool(raw, "archiveReminderDismissed") { Some(true) } else { row_j.kept }
+  let shown_watch = typed_row_watch(raw_agents, base_codec::json_get(raw, "watch"), lang)
+  sql::SqlResult::Ok((Some(core_bus::TypedChatItem::{
+    ..row_j,
+    kept: kept_flag,
+    swipe_archive,
+    swipe_ask,
+    may_share,
+    may_publish,
+    deletable,
+    has_opened,
+    may_move,
+    decision,
+    ask_seq,
+    watch: match shown_watch { Some(w) => Some(w); None => row_j.watch },
+  }), kept))
 }
 
 /// Project one chat's hover-preview row (`chatPeek` topic), including archived SQLite records so Pion client-core
@@ -451,7 +475,7 @@ pub fn project_chat_peek_raw(
   lang : String = "zh",
   rec_archived : Int = 0,
   fails_gone : Array[String] = [],
-) -> base_codec::Json {
+) -> core_bus::TypedChatItem {
   let raw = row.as_json()
   let mut brief = StationBrief::{
     address: cur_st,
@@ -481,7 +505,7 @@ pub fn project_chat_peek_raw(
     Some(v) => v
     None => match j_opt_int64(raw, "lastActive") { Some(v) => v; None => now_ms }
   }
-  let (row_j, _, _, eff_archived, _) = build_listed_chat(
+  let (row_typed, _, _, eff_archived, _) = build_listed_chat(
     brief,
     briefs.length() > 1,
     row_id,
@@ -494,32 +518,11 @@ pub fn project_chat_peek_raw(
     fails_gone~,
   )
   let is_archived = rec_archived != 0 || eff_archived || json_is_archived(raw)
-  let extra : Array[(String, base_codec::Json)] = match row_j {
-    base_codec::Json::Obj(fs) => {
-      let copy : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        let (k, v) = fs[i]
-        if is_archived && (k == "swipeArchive" || k == "swipeAsk" || k == "archived") {
-          continue
-        }
-        copy.push((k, v))
-      }
-      copy
-    }
-    _ => []
-  }
   if is_archived {
-    extra.push(("archived", base_codec::json_bool(true)))
+    core_bus::TypedChatItem::{ ..row_typed, swipe_archive: None, swipe_ask: None, archived: Some(true) }
+  } else {
+    row_typed
   }
-  // (its record's `lastActiveAt`, which the listed row lets go of, for its time in words: `chat_whole_row_shown`)
-  match base_codec::json_get(raw, "lastActiveAt") {
-    Some(at) => extra.push(("lastActiveAt", at))
-    None => match base_codec::json_get(raw, "lastActive") {
-      Some(at) => extra.push(("lastActiveAt", at))
-      None => ()
-    }
-  }
-  base_codec::json_obj(extra)
 }
 
 /// Return the source along with the projection, as for a whole chat row.
@@ -533,9 +536,9 @@ pub fn project_chat_peek_with_source(
   lang : String = "zh",
   allow_station : Option[(String) -> Bool] = None,
   fails_gone : Option[(String) -> Array[String]] = None,
-) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
+) -> sql::SqlResult[(Option[core_bus::TypedChatItem], base_codec::Json)] {
   match allow_station {
-    Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::json_null(), base_codec::json_null())) }
+    Some(pred) => if !pred(station) { return sql::SqlResult::Ok((None, base_codec::json_null())) }
     None => ()
   }
   let mut cur_st = station
@@ -550,7 +553,7 @@ pub fn project_chat_peek_with_source(
     _ => ()
   }
   match allow_station {
-    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok((base_codec::json_null(), base_codec::json_null())) }
+    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok((None, base_codec::json_null())) }
     None => ()
   }
   let mut rec_opt : Option[store::ChatRecord] = match store::get_chat_by_session_any(db, cur_st, cur_sess) {
@@ -579,13 +582,13 @@ pub fn project_chat_peek_with_source(
     }
   }
   let rec = match rec_opt {
-    None => return sql::SqlResult::Ok((base_codec::json_null(), base_codec::json_null()))
+    None => return sql::SqlResult::Ok((None, base_codec::json_null()))
     Some(r) => r
   }
   let raw = parse_json_or_null(rec.json)
   let gone = match fails_gone { Some(of) => of(cur_st); None => [] }
   let shown = project_chat_peek_raw(cur_st, rec.id, NormalizedChatRow::kept(raw), briefs, marks, now_ms, lang=lang, rec_archived=rec.archived, fails_gone=gone)
-  sql::SqlResult::Ok((shown, raw))
+  sql::SqlResult::Ok((Some(shown), raw))
 }
 
 // ---------------------------------------------------------------------------

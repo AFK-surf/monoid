@@ -35,7 +35,8 @@ fn split_read(steps : Int) -> Array[String] {
   let _ = cf_made(core)
   let found = cf_found(core, briefs, ["chat"], "", 10, false, [])
   let replay = match views::project_chat_row(db, TS_ST, "c1", briefs, views::ViewerMarks::new(""), 1797200000000L) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(Some(v)) => core_bus::chat_item_to_json(v)
+    sql::SqlResult::Ok(None) => "null"
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let list = base_codec::json_stringify(ch_topic(core, 60, "{\"topic\":\"chats\",\"scope\":\"ws\"}"))

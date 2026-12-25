@@ -19,10 +19,10 @@ pub fn projects_cap(src : Source, ws : String) -> ProjectsCap {
   if ws == "" {
     return ProjectsCap::Off
   }
-  let t = chats_topic(src, ws)
-  match t.value {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::flag(v, "projects") { ProjectsCap::On } else { ProjectsCap::Off }
-    _ => .Unknown
+  match chats_projects_cap_of(chats_topic(src, ws).value) {
+    Some(true) => ProjectsCap::On
+    Some(false) => ProjectsCap::Off
+    None => .Unknown
   }
 }
 
@@ -38,11 +38,7 @@ pub fn workspace_projects_writable(src : Source, ws : String) -> Bool {
   if ws == "" {
     return false
   }
-  let t = chats_topic(src, ws)
-  match t.value {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => settings::flag(v, "projectsWritable")
-    _ => false
-  }
+  chats_projects_writable_of(chats_topic(src, ws).value)
 }
 
 ///|

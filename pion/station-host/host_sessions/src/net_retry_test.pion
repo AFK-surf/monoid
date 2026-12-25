@@ -224,3 +224,137 @@ test "net retry: a held start is not made again once a turn of its own began, or
   debug_assert(res.is_ok() && started.length() == 1, "the person's message began a turn")
   debug_assert(net_redeliver_delay_ms(owner, mono + 12_000L) < 0L, "the held start let go")
 }
+
+// `s1`'s turn `t-s1` failed with `detail` and is tried again by itself in ten minutes; `held`: its message with it.
+fn nr_waits(db : sql_db::Db, owner : TurnOwner, detail : String, held : Bool, due : Int64) -> Unit {
+  jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+  jno_must_run(db, "UPDATE threads SET title='Named'", [])
+  jno_must_run(db, "UPDATE turns SET detail=?1,declared='waiting',wait_seconds=600", [base_codec::json_str(detail)])
+  if !held { owner.waiting.set("s1", WaitingTimer::{ due_mono_ms: due, seconds: 600L }); return }
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+  match pending_batches(db, owner.notices, data=owner.data) { Ok(rows) => fail_input(owner, "s1", rows[0].newest()); Err(e) => panic(e.message) }
+  net_redeliver_at(owner, "s1", "codex", due)
+}
+
+test "net retry: a person's 重试 on a turn that waits to be tried again makes that try now, once" (w : World) {
+  // (its message held with a start that failed; a turn that waits; its timer gone, a restart's; its model at capacity)
+  for c in [("held", "network: fetch failed", true, true), ("waits", "network: fetch failed", false, true), ("gone", "network: fetch failed", false, false), ("full", "overloaded: server_overloaded", false, true)] {
+    bpr_run(w, "retry-wait-" + c.0, ["s1"], fn(s, engine, db, owner, told) {
+      br_ready(owner)
+      let later = owner.mono_ms() + 600_000L
+      nr_waits(db, owner, c.1, c.2, later)
+      if !c.3 { let _ = owner.waiting.remove("s1") }
+      fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+      debug_assert(bpr_launched(told).length() == 0, c.0 + ": not before its time")
+      match retry_failed(w, s, engine, db, owner, "s1", "{\"thread\":1,\"seq\":2}") {
+        Err((409, _)) => ()
+        _ => panic(c.0 + ": another notice's press")
+      }
+      // Another chat of its runtime tries just now: the person's press waits for none.
+      owner.retries.net_probes.set("codex", "s2")
+      owner.active.set("s2", r2_make_run(BPR_PROFILE, "t-s2", [BPR_PROFILE]))
+      // (what no turn gives again by itself, a person's press does: held_said.pion)
+      if c.2 {
+        match pending_batches(db, owner.notices, data=owner.data) { Ok(rows) => owner.failover.held_said.set("s1", rows[0].newest_said()); Err(e) => panic(e.message) }
+      }
+      for _ in 0..<2 {
+        match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic(c.0 + " refused: " + code.to_string() + " " + why) }
+      }
+      debug_assert(waiting_delay_ms(owner, owner.mono_ms()) == 0L, c.0 + ": the actor comes back for it at once")
+      debug_assert(owner.retries.net_probes.get("codex") == Some("s2"), c.0 + ": the other chat's try stays its own until then")
+      fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+      let got = bpr_launched(told)
+      debug_assert(got.length() == 1 && got[0].starts_with("s1:"), c.0 + ": tried now, once: " + got.join("|"))
+      debug_assert(!c.2 || got[0].contains("hi"), c.0 + ": its message given: " + got.join("|"))
+      debug_assert(owner.active.contains("s1") && owner.waiting.get("s1").is_none() && !net_redeliver_held(owner, "s1"), c.0 + ": nothing left to try again")
+      fire_due_waiting(w, s, engine, db, owner, later + 1L)
+      debug_assert(bpr_launched(told).length() == 0, c.0 + ": not again at its old time")
+    })
+  }
+}
+
+test "net retry: a person's 重试 on a turn that waits is held by no circuit; a wait stopped is not taken up" (w : World) {
+  bpr_run(w, "retry-wait-circuit", ["s1"], fn(s, engine, db, owner, told) {
+    br_ready(owner)
+    nr_waits(db, owner, "overloaded: server_overloaded", false, 0L)
+    for _ in 0..<BREAKER_RULE.failures { owner.failover.breaker.on_failure(BPR_PROFILE, owner.wall_ms(w)) }
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    debug_assert(bpr_launched(told).length() == 0 && owner.waiting.contains("s1"), "by itself it waits for the circuit")
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    debug_assert(bpr_launched(told).length() == 1, "asked by a person: at once")
+  })
+  // (its login still to be lent as it is pressed: asked anew past the old refusal, still a person's try once it comes)
+  bpr_run(w, "retry-wait-lent", ["s1"], fn(s, engine, db, owner, told) {
+    nr_waits(db, owner, "borrow_not_lent: " + br_outage(), false, owner.mono_ms() + 600_000L)
+    owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    owner.borrow.lent.set(bpr_loan(), Err(br_outage()))
+    owner.borrow.lent_at.set(bpr_loan(), owner.wall_ms(w) + 60_000L)
+    for _ in 0..<BREAKER_RULE.failures { owner.failover.breaker.on_failure(BPR_PROFILE, owner.wall_ms(w)) }
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    debug_assert(bpr_asks(owner) == 1 && bpr_launched(told).length() == 0 && owner.waiting.contains("s1"), "the login asked for anew")
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms() + 1_000L)
+    debug_assert(bpr_launched(told).length() == 1 && !owner.retries.take_asked_now("s1"), "started as the login came")
+  })
+  // (its own try was over and asks its lender for a place as it is pressed: no more in that try's queue)
+  bpr_run(w, "retry-wait-slot", ["s1"], fn(s, engine, db, owner, told) {
+    nr_waits(db, owner, "overloaded: server_overloaded", false, 0L)
+    owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+    let _ = owner.waiting.remove("s1")
+    let last = ma_row(db, "SELECT * FROM turns WHERE id='t-s1'")
+    keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(last, 600L))
+    for _ in 0..<BREAKER_RULE.failures { owner.failover.breaker.on_failure(BPR_PROFILE, owner.wall_ms(w)) }
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    debug_assert(bpr_launched(told).length() == 0 && !owner.failover.cap_queue.is_queued("s1"), "waits for the answer alone")
+    let _ = owner.borrow.slot_asking.remove("s1")
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms() + 1_000L)
+    debug_assert(bpr_launched(told).length() == 1 && !owner.active["s1"].turn.is_empty(), "started past the circuit as the place came")
+  })
+  // (a press whose wait ended otherwise leaves nothing for a later one)
+  bpr_run(w, "retry-wait-left", ["s1"], fn(s, engine, db, owner, told) {
+    nr_waits(db, owner, "overloaded: server_overloaded", false, owner.mono_ms() + 600_000L)
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    cancel_waiting(owner, "s1")
+    debug_assert(!owner.retries.take_asked_now("s1"), "let go of with its wait")
+  })
+  // (a start whose borrowed login did not come, its message held)
+  bpr_run(w, "retry-wait-borrow", ["s1"], fn(s, engine, db, owner, told) {
+    br_hold_message(w, engine, db, owner)
+    let item = borrow_items(owner, BorrowQueueKind::Redeliver)[0]
+    owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, "s1", BorrowRetry::{ ..item, due_mono_ms: owner.mono_ms() + 600_000L })
+    let seq = int_column(ma_row(db, "SELECT about_n FROM turns WHERE id='t-s1'"), "about_n")
+    match retry_failed(w, s, engine, db, owner, "s1", "{\"thread\":1,\"seq\":" + seq.to_string() + "}") { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    br_received(w, db, owner, told)
+  })
+  bpr_run(w, "retry-wait-stopped", ["s1"], fn(s, engine, db, owner, told) {
+    nr_waits(db, owner, "network: fetch failed", false, owner.mono_ms() + 600_000L)
+    debug_assert(stop_waiting_session(db, owner, "s1"), "stopped")
+    let _ = retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L))
+    debug_assert(!is_retrying_wait(ma_row(db, "SELECT outcome,declared,detail FROM turns WHERE id='t-s1'")) && owner.waiting.get("s1").is_none(), "no wait armed for it")
+  })
+}
+
+test "net retry: a person's 重试 goes though another chat's wait was over first" (w : World) {
+  bpr_run(w, "retry-wait-two", ["s1", "s2"], fn(s, engine, db, owner, told) {
+    br_ready(owner)
+    owner.borrow.slot_ready.set("s2", (BPR_PROFILE, Ok("{}")))
+    nr_waits(db, owner, "network: fetch failed", false, owner.mono_ms() + 600_000L)
+    owner.waiting.set("s2", WaitingTimer::{ due_mono_ms: owner.mono_ms() - 5L, seconds: 600L })
+    owner.retries.net_probes.set("codex", "")
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    // (the other's start took the loan: `s1` waits for its own alone, not for that chat's try)
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms() + 1_000L)
+    let got = bpr_launched(told)
+    let mut mine = 0
+    for g in got { if g.starts_with("s1:") { mine += 1 } }
+    debug_assert(mine == 1, "the pressed one started: " + got.join("|"))
+  })
+}

@@ -15,7 +15,7 @@ test "chat window keys survive repeated frames but not unreported writes or roll
   let brief = cf_brief(TS_ST,"Maple")
   let read = fn(memo : views::RowsMemo) -> base_codec::Json {
     match views::project_chats(core.db, "ws", [brief], rt.now(), memo, core.viewer_marks, window_limit=1, changed_keys=Some([(TS_ST,"a")])) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -58,7 +58,7 @@ test "chat window keys refill one deferred slot only after a proved departure" {
     let read = fn(memo : views::RowsMemo) -> base_codec::Json {
       let stations = if both { [other, st] } else { [st] }
       match views::project_chats(core.db, "ws", stations, rt.now(), memo, core.viewer_marks, window_limit=n, changed_keys=Some([(TS_ST,"a")])) {
-        sql::SqlResult::Ok(j) => j
+        sql::SqlResult::Ok(j) => stv_chats_json(j)
         sql::SqlResult::Err(e) => panic(e.message)
       }
     }

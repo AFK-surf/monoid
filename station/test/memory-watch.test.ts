@@ -1319,3 +1319,157 @@ test("stopping a unit on critical, high orphan, or all-paused high skips its dup
     await allPaused.close();
   }
 });
+
+test("vanished paused unit resumes surviving paused children, skips recycled or still-paused PIDs, and respects custom pause", async () => {
+  const r = rig();
+  const saved: number[][] = [];
+  const watch = new MemoryWatch({
+    clock: r.clock,
+    pressure: async () => r.state.pressure,
+    table: async () => r.state.table,
+    totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => [{ pid: 21, session: "s2" }],
+    sessionAt: () => null,
+    tell: (u: Unit, text) => void r.told.push([u.session, text]),
+    stopJob: async () => {},
+    signal: (pid, signal) => void r.signals.push([pid, signal]),
+    savePaused: async (pids) => void saved.push(pids),
+    self: 10,
+  });
+  try {
+    const shell = (pid: number, gib: number, program: string) => [p(pid, 21, pid, 0.1, "zsh"), p(pid + 1, pid, pid, gib, program)];
+    r.state.table = [p(21, 20, 20, 0.5, "claude"), ...shell(30, 6, "lean")];
+    await watch.look();
+    r.state.table.push(...shell(40, 5, "python3"), ...shell(50, 4, "cargo"));
+    r.state.pressure = "high";
+    await watch.look();
+    assert.deepEqual(r.signals, [[40, "SIGSTOP"], [41, "SIGSTOP"], [50, "SIGSTOP"], [51, "SIGSTOP"]]);
+    assert.deepEqual(saved.at(-1), [40, 41, 50, 51]);
+
+    // Shell 40 exits (its PID is recycled to nginx); paused child 41 survives reparented to pid 1 as orphan:41.
+    // Unit pid:50 ([50, 51]) stays paused.
+    r.signals.length = 0;
+    r.state.pressure = "normal";
+    r.state.table = [
+      p(21, 20, 20, 0.5, "claude"),
+      ...shell(30, 6, "lean"),
+      p(40, 1, 40, 0.1, "nginx"),
+      p(41, 1, 40, 5, "python3"),
+      ...shell(50, 4, "cargo"),
+    ];
+    await watch.look();
+    assert.deepEqual(r.signals, [[41, "SIGCONT"]], "surviving child 41 must be resumed; recycled 40 and still-paused 50/51 must not");
+    assert.deepEqual(saved.at(-1), [50, 51]);
+  } finally {
+    await watch.close();
+  }
+
+  // Custom pause callback (Windows path): vanished paused unit invokes pause([41], false) instead of POSIX SIGCONT.
+  const winCalls: [string, number[]][] = [];
+  const winSignals: [number, string][] = [];
+  let winPressure: Pressure = "normal";
+  let winTable: ProcessInfo[] = [p(21, 20, 20, 0.5, "claude.exe"), p(30, 21, 30, 6, "lean.exe")];
+  const winWatch = new MemoryWatch({
+    pressure: async () => winPressure,
+    table: async () => winTable,
+    totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => [{ pid: 21, session: "s2" }],
+    sessionAt: () => null,
+    tell: () => {},
+    stopJob: async () => {},
+    signal: (pid, sig) => void winSignals.push([pid, sig]),
+    pause: async (pids, stop) => void winCalls.push([stop ? "stop" : "go", pids]),
+    self: 10,
+  });
+  try {
+    await winWatch.look();
+    winTable = [
+      p(21, 20, 20, 0.5, "claude.exe"),
+      p(30, 21, 30, 6, "lean.exe"),
+      p(40, 21, 40, 0.1, "bash.exe"),
+      p(41, 40, 41, 5, "python.exe"),
+    ];
+    winPressure = "high";
+    await winWatch.look();
+    assert.deepEqual(winCalls, [["stop", [40, 41]]]);
+
+    winTable = [
+      p(21, 20, 20, 0.5, "claude.exe"),
+      p(30, 21, 30, 6, "lean.exe"),
+      p(41, 1, 41, 5, "python.exe"),
+    ];
+    winPressure = "normal";
+    await winWatch.look();
+    assert.deepEqual(winCalls, [["stop", [40, 41]], ["go", [41]]]);
+    assert.deepEqual(winSignals, []);
+  } finally {
+    await winWatch.close();
+  }
+});
+
+test("stopping a paused unit signals and unfreezes diverged surviving PIDs from paused.pids, not only current u.pids", async () => {
+  const r = rig();
+  const saved: number[][] = [];
+  const watch = new MemoryWatch({
+    clock: r.clock,
+    pressure: async () => r.state.pressure,
+    table: async () => r.state.table,
+    totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => [{ pid: 21, session: "s2" }],
+    sessionAt: () => null,
+    tell: (u: Unit, text) => void r.told.push([u.session, text]),
+    stopJob: async () => {},
+    signal: (pid, signal) => void r.signals.push([pid, signal]),
+    savePaused: async (pids) => void saved.push(pids),
+    self: 10,
+  });
+  try {
+    // Look 1: pid 30 starts first.
+    r.state.table = [p(21, 20, 20, 0.5, "claude"), p(30, 21, 30, 3, "lean")];
+    await watch.look();
+    // Look 2: pid 40 starts with nested child 42 -> 41 under high pressure, so [40, 42, 41] are SIGSTOPped.
+    r.state.table = [
+      p(21, 20, 20, 0.5, "claude"),
+      p(30, 21, 30, 3, "lean"),
+      p(40, 21, 40, 0.1, "zsh"),
+      p(42, 40, 40, 0.1, "sh"),
+      p(41, 42, 40, 7, "python3"),
+    ];
+    r.state.pressure = "high";
+    await watch.look();
+    assert.deepEqual(r.signals, [[40, "SIGSTOP"], [42, "SIGSTOP"], [41, "SIGSTOP"]]);
+
+    // Look 3: pid 30 exited, helper 42 exited and its PID was recycled into a new unit pid:42 ("nginx"),
+    // and 41 reparented to pid 1 below TOLD_MIN while pid:40 itself is largest under critical.
+    r.signals.length = 0;
+    r.state.table = [
+      p(21, 20, 20, 0.5, "claude"),
+      p(40, 21, 40, 5, "zsh"),
+      p(42, 21, 42, 0.2, "nginx"),
+      p(41, 1, 40, 0.4, "python3"),
+    ];
+    r.state.pressure = "critical";
+    const stopLook = watch.look();
+    await new Promise((resolve) => setImmediate(resolve));
+    await stopping(r, stopLook);
+
+    // Must signal and unfreeze both 40 (current u.pids) and surviving diverged 41 (from paused.pids), skipping recycled 42.
+    assert.deepEqual(r.signals, [
+      [40, "SIGTERM"],
+      [41, "SIGTERM"],
+      [40, "SIGCONT"],
+      [41, "SIGCONT"],
+      [40, "SIGKILL"],
+      [41, "SIGKILL"],
+    ]);
+    assert.deepEqual(saved.at(-1), []);
+  } finally {
+    await watch.close();
+  }
+});

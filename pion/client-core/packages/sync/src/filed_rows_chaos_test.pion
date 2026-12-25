@@ -7,6 +7,7 @@
 // Every choice a step makes is in its `FcCmd`, so a case with steps cut still means what it said.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "prop"
@@ -406,7 +407,7 @@ fn FcSide::value(self : FcSide, more : Array[(String, base_codec::Json)]) -> (St
   for m in more { params.push(m) }
   let work = ChatListWork::new(fn() -> Int64 { 0L })
   match self.core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, self.core.own_topic_host(), window=Some(self.window), work=Some(work)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path])
+    Some(protocol::CoreEvent::View(_, v)) => (core_bus::view_text(v).1, CHATS_PATHS[work.path])
     _ => panic("no list")
   }
 }

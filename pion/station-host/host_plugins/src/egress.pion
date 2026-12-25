@@ -19,6 +19,7 @@ pub let HTTP_DEADLINE_MS : Int64 = 15000L
 pub let MAX_REDIRECTS : Int = 5
 let DNS_MS : Int = 3000
 let MAX_INTERIM : Int = 8
+let MAX_HEAD_BYTES : Int = 65536
 
 /// A connection the host dialed: what is written, what is read ("" at its end), each within `ms`.
 pub struct Conn {
@@ -227,111 +228,203 @@ fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : Strin
   out
 }
 
-// The whole answer (the server ends it: `connection: close`), at most a head and `MAX_HTTP_BODY` of body; interim
-// `1xx` answers are passed over. A server that drops the connection without TLS's close is taken at its word only
-// where the answer's framing says it is whole.
-fn read_answer(c : Conn, head_only : Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
-  let parts : Array[Bytes] = []
-  let mut n = 0
-  let mut cut = false
-  while true {
-    let piece = match (c.read)(left(deadline, stop, clock)?) {
-      Ok(p) => p
-      Err(e) => {
-        // (a read the stop's wake or the deadline ended is said as that)
-        let _ = left(deadline, stop, clock)?
-        if n > 0 {
-          cut = true
-          Bytes::new(0)
-        } else {
-          return Err(net_err(e))
-        }
+fn read_chunk(c : Conn, had_bytes : Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[(Bytes, Bool), proto::PolicyError] {
+  match (c.read)(left(deadline, stop, clock)?) {
+    Ok(p) => Ok((p, false))
+    Err(e) => {
+      // (a read the stop's wake or the deadline ended is said as that)
+      let _ = left(deadline, stop, clock)?
+      if had_bytes {
+        Ok((Bytes::new(0), true))
+      } else {
+        Err(net_err(e))
       }
     }
-    if piece.length() == 0 {
-      break
-    }
-    n = n + piece.length()
-    if n > proto::MAX_HTTP_BODY + 65536 {
-      return Err(too_large())
-    }
-    parts.push(piece)
   }
-  let all = Bytes::new(n)
+}
+
+fn join_bytes(parts : Array[Bytes], total : Int) -> Bytes {
+  let out = Bytes::new(total)
   let mut at = 0
   for p in parts {
-    p.blit_to(all, 0, at, p.length())
+    p.blit_to(out, 0, at, p.length())
     at = at + p.length()
   }
-  // (interim answers passed over by where the next starts, at most `MAX_INTERIM`)
+  out
+}
+
+// The answer to a request sent, read incrementally by HTTP/1.1 framing so keep-alive servers that ignore
+// `connection: close` or delay FIN return as soon as the message completes. At most `MAX_HEAD_BYTES` per unparsed
+// head, `MAX_INTERIM` interim `1xx` answers, and `MAX_HTTP_BODY` of body. A server that drops the connection without
+// TLS's close is rejected on incomplete framed responses and on close-delimited bodies.
+fn read_answer(c : Conn, head_only : Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+  let mut buf = Bytes::new(0)
+  let mut len = 0
   let mut start = 0
+  let mut total_read = 0
   let mut interim = 0
-  while true {
+  let mut final_head : Option[(http1::Response, Int)] = None
+  while final_head is None {
     let _ = left(deadline, stop, clock)?
-    let (res, used) = match http1::parse_response_at(all, start, n, http1::Limits::default()) {
-      Ok(http1::ParseStatus::Complete(r, k)) => (r, start + k)
-      Ok(http1::ParseStatus::Partial) => return Err(net_err("the answer ended early"))
-      Err(e) => return Err(net_err(http1::http_error_string(e)))
-    }
-    if res.status >= 100 && res.status < 200 {
-      interim = interim + 1
-      if interim > MAX_INTERIM {
-        return Err(net_err("more than " + MAX_INTERIM.to_string() + " interim answers"))
+    if start < len {
+      match http1::parse_response_at(buf, start, len, http1::Limits::default()) {
+        Ok(http1::ParseStatus::Complete(r, k)) => {
+          let next = start + k
+          if r.status >= 100 && r.status < 200 {
+            interim = interim + 1
+            if interim > MAX_INTERIM {
+              return Err(net_err("more than " + MAX_INTERIM.to_string() + " interim answers"))
+            }
+            start = next
+            continue
+          }
+          final_head = Some((r, next))
+          break
+        }
+        Ok(http1::ParseStatus::Partial) =>
+        if len - start > MAX_HEAD_BYTES {
+          return Err(too_large())
+        }
+        Err(e) => return Err(net_err(http1::http_error_string(e)))
       }
-      start = used
-      continue
     }
-    let rest = Bytes::new(n - used)
-    all.blit_to(rest, used, 0, n - used)
-    let hs : Array[proto::Header] = []
-    for h in res.headers {
-      if proto::ascii_lower(h.name) == "content-encoding" && proto::ascii_lower(h.value.trim()) != "identity" {
-        return Err(proto::policy_err("http_encoding", "answers come as `identity` alone"))
+    let (piece, _) = read_chunk(c, total_read > 0, deadline, stop, clock)?
+    if piece.length() == 0 {
+      return Err(net_err("the answer ended early"))
+    }
+    total_read = total_read + piece.length()
+    if total_read > proto::MAX_HTTP_BODY + MAX_HEAD_BYTES {
+      return Err(too_large())
+    }
+    let plen = piece.length()
+    if len + plen > buf.length() {
+      let mut cap = if buf.length() == 0 { 4096 } else { buf.length() * 2 }
+      while cap < len + plen {
+        cap = cap * 2
       }
-      hs.push(proto::Header::{ name: h.name, value: h.value })
+      let next = Bytes::new(cap)
+      if len > 0 {
+        buf.blit_to(next, 0, 0, len)
+      }
+      buf = next
     }
-    if head_only || res.status == 204 || res.status == 304 {
-      return Ok((res.status, hs, ""))
+    piece.blit_to(buf, 0, len, plen)
+    len = len + plen
+  }
+  let (res, used) = match final_head {
+    Some(h) => h
+    None => return Err(net_err("unreachable"))
+  }
+  let hs : Array[proto::Header] = []
+  for h in res.headers {
+    if proto::ascii_lower(h.name) == "content-encoding" && proto::ascii_lower(h.value.trim()) != "identity" {
+      return Err(proto::policy_err("http_encoding", "answers come as `identity` alone"))
     }
-    let body = match res.framing {
-      http1::Framing::Chunked => {
-        let d = http1::ChunkedDecoder::new()
-        d.feed(rest)
-        let out : Array[Bytes] = []
-        let mut got = 0
+    hs.push(proto::Header::{ name: h.name, value: h.value })
+  }
+  if head_only || res.status == 204 || res.status == 304 {
+    return Ok((res.status, hs, ""))
+  }
+  let rest_len = len - used
+  let rest = Bytes::new(rest_len)
+  if rest_len > 0 {
+    buf.blit_to(rest, used, 0, rest_len)
+  }
+  let body = match res.framing {
+    http1::Framing::ContentLength(want64) => {
+      if want64 < 0L {
+        return Err(net_err("invalid content-length"))
+      }
+      if want64 > proto::MAX_HTTP_BODY.to_int64() {
+        return Err(too_large())
+      }
+      let want = want64.to_int()
+      let b = Bytes::new(want)
+      let mut got = if rest_len > want { want } else { rest_len }
+      if got > 0 {
+        rest.blit_to(b, 0, 0, got)
+      }
+      while got < want {
+        let (piece, _) = read_chunk(c, true, deadline, stop, clock)?
+        if piece.length() == 0 {
+          return Err(net_err("the answer ended early"))
+        }
+        let need = want - got
+        let take = if piece.length() > need { need } else { piece.length() }
+        piece.blit_to(b, 0, got, take)
+        got = got + take
+      }
+      b
+    }
+    http1::Framing::Chunked => {
+      let d = http1::ChunkedDecoder::new()
+      let out : Array[Bytes] = []
+      let mut got = 0
+      let mut wire_body = rest_len
+      let mut pending = rest
+      let mut done = false
+      while !done {
+        if pending.length() > 0 {
+          d.feed(pending)
+          pending = Bytes::new(0)
+        }
         while true {
           match d.next() {
             Ok(http1::ChunkStep::Data(x)) => {
               got = got + x.length()
+              if got > proto::MAX_HTTP_BODY {
+                return Err(too_large())
+              }
               out.push(x)
             }
-            Ok(http1::ChunkStep::NeedMore) => return Err(net_err("the answer ended early"))
-            Ok(http1::ChunkStep::Done(_)) => break
+            Ok(http1::ChunkStep::NeedMore) => break
+            Ok(http1::ChunkStep::Done(_)) => {
+              done = true
+              break
+            }
             Err(e) => return Err(net_err(http1::http_error_string(e)))
           }
         }
-        let b = Bytes::new(got)
-        let mut k = 0
-        for x in out {
-          x.blit_to(b, 0, k, x.length())
-          k = k + x.length()
+        if !done {
+          let (piece, _) = read_chunk(c, true, deadline, stop, clock)?
+          if piece.length() == 0 {
+            return Err(net_err("the answer ended early"))
+          }
+          wire_body = wire_body + piece.length()
+          if wire_body > proto::MAX_HTTP_BODY + MAX_HEAD_BYTES {
+            return Err(too_large())
+          }
+          pending = piece
         }
-        b
       }
-      http1::Framing::ContentLength(len) => {
-        if len > rest.length().to_int64() {
+      join_bytes(out, got)
+    }
+    _ => {
+      let out : Array[Bytes] = []
+      let mut got = 0
+      if rest_len > 0 {
+        if rest_len > proto::MAX_HTTP_BODY {
+          return Err(too_large())
+        }
+        out.push(rest)
+        got = rest_len
+      }
+      while true {
+        let (piece, cut) = read_chunk(c, true, deadline, stop, clock)?
+        if cut {
           return Err(net_err("the answer ended early"))
         }
-        let b = Bytes::new(len.to_int())
-        rest.blit_to(b, 0, 0, len.to_int())
-        b
+        if piece.length() == 0 {
+          break
+        }
+        got = got + piece.length()
+        if got > proto::MAX_HTTP_BODY {
+          return Err(too_large())
+        }
+        out.push(piece)
       }
-      _ => if cut { return Err(net_err("the answer ended early")) } else { rest }
+      join_bytes(out, got)
     }
-    if body.length() > proto::MAX_HTTP_BODY {
-      return Err(too_large())
-    }
-    return Ok((res.status, hs, body.to_string()))
   }
-  Err(net_err("unreachable"))
+  Ok((res.status, hs, body.to_string()))
 }

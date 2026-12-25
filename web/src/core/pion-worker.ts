@@ -223,7 +223,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       const out = subMux.outbound(msg);
       if (!out) return;
       if (out.release) for (const pid of out.release) releasePicked(pid);
-      if (connected.has(out.client)) emit(out.client, out.msg);
+      if (out.client !== undefined && out.msg !== undefined && connected.has(out.client)) emit(out.client, out.msg);
       return;
     }
     for (const client of connected) emit(client, frame);
@@ -427,6 +427,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       if (existing !== undefined && pickedBlobs.has(existing)) {
         const prev = pickedBlobs.get(existing)!;
         pickedBlobs.set(existing, { client, localId, blob, composerOwned: prev.composerOwned || composerOwned });
+        if (!prev.composerOwned && composerOwned) added.push(existing);
       } else {
         const workerId = ++nextPickedId;
         byClient.set(localId, workerId);

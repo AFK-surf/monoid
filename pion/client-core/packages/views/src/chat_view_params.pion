@@ -720,8 +720,20 @@ fn push_chat_classified_shown(
   } else {
     let fields : Array[(String, base_codec::Json)] = []
     push_chat_classified(fields, classified, overlay)
-    if shown_tags(base_codec::json_obj(fields), tag_changes, station) is base_codec::Json::Obj(shown) {
-      for pair in shown { out.push(pair) }
+    for pair in fields {
+      if pair.0 == "tags" && pair.1 is base_codec::Json::Arr(xs) {
+        let names : Array[base_codec::Json] = []
+        let seen : Array[String] = []
+        for x in xs {
+          if x is base_codec::Json::Str(t) && shown_tag(tag_changes, station, t) is Some(name) && !seen.contains(name) {
+            seen.push(name)
+            names.push(base_codec::json_str(name))
+          }
+        }
+        if names.length() > 0 { out.push(("tags", base_codec::json_arr(names))) }
+      } else {
+        out.push(pair)
+      }
     }
   }
 }

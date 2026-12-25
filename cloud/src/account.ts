@@ -215,9 +215,7 @@ export class Account extends DurableObject<Env> {
         if (Array.isArray(chain) && chain.length > 0) this.ctx.storage.kv.put(`${REPLACED_ROOT_PREFIX}${root}`, chain);
       }
     }
-    const data = this.data();
-    if (data && Array.isArray(data.sessions)) await this.schedule(data);
-    else await this.ctx.storage.deleteAlarm();
+    await this.schedule();
   }
 
   /** The person's own lock (personal-lock.ts): kept whole, read and written by themselves. */
@@ -645,7 +643,7 @@ export class Account extends DurableObject<Env> {
       data.sessions.push(session);
       this.save(data);
       this.#broadcastEvent({ type: "login_sessions" });
-      await this.schedule(data);
+      await this.schedule();
       return reply(tokens);
     });
   }
@@ -668,7 +666,7 @@ export class Account extends DurableObject<Env> {
         data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
         this.save(data);
         this.#broadcastEvent({ type: "login_sessions" });
-        await this.schedule(data);
+        await this.schedule();
       }
       return denied();
     }
@@ -691,7 +689,7 @@ export class Account extends DurableObject<Env> {
         data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
         this.save(data);
       }
-      await this.schedule(data);
+      await this.schedule();
     });
   }
 
@@ -740,6 +738,7 @@ export class Account extends DurableObject<Env> {
         // A validly signed older refresh credential outside the exact retry is
         // evidence of reuse. Revoke the family, including its access credentials.
         await this.revoke(data, session.id, "reused");
+        await this.schedule();
         return outcome(reply({ error: "refresh_reused" }, 401), "reused", { "stillfail.auth.generation": session.generation, ...rotated });
       }
       session.generation++;
@@ -757,7 +756,7 @@ export class Account extends DurableObject<Env> {
       };
       session.refreshHash = await digest(tokens.refresh_token);
       this.save(data);
-      await this.schedule(data);
+      await this.schedule();
       return outcome(reply(tokens), "rotated", { "stillfail.auth.generation": session.generation, ...rotated });
     });
   }
@@ -796,32 +795,38 @@ export class Account extends DurableObject<Env> {
     // Even a previously rotated credential may revoke its own session; it may
     // revoke other sessions only while it is the current refresh credential.
     const hash = await digest(token);
-    const data = this.data();
-    if (!data || data.sub !== claims.sub) return denied();
-    const session = this.session(data, claims);
-    if (all && (!session || session.refreshHash !== hash)) return denied();
-    await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");
-    await this.schedule(data);
-    return reply({ revoked: true, scope: all ? "account" : "session" });
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (!data || data.sub !== claims.sub) return denied();
+      const session = this.session(data, claims);
+      if (all && (!session || session.refreshHash !== hash)) return denied();
+      await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");
+      await this.schedule();
+      return reply({ revoked: true, scope: all ? "account" : "session" });
+    });
   }
 
   /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. */
   async erase(): Promise<void> {
-    const data = this.data();
-    if (data) await this.revoke(data, undefined, "removed");
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
-    this.#liveSockets();
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (data) await this.revoke(data, undefined, "removed");
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.#liveSockets();
+    });
   }
 
   async administer(blocked: boolean): Promise<Response> {
-    const data = this.data();
-    if (!data) return reply({ error: "account_not_found" }, 404);
-    data.blocked = blocked;
-    if (blocked) await this.revoke(data, undefined, "blocked");
-    else this.save(data);
-    await this.schedule(data);
-    return reply({ blocked: data.blocked });
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (!data) return reply({ error: "account_not_found" }, 404);
+      data.blocked = blocked;
+      if (blocked) await this.revoke(data, undefined, "blocked");
+      else this.save(data);
+      await this.schedule();
+      return reply({ blocked: data.blocked });
+    });
   }
 
   private async prune(data: AccountData) {
@@ -835,8 +840,9 @@ export class Account extends DurableObject<Env> {
     this.save(data);
     this.#broadcastEvent({ type: "login_sessions" });
   }
-  private async schedule(data: AccountData) {
-    const deadlines = data.sessions.flatMap((s) => [s.expires, s.idle]);
+  private async schedule() {
+    const data = this.data();
+    const deadlines = data && Array.isArray(data.sessions) ? data.sessions.flatMap((s) => [s.expires, s.idle]) : [];
     if (deadlines.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(...deadlines) * 1000));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -845,7 +851,7 @@ export class Account extends DurableObject<Env> {
       const data = this.data();
       if (data) {
         await this.prune(data);
-        await this.schedule(data);
+        await this.schedule();
       }
     });
   }
@@ -1072,10 +1078,22 @@ export class Account extends DurableObject<Env> {
     if (new URL(request.url).pathname === "/events") return this.events(request);
     const token = bearerToken(request);
     const claims = token ? await verifyToken(this.env, token, "access") : null;
-    const data = this.data();
-    if (!claims || !this.session(data, claims)) return denied();
-    if (!this.charge()) return limited(minuteLeft());
+    if (!claims) return denied();
     const path = new URL(request.url).pathname;
+    const target = /^\/v1\/auth\/sessions\/([0-7][0-9A-HJKMNP-TV-Z]{25})$/.exec(path)?.[1];
+    if (target && request.method === "DELETE") {
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const data = this.data();
+        if (!this.session(data, claims)) return denied();
+        if (!this.charge()) return limited(minuteLeft());
+        await this.revoke(data!, target, "removed");
+        await this.schedule();
+        return reply({ revoked: true });
+      });
+    }
+    const data = this.data();
+    if (!this.session(data, claims)) return denied();
+    if (!this.charge()) return limited(minuteLeft());
     if (path === "/v1/auth/session" && request.method === "GET")
       return reply({
         subject: claims.sub,
@@ -1098,12 +1116,6 @@ export class Account extends DurableObject<Env> {
             current: s.id === claims.sid,
           })),
       });
-    const target = /^\/v1\/auth\/sessions\/([0-7][0-9A-HJKMNP-TV-Z]{25})$/.exec(path)?.[1];
-    if (target && request.method === "DELETE") {
-      await this.revoke(data!, target, "removed");
-      await this.schedule(data!);
-      return reply({ revoked: true });
-    }
     return reply({ error: "not_found" }, 404);
   }
 }

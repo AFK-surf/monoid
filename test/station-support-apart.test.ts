@@ -75,7 +75,7 @@ test("a checkout that left files out, or lacks a tree, is refused and not passed
 
 test("check.sh runs it for a change to any of these trees, in plan or in check-linux", () => {
   const check = readFileSync(join(root, "scripts/check.sh"), "utf8");
-  const found = /\n  if \[ \$full = 1 \] && touches '([^']+)'; then\n    step --inline "[^"]+" node scripts\/station-support-apart\.ts\n  fi\n/.exec(check);
+  const found = /\n  if \[ \$full = 1 \] && touches '([^']+)'; then\n    step --inline "[^"]+" index node scripts\/station-support-apart\.ts\n  fi\n/.exec(check);
   assert.ok(found, "an inline step of its own");
   const ts = check.indexOf("\nif part ts; then\n");
   assert.ok(ts > 0 && ts < found.index && found.index < check.indexOf("\nfi\n", ts), "in the ts part, which plan runs on the whole tree when check-linux does not");

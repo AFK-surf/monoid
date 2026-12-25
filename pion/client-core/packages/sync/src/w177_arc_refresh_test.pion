@@ -31,14 +31,17 @@ test "w177 personal_arc rereads only the affected station and reuses the combine
   gp_must(shell.ran.length() == from + 1 && shell.ran_steps[from] < cold, "single station read")
   let _ = store::query_personal_folder_rows(core.db, [st])
   gp_must(shell.ran_steps[from] == shell.ran_steps[from + 1], "same VM work as one bound station")
-  let body = gp_parse("{\"days\":[]}")
+  let tbody = match core_bus::view_read("chats", "{\"stations\":[],\"days\":[]}") {
+    Some(core_bus::TypedView::Chats(v)) => v
+    _ => panic("w177_arc_refresh_test: invalid body")
+  }
   let doc = core.folder_doc(OPS_WS)
   let pg = views::group_paging_of("", None, Map::new())
-  let render = fn(rows : Array[store::ArcApartRow]) -> base_codec::Json {
-    views::personal_arc_kept(cw.arc_made, body, doc, pg, "en", true, 30, Map::new(), Some(rows))
+  let render = fn(rows : Array[store::ArcApartRow]) -> core_bus::TypedChatsView {
+    views::personal_arc_kept(cw.arc_made, tbody, doc, pg, "en", true, 30, Map::new(), Some(rows))
   }
-  match (base_codec::json_get(render(first),"groups"), base_codec::json_get(render(again),"groups")) {
-    (Some(a),Some(b)) => gp_must(physical_equal(a,b), "kept groups")
+  match (render(first).groups, render(again).groups) {
+    (Some(a), Some(b)) => gp_must(physical_equal(a, b), "kept groups")
     _ => panic("missing groups")
   }
   let changed = ku_span(core, "UPDATE chat SET archived = 1 WHERE station = ? AND id = 's0c0'", [base_codec::json_str(st)])

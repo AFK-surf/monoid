@@ -15,7 +15,7 @@ fn overlay_read(db : sql::Sql, memo : RowsMemo, multi : Bool = false, grouped : 
   if multi { stations.push(make_station("w/s1", "s1", "Second")) }
   memo.reset_counters()
   cab_ok(project_chats(db, "w", stations, 101L, memo, ViewerMarks::new("lin@example.com"),
-    lang="en", filter=ChatFilter::{ ..chat_filter_none(), group_by_project: grouped }))
+    lang="en", filter=ChatFilter::{ ..chat_filter_none(), group_by_project: grouped })) |> tv_chats_json
 }
 
 fn overlay_change(db : sql::Sql, change : String) -> Unit {
@@ -69,7 +69,7 @@ test "a pinned row is taken as kept with and without its mark in memory" {
     let marks = ViewerMarks::new("lin@example.com")
     for id in pinned { marks.set_pin("w/s0", id, Some(90L)) }
     memo.reset_counters()
-    cab_ok(project_chats(db, "w", [make_station("w/s0", "s0", "First")], 101L, memo, marks, lang="en"))
+    cab_ok(project_chats(db, "w", [make_station("w/s0", "s0", "First")], 101L, memo, marks, lang="en")) |> tv_chats_json
   }
   // The station said its marks as the rows were made.
   let source = RowsMemo::new()

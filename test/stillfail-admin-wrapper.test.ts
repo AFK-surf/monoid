@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -380,7 +380,7 @@ const psLiteral = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 test("bin/stillfail.ps1 admin under Windows PowerShell 5.1 and PowerShell 7", { skip: onWindows ? false : "bin/stillfail.ps1 is Windows'" }, async (t) => {
   const base = mkdtempSync(join(tmpdir(), "sf-admin-wrapper-ps-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTempDir(base));
   const app = join(base, "app");
   mkdirSync(join(app, "bin"), { recursive: true });
   mkdirSync(join(app, "station"), { recursive: true });
@@ -472,9 +472,139 @@ test("a line for cmd.exe quotes each argument", () => {
   assert.equal(cmdLine("C:\\a b\\x.cmd", ["admin", ""]), '/d /s /c ""C:\\a b\\x.cmd" "admin" """');
 });
 
+interface LeftInfo {
+  port: number;
+  pid: number;
+  cwd: string;
+}
+
+const removeTempDir = (dir: string): void => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+
+function readLeftInfo(portFile: string): LeftInfo | null {
+  if (!existsSync(portFile)) return null;
+  const raw = readFileSync(portFile, "utf8").trim();
+  if (!raw) return null;
+  return JSON.parse(raw) as LeftInfo;
+}
+
+// Detached child scripts for the `start` subtest: `left` runs with cwd outside `home`, publishes its port/pid/cwd
+// atomically, and closes the HTTP connection before exiting so `home` holds no open directory handle on Windows.
+function writeDetachedLeftFixture(cwd: string, portFile: string): void {
+  const leftFile = join(cwd, "left");
+  writeFileSync(leftFile, `const fs = require("node:fs");
+const http = require("node:http");
+const tmp = ${JSON.stringify(`${portFile}.tmp`)};
+const server = http.createServer((_q, r) => {
+  r.setHeader("connection", "close");
+  r.end("still here");
+  server.close();
+});
+server.listen(0, "127.0.0.1", () => {
+  const addr = server.address();
+  fs.writeFileSync(tmp, JSON.stringify({ port: addr.port, pid: process.pid, cwd: process.cwd() }));
+  fs.renameSync(tmp, ${JSON.stringify(portFile)});
+});
+`);
+  writeFileSync(join(cwd, "run"), `${reportJs("run")}
+const fs = require("node:fs");
+const os = require("node:os");
+require("node:child_process").spawn(process.execPath, [${JSON.stringify(leftFile)}], { cwd: os.tmpdir(), detached: true, stdio: "ignore" }).unref();
+(function poll() { if (!fs.existsSync(${JSON.stringify(portFile)})) setImmediate(poll); })();
+`);
+}
+
+// Reads `left`'s HTTP reply and waits for the TCP socket close driven by `left`'s graceful shutdown.
+function contactLeft(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    let ended = false;
+    let closed = false;
+    let settled = false;
+    const finish = () => {
+      if (!settled && ended && closed) {
+        settled = true;
+        resolve(body);
+      }
+    };
+    const fail = (err: Error) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+    const req = httpGet({ host: "127.0.0.1", port, path: "/", agent: false, headers: { connection: "close" } }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => { body += chunk; });
+      res.on("end", () => { ended = true; finish(); });
+      res.on("error", fail);
+      if (res.socket.destroyed) {
+        closed = true;
+        finish();
+      } else {
+        res.socket.once("close", () => { closed = true; finish(); });
+      }
+    });
+    req.on("error", fail);
+  });
+}
+
+function stopDetachedLeft(portFile: string): void {
+  let info: LeftInfo | null = null;
+  try { info = readLeftInfo(portFile); } catch { return; }
+  if (!info) return;
+  try { process.kill(info.pid); } catch { /* Already exited. */ }
+}
+
+test("detached left fixture runs outside temp home, exits cleanly on HTTP close, and cleans up if uncontacted", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sf-left-fixture-"));
+  const port = join(home, "port");
+  const cwd = join(home, "at");
+  mkdirSync(cwd);
+  let contacted = false;
+  t.after(() => {
+    if (!contacted) stopDetachedLeft(port);
+    removeTempDir(home);
+  });
+  writeDetachedLeftFixture(cwd, port);
+
+  const started = await run(process.execPath, [join(cwd, "run")], { PATH: process.env.PATH ?? "" }, cwd);
+  assert.equal(started.code, 0, started.stderr);
+  const info = readLeftInfo(port);
+  assert.ok(info, "detached left process wrote port info");
+  const realHome = realpathSync(home);
+  const realLeftCwd = realpathSync(info.cwd);
+  assert.notEqual(realLeftCwd, realHome, "detached child must not hold home as cwd");
+  assert.equal(realLeftCwd.startsWith(realHome + sep), false, `detached child cwd ${realLeftCwd} must stay outside ${realHome}`);
+  assert.equal(await contactLeft(info.port), "still here");
+  contacted = true;
+
+  // Failure path: if an assertion fails before HTTP contact, cleanup terminates the detached child before rmSync.
+  const orphanHome = mkdtempSync(join(tmpdir(), "sf-left-orphan-"));
+  const orphanPort = join(orphanHome, "port");
+  const orphanCwd = join(orphanHome, "at");
+  mkdirSync(orphanCwd);
+  t.after(() => {
+    stopDetachedLeft(orphanPort);
+    removeTempDir(orphanHome);
+  });
+  writeDetachedLeftFixture(orphanCwd, orphanPort);
+  const orphanRun = await run(process.execPath, [join(orphanCwd, "run")], { PATH: process.env.PATH ?? "" }, orphanCwd);
+  assert.equal(orphanRun.code, 0, orphanRun.stderr);
+  const orphanInfo = readLeftInfo(orphanPort);
+  assert.ok(orphanInfo, "orphan left process wrote port info");
+  stopDetachedLeft(orphanPort);
+  removeTempDir(orphanHome);
+  assert.equal(existsSync(orphanHome), false);
+});
+
 test("bin/stillfail.cmd runs stillfail-cli.exe itself, with no PowerShell", { skip: onWindows ? false : "bin/stillfail.cmd is Windows'" }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "sf-cmd-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const port = join(home, "port");
+  let leftContacted = false;
+  t.after(() => {
+    if (!leftContacted) stopDetachedLeft(port);
+    removeTempDir(home);
+  });
   const app = join(home, ".monoid", "app");
   for (const d of ["bin", "station/src", "node"]) mkdirSync(join(app, d), { recursive: true });
   const script = join(app, "bin", "stillfail.cmd");
@@ -488,12 +618,7 @@ test("bin/stillfail.cmd runs stillfail-cli.exe itself, with no PowerShell", { sk
   mkdirSync(cwd);
   for (const file of ["status", "id", "enroll", "lock", "heap"]) writeFileSync(join(cwd, file), reportJs(file));
   // What a station leaves running as it ends: a process of its own, answering on a port it says.
-  const port = join(home, "port");
-  writeFileSync(join(cwd, "left"), `require("node:http").createServer((q, r) => { r.end("still here", () => process.exit(0)); }).listen(0, "127.0.0.1", function () { require("node:fs").writeFileSync(${JSON.stringify(port)}, String(this.address().port)); });`);
-  writeFileSync(join(cwd, "run"), `${reportJs("run")}
-const fs = require("node:fs");
-require("node:child_process").spawn(process.execPath, ["left"], { detached: true, stdio: "ignore" }).unref();
-(function until() { if (!fs.existsSync(${JSON.stringify(port)}) || fs.readFileSync(${JSON.stringify(port)}, "utf8") === "") setImmediate(until); })();`);
+  writeDetachedLeftFixture(cwd, port);
   // (no PowerShell on the PATH, nor anything else)
   const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !/^STILLFAIL_|^FAKE_|^path$/i.test(e[0])));
   Object.assign(env, { PATH: "", USERPROFILE: home, STILLFAIL_STATION_BIN: process.execPath, STILLFAIL_NODE: process.execPath });
@@ -569,6 +694,8 @@ if (process.argv.includes("--replace-status")) { console.log("replace status"); 
   const started = await call(["start", "--port", "1"], { STILLFAIL_CLI: stillfailCli, STILLFAIL_DATA: "D:\\mine" });
   assert.equal(started.code, 0, started.stderr);
   assert.deepEqual(parseReport(started.stdout).args, ["--app", app, "--data", "D:\\mine", "--port", "1"]);
-  const left = await fetch(`http://127.0.0.1:${readFileSync(port, "utf8")}/`);
-  assert.equal(await left.text(), "still here");
+  const info = readLeftInfo(port);
+  assert.ok(info, "detached left process wrote port info");
+  assert.equal(await contactLeft(info.port), "still here");
+  leftContacted = true;
 });

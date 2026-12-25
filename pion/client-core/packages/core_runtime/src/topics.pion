@@ -387,6 +387,10 @@ fn emit_topic_refresh_sliced(
       None => ()
     }
     if !runtime_current(sess, sub) { continue }
+    let got = match got {
+      Some(ev) => Some(runtime_wire_view(sub, ev))
+      None => None
+    }
     let opening = match got {
       Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
       take_runtime_chat_opening(sess, sub)
@@ -437,7 +441,9 @@ fn emit_topic_refresh_sliced(
           }
           None => {
             drop_chat_stamp(sess, sub.id)
+            let wf = sub.wire_from
             note_runtime_sent(sess, sub, Some(new_val))
+            sub.wire_from = wf
             // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
             let asked = sub.asked
             sub.asked = None
@@ -464,10 +470,41 @@ fn emit_topic_refresh_sliced(
       // (made as a struct: whole, nothing where it shows what went last under these generations)
       Some(protocol::CoreEvent::View(_, now)) => {
         let (ag, vg) = runtime_gens(sess, sub.topic)
-        if sub.auth_gen != ag || sub.vault_gen != vg || !core_bus::same_view(sub.last_view, Some(now)) {
+        let same_gen = sub.auth_gen == ag && sub.vault_gen == vg
+        let asked = sub.asked
+        sub.asked = None
+        if !same_gen {
+          sess.core.router.kept.forget(sub.topic)
+          sess.core.router.clear_active_kept_tokens(sub.topic)
+          clear_runtime_kept_tokens(sess, sub.topic)
           note_runtime_sent(sess, sub, None)
           sub.last_err = None
           emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+          pool_chats_sent(sess, sub.topic)
+        } else {
+          match asked {
+            Some((have, _)) => {
+              note_runtime_sent(sess, sub, None)
+              sub.last_err = None
+              sub.last_view = Some(now)
+              if core_bus::same_view(sess.core.router.kept.take_view(sub.topic, have, ag, vg), Some(now)) {
+                emit_runtime(sess, sub, protocol::CoreEvent::Same(sub.id))
+              } else {
+                sess.core.router.clear_active_kept_tokens(sub.topic)
+                clear_runtime_kept_tokens(sess, sub.topic)
+                emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+              }
+              pool_chats_sent(sess, sub.topic)
+            }
+            None => if !core_bus::same_view(sub.last_view, Some(now)) {
+              sess.core.router.clear_active_kept_tokens(sub.topic)
+              clear_runtime_kept_tokens(sess, sub.topic)
+              note_runtime_sent(sess, sub, None)
+              sub.last_err = None
+              emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+              pool_chats_sent(sess, sub.topic)
+            }
+          }
         }
       }
       _ => drop_chat_stamp(sess, sub.id)

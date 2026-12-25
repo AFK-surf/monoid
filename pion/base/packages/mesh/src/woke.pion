@@ -429,13 +429,30 @@ fn subnet_of(host : String) -> String {
   parts[0] + "." + parts[1]
 }
 
+fn relay_in(list : Array[String], url : String) -> Bool {
+  let want = relay_key(url)
+  for r in list {
+    if relay_key(r) == want {
+      return true
+    }
+  }
+  false
+}
+
 /// Up to `limit` pinned relays to hedge a dial onto, from distinct hosts and `/16` subnets first (`#pickHedgeRelays`).
 /// With a suspect relay, relays on other hosts and subnets than its own come first, then any other than it, so the
-/// hedges do not go the suspect relay's way again.
-fn Mesh::pick_hedge_relays(self : Mesh, place : Place, limit : Int, suspect : Option[Suspect]) -> Array[String] {
+/// hedges do not go the suspect relay's way again. Relays in `exclude` (broken or already tried) are dropped before
+/// selecting up to `limit`.
+fn Mesh::pick_hedge_relays(
+  self : Mesh,
+  place : Place,
+  limit : Int,
+  suspect : Option[Suspect],
+  exclude : Array[String] = [],
+) -> Array[String] {
   let ordered : Array[String] = []
   for r in self.live_relays(self.pinnable(place), true) {
-    if is_single_relay(r) {
+    if is_single_relay(r) && !relay_in(exclude, r) {
       ordered.push(r)
     }
   }
@@ -516,13 +533,99 @@ struct WakeHedge {
   mut cancelled : Bool
   // the dials under way, interrupted with the caller; let go of once the dial is answered
   mut fibers : Array[effect::Fiber[Unit]]
+  tried : Array[String]
+  // relays currently being dialled by a hedge fiber (at most one in-flight dial per relay)
+  active : Map[String, Bool]
+  // original grace hedges deferred because a supplemental dial on the same relay was still in flight;
+  // each owed relay runs at most once more in the same fiber if the supplemental dial ends without a link
+  owed : Map[String, Bool]
+  mut supplemented : Bool
+}
+
+/// Dial one hedged pinned relay; if the original grace hedge arrives while a supplemental dial on the same
+/// relay is still in flight (`st.owed`), run that owed original dial once more in the same fiber when the
+/// supplemental dial finishes without a link, so the dial window is never shorter than `main`.
+fn Mesh::dial_hedge_way_k(
+  self : Mesh,
+  st : WakeHedge,
+  place : Place,
+  relay : String,
+  rk : String,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  fresh : Bool,
+  count_online_fail : Bool,
+  abort : effect::Deferred[Unit],
+  take : (Link) -> Unit,
+  traceparent : () -> Option[String],
+  round : Option[DialRound],
+  hk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  effect::race_first_k(
+    fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
+      self.dial_pinned_k(
+        place,
+        relay,
+        credentials,
+        fresh,
+        fn(dex : effect::Exit[Link]) -> Unit {
+          match dex {
+            effect::Exit::Succeeded(link) => dk(effect::Exit::Succeeded(Some(link)))
+            effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
+            effect::Exit::Failed(_) => dk(effect::Exit::Succeeded(None))
+          }
+        },
+        traceparent=traceparent, round=round, count_online_fail=count_online_fail,
+      )
+    },
+    fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
+      abort.wait_k(fn(aex : effect::Exit[Unit]) -> Unit {
+        match aex {
+          effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
+          _ => dk(effect::Exit::Succeeded(None))
+        }
+      })
+    },
+    fn(dex : effect::Exit[Option[Link]]) -> Unit {
+      match dex {
+        effect::Exit::Interrupted => {
+          st.active.remove(rk)
+          st.owed.remove(rk)
+          hk(effect::Exit::Interrupted)
+          return
+        }
+        effect::Exit::Succeeded(Some(link)) => {
+          st.active.remove(rk)
+          st.owed.remove(rk)
+          if self.way_off(place, link) {
+            link.close()
+          } else {
+            take(link)
+          }
+          hk(effect::Exit::Succeeded(()))
+          return
+        }
+        _ => ()
+      }
+      if st.owed.contains(rk) && !st.main_done && !st.settled && !st.cancelled && !self.closed && !self.is_off(place, relay) {
+        // (a wake or a network change since does not end it: the original grace hedge would still be under way)
+        st.owed.remove(rk)
+        self.dial_hedge_way_k(st, place, relay, rk, credentials, fresh, true, abort, take, traceparent, round, hk)
+        return
+      }
+      st.active.remove(rk)
+      st.owed.remove(rk)
+      hk(effect::Exit::Succeeded(()))
+    },
+  )
 }
 
 /// A dial of the main endpoint, hedged onto pinned relays after its grace unless it came through by then: the first through is the link,
-/// any other through after it a way to it as well. A hedge waits for nothing once the main dial ended, a wake came
-/// since or its wait overshot (the process frozen meanwhile); the main dial's failure is the dial's. Its caller
-/// interrupted (a race let go, an opening ended), every dial under way is interrupted with it and any link that still
-/// comes through is closed (`DialControl.cancelled`).
+/// any other through after it a way to it as well. When the main endpoint's relays sustain TLS resets, up to two
+/// untried non-resetting relays are launched in parallel once (purely additive: never cuts the main dial or the
+/// original grace hedges). A hedge waits for nothing once the main dial ended, a wake came since or its wait overshot
+/// (the process frozen meanwhile); the main dial's failure is the dial's. Its caller interrupted (a race let go, an
+/// opening ended), every dial under way is interrupted with it and any link that still comes through is closed
+/// (`DialControl.cancelled`).
 fn Mesh::dial_hedged_k(
   self : Mesh,
   place : Place,
@@ -538,7 +641,16 @@ fn Mesh::dial_hedged_k(
   let network_gen = self.network_generation
   let ready : effect::Deferred[Unit] = effect::Deferred::new()
   let releases = self.releases(place.peer, link_scope=place.link_scope)
-  let st = WakeHedge::{ main_done: false, settled: false, cancelled: false, fibers: [] }
+  let st = WakeHedge::{
+    main_done: false,
+    settled: false,
+    cancelled: false,
+    fibers: [],
+    tried: [],
+    active: Map::new(),
+    owed: Map::new(),
+    supplemented: false,
+  }
   let won : effect::Deferred[Link] = effect::Deferred::new()
   let abort : effect::Deferred[Unit] = effect::Deferred::new()
   // (a link through: the dial's, else a way beside it; closed once its caller went or the mesh closed)
@@ -550,6 +662,48 @@ fn Mesh::dial_hedged_k(
       let _ = abort.succeed(())
     } else {
       self.adopt_way(place, link, releases)
+    }
+  }
+  let launch = fn(relays : Array[String], skip_tried : Bool) -> Unit {
+    for r in relays {
+      let relay = r
+      let rk = relay_key(relay)
+      if self.is_off(place, relay) { continue }
+      if skip_tried && relay_in(st.tried, relay) { continue }
+      if st.active.contains(rk) {
+        // (the original hedge onto it is owed: dialled once the supplemental one ends without a link,
+        // so its time to answer is never shorter than without the supplement)
+        if !skip_tried { st.owed.set(rk, true) }
+        continue
+      }
+      if !relay_in(st.tried, relay) {
+        st.tried.push(relay)
+      }
+      st.active.set(rk, true)
+      let way = self.fork_place_dial(place, "mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.dial_hedge_way_k(st, place, relay, rk, credentials, fresh, !skip_tried, abort, take, traceparent, round, hk)
+      })
+      if !st.settled && !st.cancelled {
+        st.fibers.push(way)
+      }
+    }
+  }
+  // (the main endpoint's relays reset at TLS: up to two others not reset and not yet tried, once, beside whatever else is dialled)
+  let supplement = fn() -> Unit {
+    let reset = self.endpoint_tls_reset_relays(self.endpoint)
+    if reset.length() == 0 || st.supplemented || st.main_done || st.settled || st.cancelled || self.closed ||
+    self.woke.gen != gen || self.network_generation != network_gen {
+      return
+    }
+    st.supplemented = true
+    let exclude = str_array_copy(st.tried)
+    for r in reset {
+      exclude.push(r)
+    }
+    let extra = self.pick_hedge_relays(place, 2, Some(Suspect::{ host: Some(relay_hostname(reset[0])), relay: Some(reset[0]) }), exclude=exclude)
+    if extra.length() > 0 {
+      self.record("conn hedge", fn() -> String { peer_tag(place) + " main tls_reset: hedged onto " + str_join(extra, " ") })
+      launch(extra, true)
     }
   }
   let main = self.fork_place_dial(place, "mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -578,7 +732,7 @@ fn Mesh::dial_hedged_k(
         }
         fk(effect::Exit::Succeeded(()))
       },
-      traceparent=traceparent, round=round, dial_started=Some(ready),
+      traceparent=traceparent, round=round, dial_started=Some(ready), on_tls_reset=Some(fn(_kind : String) -> Unit { supplement() }),
     )
   })
   st.fibers.push(main)
@@ -627,57 +781,8 @@ fn Mesh::dial_hedged_k(
         self.record("conn hedge", fn() -> String {
           peer_tag(place) + " main dial slow " + grace_ms.to_string() + "ms: hedged onto " + str_join(hedges, " ")
         })
-        for r in hedges {
-          let relay = r
-          if self.is_off(place, relay) { continue }
-          let way = self.fork_place_dial(place, "mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
-            effect::race_first_k(
-              fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
-                self.dial_pinned_k(
-                  place,
-                  relay,
-                  credentials,
-                  fresh,
-                  fn(dex : effect::Exit[Link]) -> Unit {
-                    match dex {
-                      effect::Exit::Succeeded(link) => dk(effect::Exit::Succeeded(Some(link)))
-                      effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
-                      effect::Exit::Failed(_) => dk(effect::Exit::Succeeded(None))
-                    }
-                  },
-                  traceparent=traceparent, round=round,
-                )
-              },
-              fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
-                abort.wait_k(fn(aex : effect::Exit[Unit]) -> Unit {
-                  match aex {
-                    effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
-                    _ => dk(effect::Exit::Succeeded(None))
-                  }
-                })
-              },
-              fn(dex : effect::Exit[Option[Link]]) -> Unit {
-                match dex {
-                  effect::Exit::Interrupted => {
-                    hk(effect::Exit::Interrupted)
-                    return
-                  }
-                  effect::Exit::Succeeded(Some(link)) =>
-                  if self.way_off(place, link) {
-                    link.close()
-                  } else {
-                    take(link)
-                  }
-                  _ => ()
-                }
-                hk(effect::Exit::Succeeded(()))
-              },
-            )
-          })
-          if !st.settled && !st.cancelled {
-            st.fibers.push(way)
-          }
-        }
+        launch(hedges, false)
+        supplement()
         fk(effect::Exit::Succeeded(()))
       },
     )

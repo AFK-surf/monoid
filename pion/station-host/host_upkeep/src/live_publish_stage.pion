@@ -603,6 +603,7 @@ fn live_commit_pass(
   plan : LivePlan, stager : LiveStagedPass, carry : LiveCarry, proven : Map[String, Bool],
   settled : (() -> Result[Unit, String]) -> Result[Unit, String],
   archive_releases : Option[ArchiveReleaseCheck] = None,
+  commit_stats : Option[LiveCommitStats] = None,
 ) -> Result[LiveCommitOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -616,12 +617,14 @@ fn live_commit_pass(
   let mut single = plan.single
   let mut inv = plan.inv
   let mut meta = plan.meta
+  if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
   if swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
     return Ok(Retry(true))
   }
   let mut prev_set : Map[String, Bool] = Map::new()
   if contended {
     cat = s3_step("catalog", open_catalog)?
+    if let Some(cs) = commit_stats { cs.cat = Some(cat) }
     view = LiveView::new(level.client, ws, head.origin, cat)?
     heads = s3_step("heads", fn() { view.all_heads() })?
     let gens : Array[station_replica::Holding] = []
@@ -702,7 +705,9 @@ fn live_commit_pass(
   match current {
     Some(old) if stager.stepped && !old.head.partial => {
       let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
+      let t_head0 = clock_monotonic_us() / 1000L
       s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled) })?
+      if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
       for hash in inv.present.keys() { proven.set(hash, true) }
       carry.clear()
       return Ok(Stepped)
@@ -779,7 +784,9 @@ fn live_commit_pass(
       }
     }
   }
+  let t_head0 = clock_monotonic_us() / 1000L
   s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases) })?
+  if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
   for hash in inv.present.keys() { proven.set(hash, true) }
   if stager.files_left {
     carry.clear()
