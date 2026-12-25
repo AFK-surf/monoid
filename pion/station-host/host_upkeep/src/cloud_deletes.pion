@@ -166,7 +166,10 @@ fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : Cl
     }
     if host_runtime::cancelled(stop) { break }
     // (each done one may be the last that kept the target of a workspace this station left, whatever else still waits)
-    wait = match drain_cloud_deletes(archive, delay, on_done=fn() -> Unit { settle_left_backups(w, archive.cfg.data) }) {
+    wait = match drain_cloud_deletes(archive, delay, on_done=fn() -> Unit {
+      note_cloud_delete(w, archive.cfg.data, clock_now_ms(w))
+      settle_left_backups(w, archive.cfg.data)
+    }) {
       Ok(v) => v
       Err(_) if host_runtime::cancelled(stop) => break
       Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }

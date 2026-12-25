@@ -409,7 +409,7 @@ fn CloudArchive::with_catalogs_still(self : CloudArchive, scopes : Array[(statio
   let over = fn() { self.is_stopping() || clock_monotonic_us() >= until }
   let next = fn() { self.with_catalogs_still(scopes, at + 1, until, f) }
   match with_catalog_write_lock(t, ws, self.cfg.origin, over, fn() -> Result[Int, String] { Ok(next()) },
-    try_only=clock_monotonic_us() >= until, on_wait=self.cfg.yield_asks) {
+    try_only=clock_monotonic_us() >= until, on_wait=self.cfg.yield_asks,op="evict") {
     Ok(n) => n
     Err(_) => next()
   }

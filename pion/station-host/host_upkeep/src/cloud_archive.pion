@@ -982,7 +982,7 @@ fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : stati
     let result = self.stage_seal_batch(cat,db,t,ws,anchors)
     if result.is_err() { let _ = cat.discard_unpublished() }
     result
-  },try_only=match wait_ms { Some(ms) => ms <= 0L; None => false },on_wait=self.cfg.yield_asks)
+  },try_only=match wait_ms { Some(ms) => ms <= 0L; None => false },on_wait=self.cfg.yield_asks,op="seal_batch_taking")
   match result {
     Err(e) if e == catalog_wait_cancelled && !self.is_stopping() => Err(catalog_busy)
     r => r

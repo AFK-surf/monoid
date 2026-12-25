@@ -471,12 +471,14 @@ fn classify_scan_status(conv : station_store::CloudConversation, receipts : Arra
 
 /// Rounds of `upkeep` while each seals or lets go something (cloud-archive.ts `kick`), so a backlog drains at the
 /// backup's pace rather than a round a kick; the first that moves nothing ends them. `between` runs between rounds (the
-/// archive thread's asks first), each next round at the clock's time.
-fn CloudArchive::drain(self : CloudArchive, db : sql_db::Db, now : Int64, between : () -> Unit) -> Result[Unit, String] {
+/// archive thread's asks first), each next round at the clock's time. `on_round` is told each round that ended.
+fn CloudArchive::drain(self : CloudArchive, db : sql_db::Db, now : Int64, between : () -> Unit,
+  on_round : (CloudUpkeepResult) -> Unit = fn(_) { () }) -> Result[Unit, String] {
   let mut at = now
   let mut round = 0
   while round < CLOUD_DRAIN_ROUNDS_MOST && !self.is_stopping() {
     let done = self.upkeep(db, at)?
+    on_round(done)
     if done.sealed == 0 && done.evicted == 0 && done.returned == 0 { break }
     between()
     let t = (self.cfg.now)()

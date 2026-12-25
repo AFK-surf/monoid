@@ -140,7 +140,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
       self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
       Ok(cat)
-    },try_only=try_only,on_wait=self.cfg.yield_asks)?
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")?
     let now = (self.cfg.now)()
     if !cat.compaction_due(now,false)? { return Ok(()) }
     let compacted = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
@@ -148,7 +148,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       next.compact_bundles(now,false)?
       if next.changed() { next.commit([],now)? }
       Ok(())
-    },try_only=try_only,on_wait=self.cfg.yield_asks)
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch_compact")
     // (the deletions are committed already: a held catalog only puts compaction off to the next round's)
     match compacted {
       Err(e) if try_only && e == catalog_busy => (self.cfg.log_warn)("Archive compaction deferred: "+e)
@@ -192,7 +192,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         if cat.changed() { cat.commit([],now)? }
         if sweep { record_sweep(db,cat,now)? }
         Ok(())
-      },try_only=!force,on_wait=self.cfg.yield_asks)
+      },try_only=!force,on_wait=self.cfg.yield_asks,op="compact")
       match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }
