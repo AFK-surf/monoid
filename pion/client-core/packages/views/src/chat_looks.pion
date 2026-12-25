@@ -406,8 +406,7 @@ fn outbox_awaits_station(e : base_codec::Json, kept : OutboxKept) -> Bool {
 pub fn outbox_why(error : String, lang : String) -> String {
   match error {
     "network_error" | "upload" => i18n::tr(lang, "core-misc.host.network")
-    "no_new_session" => i18n::tr(lang, "core-misc.call.no_new_session")
-    "bad_response" => i18n::tr(lang, "station.core.invalidReply")
+    "no_new_session" | "bad_response" => i18n::tr(lang, "station.core.invalidReply")
     "waiting_station" | "station_unregistered" => ""
     _ => if error.starts_with("storage: ") { "" } else { error }
   }

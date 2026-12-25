@@ -951,8 +951,16 @@ fn SnowBehind::say(self : SnowBehind, pane : Option[WsPane]) -> Unit {
 ///|
 /// Draws in `v`, whose foot's middle is that of the control's top edge, the part of a ledge's snow `behind` is told of.
 fn ws_behind_node(v : view::View, behind : SnowBehind) -> Unit {
-  v.pick(fn() { behind.said.get() }, at_once=true, fn(h, _) {
-    guard behind.pane is Some(pane) else { return }
+  // (made anew for each picture told of, none while its snow goes undivided)
+  let which = fn() {
+    let said = behind.said.get()
+    match behind.pane {
+      Some(pane) if (pane.split)() => said
+      _ => -1
+    }
+  }
+  v.pick(which, at_once=true, fn(cut, now) {
+    guard now >= 0 && behind.pane is Some(pane) else { return }
     let across = fn(u : view::View) {
       match u.laid_size_told() {
         Some((w, _)) => w
@@ -960,26 +968,19 @@ fn ws_behind_node(v : view::View, behind : SnowBehind) -> Unit {
       }
     }
     let wide = fn() { across(pane.view) + (pane.ground)().dw + 2.0 * ws_strip_side }
-    h
-    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc)
+    cut
+    .over_at(.By(fn() {
+      let g = (pane.ground)()
+      (Some((across(v) - wide() + g.dw) * 0.5 + g.dx), None, None, Some(ws_strip_up - ws_strip_apart))
+    }), loc=ws_loc)
+    .width(.By(fn() { Some(wide()) }), loc=ws_loc)
+    .height(.Is(Some(ws_strip_apart)), loc=ws_loc)
+    .clips(.Is(true), loc=ws_loc)
+    .points(.Is(false))
     .presses(.Is(false))
     |> ignore
-    h.show(pane.split, at_once=true, fn(cut) {
-      cut
-      .over_at(.By(fn() {
-        let g = (pane.ground)()
-        (Some((across(v) - wide() + g.dw) * 0.5 + g.dx), None, None, Some(ws_strip_up - ws_strip_apart))
-      }), loc=ws_loc)
-      .width(.By(fn() { Some(wide()) }), loc=ws_loc)
-      .height(.Is(Some(ws_strip_apart)), loc=ws_loc)
-      .clips(.Is(true), loc=ws_loc)
-      .points(.Is(false))
-      .presses(.Is(false))
-      |> ignore
-      ws_strip_picture_node(cut, pane.snow, fn() { 0.0 })
-    }, loc=ws_loc)
+    ws_strip_picture_node(cut, pane.snow, fn() { 0.0 })
   }, loc=ws_loc)
-  |> ignore
 }
 
 ///|
