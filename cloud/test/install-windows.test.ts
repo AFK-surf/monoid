@@ -675,6 +675,85 @@ test("the Windows installer reports the new process's handover reason, falling b
   }
 });
 
+test("uninstall finds this station's runners by the directory the station gives them, whose path has both slashes", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runners-gone-"));
+  try {
+    const own = readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8").match(/^ {2}\$runnerDirs = .*?^ {2}\}/ms)?.[0];
+    assert.ok(own);
+    const file = join(dir, "gone.ps1");
+    writeFileSync(file, `\ufeff
+$full = 'C:\\Users\\lin\\.monoid'; $runDir = $full + '\\run\\'; $appDir = $full + '\\app\\'
+function Join-Path($a, $b) { "$a\\$b" }
+function Runner($id, $dir) { [pscustomobject]@{ ProcessId = $id; Name = 'stillfail-runner-1a.exe'; ExecutablePath = 'C:\\Users\\lin\\.monoid\\runner-copies\\r.exe'; CommandLine = "r.exe --dir $dir --id x -- claude --dir C:\\Users\\lin\\.monoid\\run\\runners" } }
+function Get-CimInstance { (Runner 1 '"C:\\Users\\lin\\.monoid/run/runners"'), (Runner 2 'C:\\Users\\lin\\.monoid\\run\\terminals\\'), (Runner 3 'c:/users/lin/.monoid/run/model-runners/'), (Runner 4 'C:\\Users\\lin\\.monoid-b/run/runners') }
+${own}
+(& $runners | ForEach-Object { $_.ProcessId }) -join ' '
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.stdout.trim(), "1 2 3");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an update waits for turns only on runners that end with their station, ten minutes at most, and says agents went on only when they did", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runners-kept-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const fn = script.match(/^function AgentRunners \{.*?^\}/ms)?.[0];
+    const wait = script.match(/^if \(\$station -and -not \$joining[^\n]*\(TurnsRun\)\) \{.*?^\}\n\$runnersBefore = [^\n]*/ms)?.[0];
+    const said = script.match(/^\$runnersNow = .*?^if \(\$handed -eq 'yes'\)[^\n]*/ms)?.[0];
+    assert.ok(fn && wait && said);
+    const file = join(dir, "kept.ps1");
+    writeFileSync(file, `\ufeff
+$cloudName = 'monoid'; $run = '/home/lin/.monoid/run'; $station = [pscustomobject]@{ ProcessId = 7 }; $joining = $false
+function P($id, $parent, $at, $name, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = [datetime]"2026-01-01" + [timespan]::FromSeconds($at); Name = $name; CommandLine = $line } }
+function Runner($id, $parent, $at, $dir = $run) { P $id $parent $at 'stillfail-runner-1a.exe' "runner.exe --dir $($dir.Replace('/home', '\\home'))/runners --id claude-$id -- claude --dir x" }
+$script:all = @()
+function Get-CimInstance { $script:all }
+function Get-Process { 1 }
+function Say($s) { "say $s" }
+function Step($s) { "step $s" }
+function StandDown { 'still this update' }
+# (the clock goes on by each sleep alone)
+$script:now = [datetime]"2026-01-01"
+function Get-Date { $script:now }
+function Start-Sleep($s) { $script:now = $script:now.AddSeconds($s) }
+function TurnsRun { $was = $script:turns; $script:turns = $was - 1; $was -gt 0 }
+${fn}
+function Update($turns, $before, $after = $before, $handed = 'yes') {
+  $script:turns = $turns; $script:all = $before; $from = $script:now
+  ${wait}
+  "waited $((($script:now) - $from).TotalSeconds)"
+  $script:all = $after
+  ${said}
+}
+$pion = P 20 7 5 'stillfail-station-pion.exe' 'station'
+'- old, busy'; Update 3 @($pion, (Runner 30 20 9))
+'- old, never idle'; Update 100000 @($pion, (Runner 30 20 9)) @($pion)
+'- old, idle'; Update 0 @($pion, (Runner 30 20 9))
+'- its parent gone, its pid taken since'; Update 3 @($pion, (Runner 30 99 9), (Runner 31 20 2))
+'- another station s'; Update 3 @($pion, (Runner 30 20 9 '/other/run'))
+'- one lost'; Update 3 @($pion, (Runner 30 99 9), (Runner 31 99 9)) @($pion, (Runner 30 99 9))
+'- its pid another s'; Update 3 @($pion, (Runner 30 99 9)) @($pion, (Runner 30 99 12))
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stderr);
+    const kept = "say monoid station updated; running agents weren't interrupted";
+    const only = "say monoid station updated";
+    const busy = "say Agents are working; updating once they finish (10 min at most)…";
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+      "- old, busy", busy, ...Array(3).fill("step drain"), "still this update", "waited 9", kept,
+      "- old, never idle", busy, ...Array(200).fill("step drain"), "still this update", "waited 600", only,
+      "- old, idle", "waited 0", kept,
+      "- its parent gone, its pid taken since", "waited 0", kept,
+      "- another station s", "waited 0", only,
+      "- one lost", "waited 0", only,
+      "- its pid another s", "waited 0", only,
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 test("a Windows station updating itself installs only the release its signed words name, by that release's own installer", { skip: !powershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-signed-"));
   const { createHash } = await import("node:crypto");

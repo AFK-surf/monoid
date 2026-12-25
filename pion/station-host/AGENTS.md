@@ -180,7 +180,7 @@ bash pion/station-host/scripts/build.sh linux-x64   # release build (all 5 targe
 
 Releases ship this build as `stillfail-station-pion` everywhere (`scripts/native.ts` `station-pion`); its pion.lock
 pins `pion/station/TOOLCHAIN`'s compiler. `tests/windows_lifecycle.mjs` runs it on Windows (`pipeline.yml`'s
-`ui-windows` on x64, `station-win-arm64` on ARM64).
+`ui-windows` on x64, `station-win-arm64` on ARM64), `tests/windows_turns.mjs` a turn under way as its station goes.
 
 The native stream contract (small socket buffers, real OS threads, a child process group) runs with assertions enabled.
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station

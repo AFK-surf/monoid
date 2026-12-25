@@ -129,9 +129,9 @@ function Uninstall([bool] $purge) {
       $head = if ($sep -ge 0) { $cmd.Substring(0, $sep) } else { $cmd }
       $m = [regex]::Match($head, '(?:^|\s)--dir(?:\s+|=)(?:"([^"]+)"|(\S+))')
       if ($m.Success) {
-        $val = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }).TrimEnd('\', '/')
+        $val = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }).Replace('/', '\').TrimEnd('\') # (the station writes it with both slashes)
         foreach ($d in $runnerDirs) {
-          if ($val.Equals($d.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) { return $true }
+          if ($val.Equals($d.Replace('/', '\'), [StringComparison]::OrdinalIgnoreCase)) { return $true }
         }
         return $false
       }

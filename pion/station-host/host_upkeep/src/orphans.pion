@@ -328,7 +328,7 @@ pub fn sweep_runners(
         None => false
       }
       // (another of its id may still run, whose end this station did not see)
-      if still_same && runner_end_seen(dir, id) {
+      if still_same && runner_end_seen(dir, id) && end_orphan_agent(dir, id).is_ok() {
         match during_remove { Some(f) => f(id); None => () }
         let _ = station_sys::unlink(dir + "/" + id + ".scope")
         remove_runner_files(dir, id)

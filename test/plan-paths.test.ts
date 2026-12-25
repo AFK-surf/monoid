@@ -151,6 +151,8 @@ planTest("the station host's Windows tests alone run them on Windows, releasing 
     "station/test/ui-live.test.ts",
     "scripts/windows-checks.ts",
     "pion/station-host/tests/windows_lifecycle.mjs",
+    "pion/station-host/tests/windows_station.mjs",
+    "pion/station-host/tests/windows_turns.mjs",
     "pion/station-host/host_upkeep/native/command_win_test.c",
     "pion/station-host/host_upkeep/native/memory_watch_win_test.c",
     "pion/station-host/host_runtime/native/tree_win_test.c",

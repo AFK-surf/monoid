@@ -1043,6 +1043,47 @@ if ($haveTask) {
   }
 }
 
+# The runners of this station's agents: each one's process, and whether it is held by the station that started it. A
+# release from before kept its runners as its own children, so they ended with it, however it was updated, and the turns
+# on them were cut off; since then each leaves the process that started it, which ends at once, and goes on.
+function AgentRunners {
+  $dir = (Join-Path $run 'runners').Replace('/', '\\') # (the station writes this path with both slashes)
+  $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+  $by = @{}
+  foreach ($p in $all) { $by[[string]$p.ProcessId] = $p }
+  foreach ($p in $all) {
+    if ($p.Name -notlike 'stillfail-runner*.exe' -or -not $p.CommandLine) { continue }
+    if (($p.CommandLine -split ' -- ', 2)[0].Replace('/', '\\').IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    $parent = $by[[string]$p.ParentProcessId]
+    [pscustomobject]@{ id = $p.ProcessId; at = $p.CreationDate; held = [bool]($parent -and $parent.CreationDate -le $p.CreationDate) }
+  }
+}
+# Whether a turn runs on the station now, or that cannot be told: its store read by the release's own Node.
+function TurnsRun {
+  $ErrorActionPreference = 'Continue'
+  $db = Join-Path $data 'stillfail.db'
+  if (-not (Test-Path -LiteralPath $db)) { return $false }
+  $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1').get().n)"
+  foreach ($dir in $new, $app) {
+    $node = Join-Path (Join-Path $dir 'node') 'node.exe'
+    if (-not (Test-Path -LiteralPath $node)) { continue }
+    try { $n = [string](& $node --no-warnings -e $count $db 2>$null) } catch { $n = '' }
+    if ($n -match '^\\d+$') { return [int]$n -gt 0 }
+  }
+  return $true
+}
+# Where turns run on runners that end with their station, the update waits for them, ten minutes at most: a station that
+# always works is updated too, its turns cut off this one time and gone on with by the new release, which first ends the
+# agents they were on.
+if ($station -and -not $joining -and -not $env:STILLFAIL_NO_DRAIN -and @(AgentRunners | Where-Object { $_.held }).Count -gt 0 -and (TurnsRun)) {
+  Say (__SAY(cloud.install.win.busy))
+  $idleWaitSec = if ($env:STILLFAIL_IDLE_WAIT_SEC) { [int]$env:STILLFAIL_IDLE_WAIT_SEC } else { 600 }
+  $deadline = (Get-Date).AddSeconds($idleWaitSec)
+  do { Step 'drain'; Start-Sleep 3 } while ((Get-Date) -lt $deadline -and (Get-Process -Id $station.ProcessId -ErrorAction SilentlyContinue) -and (TurnsRun))
+  StandDown
+}
+$runnersBefore = @(AgentRunners)
+
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
@@ -1055,7 +1096,7 @@ if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1 -and $sa
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
   Step 'handoff'
-  Say (__SAY(cloud.install.handoff.start))
+  Say (__SAY(cloud.install.win.handoff))
   Swap
   if (Ask 'handover') {
     # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
@@ -1371,7 +1412,10 @@ CleanupOld
 EnsureRescue
 
 Say ''
-if ($handed -eq 'yes') { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.installed)) }
+# (said only of agents seen to be there before and still there now)
+$runnersNow = if ($handed -eq 'yes') { @(AgentRunners | ForEach-Object { "$($_.id) $($_.at.Ticks)" }) } else { @() }
+$runnersKept = $runnersBefore.Count -gt 0 -and @($runnersBefore | Where-Object { $runnersNow -notcontains "$($_.id) $($_.at.Ticks)" }).Count -eq 0
+if ($handed -eq 'yes') { if ($runnersKept) { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.win.updated)) } } else { Say (__SAY(cloud.install.installed)) }
 Say ('  ' + __SAY(cloud.install.win.where.app, app=$app))
 Say ('  ' + __SAY(cloud.install.where.data, data=$data))
 Say ('  ' + __SAY(cloud.install.where.status))

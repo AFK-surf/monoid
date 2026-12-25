@@ -1,0 +1,287 @@
+// A turn under way on Windows as its station goes and the next one comes, in real processes: handed over, stopped, killed,
+// its runner killed, and an agent that a release from before left with no runner. One agent runs at a time, throughout:
+// each says as it starts whether another of its chat does (a mutex it holds for as long as it lives), so no moment is
+// between two looks.
+// Usage: node pion/station-host/tests/windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { launcher } from "./windows_station.mjs";
+
+const [binary, runner, only] = process.argv.slice(2);
+assert.ok(binary && runner, "usage: windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]");
+
+// Claude Code as the station talks to it. It tells this test over a pipe what it does, starts a child that lives until it
+// is ended, and answers a prompt once it is told `go`.
+const AGENT = String.raw`
+using System; using System.Diagnostics; using System.IO; using System.IO.Pipes; using System.Text; using System.Threading;
+class Agent {
+  static int Main(string[] a) {
+    if (Array.IndexOf(a, "--version") >= 0) { Console.WriteLine("2.1.0 (Claude Code)"); return 0; }
+    // (asked about its sign-in and the like: no agent, and it knows of none)
+    if (Array.IndexOf(a, "-p") < 0 && Array.IndexOf(a, "--child") < 0 && Array.IndexOf(a, "--left") < 0) return 0;
+    string name = Environment.GetEnvironmentVariable("FIXTURE_PIPE"), pid = Process.GetCurrentProcess().Id.ToString();
+    UTF8Encoding utf8 = new UTF8Encoding(false);
+    NamedPipeClientStream pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+    pipe.Connect();
+    StreamReader told = new StreamReader(pipe, utf8);
+    Action<string> tell = delegate(string s) { byte[] b = utf8.GetBytes(s + "\n"); pipe.Write(b, 0, b.Length); pipe.Flush(); };
+    if (Array.IndexOf(a, "--child") >= 0) { tell("child " + pid); told.ReadLine(); return 0; }
+    Mutex mine = new Mutex(false, name); bool alone;
+    try { alone = mine.WaitOne(0); } catch (AbandonedMutexException) { alone = true; }
+    tell("agent " + pid + (alone ? " alone" : " second"));
+    ProcessStartInfo child = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--child");
+    // (pipes of its own: one that shares its parent's stdin waits, as it starts, for the parent's read of it to end)
+    child.UseShellExecute = false; child.RedirectStandardInput = child.RedirectStandardOutput = child.RedirectStandardError = true;
+    Process started = Process.Start(child);
+    if (Array.IndexOf(a, "--left") >= 0) { told.ReadLine(); return 0; }
+    int i = Array.IndexOf(a, "--session-id"); if (i < 0) i = Array.IndexOf(a, "--resume");
+    string sid = i >= 0 ? a[i + 1] : "none", line; int n = 0;
+    Stream stdout = Console.OpenStandardOutput();
+    Action<string> say = delegate(string s) { byte[] b = utf8.GetBytes(s + "\n"); stdout.Write(b, 0, b.Length); stdout.Flush(); };
+    StreamReader stdin = new StreamReader(Console.OpenStandardInput(), utf8);
+    while ((line = stdin.ReadLine()) != null) {
+      if (line.IndexOf("\"type\":\"user\"") < 0) continue;
+      n++;
+      say("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"" + sid + "\",\"model\":\"default\",\"tools\":[],\"mcp_servers\":[]}");
+      say("{\"type\":\"assistant\",\"message\":{\"id\":\"m" + pid + "-" + n + "\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]},\"session_id\":\"" + sid + "\"}");
+      tell("prompt " + pid + (line.IndexOf("fixture-first") >= 0 ? " first" : line.IndexOf("fixture-second") >= 0 ? " second" : " station"));
+      if (told.ReadLine() == null) return 1;
+      say("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":1,\"num_turns\":1,\"session_id\":\"" + sid + "\",\"result\":\"done\"}");
+    }
+    GC.KeepAlive(mine); GC.KeepAlive(started);
+    return 0;
+  }
+}`;
+
+const root = await mkdtemp(join(tmpdir(), "host-turns-"));
+const bin = join(root, "bin");
+await mkdir(bin);
+await writeFile(join(root, "agent.cs"), AGENT);
+// (.NET Framework's own compiler, on every Windows)
+execFileSync(join(process.env.WINDIR, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", `/out:${join(bin, "claude.exe")}`, join(root, "agent.cs")], { stdio: "inherit" });
+
+/** The agents' end of their pipe: who runs, what each was asked, and whether two ever did at once. */
+async function agents(name) {
+  const running = new Map();
+  const prompts = [];
+  const second = [];
+  let go = false;
+  let waiting = [];
+  const told = () => { waiting = waiting.filter((w) => { const got = w.look(); if (got) w.found(got); return !got; }); };
+  const server = createServer((socket) => {
+    let mine;
+    socket.on("error", () => {});
+    socket.on("close", () => { if (mine) { running.delete(mine.pid); mine.over(); told(); } });
+    createInterface({ input: socket }).on("error", () => {}).on("line", (line) => {
+      const [kind, pid, what] = line.split(" ");
+      if (kind === "prompt") {
+        prompts.push({ pid: Number(pid), what });
+        if (go) socket.write("go\n");
+        told();
+        return;
+      }
+      let over;
+      const ended = new Promise((resolve) => { over = resolve; });
+      mine = { kind, pid: Number(pid), ended, over, go: () => socket.write("go\n") };
+      running.set(mine.pid, mine);
+      if (kind === "agent" && what !== "alone") second.push(mine.pid);
+      told();
+    });
+  });
+  server.listen(`\\\\.\\pipe\\${name}`);
+  await once(server, "listening");
+  const of = (kind) => [...running.values()].filter((p) => p.kind === kind);
+  return {
+    prompts, second,
+    agents: () => of("agent"),
+    all: () => [...running.values()],
+    /** What `look` gives, once an agent has said or ended what makes it give something. */
+    when: (look) => new Promise((found) => { waiting.push({ look, found }); told(); }),
+    /** Lets the turn under way end, and every one after it. */
+    go() { go = true; for (const p of of("agent")) p.go(); },
+    async close() {
+      for (const p of running.values()) spawnSync("taskkill", ["/PID", String(p.pid), "/F"]);
+      server.close();
+    },
+  };
+}
+
+/** `what` in a minute at most: a station that hangs fails its case alone. */
+function within(what) {
+  const late = AbortSignal.timeout(60000);
+  return Promise.race([what, new Promise((_, no) => late.addEventListener("abort", () => no(new Error("not in 60 s"))))]);
+}
+
+/** Ends `pid`, where it still runs, and is back once it is over. */
+const kill = (pid) => execFileSync("powershell.exe", ["-NoProfile", "-Command", `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { $p.Kill(); $p.WaitForExit() }; exit 0`], { stdio: "inherit" });
+
+let port = 47723;
+/** A station's directory, and what works on it. */
+async function place(name) {
+  const data = join(root, name);
+  await mkdir(join(data, "homes", "cc"), { recursive: true });
+  await writeFile(join(data, "BUILD"), "");
+  await writeFile(join(data, "config.json"), JSON.stringify({ language: "en", profiles: [{
+    id: "cc", name: "cc", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"],
+  }] }));
+  const pipe = `stillfail-turns-${process.pid}-${name}`;
+  const fixture = await agents(pipe);
+  const stations = launcher(binary);
+  const ports = [port++, port++];
+  // (under the name it has: given two that differ in case, Node keeps one)
+  const path = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH");
+  const env = { [path]: `${bin};${process.env.PATH}`, FIXTURE_PIPE: pipe, STILLFAIL_RUNNER: runner, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1" };
+  const rows = (sql, ...args) => { const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 }); try { return db.prepare(sql).all(...args); } finally { db.close(); } };
+  let thread;
+  const at = {
+    name, data, fixture,
+    /** Another station, up to its channel. */
+    start: () => stations.start(data, ports, env),
+    /** Its agents' door, once it serves. */
+    async door(station) {
+      for (;;) { const said = await station.next("serving"); if (said.serving === "mcp") return `http://127.0.0.1:${said.port}/admin-api`; }
+    },
+    async ask(door, path, body) {
+      const answer = await fetch(door + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      const text = await answer.text();
+      assert.ok(answer.ok, `POST ${path}: ${answer.status} ${text}`);
+      return text ? JSON.parse(text) : null;
+    },
+    /** What `look` gives, once the station says something that makes it give something. */
+    async told(door, look) {
+      const stream = await fetch(`${door}/events`);
+      assert.ok(stream.ok, `GET /events: ${stream.status}`);
+      return async () => {
+        let got = look();
+        const said = stream.body[Symbol.asyncIterator]();
+        while (!got && !(await said.next()).done) got = look();
+        await said.return();
+        return got;
+      };
+    },
+    say: (door, text) => at.ask(door, `/threads/${thread}/messages`, { text }),
+    turns: () => existsSync(join(data, "stillfail.db")) ? rows("SELECT id, kind, started_at, ended_at, outcome, detail FROM turns ORDER BY started_at") : [],
+    async runner() {
+      const dir = join(data, "run", "runners");
+      const file = (await readdir(dir)).find((f) => f.startsWith("claude-") && f.endsWith(".json"));
+      return { file: join(dir, file), ...JSON.parse(await readFile(join(dir, file), "utf8")) };
+    },
+    /** Up to its first turn under way. */
+    async begin() {
+      at.first = await at.start();
+      const door = await at.door(at.first);
+      const made = await at.ask(door, "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5" });
+      thread = made.thread.thread?.id ?? made.thread.id;
+      // (a chat of this machine's own person: the station is in no workspace, whose chats it would not run)
+      rows("UPDATE sessions SET ws = ?", "0".repeat(26));
+      await at.say(door, "fixture-first");
+      await fixture.when(() => fixture.prompts.length > 0 && fixture.all().length === 2);
+      at.agent = fixture.agents()[0].pid;
+    },
+    /** Ends what is left: the station, then its runner, which waits for the next one and works in the directory. */
+    async close() {
+      await stations.close();
+      const left = await at.runner().catch(() => null);
+      if (left) kill(left.runner);
+      await fixture.close();
+    },
+  };
+  return at;
+}
+
+/** The turn went on in the agent it began in, its message given once, and ended as it would have. */
+async function wentOn(at, door) {
+  assert.deepEqual(at.fixture.agents().map((p) => p.pid), [at.agent], "the agent before runs on, alone");
+  const ended = await at.told(door, () => at.turns().find((t) => t.ended_at));
+  at.fixture.go();
+  const turn = await ended();
+  assert.notEqual(turn.outcome, "aborted", JSON.stringify(turn));
+  assert.deepEqual(at.fixture.prompts.filter((p) => p.what === "first").map((p) => p.pid), [at.agent], "its message given once");
+}
+
+/** A message after the turn was cut off is answered by one agent, a new one. */
+async function begunAgain(at, door) {
+  at.fixture.go();
+  await at.say(door, "fixture-second");
+  const { pid } = await at.fixture.when(() => at.fixture.prompts.find((p) => p.what === "second"));
+  assert.notEqual(pid, at.agent);
+  assert.deepEqual(at.fixture.agents().map((p) => p.pid), [pid]);
+}
+
+const cases = {
+  async "handed over"(at) {
+    const next = await at.start();
+    await next.next("taking");
+    at.first.send({ op: "handover" });
+    next.send({ op: "carried", carried: (await at.first.next("carry")).carry });
+    assert.deepEqual(await at.first.ended, [0, null]);
+    await wentOn(at, await at.door(next));
+  },
+  async "stopped and started"(at) {
+    at.first.send({ op: "stop" });
+    assert.deepEqual(await at.first.ended, [0, null]);
+    await wentOn(at, await at.door(await at.start()));
+  },
+  async "killed and started"(at) {
+    at.first.child.kill("SIGKILL");
+    await at.first.ended;
+    await wentOn(at, await at.door(await at.start()));
+  },
+  async "killed with its runner"(at) {
+    const before = at.fixture.all();
+    const { runner: pid } = await at.runner();
+    at.first.child.kill("SIGKILL");
+    await at.first.ended;
+    kill(pid);
+    // (all of it: what the agent started works on in the same files)
+    await Promise.all(before.map((p) => p.ended));
+    await begunAgain(at, await at.door(await at.start()));
+  },
+  // A release from before: its runner ended with it, its agent did not.
+  async "left by a release from before"(at) {
+    const { file, runner: pid, ...said } = await at.runner();
+    at.first.child.kill("SIGKILL");
+    await at.first.ended;
+    const kept = await readFile(file, "utf8");
+    kill(pid);
+    const startedAt = Date.now();
+    // (its parent starts it and is gone, as that runner)
+    const parent = spawnSync(process.execPath, ["-e", `require("node:child_process").spawn(process.argv[1], ["--left"], { detached: true, stdio: "ignore" }).unref(); console.log(process.pid)`, join(bin, "claude.exe")], {
+      encoding: "utf8", env: { ...process.env, FIXTURE_PIPE: `stillfail-turns-${process.pid}-${at.name}` },
+    });
+    const [left] = await at.fixture.when(() => at.fixture.all().length === 2 && at.fixture.agents().length === 1 && at.fixture.agents());
+    const both = at.fixture.all();
+    await writeFile(file, JSON.stringify({ ...JSON.parse(kept), ...said, runner: Number(parent.stdout), pid: left.pid, pgid: left.pid, startedAt }));
+    await begunAgain(at, await at.door(await at.start()));
+    await Promise.all(both.map((p) => p.ended));
+  },
+};
+
+const failed = [];
+for (const [name, run] of Object.entries(cases)) {
+  if (only && name !== only) continue;
+  const from = performance.now();
+  const dir = name.replaceAll(" ", "-");
+  const at = await place(dir);
+  try {
+    await within(at.begin().then(() => run(at)));
+    assert.deepEqual(at.fixture.second, [], "agents started beside another of their chat");
+    console.log(`windows_turns: ok ${name} (${Math.round(performance.now() - from)} ms)`);
+  } catch (e) {
+    failed.push(name);
+    console.log(`windows_turns: FAILED ${name}: ${e.stack}`);
+    console.log(`  agents ${JSON.stringify(at.fixture.all())}, beside another ${JSON.stringify(at.fixture.second)}, prompts ${JSON.stringify(at.fixture.prompts)}\n  turns ${JSON.stringify(at.turns())}\n  runners ${JSON.stringify(await at.runner().catch((e) => e.message))}`);
+  } finally {
+    await at.close();
+  }
+}
+await rm(root, { recursive: true, force: true }).catch((e) => console.log(`left ${root}: ${e.message}`));
+assert.deepEqual(failed, []);
