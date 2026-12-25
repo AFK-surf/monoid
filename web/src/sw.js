@@ -619,19 +619,35 @@ self.addEventListener("fetch", (event) => {
 function askPage(page, message) {
   return new Promise((resolve) => {
     const channel = new MessageChannel();
-    const timer = setTimeout(() => resolve({ error: "timeout" }), 60_000);
-    channel.port1.onmessage = (event) => { clearTimeout(timer); resolve(event.data); };
-    page.postMessage({ stillfailDrive: 1, ...message }, [channel.port2]);
+    const finish = (answer) => {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(answer);
+    };
+    const timer = setTimeout(() => finish({ error: "timeout" }), 60_000);
+    channel.port1.onmessage = (event) => finish(event.data ?? { unknown: true });
+    try {
+      page.postMessage({ stillfailDrive: 1, ...message }, [channel.port2]);
+    } catch {
+      channel.port2.close();
+      finish({ unknown: true });
+    }
   });
 }
 
 /** The page that opened `token` (the one asking, else any of the app's) answers for its bytes. */
 async function ask(clientId, message) {
   const own = clientId ? await self.clients.get(clientId) : null;
-  const pages = own ? [own] : await self.clients.matchAll({ type: "window" });
+  if (own) {
+    const answer = await askPage(own, message);
+    if (answer && !answer.unknown) return answer;
+  }
+  const pages = await self.clients.matchAll({ type: "window" });
   for (const page of pages) {
+    if (page === own || (own && page.id !== undefined && page.id === own.id)) continue;
     const answer = await askPage(page, message);
-    if (!answer.unknown) return answer;
+    if (answer && !answer.unknown) return answer;
   }
   return { error: "gone" };
 }
@@ -639,15 +655,16 @@ async function ask(clientId, message) {
 /** A 206 with the range asked for (all of it, 200, when none was), its bytes asked for as they are read. */
 async function driveAnswer(event, url) {
   const token = url.pathname.slice("/__drive/".length);
-  const total = Number(url.searchParams.get("n"));
+  const rawTotal = url.searchParams.get("n");
+  const total = rawTotal !== null && /^\d+$/.test(rawTotal) ? Number(rawTotal) : NaN;
   const type = url.searchParams.get("t") || "application/octet-stream";
   const clientId = event.clientId || event.resultingClientId;
   if (!Number.isSafeInteger(total) || total < 0) return new Response(null, { status: 400 });
-  const range = /^bytes=(\d*)-(\d*)$/.exec(event.request.headers.get("range") || "");
+  const range = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/.exec(event.request.headers.get("range") || "");
   let start = 0;
   let end = total - 1;
   if (range) {
-    if (range[1] === "" && range[2] !== "") start = Math.max(0, total - Number(range[2]));
+    if (range[3] !== undefined) start = Math.max(0, total - Number(range[3]));
     else {
       start = Number(range[1]);
       if (range[2] !== "") end = Math.min(Number(range[2]), total - 1);
@@ -663,7 +680,7 @@ async function driveAnswer(event, url) {
       if (at > end) { controller.close(); return; }
       const got = await ask(clientId, { token, offset: at, length: Math.min(DRIVE_PART, end - at + 1) });
       if (stopped) return;
-      if (got.error || !got.bytes || got.bytes.byteLength === 0) { controller.error(new Error(got.error || "nothing read")); return; }
+      if (!got || got.error || !got.bytes || got.bytes.byteLength === 0) { controller.error(new Error(got?.error || "nothing read")); return; }
       controller.enqueue(new Uint8Array(got.bytes));
       at += got.bytes.byteLength;
       if (at > end) controller.close();
