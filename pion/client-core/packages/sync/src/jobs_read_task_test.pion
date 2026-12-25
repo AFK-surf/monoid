@@ -1,0 +1,185 @@
+// The station's jobs read (`fetch_jobs_k`) runs on a task of its own: whichever caller is answered early or cut, the
+// read ends by itself and gives its place in the lane back.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "sql"
+
+fn jrt_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+/// A station whose requests each wait on the task that asked, as a link's do, until told or cut.
+struct JrtRig {
+  rt : effect::Runtime
+  sy : SyncScheduler
+  replies : Array[effect::Deferred[HttpReply]]
+  cut : Array[Bool]
+  answers : Array[String]
+}
+
+fn jrt_transport(replies : Array[effect::Deferred[HttpReply]], cut : Array[Bool]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      jrt_must(path == "/jobs?chats=0", "only the jobs list is asked: " + path)
+      let at = replies.length()
+      let reply : effect::Deferred[HttpReply] = effect::Deferred::new()
+      replies.push(reply)
+      cut.push(false)
+      reply.wait_k(fn(ex : effect::Exit[HttpReply]) -> Unit {
+        if ex is effect::Exit::Interrupted { cut[at] = true }
+        k(ex)
+      })
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+fn JrtRig::new(name : String) -> JrtRig {
+  let rt = effect::Runtime::new()
+  let db = match sql::Sql::open(SimAccountDb::new(rt).sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("sql open: " + e.to_string())
+  }
+  let replies : Array[effect::Deferred[HttpReply]] = []
+  let cut : Array[Bool] = []
+  let tr = jrt_transport(replies, cut)
+  let told : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ev = StationEvents::new("ws", "ws/st", db, told, tr)
+  JrtRig::{ rt, sy: SyncScheduler::new("ws", "ws/st", ev, tr), replies, cut, answers: [] }
+}
+
+/// Ask for the jobs as the pages do: on a task that ends as it is answered.
+fn JrtRig::ask(self : JrtRig, who : String, thread : Option[Int] = None) -> effect::Fiber[Unit] {
+  let f = self.rt.fork_quiet_named(who, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.sy.fetch_jobs_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      self.answers.push(who + ":" + (match ex {
+        effect::Exit::Succeeded(_) => "ok"
+        effect::Exit::Failed(e) => effect_error_text(e)
+        effect::Exit::Interrupted => "interrupted"
+      }))
+      done(effect::Exit::Succeeded(()))
+    }, target_thread=thread)
+  })
+  let _ = self.rt.run_ready()
+  f
+}
+
+fn JrtRig::reply(self : JrtRig, at : Int) -> Unit {
+  let _ = self.replies[at].succeed(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() })
+  let _ = self.rt.run_ready()
+}
+
+fn JrtRig::change_link(self : JrtRig, swap : Bool) -> Unit {
+  if swap { self.sy.set_transport(jrt_transport(self.replies, self.cut)) } else { self.sy.bump_epoch() }
+}
+
+/// Another read at the same priority starts and ends.
+fn JrtRig::lane_free(self : JrtRig, after : String) -> Unit {
+  let ran = [false]
+  let _ = self.rt.fork_quiet_named("next", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.sy.lane.run_k("thread:1", effect::priority_shown(), fn(_ : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ran[0] = true
+      tk(effect::Exit::Succeeded(()))
+    }, done)
+  })
+  let _ = self.rt.run_ready()
+  jrt_must(ran[0], "a shown read starts after " + after + ": " + self.sy.lane.pending().join(", "))
+  jrt_must(self.sy.lane.pending().length() == 0, "the lane is empty after " + after + ": " + self.sy.lane.pending().join(", "))
+  jrt_must(self.rt.holding().0 == 0, "no task is left after " + after)
+}
+
+/// The link changed twice, each time with a read out: as many as the lane is wide.
+fn jrt_changed_twice(swap : Bool, what : String) -> Unit {
+  let r = JrtRig::new("jrt-" + what)
+  for i in 0..<2 {
+    let _ = r.ask("page" + i.to_string())
+    jrt_must(r.replies.length() == i + 1, "read " + i.to_string() + " is out")
+    r.change_link(swap)
+    jrt_must(r.answers.length() == i + 1 && r.answers[i] == "page" + i.to_string() + ":transport_epoch_changed",
+      "its caller is answered at once: " + r.answers.join(", "))
+    let _ = r.rt.run_ready()
+  }
+  r.lane_free("two of " + what)
+  jrt_must(r.cut[0] && r.cut[1], "the old link's reads are let go of")
+  // (what the old link says late changes nothing)
+  r.reply(0)
+  jrt_must(r.answers.length() == 2, "each caller is answered once: " + r.answers.join(", "))
+}
+
+test "the jobs read gives its place back when the link's epoch moves under it" {
+  jrt_changed_twice(false, "bump_epoch")
+}
+
+test "the jobs read gives its place back when the transport is replaced under it" {
+  jrt_changed_twice(true, "set_transport")
+}
+
+test "a link changed over and over leaves nothing in the lane, and the next jobs read goes through" {
+  let r = JrtRig::new("jrt-many")
+  for i in 0..<8 {
+    let _ = r.ask("a" + i.to_string())
+    let _ = r.ask("b" + i.to_string(), thread=Some(i))
+    r.change_link(i % 2 == 0)
+    let _ = r.rt.run_ready()
+    jrt_must(r.sy.lane.pending().length() == 0, "empty after change " + i.to_string() + ": " + r.sy.lane.pending().join(", "))
+  }
+  jrt_must(r.answers.length() == 16, "every caller answered once: " + r.answers.join(", "))
+  // (asked, and the link changed before the read's task ran)
+  let _ = r.rt.fork_quiet_named("early", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    r.sy.fetch_jobs_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit { done(effect::Exit::Succeeded(())) })
+    r.sy.bump_epoch()
+  })
+  let _ = r.rt.run_ready()
+  jrt_must(r.replies.length() == 8, "a read cut before it began asks nothing")
+  let _ = r.ask("last")
+  r.reply(8)
+  jrt_must(r.answers[16] == "last:ok", "read on the link of now: " + r.answers.join(", "))
+  r.lane_free("eight changes")
+}
+
+test "a caller of the jobs read cut leaves the others their answer, whether it asked first or joined" {
+  let r = JrtRig::new("jrt-cut")
+  let first = r.ask("first")
+  let joined = r.ask("joined", thread=Some(7))
+  let _ = r.ask("stays")
+  first.interrupt()
+  let _ = r.rt.run_ready()
+  jrt_must(r.answers.join(", ") == "first:interrupted", "only the one cut is answered: " + r.answers.join(", "))
+  joined.interrupt()
+  let _ = r.rt.run_ready()
+  jrt_must(r.answers.join(", ") == "first:interrupted, joined:interrupted", "one that joined is cut alone too: " + r.answers.join(", "))
+  r.reply(0)
+  jrt_must(r.answers.length() == 3 && r.answers[2] == "stays:ok", "the other has the list: " + r.answers.join(", "))
+  jrt_must(r.replies.length() == 1, "of the one read")
+  r.lane_free("callers cut")
+}
+
+test "callers of the jobs read share one request, and one after it asks anew" {
+  let r = JrtRig::new("jrt-shared")
+  let _ = r.ask("a")
+  let _ = r.ask("b", thread=Some(3))
+  let _ = r.ask("c")
+  jrt_must(r.replies.length() == 1 && r.answers.length() == 0, "one request for the three")
+  r.reply(0)
+  jrt_must(r.answers.join(", ") == "a:ok, b:ok, c:ok", "each answered in its order: " + r.answers.join(", "))
+  let _ = r.ask("d")
+  jrt_must(r.replies.length() == 2, "a later one asks again")
+  r.reply(1)
+  jrt_must(r.answers.length() == 4 && r.answers[3] == "d:ok", "and is answered")
+  r.lane_free("shared reads")
+}
+
+test "the runtime's stop ends the jobs read and its callers" {
+  let r = JrtRig::new("jrt-stop")
+  let _ = r.ask("a")
+  let _ = r.ask("b")
+  r.rt.shutdown()
+  let _ = r.rt.run_ready()
+  jrt_must(r.cut[0], "its request is let go of")
+  jrt_must(r.sy.lane.pending().length() == 0, "the lane is empty: " + r.sy.lane.pending().join(", "))
+  jrt_must(r.rt.holding().0 == 0, "no task is left")
+}
