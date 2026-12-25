@@ -535,19 +535,26 @@ export class Transfers {
         t.total += got.size - item.size;
         item.size = got.size;
       }
-      const put = await drive.upload(t.to.root, to, id, t.at, got.size, got.bytes, false, t.anywhere).catch((e) => {
+      if (t.at < got.size && got.bytes.length === 0) {
+        throw new DriveError("io", `${item.path}: source ended before the file was complete`);
+      }
+      const prevAt = t.at;
+      const put = await drive.upload(t.to.root, to, id, prevAt, got.size, got.bytes, false, t.anywhere).catch((e) => {
         // The station has less of it than this transfer thought (restarted before its last part was synced): from there.
-        if (e instanceof DriveError && e.code === "upload_lost" && e.have !== undefined) return { have: e.have, entry: null, lost: true };
+        if (e instanceof DriveError && e.code === "upload_lost" && e.have !== undefined && e.have >= 0 && e.have < prevAt) {
+          return { have: e.have, entry: null, lost: true };
+        }
         throw e;
       });
       if ("lost" in put) {
-        t.copied -= t.at - put.have;
+        t.copied -= prevAt - put.have;
         t.at = put.have;
         continue;
       }
-      t.copied += put.have - t.at;
+      t.copied += put.have - prevAt;
       t.at = put.have;
       if (put.entry !== null || t.at >= got.size) return;
+      if (t.at <= prevAt) throw new DriveError("io", `${item.path}: upload made no progress`);
       if (stopped()) return;
       if (this.#deps.now() - this.#lastSave >= SAVE_EVERY_MS) this.#save(t);
     }
