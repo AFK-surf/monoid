@@ -205,18 +205,24 @@ fn Plane::relay_watch_check(
     disconnected_relays=disconnected_relays,
   )
   let mut load_changed = false
-  match outcome.pinged {
-    Some((r, ms)) => {
-      relay.ping_relay = r
-      relay.round_trip = ms
-      load_changed = true
-    }
-    None => ()
-  }
   let next_home = relay.ranker.pick_connected_home(relay.last_status)
   if next_home != relay.home {
     relay.home = next_home
     load_changed = true
+    if relay.ping_relay != "" && station_mesh::same_url(relay.ping_relay) != station_mesh::same_url(relay.home) {
+      relay.ping_relay = ""
+      relay.round_trip = 0L
+    }
+  }
+  match outcome.pinged {
+    Some((r, ms)) => {
+      if relay.home == "" || station_mesh::same_url(r) == station_mesh::same_url(relay.home) {
+        relay.ping_relay = r
+        relay.round_trip = ms
+        load_changed = true
+      }
+    }
+    None => ()
   }
   if load_changed {
     self.publish_relay_load()
@@ -385,9 +391,13 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     }
     relay.last_status = parsed_rows
     relay.home = relay.ranker.pick_connected_home(parsed_rows)
+    if relay.home != "" && relay.ping_relay != "" && station_mesh::same_url(relay.ping_relay) != station_mesh::same_url(relay.home) {
+      relay.ping_relay = ""
+      relay.round_trip = 0L
+    }
     self.inbox.relay_conflict.store(if conflict { 1 } else { 0 })
     self.publish_relay_load()
-    if relay.home != "" && (relay.probed_home != relay.home || relay.next_probe <= now) {
+    if relay.home != "" && (station_mesh::same_url(relay.probed_home) != station_mesh::same_url(relay.home) || relay.next_probe <= now) {
       relay.probed_home = relay.home
       relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
       relay.probe_url = relay.home
@@ -409,12 +419,12 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
       if relay.home == "" || station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
         relay.ping_relay = probed_url
         relay.round_trip = now - relay.probe_at
-        if probed_url == relay.home {
+        if station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
           relay.next_probe = now + RELAY_LOAD_PROBE_MS
         }
         self.publish_relay_load()
       }
-    } else if probed_url == relay.home {
+    } else if station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
       relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
     }
     if relay.watch_loaded {
