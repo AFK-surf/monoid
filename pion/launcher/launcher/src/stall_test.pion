@@ -195,6 +195,8 @@ test "the engine's words say what runs, why, and when that ends" {
   for fallback in ["none", "node"] {
     let off = explained(idle, held(fallback), 1, 0L, false)
     debug_assert(off.starts_with("station 现在没有运行") && off.contains("反复卡住") && off.contains("自动重试"), "nothing to run: " + fallback)
+    // (tried again, and not ready yet)
+    debug_assert(explained(parse("{\"startedAt\":5,\"version\":\"\"}"), held(fallback), 1, 0L, false) == off, "starting: " + fallback)
   }
   let broken = explained(idle, none, 0, 0L, true)
   debug_assert(broken.starts_with("The station is not running") && broken.contains("missing or does not start") && broken.contains("tries Pion again"), "no record")

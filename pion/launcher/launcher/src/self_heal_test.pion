@@ -187,7 +187,12 @@ test "a breaker an older launcher latched at Node heals itself, whatever engine 
     let record = "{\"trippedAtMs\":1,\"reason\":\"three crashes within 900 seconds\",\"pionVersion\":\"0.1.7\",\"pionStamp\":" + quote(stamp(path).split("/")[0]) + ",\"fallbackEngine\":\"node\"}\n"
     debug_assert(put(file, record), "breaker")
     let c = Config::{ app : app, data : base, run : run, raw : [], cache : [], latch : "", durable : false }
-    let s = initial(c, fixture().ports, fixture().times, "", never)
+    // An older launcher chose Node over a Pion it kept only once that one had crashed too: it is not run again.
+    let kept = run + "pion-last-good/"
+    debug_assert(fs_mkdir_p(w, kept + "station") && save_script(w, kept_binary(kept), "#!/bin/sh\necho 'stillfail-station-pion 0.1.6 roles:whole commands:status'\n"), "the one kept")
+    debug_assert(put(kept + "meta.json", "{\"version\":\"0.1.6\",\"stamp\":\"before\"}") && previous(w, c, "", "", "", "whole").version == "0.1.6", "it could run")
+    // (a station is started here: the descriptors it is handed must be open ones)
+    let s = initial(c, Ports::{ lock : 10, mcp : 1, admin : 2, parent : 2 }, fixture().times, "", never)
     launch(w, s, false)
     debug_assert(s.current.id == 0 && !s.stopping && s.heal_retry_at != never, named + ": nothing runs, and it is tried again")
     debug_assert(num(parse(read(w, run + "station.json")), "startedAt") == 0 && read(w, run + "launcher-events.jsonl").contains("engine_self_heal_waiting"), named + ": said")
@@ -211,7 +216,7 @@ test "a breaker an older launcher latched at Node heals itself, whatever engine 
     while reap(a.id) < 0 {}
     let _ = close_fd(a.fd)
     for name in ["station.json", "launcher-events.jsonl"] { forget(run + name) }
-    for name in [path, app + "/station/main.js", base + "/config.json"] { forget(name) }
+    for name in [path, app + "/station/main.js", base + "/config.json", kept + "meta.json", kept_binary(kept)] { forget(name) }
   }
 }
 
