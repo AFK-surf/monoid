@@ -15,12 +15,19 @@ export type SubEntry = {
   composerPickedIds?: number[];
 };
 
-export type Outbound = {
-  client: number;
-  msg: Record<string, unknown>;
-  // The picked files a refused `composer.add` registered, to let go of.
-  release?: number[];
-};
+export type Outbound =
+  | {
+    client: number;
+    msg: Record<string, unknown>;
+    // The picked files a refused `composer.add` registered, to let go of.
+    release?: number[];
+  }
+  | {
+    client?: undefined;
+    msg?: undefined;
+    // The picked files a refused `composer.add` from a disconnected tab registered, to let go of.
+    release: number[];
+  };
 
 // How many let-go subscriptions a tab keeps for its `chat_open` metrics.
 const RECENT_SUBS = 32;
@@ -32,6 +39,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 export class WorkerSubMux {
   private nextCoreId = 0;
   private readonly coreToClient = new Map<number, SubEntry>();
+  private readonly orphanedComposer = new Map<number, number[]>();
   private readonly clientSubs = new Map<number, Map<number, number>>();
   private readonly recentSubs = new Map<number, Map<number, number>>();
 
@@ -113,11 +121,20 @@ export class WorkerSubMux {
   }
 
   // Where a core message with a numeric `id` goes, rewritten to its tab's IDs; undefined when no tab waits for it.
+  // An orphaned `composer.add` whose tab disconnected before the reply still hands back its picked IDs on error.
   outbound(msg: Record<string, unknown>): Outbound | undefined {
     const id = msg.id;
     if (typeof id !== "number") return undefined;
     const entry = this.coreToClient.get(id);
-    if (!entry) return undefined;
+    if (!entry) {
+      const orphan = this.orphanedComposer.get(id);
+      if (!orphan) return undefined;
+      if ("ok" in msg || "error" in msg) {
+        this.orphanedComposer.delete(id);
+        if ("error" in msg) return { release: orphan };
+      }
+      return undefined;
+    }
     let release: number[] | undefined;
     if (!entry.isSub && ("ok" in msg || "error" in msg)) {
       this.coreToClient.delete(id);
@@ -138,6 +155,7 @@ export class WorkerSubMux {
   }
 
   // The tab's live subscriptions to let go of in the core; everything routed to it is forgotten.
+  // Pending `composer.add` picked IDs stay tracked until the core answers so a refusal can still release them.
   disconnect(client: number): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     const subs = this.clientSubs.get(client);
@@ -145,7 +163,12 @@ export class WorkerSubMux {
     this.recentSubs.delete(client);
     if (subs) for (const coreId of subs.values()) out.push({ id: coreId, unsubscribe: true });
     for (const [coreId, entry] of this.coreToClient) {
-      if (entry.client === client) this.coreToClient.delete(coreId);
+      if (entry.client === client) {
+        if (!entry.isSub && entry.composerPickedIds && entry.composerPickedIds.length > 0) {
+          this.orphanedComposer.set(coreId, entry.composerPickedIds);
+        }
+        this.coreToClient.delete(coreId);
+      }
     }
     return out;
   }
@@ -157,6 +180,7 @@ export class WorkerSubMux {
 
   clear(): void {
     this.coreToClient.clear();
+    this.orphanedComposer.clear();
     this.clientSubs.clear();
     this.recentSubs.clear();
   }
