@@ -264,7 +264,10 @@ fn ClientCore::inbox_yield_k(self : ClientCore, run : InboxRun, f : (InboxPeer) 
   let go = fn() -> Unit {
     if gone[0] { return }
     gone[0] = true
-    if self.inbox_run_peer(run) is Some(peer) { f(peer) }
+    if self.inbox_run_peer(run) is Some(peer) {
+      // (its workspace may have been left meanwhile)
+      if self.stars_reached(run.address) { f(peer) } else { self.inbox_run_end(run, false) }
+    }
   }
   if run.yielded || self.doing_calls.length() == 0 { return go() }
   self.inbox_carries.yielding.push(go)

@@ -33,6 +33,22 @@ import "view"
 struct TripleOpen {
   me : String
   mut shown : Int
+  // (what its closing does, once: its window closed whole tells no presenter)
+  mut left : () -> Unit
+}
+
+///|
+/// What is picked and saved of one pick, one of it however many windows show its panel: the core keeps one draft.
+struct PickEdits {
+  id : Int
+  // (picked while a pick confirmed before is on its way)
+  edited : signals::Signal[Bool]
+  mut seq : Int
+  mut inflight : Int
+  mut saving : Bool
+  mut pending : Bool
+  mut close_after_save : Bool
+  mut rollback : () -> Unit
 }
 
 ///|
@@ -40,6 +56,9 @@ struct Triple {
   // (the panel open in each window, by the window's id: a pick's may be open in two, the chat in both)
   open : Map[Int, TripleOpen]
   open_gens : Map[String, Int]
+  // (by the pick: of its panels open now, or the last closed, till one opens anew)
+  edits : Map[String, PickEdits]
+  mut edits_made : Int
   // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
   unsaved : Map[String, Bool]
   // (a chat on its way to another station: nothing is picked for it here meanwhile)
@@ -68,14 +87,7 @@ struct TriplePanel {
   mut serial : Int
   mut closing_for_borrow : Bool
   mut committed : Bool
-  // (picked in it while a pick confirmed before is on its way)
-  edited : signals::Signal[Bool]
-  mut edit_seq : Int
-  mut edit_inflight : Int
-  mut save_inflight : Bool
-  mut save_pending : Bool
-  mut close_after_save : Bool
-  mut rollback : () -> Unit
+  edits : PickEdits
   instant : () -> Bool
   instant_now : () -> Bool
   mut last_click_key : String
@@ -130,6 +142,7 @@ fn triple_account_left() -> Unit {
 fn triple_reset() -> Unit {
   triple.open.clear()
   triple.open_gens.clear()
+  triple.edits.clear()
   triple.unsaved.clear()
   triple.going.clear()
   triple.accounts_asked = false
@@ -289,6 +302,19 @@ fn triple_panel_current(station : String, of : String, contents : TriplePanel) -
   triple.open_gens.get(triple_gen_key(contents.win, triple_pick_key(station, of))) == Some(contents.gen)
 }
 
+/// Whether what `contents` picks and saves is still that of its pick: a panel opened anew after the last closed has its own.
+fn pick_edits_current(station : String, of : String, contents : TriplePanel) -> Bool {
+  triple.edits.get(triple_pick_key(station, of)) is Some(e) && e.id == contents.edits.id
+}
+
+/// Window `wid` closed: the panel open in it closes as any does, none of it a later window's of the same id.
+fn triple_window_closed(wid : Int) -> Unit {
+  if triple.open.get(wid) is Some(o) {
+    (o.left)()
+    triple.open.remove(wid)
+  }
+}
+
 fn triple_gen_key(win : Int, me : String) -> String {
   win.to_string() + "\u{1}" + me
 }
@@ -408,33 +434,35 @@ fn pick_view(src : sfbase::Source, station : String, of : String, contents : Tri
 /// Only the newest edit decides whether to save. Wait for older replies too, so an
 /// out-of-order acknowledgement cannot strand a pending save or a closing panel.
 fn flush_instant_save(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Unit {
-  if !triple_panel_current(station, of, contents) || contents.save_inflight || contents.edit_inflight > 0 { return }
-  if !contents.save_pending {
-    if contents.close_after_save {
-      contents.close_after_save = false
+  let edits = contents.edits
+  if !pick_edits_current(station, of, contents) || edits.saving || edits.inflight > 0 { return }
+  if !edits.pending {
+    if edits.close_after_save {
+      edits.close_after_save = false
       pick_view(src, station, of, contents, "open", false)
     }
     return
   }
-  contents.save_pending = false
-  contents.save_inflight = true
-  let seq = contents.edit_seq
+  edits.pending = false
+  edits.saving = true
+  let seq = edits.seq
   let finish = fn(failed : Bool) {
-    contents.save_inflight = false
-    if !triple_panel_current(station, of, contents) { return }
-    if failed && seq == contents.edit_seq {
-      (contents.rollback)()
-      contents.close_after_save = false
+    edits.saving = false
+    if !pick_edits_current(station, of, contents) { return }
+    if failed && seq == edits.seq {
+      (edits.rollback)()
+      edits.close_after_save = false
       pick_view(src, station, of, contents, "open", false)
     } else {
       flush_instant_save(src, station, of, contents)
     }
   }
   sfbase::act(src, sf::t("common.save"), pick_save_key(station, of), "pick.save", codec::Json::Object(pick_params(station, of)), done="", of_station=station, ok=fn(result) {
-    if !triple_panel_current(station, of, contents) { return }
-    if settings::field(Some(result), "saved") != Some(codec::Json::False) { contents.saved_once = true }
-    let notice = settings::text(Some(result), "notice")
-    if notice != "" { sfbase::toast_later(notice) }
+    if triple_panel_current(station, of, contents) {
+      if settings::field(Some(result), "saved") != Some(codec::Json::False) { contents.saved_once = true }
+      let notice = settings::text(Some(result), "notice")
+      if notice != "" { sfbase::toast_later(notice) }
+    }
     finish(false)
   }, failed=fn() { finish(true) })
 }
@@ -446,36 +474,38 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, contents : Tr
   let edit = (contents.instant_now)()
   if !edit && pick_held(station, of) { return }
   if pick_move_refused(src, station, of, contents.chat) { on_err(); return }
-  if sfbase::doing(pick_save_key(station, of)) { contents.edited.set(true) }
+  if sfbase::doing(pick_save_key(station, of)) { contents.edits.edited.set(true) }
 
   let p = pick_params(station, of)
   { let it = collections::ordered_map_iter_lazy(patch); while true { match (it.next)() { Some((k, v)) => {
     p.set(k, v)
   }, None => break } } }
+  let edits = contents.edits
   if edit {
-    contents.edit_seq += 1
-    contents.edit_inflight += 1
-    contents.rollback = on_err
+    edits.seq += 1
+    edits.inflight += 1
+    edits.rollback = on_err
     p.set("canSave", codec::Json::True)
   }
-  let seq = contents.edit_seq
+  let seq = edits.seq
   (src.call)("pick.set", codec::Json::Object(p), fn(res) {
     if edit {
-      contents.edit_inflight -= 1
-      if !triple_panel_current(station, of, contents) { return }
-      if seq != contents.edit_seq {
+      edits.inflight -= 1
+      if !pick_edits_current(station, of, contents) { return }
+      if seq != edits.seq {
         flush_instant_save(src, station, of, contents)
         return
       }
     }
+    let here = !edit || triple_panel_current(station, of, contents)
     match res {
       Ok(result) => {
-        if edit { contents.save_pending = settings::flag(Some(result), "canSave") }
-        on_ok()
+        if edit { edits.pending = settings::flag(Some(result), "canSave") }
+        if here { on_ok() }
       }
       Err(e) => {
-        if edit { contents.save_pending = false }
-        on_err()
+        if edit { edits.pending = false }
+        if here { on_err() }
         sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))]))
       }
     }
@@ -514,7 +544,7 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
 
 /// Whether what is picked in `contents` can be asked: not twice, nor again what is on its way as it was picked.
 fn pick_can_ask(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Bool {
-  !contents.committed && !pick_held(station, of) && (!sfbase::doing(pick_save_key(station, of)) || contents.edited.untracked()) && !pick_move_refused(src, station, of, contents.chat)
+  !contents.committed && !pick_held(station, of) && (!sfbase::doing(pick_save_key(station, of)) || contents.edits.edited.untracked()) && !pick_move_refused(src, station, of, contents.chat)
 }
 
 /// What is confirmed in `contents` asked of the core, which sends one at a time and the newest alone of those waiting.
@@ -551,6 +581,8 @@ fn pick_on_its_way(station : String, of : String, contents : TriplePanel) -> Boo
 fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
   contents.committed = true
   triple_shut(station, of, contents)
+  // (another window's panel shows it as asked: nothing picked over it yet)
+  if triple_open_in_any(triple_pick_key(station, of), but=contents.win) { contents.edits.edited.set(false) }
   close()
   (contents.on_commit)()
 }
@@ -628,7 +660,7 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
 /// until it is saved. With no 确认 to save it (`modelInstant`), a press of the lit row must. Nothing is asked again while
 /// an edit or its save is on its way, whose answer the topic has yet to say, nor of a model to borrow first.
 fn pick_offered(contents : TriplePanel, v : () -> Option[codec::Json]) -> Bool {
-  guard (contents.instant_now)() && contents.edit_inflight == 0 && !contents.save_inflight && !contents.save_pending else { return false }
+  guard (contents.instant_now)() && contents.edits.inflight == 0 && !contents.edits.saving && !contents.edits.pending else { return false }
   let pick = signals::untracked(v)
   guard !(settings::field(pick, "borrow") is Some(codec::Json::Object(_))) else { return false }
   settings::flag(pick, "changed") && settings::text(settings::field(pick, "value"), "model") == "" && settings::text(settings::field(pick, "draft"), "model") != ""
@@ -668,7 +700,16 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   let win = ui::reactive_window_id()
   // (open in another window too: what is picked there stays as it is, one pick shown in both)
   let shared = triple_open_in_any(me, but=win)
-  let opened = TripleOpen::{ me, shown: 0 }
+  let edits = match triple.edits.get(me) {
+    Some(e) if shared => e
+    _ => {
+      triple.edits_made += 1
+      let e = PickEdits::{ id: triple.edits_made, edited: signals::signal(false, same=fn(a, b) { a == b }), seq: 0, inflight: 0, saving: false, pending: false, close_after_save: false, rollback: fn() { } }
+      triple.edits.set(me, e)
+      e
+    }
+  }
+  let opened = TripleOpen::{ me, shown: 0, left: fn() { } }
   triple.open.set(win, opened)
   let gen_key = triple_gen_key(win, me)
   let next_gen = triple.open_gens.get(gen_key).unwrap_or(0) + 1
@@ -686,13 +727,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     serial: 0,
     closing_for_borrow: false,
     committed: false,
-    edited: signals::signal(false, same=fn(a, b) { a == b }),
-    edit_seq: 0,
-    edit_inflight: 0,
-    save_inflight: false,
-    save_pending: false,
-    close_after_save: false,
-    rollback: fn() {},
+    edits,
     instant: fn() { sfbase::classic_on_station(station, "modelInstant") },
     instant_now: fn() { sfbase::classic_on_station_now(station, "modelInstant") },
     last_click_key: "",
@@ -721,21 +756,26 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   } else if !shared && !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
     pick_view(src, station, of, contents, "open", true)
   }
-  sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot_visible=fn() { triple_foot_visible(src, station, of, contents) }, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=fn() {
+  let done = [false]
+  let left = fn() {
+    if done[0] { return }
+    done[0] = true
     triple_shut(station, of, contents)
     if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed {
       // (open in another window: what is picked is let go of as the last one closes)
       let last = !triple_open_in_any(me, but=win)
       if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
-        contents.close_after_save = last
+        contents.edits.close_after_save = last
         flush_instant_save(src, station, of, contents)
         if contents.saved_once { (contents.on_commit)() }
-      } else if last && contents.edited.untracked() {
+      } else if last && contents.edits.edited.untracked() {
         pick_back(src, station, of)
       }
     }
     gone()
-  }, focus=false, fade_out_together=true, ruled=true, steps=true, solid_panel=true, side=if up { view::Side::Top } else { side })
+  }
+  opened.left = left
+  sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot_visible=fn() { triple_foot_visible(src, station, of, contents) }, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=left, focus=false, fade_out_together=true, ruled=true, steps=true, solid_panel=true, side=if up { view::Side::Top } else { side })
   contents.serial = sf::last_presented()
   opened.shown = contents.serial
 }
@@ -3429,7 +3469,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
     // where the model picked is another station's, borrowing it (asked first) or going there (not)
     let dkey = pick_save_key(station, of)
     // (another picked over one on its way: confirmed as ever)
-    let over = fn() { contents.edited.get() && sfbase::doing(dkey) }
+    let over = fn() { contents.edits.edited.get() && sfbase::doing(dkey) }
     let action = signals::computed(fn(_) {
       let pick = v()
       let borrow = settings::field(pick, "borrow")
@@ -3470,7 +3510,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
             }
           })
         }
-      }, tone=.Primary, across=sheet, busy=fn() { sfbase::doing(dkey) && !contents.edited.get() }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, tone=.Primary, across=sheet, busy=fn() { sfbase::doing(dkey) && !contents.edits.edited.get() }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
       button.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if sheet { button.min_height(.Is(Some(44.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
       button |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail") }

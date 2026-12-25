@@ -62,6 +62,8 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   // (the file being edited, by its path: a page added or gone beside it moves where it is among them)
   let edited = fn() { memory_edit_by_path(read().value, edit.path.get()) }
   edit.watch(v, edited)
+  edit.shown.v += 1
+  v.owns(fn() { edit.shown.v -= 1 }) |> ignore
   let leave = fn(after : () -> Unit) {
     if edit.saving.untracked() {
       edit.leave_saving()
@@ -77,9 +79,9 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
   }
   // (back, whoever asks it, the system's and the shell's too, asks first while there are changes not saved)
-  let holding = fn() { edit.editing.get() && edit.changed.get() }
+  let holding = fn() { edit.editing.get() && (edit.changed.get() || edit.saving.get()) }
   sfbase::hold_back(v, holding, fn(go) {
-    guard edit.dirty() else { return false }
+    guard edit.dirty() || (edit.editing.untracked() && edit.saving.untracked()) else { return false }
     leave(go)
     true
   })
@@ -186,7 +188,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
         }, loc="src/sfpages/memory_doc.pion@stillfail")
       } else {
         doc_body_node(p, address, skill, at, fn() { read().value }, conflicts=fn(c, kv) {
-          memory_conflicts_node(c, core, address, skill, kv, fn() { own_skill() && writable() }, conflicts, fn(copy, from, diff) {
+          memory_conflicts_node(c, core, address, skill, kv, fn() { !edit.saving.get() && own_skill() && writable() }, conflicts, fn(copy, from, diff) {
             match signals::untracked(fn() { memory_edit_by_path(read().value, "skills/" + skill + "/SKILL.md") }) {
               Some(t) => edit.start_resolving(t, copy, from, diff)
               Option::None => ()

@@ -400,3 +400,42 @@ test "a memory page left while it is saved: refused, why is said and what was wr
   if held.length() != 2 { panic("sent again") }
   t.dispose()
 }
+
+///|
+/// A skill's first copy merged with nothing written and saved, its answers kept in `sent`.
+fn memory_merge_saving(sent : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
+  let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 1280.0, platform=0, mode="settings-memory-doc-copies", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "memory.put" { sent.push(done) } else { (base.call)(name, params, done) }
+    } }
+  })
+  t.tap_text("手动合并")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.memory.conflict.saveMerge"))
+  t.run_for(ui::move_most_ms)
+  if sent.length() != 1 { panic("sent once") }
+  t
+}
+
+///|
+test "a merge left by 关闭 while it is saved: no copy is settled over it till its answer" {
+  let sent : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = memory_merge_saving(sent)
+  t.click(.Button, label="关闭")
+  t.run_for(ui::move_most_ms)
+  if t.find("来自 laptop-studio 的版本") is None { panic("reading again: " + t.drawn_text()) }
+  if t.find("手动合并") is Some(_) || t.find("采用这个版本") is Some(_) { panic("another is settled over what is on its way") }
+  sent[0](Err(settings::obj([("message", settings::str("offline"))])))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.memory.conflict.saveMerge")) is None { panic("the merge is back to be saved") }
+  t.dispose()
+}
+
+///|
+test "a page gone while its merge is saved, nothing changed in it: refused, why is said all the same" {
+  let sent : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = memory_merge_saving(sent)
+  t.dispose()
+  sent[0](Err(settings::obj([("message", settings::str("offline"))])))
+  if !sfbase::toast_words().contains("保存失败") { panic("why is said: " + sfbase::toast_words()) }
+}

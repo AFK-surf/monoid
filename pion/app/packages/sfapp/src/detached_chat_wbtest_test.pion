@@ -1,9 +1,11 @@
+import "codec"
 import "collections"
 import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "settings"
 import "signals"
 import "ui"
 
@@ -453,4 +455,79 @@ test "the model's panel opens in the chat's window while the first window shows 
   must(false, false, "pressed again in the chat's")
   t.in_window(pair.wid, open)
   must(false, true, "opened again")
+}
+
+///|
+/// The chat's window closed whole with its panel open: that panel is let go of with it, once.
+test "the model's panel open in the chat's window goes with the window" {
+  let pair = detached_chat("chat")
+  let t = pair.t
+  let drops = signals::ref_new(0)
+  let src = sfbase::Source::{ ..pair.src, call: fn(name, params, done) {
+    if name == "pick.set" && settings::field(Some(params), "open") == Some(codec::Json::False) { drops.v += 1 }
+    (pair.src.call)(name, params, done)
+  } }
+  let gone = signals::ref_new(0)
+  t.in_window(pair.wid, fn() { sfpages::open_triple_panel(src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0), gone=fn() { gone.v += 1 }) })
+  t.run_for(ui::move_most_ms)
+  t.close_window_beside(pair.wid)
+  t.run_for(ui::move_most_ms)
+  if gone.v != 1 || drops.v != 1 { panic("let go of once: gone \{gone.v}, dropped \{drops.v}") }
+}
+
+///|
+/// 选完立即生效, the chat in two windows: one draft, saved in turn whichever window it was picked in.
+test "a model picked at once in two windows: a save refused leaves the other's pick, closing both saves what is on its way" {
+  for refused in [true, false] {
+    let pair = detached_chat("chat")
+    let t = pair.t
+    let edits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let saves : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let drops = signals::ref_new(0)
+    let src = sfbase::Source::{ ..pair.src, call: fn(name, params, done) {
+      let open = settings::field(Some(params), "open")
+      if name == "pick.set" && open == Some(codec::Json::False) { drops.v += 1 }
+      if name == "pick.save" {
+        saves.push(done)
+      } else if name == "pick.set" && open is None {
+        edits.push(done)
+      } else {
+        (pair.src.call)(name, params, done)
+      }
+    } }
+    let settle = fn() { t.run_for(ui::move_most_ms) }
+    (src.call)("prefs.set", settings::obj([("classic", settings::obj([("modelInstant", codec::Json::True)]))]), fn(_) { })
+    settle()
+    let can = settings::obj([("canSave", codec::Json::True)])
+    let open = fn() { sfpages::open_triple_panel(src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0)) }
+    t.in_window(0, open)
+    settle()
+    t.in_window(pair.wid, open)
+    settle()
+    t.in_window(pair.wid, fn() { t.click(.Button, label="Sonnet 5") })
+    settle()
+    if edits.length() != 1 { panic("picked in the chat's window: \{edits.length()}") }
+    if refused {
+      edits[0](Ok(can))
+      if saves.length() != 1 { panic("saved") }
+      t.in_window(0, fn() { t.click(.Button, label="GPT-6") })
+      settle()
+      if edits.length() != 2 { panic("picked in the first window") }
+      saves[0](Err(codec::Json::String("offline")))
+      if drops.v != 0 { panic("the first window's pick is let go of") }
+      edits[1](Ok(can))
+      if saves.length() != 2 || drops.v != 0 { panic("the first window's pick is saved") }
+    } else {
+      t.in_window(pair.wid, open)
+      settle()
+      t.in_window(0, open)
+      settle()
+      if drops.v != 0 { panic("let go of before it is saved") }
+      edits[0](Ok(can))
+      if saves.length() != 1 || drops.v != 0 { panic("saved after both closed") }
+      saves[0](Ok(codec::Json::Null))
+      if drops.v != 1 { panic("then let go of") }
+    }
+    settle()
+  }
 }

@@ -467,6 +467,8 @@ fn ClientCore::coalesce_settle(self : ClientCore, key : String, run : CoalescedA
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e), coalesced=true)
     }
   }
+  // (its calls left `doing_calls` as they joined it: what gave way to them alone goes on now)
+  self.inbox_carry_resume()
 }
 
 // Only an id waiting on multiple asks needs the original map's key order to break the tie.

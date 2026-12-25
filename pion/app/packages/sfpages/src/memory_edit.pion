@@ -136,6 +136,8 @@ fn size_words(n : Int) -> String {
 /// read of it differing from `base`, or the station refusing the save with 409), and why a save failed.
 struct MemoryEdit {
   editing : signals::Signal[Bool]
+  // How many pages show it now: none, and a refusal is said wherever the person is.
+  shown : signals::Ref[Int]
   path : signals::Signal[String]
   base : signals::Ref[String]
   seen : signals::Ref[Option[String]]
@@ -160,6 +162,7 @@ struct MemoryEdit {
 fn MemoryEdit::new() -> MemoryEdit {
   MemoryEdit::{
     editing: signals::signal(false),
+    shown: signals::ref_new(0),
     path: signals::signal(""),
     base: signals::ref_new(""),
     seen: signals::ref_new(Option::None),
@@ -180,6 +183,8 @@ fn MemoryEdit::new() -> MemoryEdit {
 ///|
 /// Editing `t` (its path and its text as read) from now.
 fn MemoryEdit::start(self : MemoryEdit, t : (String, String)) -> Unit {
+  // (one on its way holds the text it sent till its answer)
+  guard !self.saving.untracked() else { return }
   self.path.set(t.0)
   self.base.v = t.1
   self.seen.v = Some(t.1)
@@ -196,6 +201,7 @@ fn MemoryEdit::start(self : MemoryEdit, t : (String, String)) -> Unit {
 /// Editing `t` (a skill's SKILL.md as read) to merge the copy kept beside it at `path`, station `from`'s version, into
 /// it: saved, the copy goes with it (`resolveConflict`).
 fn MemoryEdit::start_resolving(self : MemoryEdit, t : (String, String), path : String, from : String, diff : Array[MemoryDiffLine]) -> Unit {
+  guard !self.saving.untracked() else { return }
   self.start(t)
   self.resolve.set(path)
   self.resolve_from.set(from)
@@ -318,8 +324,8 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         (core.say)(sf::t(if resolving != "" { "web-main.memory.conflict.taken" } else { "web-main.memory.saved" }))
       }
       Err(e) => {
-        let left = !self.editing.untracked()
-        if left { self.editing.set(true) }
+        let left = !self.editing.untracked() || self.shown.v == 0
+        self.editing.set(true)
         let status = match settings::field(Some(e), "status") {
           Some(codec::Json::Number(n, _)) => n.to_int()
           _ => 0
