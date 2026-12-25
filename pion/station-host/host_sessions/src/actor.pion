@@ -2158,9 +2158,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RunningSessions(ch)) => send_running_sessions(owner, ch)
               Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)); db.release_memory(); idle_release.now(owner.mono_ms()); trim_pace.waited(owner.mono_ms(), idle=true) }
               Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
-              Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
-              Some(WorkspaceLeft(ws)) => handle_workspace_left(w, db, owner, ws)
-              Some(WorkspaceBinding(bound)) => if bound { handle_in_workspace_again(w, s, engine, db, owner) } else { handle_out_of_workspace(w, db, jobs, owner) }
+              Some(WorkspaceBack(ws)) => { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws); workspace_connects_changed(owner, connects_reload) }
+              Some(WorkspaceLeft(ws)) => { handle_workspace_left(w, db, owner, ws); workspace_connects_changed(owner, connects_reload) }
+              Some(WorkspaceBinding(bound)) => handle_workspace_binding(w, s, engine, db, jobs, schedule, owner, connects_reload, bound)
               Some(WorkspaceActivityReady) => handle_workspace_activity_ready(w, s, engine, db, owner, connects, awaiting_workspace_activity, data + "/stillfail.db")
               Some(ArchivedSessionUpJobsDone(key, at, stopped_csv)) => {
                 let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)

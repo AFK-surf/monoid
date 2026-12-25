@@ -159,7 +159,7 @@ fn maybe_return_to_pool(
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   if listed.length() > 0 && eff_listed.length() == 0 { return None }
   let has_existing_ctx = text_column(row, "runtime_session_id") != ""
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, returning=cur_billed, exclude_key=key, snap~, speed=text_column(row, "speed")) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, returning=cur_billed, exclude_key=key, moving=metered_only_upgrade, snap~, speed=text_column(row, "speed")) {
     Ok(back) if back.id != prof_id => {
       let back_billed = station_drivers::billed_per_use(back)
       if metered_only_upgrade && back_billed { return None }

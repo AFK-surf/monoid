@@ -183,7 +183,12 @@ fn VaultRuns::mutate(self : VaultRuns, w : World, op : String, session : String,
   }
   match posted {
     Ok(_) => Ok(card.reply_text)
-    Err(e) => { let _ = self.door.cancel_request(w, caller, home, card.request_id); Err(e) }
+    Err(e) => {
+      let _ = self.door.cancel_request(w, caller, home, card.request_id)
+      // (the store that refused the card may refuse the withdrawal too)
+      self.door.forget_unsaved(caller.workspace, card.request_id)
+      Err(e)
+    }
   }
 }
 

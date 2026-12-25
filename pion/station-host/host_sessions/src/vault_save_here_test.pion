@@ -80,8 +80,15 @@ test "vault save here: a request whose card cannot be posted is withdrawn, its s
     vsh_must(match said { Err(e) => e.contains("unknown chat"); Ok(_) => false }, "refused for want of a chat: " + (match said { Err(e) => e; Ok(s) => s }))
     let row = match st.db.first("SELECT CAST(count(*) AS TEXT) AS n, CAST(sum(status='pending') AS TEXT) AS p FROM vault_requests", []) { Ok(Some(r)) => r; _ => panic("requests") }
     vsh_must(text_column(row, "n") == "1" && text_column(row, "p") == "0", "none waits")
-    let carried = match actor.carried_json() { Some(j) => base_codec::json_stringify(j); None => "" }
-    vsh_must(!carried.contains("sk-uncarded") && !carried.contains("r_"), "nothing of it held: " + carried)
+    // (the store refusing the withdrawal too: the request stays there, its secret does not stay here)
+    vsh_must(st.db.exec("CREATE TRIGGER no_withdrawal BEFORE UPDATE ON vault_requests BEGIN SELECT RAISE(ABORT,'disk full'); END;").is_ok(), "a store that takes no change")
+    let again = runs.mutate(w, "secret_save", "s1", caller, "ws1", vsh_args([("value", "sk-unwithdrawn")]), None)
+    vsh_must(again.is_err(), "refused")
+    let left = match st.db.first("SELECT CAST(sum(status='pending') AS TEXT) AS p FROM vault_requests", []) { Ok(Some(r)) => text_column(r, "p"); _ => "" }
+    vsh_must(left == "1", "the withdrawal failed: " + left)
+    // (asked once, last: what is carried is frozen, and nothing is saved after)
+    let held = match actor.carried_json() { Some(j) => base_codec::json_stringify(j); None => "" }
+    vsh_must(!held.contains("sk-uncarded") && !held.contains("sk-unwithdrawn") && !held.contains("r_"), "nothing of either held: " + held)
   })
   vsh_must(ran.is_ok(), "a vault")
   st.db.close()

@@ -62,7 +62,7 @@ fn HostAskOrders::stale(self : HostAskOrders, id : String, order : Option[Int64]
 }
 
 fn HostAskOrders::keep(self : HostAskOrders, id : String, order : Option[Int64]) -> Unit {
-  match order { Some(o) => self.kept.set(id, o); None => () }
+  match order { Some(o) if o > self.kept.get(id).unwrap_or(0L) => self.kept.set(id, o); _ => () }
 }
 
 fn quota_signed_out(q : base_codec::Json) -> Bool { prop(q, "signedOut") is Bool(true) }
@@ -107,6 +107,18 @@ fn lent_codex_quota(w : World, stop : host_runtime::CancelToken, data : String, 
 // (codex.ts `loginChanged`).
 fn quota_login_anew(text : String) -> Bool {
   match base_codec::json_parse(text) { Ok(q) => prop(q, "loginAnew") is Bool(true); Err(_) => false }
+}
+
+// Whether the allowance `text` read here for the ask of `token` is older news: its host answered an ask begun later, with
+// an allowance read later. A refusal of the login lent here never is: its host's word says nothing of that login. The
+// reading takes no place in the order itself, as it says nothing of the check: one asked before it still lands.
+fn ProfileDoor::lent_reading_outdated(self : ProfileDoor, db : sql_db::Db, id : String, token : Int64, text : String) -> Bool {
+  let orders = self.tokens.borrowed.orders
+  if !orders.stale(id, orders.take(token)) { return false }
+  match base_codec::json_parse(text) {
+    Ok(q) => !quota_signed_out(q) && json_checked_at_ms(self.status_of_with_pending(db, id).1) > json_checked_at_ms(Some(q))
+    Err(_) => true
+  }
 }
 
 // What copy `prev`'s own refusal makes of its host's check: the host's login can work while the one lent here was

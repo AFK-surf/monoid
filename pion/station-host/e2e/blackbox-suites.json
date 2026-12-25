@@ -1794,7 +1794,7 @@
             "a login that reads its allowance keeps all it read (a model's week, its resets), whatever its turns tell; a borrowed one's is its host's, the machine's its own"
           ],
           "pion_refs": [
-            "pion/station-host/host_sessions/src/keep_usage_setup_token_only_test.pion::keep_usage_actor only applies rate_limit_event to local non-borrowed setup-token logins"
+            "pion/station-host/host_sessions/src/keep_usage_setup_token_only_test.pion::keep_usage_actor losslessly updates local OAuth subscriptions, skips borrowed/machine/restricted/login, and keeps setup-token contract"
           ]
         },
         {
@@ -1914,7 +1914,8 @@
             "pion/station-host/host_sessions/src/expire_archived_batches_test.pion::expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due",
             "pion/station-host/host_sessions/src/expire_archived_batches_test.pion::expire_archived_workspaces skips empty and upload-only rooms, resumes beyond an unsuccessful attempt",
             "pion/station-host/host_sessions/src/expire_archived_batches_test.pion::parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bound, rechecks, early stop, and bounded vm_steps",
-            "pion/station-host/host_sessions/src/expire_archived_batches_test.pion::archived_workspace_days_from_cfg defaults to 7, disables on <=0, and respects positive values"
+            "pion/station-host/host_sessions/src/archive_policy_test.pion::archived_workspace policy changed while both leases are held",
+            "pion/station-host/host_main/src/admin_archive_policy_test.pion::admin archive upkeep: 0 days is no limit, no value is seven days, and a config that cannot be read is refused"
           ]
         },
         {
@@ -5750,7 +5751,7 @@
           ],
           "pion_refs": [
             "pion/station-host/host_connects/src/helper_files_app_grants_test.pion::helper/grants: folders() 2s freshness cache, granted stickiness, 30s failure backoff, and grants cache",
-            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts"
+            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts"
           ]
         },
         {
@@ -5760,7 +5761,7 @@
             "the station's Local Network: listed once on a LAN, asked for it opens System Settings there"
           ],
           "pion_refs": [
-            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts",
+            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts",
             "pion/station-host/host_connects/src/helper_permission_watch_test.pion::the Helper overview reports ordered macOS permissions and includes Local Network only when known"
           ]
         },
@@ -5771,7 +5772,7 @@
             "a grant asked for: the window up for it once, not again while it is up; a person asking again a while after has it up again"
           ],
           "pion_refs": [
-            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts"
+            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts"
           ]
         },
         {
@@ -5781,7 +5782,7 @@
             "the screen not drivable: the answer says so (the client sends the person to the Mac), and a disk's grant asks with a disk"
           ],
           "pion_refs": [
-            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts",
+            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts",
             "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion::parity(permissions): grant_report, member HTTP 200/400/409/503 responses, and agent_result wording"
           ]
         },
@@ -5804,7 +5805,7 @@
             "HelperFiles clears launch-failure backoff once HelperGrants recovers"
           ],
           "pion_refs": [
-            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts"
+            "pion/station-host/host_connects/src/helper_permission_watch_test.pion::parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts"
           ]
         },
         {
@@ -6943,7 +6944,7 @@
           "pion_refs": [
             "pion/station-host/host_sessions/src/screen_events_test.pion::screens event: the first one told, before anyone asked for the screens, has the device adb has",
             "pion/station-host/host_sessions/src/screen_events_test.pion::screens event: a stream resumed beside others of its workspace begins the devices' following, and is told no list anew",
-            "pion/station-host/host_sessions/src/member_events_handover_test.pion::member_events handover: a screens event kept under a key of no workspace (screens\\\\0<lang>) is dropped as it is taken up, each workspace's kept",
+            "pion/station-host/host_sessions/src/member_events_handover_test.pion::member_events handover: a screens event kept under a key of no workspace (screens\\0<lang>) is dropped as it is taken up, each workspace's kept",
             "pion/station-host/host_sessions/src/member_events_handover_test.pion::member_events handover: a screens event told with no workspace (no workspace, no sees) is dropped as it is taken up, each workspace's kept",
             "pion/station-host/host_connects/src/fb197_user_browser_parity_test.pion::fb197: UserBrowserScreens::listed emits closable, clipboard, peek and sleeping parity with Node",
             "pion/station-host/host_connects/src/user_tabs_order_test.pion::a person's browser tabs are listed in the order they were opened, over a restart too",
@@ -9200,7 +9201,7 @@
             "pion/station-host/host_connects/src/weixin_state_test.pion::weixin state reads Node's file and writes one scope back, keeping the rest as it came",
             "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_process_poll_batch fault injection: failed delivery does not advance cursor, retry delivers once, replay dedupes",
             "pion/station-host/host_connects/src/weixin_live_test.pion::parity(weixin): errcode=-14 session-expired pause, rebind stop, persistence error, and transient 5xx/timeout backoff matrix",
-            "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat iLink full E2E"
+            "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)"
           ]
         },
         {
@@ -9216,7 +9217,7 @@
             "pion/station-host/host_sessions/src/weixin_registration_ends_test.pion::parity(weixin): a code WeChat says expired is drawn again three times, then the registration is over",
             "pion/station-host/host_sessions/src/weixin_registration_ends_test.pion::parity(weixin): a scan sent on to a host not WeChat's fails, and nothing more is asked there",
             "pion/station-host/host_sessions/src/weixin_registration_ends_test.pion::parity(weixin): a day on, a bot confirmed but not saved yet is kept to be saved; one saved goes",
-            "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat iLink full E2E",
+            "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)",
             "pion/station-host/tests/e2e/blackbox-http-weixin.test.ts::/weixin/registrations start, verify, cancel"
           ]
         },
@@ -9231,7 +9232,7 @@
             "pion/station-host/host_sessions/src/weixin_routes_test.pion::weixin_entry via kind_entry persists initial bind, pins origins, and protects identity fields on edit",
             "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_process_poll_batch_checked aborts in-flight delivery when binding replaced",
             "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_recheck_live_binding detects config.json rebind or removal mid-flight",
-            "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat iLink full E2E"
+            "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)"
           ]
         }
       ]

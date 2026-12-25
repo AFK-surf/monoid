@@ -459,6 +459,12 @@ fn ProfileDoor::handle_host_said(
     Some(prior_at) => {
       let _ = self.tokens.borrowed.recheck_prior.remove(token)
       self.release_borrowed_host_slot(token)
+      // (overtaken by an answer to a later ask: what that one said stands)
+      if orders.stale(id, order) {
+        let (kept_c, kept_q) = self.status_of_with_pending(db, id)
+        answer_json(ask, (if as_check { kept_c } else { kept_q }).unwrap_or(base_codec::json_null()))
+        return false
+      }
       if why == "" { orders.keep(id, order) }
       let prof_opt = config_profile(w, self.data, id)
       let cloud_opt = match disk_json(w, self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
@@ -478,6 +484,8 @@ fn ProfileDoor::handle_host_said(
     let _ = self.tokens.borrowed.lent_gate.allow_unrestrict.remove(token)
     let (kept_c, kept_q) = self.status_of_with_pending(db, id)
     answer_json(ask, (if as_check { kept_c } else { kept_q }).unwrap_or(base_codec::json_null()))
+    // (its login changed there all the same)
+    if told_anew && codex_copy(self.data, id) { let _ = self.ask_lent_anew(db, id) }
     return false
   }
   if why == "" || ask.is_some() { orders.keep(id, order) }

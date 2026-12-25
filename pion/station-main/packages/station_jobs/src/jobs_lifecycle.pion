@@ -146,10 +146,13 @@ pub fn JobManager::detach_all_for_handover(self : JobManager) -> Unit {
 /// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
 /// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
 /// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
+/// `live`: asked of a station that ran all along (in a workspace again): a job it has in hand is left to it, its record
+/// on the disk being only a copy, but a service in its pause starts now.
 pub fn JobManager::relaunch(
   self : JobManager,
   now_ms : Int64,
   lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
+  live~ : Bool = false,
 ) -> JobRelaunchReport {
   let adopted : Array[String] = []
   let finished : Array[String] = []
@@ -175,6 +178,10 @@ pub fn JobManager::relaunch(
     }
     // (one that ended long ago is the store's to tell: `get_job`)
     if job_ended_long_ago(job, now_ms) { continue }
+    if live && self.jobs.get(job.id) is Some(here) {
+      if here.state is JobState::Queued && here.port is Some(_) && !is_remote_job(here) { self.set_restart(here, Some(now_ms)) }
+      continue
+    }
     let _ = self.load_from_store(job)
     if !job_state_is_up(job.state) {
       continue

@@ -87,6 +87,29 @@ test "a chat on a key goes back to its own runtime's subscription only with some
   jno_rm_dir(dir)
 }
 
+test "a chat on a key stays on it while too many run on its subscription, unless the key is not one it may run on" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("billed-return-busy")
+  let st = jno_open_mem()
+  let db = st.db
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+  brt_seed(db, "s1", "claude", "or", "cc-1")
+  fo_set_status(db, "cc", "{\"state\":\"ok\",\"checkedAt\":100}", brt_quota(10, 85, now))
+  let back = fn(listed : Array[String]) -> Option[String] { maybe_return_to_pool(None, db, owner, brt_cfg(""), None, now, fb209_row(db, "s1"), "s1", "claude", "or", Some("gemini-4-argon"), listed, None) }
+  // 15% of its week left for eleven.
+  for i in 0..<10 { let k = "h" + i.to_string(); owner.active.set(k, mr_running("cc", k)) }
+  let busy = back([])
+  debug_assert(busy.is_none() && text_column(fb209_row(db, "s1"), "profile") == "or", "stays on the key: " + busy.unwrap_or(""))
+  // (a key the chat's own list leaves out: it leaves it all the same)
+  debug_assert(back(["cc"]) == Some("cc"), "off a key it may not run on")
+  jno_must_run(db, "UPDATE sessions SET profile='or' WHERE key='s1'", [])
+  for i in 0..<9 { let _ = owner.active.remove("h" + i.to_string()) }
+  debug_assert(back([]) == Some("cc"), "back once there is room")
+  st.close()
+  jno_rm_dir(dir)
+}
+
 test "another account before a chat's first process opens is not said; one in a conversation, or a person chose, is" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("first-pick-quiet")

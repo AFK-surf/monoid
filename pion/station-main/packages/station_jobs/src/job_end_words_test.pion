@@ -95,3 +95,29 @@ test "a job that cannot be started again is told with why" {
     "s1: Service \"web\" (web, port 4999) could not be started again: no such directory",
   ])
 }
+
+test "jobs taken up again in a station that ran all along: those it has in hand are left alone, a service in its pause starts, one only the disk knows is taken up" {
+  let mem = MemFs::new(1000L)
+  let (backend, signals, spawned, alive) = make_test_backend()
+  let told : Array[String] = []
+  let jm = ew_manager(mem, backend, told)
+  let web = ew_start(jm, "web", Some(4999), 1000L)
+  ew_ends(jm, 1, 0, 1010L)
+  let own = ew_start(jm, "own", None, 1020L)
+  // (another station's task still to begin: no process yet)
+  let waits = g5_job("remote_waits", JobState::Running, None)
+  expect(jm.load_from_store(waits), "a task")
+  jm.persist_job(waits)
+  alive.set(700, true)
+  mem.put_file(jm.state_file("lost"), job_state_persist_json(JobRecord::{ ..ew_local("lost", JobState::Running, None), pgid: Some(700) }))
+  told.clear()
+  signals.clear()
+  let report = jm.relaunch(1100L, live=true)
+  expect(report.adopted == ["lost"] && report.finished.length() == 0 && report.relaunched.length() == 0, "only the one it had not: " + report.adopted.join(","))
+  expect(!jm.followed_jobs.contains("own") && own.state is Running && waits.state is Running, "its own go on, followed once")
+  expect(web.state is Queued && jm.tick_restarts(1100L) == ["web"], "the service starts now")
+  expect(spawned.length() == 3 && signals.length() == 0, "nothing else started or signalled")
+  ew_ends(jm, 0, 0, 1200L)
+  expect(jm.poll_followed(1200L).length() == 0, "nor ended twice")
+  check_activity(jm)
+}

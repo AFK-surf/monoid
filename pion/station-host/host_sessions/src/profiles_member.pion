@@ -1408,8 +1408,8 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       self.apply_quota_reset_done(Some(w),db,owner,token,id,key,status,body_text,quota_text,notify_share)
     }
     QuotaChecked(token,id,text,ticket,login_gen) => {
-      self.release_borrowed_host_slot(token); codex_renew_running(owner, id, text)
-      if quota_login_anew(text) { profile_login_changed(db, owner, id) }
+      let outdated = self.lent_reading_outdated(db, id, token, text); self.release_borrowed_host_slot(token)
+      if quota_login_anew(text) { profile_login_changed(db, owner, id) } // (however late: that login is on the disk already, and only this answer says so)
       let ask = self.asker(token)
       match self.tokens.quota_in_flight.get(id) {
         Some(t) if t == ticket => { let _ = self.tokens.quota_in_flight.remove(id) }
@@ -1418,12 +1418,12 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       let prof_opt = config_profile(w,self.data,id)
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let explicit_refresh = ask.is_some() || match self.tokens.quota_waiters.get(ticket) { Some(ws) => ws.length() > 0; None => false }
-      let is_current = self.quota_answer_current(id, ticket, login_gen)
+      let is_current = !outdated && self.quota_answer_current(id, ticket, login_gen); if is_current { codex_renew_running(owner, id, text) }
       let after_sign_in = is_current && self.tokens.after_sign_in_quota_gen.get(id) == Some(login_gen)
       if after_sign_in { let _ = self.tokens.after_sign_in_quota_gen.remove(id) }
       let (prev_c, prev_q) = self.status_of_with_pending(db, id)
       let heeded = owner_heeds_quota(owner)
-      let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, owner.wall_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data), stands=!(explicit_refresh || after_sign_in), coalesce=!(explicit_refresh || after_sign_in), now_mono=owner.mono_ms(), background=!(explicit_refresh || after_sign_in))
+      let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, owner.wall_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data), stands=!(explicit_refresh || after_sign_in), coalesce=!(explicit_refresh || after_sign_in), now_mono=owner.mono_ms(), background=!(explicit_refresh || after_sign_in), outdated~)
       self.release_agy(db,token,owner.wall_ms(w),None)
       let _ = self.recheck_quota_over(db, id, text, changed, prev_c, prof_opt)
       self.on_explicit_quota_recovery(id, explicit_refresh, prev_q, out)

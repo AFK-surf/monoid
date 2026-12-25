@@ -411,9 +411,10 @@ fn ProfileDoor::apply_quota_checked(
   now_mono~ : Int64 = 0L,
   background~ : Bool = false,
   random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
+  outdated~ : Bool = false,
 ) -> (Bool, base_codec::Json, Option[String]) {
   let (prev_check, stored) = self.status_of_with_pending(db, id)
-  if !self.quota_answer_current(id, ticket, login_gen) {
+  if outdated || !self.quota_answer_current(id, ticket, login_gen) {
     return (false, stored.unwrap_or(base_codec::json_null()), None)
   }
   if stands && stored_is_restricted_blocked(stored) {

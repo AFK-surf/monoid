@@ -2,9 +2,11 @@
 // workspace every agent's process ends, its jobs and services stop, and what is said to its chats waits; in one again,
 // the turns cut off go on and what waited is given. This machine's own chats (LOCAL_WORKSPACE) go on throughout.
 import "base_codec"
+import "host_connects"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
+import "station_store"
 
 // Whether the station is in the workspace of `session`'s chat now. One it has no row of (another station's task) is
 // where the station is at all.
@@ -53,7 +55,25 @@ fn handle_out_of_workspace(w : World, db : sql_db::Db, jobs : station_jobs::JobM
   }
 }
 
-fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Unit {
+// A workspace left or joined (agents.ts `follow`'s `along`): its connects stop or start, by the membership kept now.
+fn workspace_connects_changed(owner : TurnOwner, connects_reload : host_connects::ConnectsCtlQueue) -> Unit {
+  let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+  owner.comma_bridge.reconcile_connects()
+  owner.group_bridge.reconcile_connects()
+}
+
+// The station out of every workspace, or in one again: as Node, the connects are back before the turns go on.
+fn handle_workspace_binding(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, connects_reload : host_connects::ConnectsCtlQueue, bound : Bool) -> Unit {
+  if bound {
+    workspace_connects_changed(owner, connects_reload)
+    handle_in_workspace_again(w, s, engine, db, jobs, schedule, owner)
+  } else {
+    handle_out_of_workspace(w, db, jobs, owner)
+    workspace_connects_changed(owner, connects_reload)
+  }
+}
+
+fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner) -> Unit {
   // (a turn kept as the station began, first: it goes on as itself, not as one cut off again)
   let kept = owner.failover.unbound_resumes.keys()
   for key in kept {
@@ -69,5 +89,7 @@ fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : 
     let key = text_column(r, "key")
     if !kept.contains(key) && session_in_a_workspace(w, db, owner.data, key) { let _ = recover_cut_off(w, s, engine, db, owner, key) }
   }
+  let report = jobs.relaunch(clock_now_ms(w), Some(fn(id : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] { station_store::lookup_job_status(db, id) }), live=true)
+  for id in report.adopted { schedule.adopted.add(id) }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
 }
