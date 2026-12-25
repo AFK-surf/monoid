@@ -285,6 +285,7 @@ fn seal_commit_pass(
   plan : SealPlan,
   stager : SealStagedPass,
   carry : SealCarry,
+  stats_cat : Option[Array[Option[Catalog]]] = None,
 ) -> Result[SealCommitOutcome, String] {
   if arch.is_stopping() { return Err("Archive cancelled") }
   let contended = catalog_mod_seq(t, ws, arch.cfg.origin) != plan.mod_seq
@@ -294,6 +295,7 @@ fn seal_commit_pass(
     fresh.loaded_limit = SEAL_LOADED_LIMIT
     fresh
   } else { plan.cat }
+  if let Some(slot) = stats_cat { slot[0] = Some(cat) }
   cat.seed_unchanged_leaves(stager.cat_snapshot)
   if contended {
     stager.cat_snapshot.release_caches()
@@ -521,9 +523,12 @@ fn CloudArchive::seal_batch_taking(
     // Phase 2: short lock with an independent wait_ms budget to verify/merge and commit.
     let until_2 = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
     let waited_2 = fn() { match until_2 { Some(at) => clock_monotonic_us() >= at; None => false } }
+    let seal_stats_cat : Array[Option[Catalog]] = [None]
     let commit_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_2() }, fn() {
-      seal_commit_pass(self, db, t, ws, plan, stager, carry)
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit")
+      seal_commit_pass(self, db, t, ws, plan, stager, carry, stats_cat=Some(seal_stats_cat))
+    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit", slow_detail=fn() -> String {
+      match seal_stats_cat[0] { Some(c) => c.commit_detail(); None => "" }
+    })
     match commit_res {
       Ok(SealCommitOutcome::SealCommitted(receipts, took, unused)) => {
         out = Ok((receipts, took, unused))
