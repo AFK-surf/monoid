@@ -1,0 +1,81 @@
+// The turn a notice starts alone, what was said staying held (held_said.pion), goes on by itself as any other does: its
+// wait over, or its model not reached. What is held starts nothing and is given with the next thing a person says.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+// (`n` past the notices the station says there itself)
+fn hs_say(db : sql_db::Db, n : Int, text : String) -> Unit {
+  let at = base_codec::json_int(n)
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message','1.'||?1,'person','lin@example.com',?2,?1)", [at, base_codec::json_str(text)]).is_ok() &&
+    db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,'s1')", [at]).is_ok(), "said: " + text)
+}
+
+test "patience: a notice's turn goes on by itself as its wait ends or its model is reached again, what was said still held" (w : World) {
+  for how in ["waits", "network"] {
+    bpr_run(w, "held-goes-on-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 200L)
+      let owner = br_clock_owner(base, clock)
+      let key = "s1"
+      let begin = fn(turn : String, pending : Option[PendingInput]) -> Running {
+        r2_seed_turn(db, key, turn, BPR_PROFILE, "input", clock.now_wall())
+        let run = Running::{ ..r2_make_run(BPR_PROFILE, turn, [BPR_PROFILE]), prompt: user_line("its task"), opening: false, queue: steer_queue("codex"), pending }
+        owner.active.set(key, run)
+        run
+      }
+      let ends = fn(turn : String, why : Option[String], kind : TurnFailKind) -> Unit {
+        let _ = actor_handle_ended_with(None, None, engine, db, owner, key, turn, why, owner.data, clock.now_wall(), clock.now_mono(), fail_kind=kind)
+        debug_assert(!owner.active.contains(key), how + ": " + turn + " ended")
+      }
+      let started : Array[String] = []
+      let deliver = fn(turns : Int, why : String) -> Unit {
+        debug_assert(pt_deliver(db, owner, key, [], started, clock.now_wall()).is_ok() && started.length() == turns, how + ": " + why + ": " + started.join("|"))
+      }
+      // given into a turn that did not say whether it read it, and is over
+      let first = begin("t2", None)
+      hs_say(db, 2, "add this too")
+      let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
+      first.pending = Some(PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() })
+      ends("t2", Some("Codex did not confirm"), TurnFailKind::Unanswered)
+      debug_assert(!turn_gone(owner, key, "t2") && owner.notices.push(db, key, "the late job ended", clock.now_wall()) is Ok(true), "told")
+      deliver(1, "the notice starts a turn")
+      debug_assert(started[0].contains("the late job ended") && !started[0].contains("add this too"), how + ": alone: " + started[0])
+      clock.advance(1000L)
+      let _ = begin("n1", owner.active[key].pending)
+      uw_written(db, owner, key, "n1", false, clock.now_wall())
+      if how == "waits" {
+        debug_assert(db.exec("UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id='n1'").is_ok(), "it waits")
+        ends("n1", None, TurnFailKind::Other)
+      } else { ends("n1", Some("connection reset by peer"), TurnFailKind::Network) }
+      debug_assert(owner.waiting.contains(key), how + ": to go on by itself")
+      deliver(1, "what is held starts nothing")
+      debug_assert(!can_give(db, owner, key), how + ": nothing to give")
+      // (one that waits for its account's slot keeps its place, not taken by what is held)
+      if how == "waits" {
+        let last = ma_row(db, "SELECT * FROM turns WHERE id='n1'")
+        keep_auto(owner, key, BPR_PROFILE, WaitingWake(last, 60L))
+        let batches = match pending_batches(db, owner.notices) { Ok(bs) => bs; Err(e) => panic(e.message) }
+        let order = cap_order_batches(db, owner, batches)
+        debug_assert(order.length() > 0 && order[0] is AutoWork("s1", _) && owner.waiting.contains(key), "its wake is kept")
+        let _ = owner.failover.cap_queue.remove(key)
+      }
+      clock.advance(owner.waiting[key].seconds * 1000L)
+      owner.borrow.slot_ready.set(key, (BPR_PROFILE, Ok("{}")))
+      owner.borrow.lent.set(bpr_loan(), Ok("{}"))
+      owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      let launched = bpr_launched(told)
+      debug_assert(launched.length() == 1 && !launched[0].contains("add this too"), how + ": gone on with alone: " + launched.join("|"))
+      let next = match owner.active.get(key) { Some(r) => r; None => panic(how + ": no turn") }
+      uw_written(db, owner, key, next.turn, false, clock.now_wall())
+      deliver(1, "nor is it given into that turn")
+      debug_assert(next.input.try_recv() is Err(_), how + ": nothing given into it")
+      ends(next.turn, None, TurnFailKind::Other)
+      deliver(1, "nor as it ends")
+      hs_say(db, 50, "go on then")
+      deliver(2, "a person says more")
+      for text in ["add this too", "go on then"] { debug_assert(started[1].split(text).length() == 2, how + ": " + text + " once: " + started[1]) }
+    })
+  }
+}

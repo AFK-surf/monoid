@@ -26,7 +26,8 @@ fn declared_read_wait(db : sql_db::Db, owner : TurnOwner, at : Int64) -> Unit {
 }
 
 // Feed the actual stream parser. At each read the actor handles the reports from the preceding frame in FIFO order.
-fn declared_read_claude(steer : Bool) -> Unit {
+// `carried`: the reply under way ends before the notice written is read, and Claude Code goes on with it by itself.
+fn declared_read_claude(steer : Bool, carried~ : Bool = false) -> Unit {
   let dir = fo_temp("declare-read")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -47,6 +48,7 @@ fn declared_read_claude(steer : Bool) -> Unit {
   let mut phase = 0
   let mut kept = false
   let mut cleared = false
+  let mut owes_reply = carried
   let read = fn() -> Result[AgentOutput, String] {
     phase += 1
     let at = 1000L + phase.to_int64() * 100L
@@ -81,6 +83,11 @@ fn declared_read_claude(steer : Bool) -> Unit {
     if phase == 3 && steer {
       debug_assert(writes.length() == 2 && writes[1].contains("follow-up") && run.pending.is_some() && run.has_steer_written() && run.unread, "notice written, awaiting Read")
       debug_assert(owner.notices.pending.contains(key), "notice pending until Read")
+      if owes_reply {
+        owes_reply = false
+        phase -= 1
+        return Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"first\"}\n".to_bytes()))
+      }
       return Ok(Out(requesting.to_bytes()))
     }
     if phase == 4 && steer {
@@ -128,6 +135,11 @@ test "declared read: Claude requesting after a tool preserves the wait through c
 test "declared read: Claude consumes one notice and repeated requesting preserves the next wait" (w : World) {
   station_sys::set_world(w)
   declared_read_claude(true)
+}
+
+test "declared read: a notice Claude goes on with after its reply is read once, and the state said on it is kept" (w : World) {
+  station_sys::set_world(w)
+  declared_read_claude(true, carried=true)
 }
 
 // An early status can still belong to the preceding request. Neither it nor a late status of another turn

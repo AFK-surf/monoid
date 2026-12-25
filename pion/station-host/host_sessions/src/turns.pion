@@ -262,9 +262,11 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.chat_made = None
 }
 
-fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
+// `written`: what follows it here before the hooks hear of it.
+fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json], written~ : () -> Unit = fn() -> Unit {}) -> Result[Unit,String] {
   match self.app.actors.current.local_store(name,args) {
     Ok(Some(_)) => {
+      written()
       self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
       Ok(())
     }
@@ -275,12 +277,25 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 
 // Opens turn `id` of session `key` (its JSON string) of `kind` at `now_ms` (store.ts `startTurnFor`): the one way a turn
 // begins here, so its `started_at` is that moment, never the last one another step set the clock to; the latest turn is
-// the one started last (`ORDER BY started_at DESC`).
+// the one started last (`ORDER BY started_at DESC`). The end the turn before it is owed is written with it, first
+// (owed_ends.pion). Any other turn of the session still open is closed as cut off, a suspended one too: whatever asks
+// looks at `has_suspended_turn` first.
 fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json, quiet~ : Bool = false) -> Result[Unit,String] {
   self.app.gen().counters.now = now_ms.to_double()
   let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
-  if quiet { args.push(base_codec::json_bool(true)) }
-  self.store("startTurnFor", args)
+  let owed = match key { Str(k) => self.owed.by.get(k); _ => None }
+  if quiet || owed.is_some() { args.push(base_codec::json_bool(quiet)) }
+  match owed { Some(o) => args.push(o.to_json()); None => () }
+  self.store("startTurnFor", args, written=fn() -> Unit {
+    match owed {
+      Some(o) => {
+        let _ = self.owed.by.remove(o.key)
+        self.owed.landed.push(o)
+        self.hooks.stored("endTurn", o.args(), o.at)
+      }
+      None => ()
+    }
+  })
 }
 
 fn SessionEngine::end_turn(
@@ -928,14 +943,15 @@ fn hold_unanswered(owner : TurnOwner, key : String, newest : String) -> Unit {
 }
 
 // A turn given up on is over (`Request::TurnGone`). True where a notice that came meanwhile waited for that alone: it
-// goes on as ever, with what is held. Else what is held stays so, for a person or the next notice.
+// goes on as ever, with what is held (but what that turn may have read: `deliver_pending_with`). Else what is held stays
+// so, for a person or the next notice.
 fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
   let left : Array[String] = []
   for t in owner.failover.strays.get(key).unwrap_or([]) { if t != turn { left.push(t) } }
   if left.length() > 0 { owner.failover.strays.set(key, left); return false }
   let _ = owner.failover.strays.remove(key)
   if !owner.failover.held_late.contains(key) { return false }
-  clear_failed_input(owner, key)
+  if !owner.failover.held_said.contains(key) { clear_failed_input(owner, key) }
   true
 }
 
@@ -954,7 +970,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   }
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
   // `should_deliver_after_turn_ack`)
-  if !cap_paused && has_pending && !held_unanswered(owner, key) {
+  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,
@@ -970,6 +986,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     return Err(RetryFailedErr::RetryBusy(409, "the account's login is being lent by its station; retry again in a moment"))
   }
   let _ = owner.nudging.remove(key)
+  // (a person asks for it: what that turn may have read is handed again)
+  let _ = owner.failover.held_said.remove(key)
   abandon_waiting(owner, key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
