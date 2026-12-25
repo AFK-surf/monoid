@@ -810,14 +810,25 @@ pub fn ClientCore::attend_chat_view(
     }
   }
   let mut out = view
-  if slot.said_seqs.length() > 0 && msgs.length() > 0 {
-    let seqs : Array[Int] = []
-    for m in msgs { seqs.push(m.seq.to_int()) }
-    for k in slot.said_seqs.keys() {
-      if !seqs.contains(k) { slot.said_seqs.remove(k) }
+  if slot.said_seqs.length() > 0 {
+    if msgs.length() > 0 {
+      let shown : Map[Int, Bool] = Map::new()
+      for m in msgs { shown.set(m.seq.to_int(), true) }
+      let sks = slot.said_seqs.keys()
+      for i in 0..<sks.length() {
+        if shown.get(sks[i]) != Some(true) {
+          slot.said_seqs.remove(sks[i])
+        }
+      }
     }
-  } else {
-    slot.said_seqs.clear()
+    if slot.said_seqs.length() > MAX_SLOT_LIVE_SEQS {
+      let ks = slot.said_seqs.keys()
+      ks.sort()
+      let drop_n = ks.length() - MAX_SLOT_LIVE_SEQS
+      for i in 0..<drop_n {
+        slot.said_seqs.remove(ks[i])
+      }
+    }
   }
   if slot.said_seqs.length() > 0 && msgs.length() > 0 {
     let mut changed = false

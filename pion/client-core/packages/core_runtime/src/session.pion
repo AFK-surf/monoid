@@ -40,6 +40,8 @@ struct RuntimeSub {
   mut wire_from : Option[core_bus::TypedView]
   // cached wire JSON per unchanged message for off-bus `chat` subscriptions (`chat_wire_json`)
   mut chat_wire_msgs : Array[(core_bus::TypedChatMessage, base_codec::Json)]
+  // cached wire head fields for off-bus `chat` subscriptions (`chat_wire_json`, keyed by `typed_chat_head_same`)
+  mut chat_wire_head : Option[(core_bus::TypedChatView, Array[(String, base_codec::Json)])]
 }
 
 struct DesiredMeshStation {

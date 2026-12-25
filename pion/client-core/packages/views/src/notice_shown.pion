@@ -729,7 +729,7 @@ pub fn notice_md(messages : Array[core_bus::TypedChatMessage], md_store : store:
   for m in messages {
     match m.notice {
       Some(n) => {
-        let (raw, _) = md_raw_for_origin(md_store, n.words, thread, now_ms, origin, raw_md=true)
+        let (raw, _) = md_raw_for_origin(md_store, n.words, thread, now_ms, origin)
         out.push(core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..n, md: Some(core_bus::TypedMd::{ raw }) }) })
       }
       None => out.push(m)

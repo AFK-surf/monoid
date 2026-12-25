@@ -444,7 +444,7 @@ test "ChatMessages::typed_json reuses unchanged md block pointers on streaming u
 test "chat_message_jsons reuses md prefix pointers on in-place and shifted streaming updates only when identity matches" {
   let old_lookup = chats_typed_lookup.v
   chat_typed_jsons_last.v = Option::None
-  chat_head_decoded.v = Option::None
+  chat_head_decoded.v.clear()
   last_said_set([])
   let make_head = fn(mark : String, msgs : Array[codec::Json], prev : Option[core_bus::TypedChatView]) {
     let chat = ct_norm_chat(codec::Json::Object(collections::ordered_map_from_array([
@@ -517,7 +517,7 @@ test "chat_message_jsons reuses md prefix pointers on in-place and shifted strea
   ct_must(chat_typed_decoded.v - d0 == 10 && !physical_equal(md_of(j7[2])[0], md_of(j6[2])[0]), "outgoing mismatch skips md reuse")
 
   chat_typed_jsons_last.v = Option::None
-  chat_head_decoded.v = Option::None
+  chat_head_decoded.v.clear()
   last_said_set([])
   chats_typed_lookup.v = old_lookup
 }
@@ -525,7 +525,7 @@ test "chat_message_jsons reuses md prefix pointers on in-place and shifted strea
 ///|
 test "view_mark string head resolves through chat_head_value, chat_head_json, agent_json, chat_head_read, and chat_read" {
   let old_lookup = chats_typed_lookup.v
-  chat_head_decoded.v = Option::None
+  chat_head_decoded.v.clear()
   chat_typed_jsons_last.v = Option::None
   let chat = ct_norm_chat(op_json(
     #|{"title":"Head Mark","place":"Desk","agents":[{"session":{"key":"ag-1","runtime":"claude","process":"idle","pending":0,"statusText":"","tone":"","titleText":"","agentText":"","runtimeText":"","efforts":[]},"status":"idle","attention":[],"jobs":[]}],"messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"hi"}]}
@@ -543,7 +543,59 @@ test "view_mark string head resolves through chat_head_value, chat_head_json, ag
   ct_must(hr is Some(h2) && h2.view.title == "Head Mark" && h2.view.messages.length() == 0, "chat_head_read")
   let (full, _) = chat_read.read(src, chat_params(r))
   ct_must(full is Some(f2) && f2.view.title == "Head Mark" && f2.view.messages.length() == 1 && f2.view.messages[0].text == "hi", "chat_read")
-  chat_head_decoded.v = Option::None
+  chat_head_decoded.v.clear()
   chat_typed_jsons_last.v = Option::None
   chats_typed_lookup.v = old_lookup
+}
+
+///|
+test "chat_moving reads moving directly off a typed chat head without chatRow" {
+  let old_lookup = chats_typed_lookup.v
+  chat_head_decoded.v.clear()
+  let moving_chat = ct_norm_chat(op_json(
+    #|{"title":"Moving","moving":{"to":"ws1/st2","text":"moving","held":true},"messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"hi"}]}
+  ))
+  let head = ctw_typed_head(moving_chat, mark="view 6001")
+  let src = made_source(topic=fn(name, _) { if name == "chat" { Some(head) } else { Option::None } })
+  let r = chat_ref("ws1/st1", "moving-typed")
+  declare_page_topic(src, "chat", chat_params(r))
+  let is_moving = chat_moving(src, r)
+  chat_head_decoded.v.clear()
+  chats_typed_lookup.v = old_lookup
+  ct_must(is_moving, "typed: chat_moving")
+}
+
+///|
+test "chat_head_value reuses head JSON pointer across message-only updates and multiple open chats" {
+  let old_lookup = chats_typed_lookup.v
+  chat_head_decoded.v.clear()
+  let a1 = ct_norm_chat(op_json(
+    #|{"title":"Chat A","messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"a1"}]}
+  ))
+  let b1 = ct_norm_chat(op_json(
+    #|{"title":"Chat B","messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"b1"}]}
+  ))
+  let sa1 = ct_snap(a1)
+  let sb1 = ct_snap(b1)
+  let a2 = ct_norm_chat(op_json(
+    #|{"title":"Chat A","messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"a1 streamed"}]}
+  ))
+  let b2 = ct_norm_chat(op_json(
+    #|{"title":"Chat B","messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"b1 streamed"}]}
+  ))
+  let sa2 = ct_snap(a2)
+  let sb2 = ct_snap(b2)
+  let ha1 = chat_head_value(Some(ct_head("view 6101", sa1))).unwrap_or(codec::Json::Null)
+  let hb1 = chat_head_value(Some(ct_head("view 6102", sb1))).unwrap_or(codec::Json::Null)
+  let ha2 = chat_head_value(Some(ct_head("view 6103", sa2))).unwrap_or(codec::Json::Null)
+  let hb2 = chat_head_value(Some(ct_head("view 6104", sb2))).unwrap_or(codec::Json::Null)
+  let a3 = ct_norm_chat(op_json(
+    #|{"title":"Chat A Renamed","messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"a1 streamed"}]}
+  ))
+  let ha3 = chat_head_value(Some(ct_head("view 6105", ct_snap(a3)))).unwrap_or(codec::Json::Null)
+  chat_head_decoded.v.clear()
+  chats_typed_lookup.v = old_lookup
+  ct_must(physical_equal(ha1, ha2), "chat A head reused across message-only update and chat B read")
+  ct_must(physical_equal(hb1, hb2), "chat B head reused across message-only update and chat A read")
+  ct_must(!physical_equal(ha2, ha3), "chat A title change returns fresh head")
 }

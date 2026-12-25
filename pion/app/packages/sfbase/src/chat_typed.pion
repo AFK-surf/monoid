@@ -34,17 +34,43 @@ pub fn chat_typed_of(v : codec::Json) -> Option[core_bus::TypedChatView] {
 
 ///|
 /// Resolve a `chat` topic value to its JSON head object: decodes `TypedChatView` once via `chat_head_wire_text`
-/// (cached by view pointer in `chat_head_decoded`) for `view_mark()` heads, and returns JSON values unchanged.
+/// into an 8-slot MRU cache keyed by `physical_equal` then `core_bus::typed_chat_head_same` (returning the same JSON
+/// pointer across message-only streaming updates), and returns JSON values unchanged.
 pub fn chat_head_value(v : Option[codec::Json]) -> Option[codec::Json] {
   guard v is Some(raw) else { return Option::None }
   guard chat_typed_of(raw) is Some(snap) else { return v }
-  match chat_head_decoded.v {
-    Some((s, j)) if physical_equal(s, snap) => return Some(j)
-    _ => ()
+  let cache = chat_head_decoded.v
+  let n = cache.length()
+  for i in 0..<n {
+    if physical_equal(cache[i].0, snap) {
+      return Some(cache[i].1)
+    }
+  }
+  for i in 0..<n {
+    if core_bus::typed_chat_head_same(cache[i].0, snap) {
+      let j = cache[i].1
+      if i > 0 {
+        let mut k = i
+        while k > 0 {
+          cache[k] = cache[k - 1]
+          k -= 1
+        }
+      }
+      cache[0] = (snap, j)
+      return Some(j)
+    }
   }
   match codec::parse_json(core_bus::chat_head_wire_text(snap)) {
     Ok(j) => {
-      chat_head_decoded.v = Some((snap, j))
+      if cache.length() < 8 {
+        cache.push((snap, j))
+      }
+      let mut k = cache.length() - 1
+      while k > 0 {
+        cache[k] = cache[k - 1]
+        k -= 1
+      }
+      cache[0] = (snap, j)
       Some(j)
     }
     Err(_) => Option::None

@@ -163,13 +163,21 @@ fn chat_wire_msg_json(m : core_bus::TypedChatMessage) -> base_codec::Json {
   }
 }
 
-/// Convert `v` to wire JSON while reusing unchanged message JSON objects on `sub.chat_wire_msgs` by pointer identity.
+/// Convert `v` to wire JSON while reusing unchanged head fields (`sub.chat_wire_head`) and message JSON objects (`sub.chat_wire_msgs`).
 fn chat_wire_json(sub : RuntimeSub, v : core_bus::TypedChatView) -> base_codec::Json {
-  let (_, head_text) = core_bus::view_text(core_bus::TypedView::Chat(core_bus::TypedChatView::{ ..v, messages: core_bus::Rows::of([]) }))
-  let obj = match base_codec::json_parse(head_text) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
-    _ => []
+  let head_fields = match sub.chat_wire_head {
+    Some((prev_h, fs)) if core_bus::typed_chat_head_same(prev_h, v) => fs
+    _ => {
+      let head_text = core_bus::chat_head_wire_text(v)
+      let fs = match base_codec::json_parse(head_text) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+        _ => []
+      }
+      sub.chat_wire_head = Some((v, fs))
+      fs
+    }
   }
+  let obj = head_fields.copy()
   let prev = sub.chat_wire_msgs
   let msgs = v.messages.items
   let next_cache : Array[(core_bus::TypedChatMessage, base_codec::Json)] = Array::with_capacity(msgs.length())
@@ -264,6 +272,7 @@ fn emit_runtime_chat_view(
       sub.last_val = None
       sub.source = None
       sub.chat_wire_msgs.clear()
+      sub.chat_wire_head = None
       sub.walks = protocol::DiffWork::new()
     }
     sub.last_view = Some(core_bus::TypedView::Chat(now_view))
@@ -281,7 +290,7 @@ fn emit_runtime_chat_view(
     bus_send(bus, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id, core_bus::TypedView::Chat(now_view)), conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen }, None)
     return true
   }
-  let was_native = sub.last_val.is_none() && prev_view.is_some()
+  let was_native = changed && sub.last_val.is_none() && prev_view.is_some()
   if changed && !was_native && sub.last_val.is_some() && sub.source.is_some() && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false }) {
     sub.last_view = Some(core_bus::TypedView::Chat(now_view))
     return true
@@ -297,9 +306,11 @@ fn emit_runtime_chat_view(
     _ => {
       let kept_view = sub.last_view
       let kept_cache = sub.chat_wire_msgs
+      let kept_head = sub.chat_wire_head
       note_runtime_sent(sess, sub, Some(new_val))
       sub.last_view = kept_view
       sub.chat_wire_msgs = kept_cache
+      sub.chat_wire_head = kept_head
       let first = match asked {
         Some((have, from_id)) => runtime_first_of(sess, sub, new_val, have, from_id)
         None => None
@@ -315,8 +326,7 @@ fn emit_runtime_chat_view(
 }
 
 /// Runtime subscription `sub`'s event `ev` said (`emit_sub`). One made as a struct records `sub.last_view`.
-fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent, whole : Option[base_codec::Json] = None) -> Unit {
+fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent) -> Unit {
   if ev is protocol::CoreEvent::View(_, view) { sub.last_view = Some(view) } else if ev is protocol::CoreEvent::Value(_, _, _) { sub.last_view = None }
-  let _ = whole
   emit_sub(sess.core, sub.topic, ev)
 }

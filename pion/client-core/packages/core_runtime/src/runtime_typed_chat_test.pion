@@ -255,6 +255,7 @@ fn rtch_waiting_sub(id : Int64, topic : protocol::Topic, have : Option[String], 
     last_view: None,
     wire_from: None,
     chat_wire_msgs: [],
+    chat_wire_head: None,
   }
 }
 
@@ -351,5 +352,102 @@ test "runtime: native chat auth_gen bump prevents Same and clears kept tokens on
   rtch_must(sub53.auth_gen == ag2 && sub53.vault_gen == vg2, "sub gens updated")
   rtch_must(sub52.kept_token.is_none(), "runtime kept token cleared after auth bump")
   rtch_must(!sess.core.router.active_kept_token(topic, r_tok, ag2, vg2, dummy), "router active kept token cleared after auth bump")
+  core_bus::disable()
+}
+
+fn rtch_keep_token(h : Harness, sess : RuntimeSession, id : Int) -> String {
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true,\"keep\":true}")
+  let _ = drain_and_emit(sess)
+  let mut tok = ""
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Unsubscribed(i, Some(t)) if i == id.to_int64() => tok = t
+      _ => ()
+    }
+  }
+  tok
+}
+
+fn rtch_have(h : Harness, sess : RuntimeSession, station : String, id : Int, tok : String) -> String {
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7},\"keyed\":true,\"have\":\"" + tok + "\"}")
+  let _ = drain_and_emit(sess)
+  rtch_typed(rtc_frames(), id.to_int64()).1
+}
+
+test "runtime: off-bus chat keep then have answers Same" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=false)
+  pion_rt_test_emitted_clear()
+  rtch_subscribe(h, sess, station, 62)
+  guard sess.runtime_subs.get(62L) is Some(sub62) else { panic("no sub 62") }
+  rtch_must(sub62.chat_wire_head.is_some(), "wire head cached on subscribe")
+  let tok = rtch_keep_token(h, sess, 62)
+  rtch_must(tok != "", "a kept token")
+  let said = rtch_have(h, sess, station, 63, tok)
+  core_bus::disable()
+  rtch_must(said == "s", "unchanged off-bus chat asked again with have: expected s, got " + said)
+}
+
+test "runtime: off-bus chat keep, title changed, then have answers Delta" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=false)
+  pion_rt_test_emitted_clear()
+  rtch_subscribe(h, sess, station, 64)
+  let tok = rtch_keep_token(h, sess, 64)
+  rtch_must(tok != "", "a kept token")
+  h.canned.set(store::sql_thread_one(), [base_codec::json_arr([
+    base_codec::json_int(7), base_codec::json_int(3), base_codec::json_int(1), base_codec::json_int(2),
+    base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(),
+    base_codec::json_str("{\"id\":7,\"title\":\"Chat 7 renamed\",\"session\":\"k1\",\"read\":3,\"last\":3}"),
+  ])])
+  let said = rtch_have(h, sess, station, 65, tok)
+  core_bus::disable()
+  rtch_must(said == "d", "changed off-bus chat asked again with have: expected d, got " + said)
+}
+
+test "runtime: bus off chat keep then have answers same as JSON" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  rtch_subscribe(h, sess, station, 66)
+  rtch_must(emitted("{\"id\":66,\"value\"") == 1, "value first")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":66,\"unsubscribe\":true,\"keep\":true}")
+  let _ = drain_and_emit(sess)
+  let t = emitted_text()
+  let at = t.index_of("\"v\":\"")
+  rtch_must(at >= 0, "kept token said")
+  let rest = t.slice(at + 5, t.length())
+  let tok = rest.slice(0, rest.index_of("\""))
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":67,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7},\"keyed\":true,\"have\":\"" + tok + "\"}")
+  let _ = drain_and_emit(sess)
+  let u = emitted_text()
+  rtch_must(u.contains("\"same\"") && !u.contains("\"value\""), "expected same, sent " + u.length().to_string() + " chars")
+}
+
+test "runtime: off-bus chat_wire_json reuses head fields across message-only updates" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=false)
+  rtch_subscribe(h, sess, station, 68)
+  guard sess.runtime_subs.get(68L) is Some(sub68) else { panic("no sub 68") }
+  guard sub68.last_view is Some(core_bus::TypedView::Chat(snap)) else { panic("no snap") }
+  guard sub68.chat_wire_head is Some((_, head0)) else { panic("no cached head") }
+  let ms = snap.messages.items
+  let grown = core_bus::TypedChatMessage::{ ..ms[2], text: "msg3 head cache check" }
+  let v2 = core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of([ms[0], ms[1], grown]) }
+  let _ = chat_wire_json(sub68, v2)
+  guard sub68.chat_wire_head is Some((_, head1)) else { panic("lost cached head") }
+  rtch_must(physical_equal(head0, head1), "unchanged head fields reused by pointer")
+  let v3 = core_bus::TypedChatView::{ ..v2, title: "New Title" }
+  let _ = chat_wire_json(sub68, v3)
+  guard sub68.chat_wire_head is Some((_, head2)) else { panic("lost updated head") }
+  rtch_must(!physical_equal(head1, head2), "changed head invalidates cached head fields")
   core_bus::disable()
 }

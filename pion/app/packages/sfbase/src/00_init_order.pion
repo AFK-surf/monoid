@@ -2587,8 +2587,8 @@ pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
 // monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
 let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMessage, codec::Json)])]] = signals::ref_new(Option::None)
 
-// monoid-process-global: last decoded typed chat head (without messages), cleared with chat_typed_jsons_last
-let chat_head_decoded : signals::Ref[Option[(core_bus::TypedChatView, codec::Json)]] = signals::ref_new(Option::None)
+// monoid-process-global: bounded MRU cache of decoded typed chat heads (without messages), cleared with chat_typed_jsons_last
+let chat_head_decoded : signals::Ref[Array[(core_bus::TypedChatView, codec::Json)]] = signals::ref_new([])
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")

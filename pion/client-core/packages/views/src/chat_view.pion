@@ -521,7 +521,7 @@ pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String], older~
 }
 
 /// Encode `text`'s Markdown AST as a raw JSON string (`TypedMd.raw`), taking kept SQLite JSON unread on cloud origins.
-fn md_raw_for_origin(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64, origin : String, raw_md~ : Bool) -> (String, Bool) {
+fn md_raw_for_origin(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64, origin : String) -> (String, Bool) {
   let cloud = origin == "" || is_cloud_origin_url(origin)
   let (j, provisional) = md_of_kept(md_store, text, thread, now_ms, raw=cloud)
   match j {
@@ -640,8 +640,7 @@ pub fn project_chat(
     Some(c) => c
     None => NoticeContext::none()
   }
-  // (only where no link of it is made again for another origin, `md_for_origin`)
-  let raw_md = raw_md_bus && (notice_ctx.origin == "" || is_cloud_origin_url(notice_ctx.origin))
+  let _ = raw_md_bus
   // (a chat's agents as its row lists them, whose sessions a message's words sent as a file are read of)
   let agy_agents = match chat_meta {
     Some(cm) => j_arr(cm, "agents")
@@ -1257,7 +1256,7 @@ pub fn project_chat(
     for l in md_later { texts.push(l.text) }
     md_preload_texts(md_store, texts)
     for l in md_later {
-      let (raw_tree, provisional) = md_raw_for_origin(md_store, l.text, thread, now_ms, notice_ctx.origin, raw_md~)
+      let (raw_tree, provisional) = md_raw_for_origin(md_store, l.text, thread, now_ms, notice_ctx.origin)
       let value = core_bus::TypedChatMessage::{ ..messages[l.at], md: Some(core_bus::TypedMd::{ raw: raw_tree }) }
       messages[l.at] = value
       match kept.get(l.seq) {

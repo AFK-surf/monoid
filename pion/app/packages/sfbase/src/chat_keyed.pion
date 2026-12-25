@@ -509,7 +509,7 @@ fn chat_seeds_reset() -> Unit {
   chat_openings.clear()
   messages_read_last.clear()
   chat_typed_jsons_last.v = Option::None
-  chat_head_decoded.v = Option::None
+  chat_head_decoded.v.clear()
 }
 
 ///|

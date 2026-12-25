@@ -451,7 +451,7 @@ fn emit_topic_refresh_sliced(
               Some(f) => f
               None => protocol::CoreEvent::Value(sub.id, new_val, None)
             }
-            emit_runtime(sess, sub, fev, whole=Some(new_val))
+            emit_runtime(sess, sub, fev)
             pool_chats_sent(sess, sub.topic)
           }
         }
