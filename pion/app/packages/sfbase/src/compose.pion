@@ -229,7 +229,6 @@ fn writing_has(w : Writing, seed : String) -> Bool {
 pub fn writings_reset() -> Unit {
   given_reset()
   suggested_kept.clear()
-  suggest_pref_kept.clear()
   drafts_given.set([])
   writing_stations.clear()
   for cached in writing_cache.v {
