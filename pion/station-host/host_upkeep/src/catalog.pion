@@ -29,10 +29,12 @@ struct Catalog {
   // How many leaves each prefix of one has strictly under it (`set_page`, `remove_page`): `bucket` asks it at once.
   page_parents : Map[String,Int]
   loaded : Map[String,Map[String,String]]
+  mut loaded_limit : Int
   dirty : Map[String,Bool]
   previous : Array[String]
   retired : Map[String,Bool]
   released : Map[String,Bool]
+  mut archive_mutated : Bool
   allocated : Map[String,Bool]
   mut unpublished : Option[Array[String]]
   seed : String
@@ -207,7 +209,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let cat = Catalog::{
     client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, stage_pending:stage_pending, sync_pending:batch_sync,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
-    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(),
+    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(),
     frame:"", plain:Bytes::new(0),
@@ -355,13 +357,29 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
     if catalog_root_key(k) || !catalog_route(k).starts_with(prefix) { return Err(catalog_bad) }
     self.check_legacy_row(k,page.get(k))?
   }
-  if self.loaded.length() >= 8 {
+  if self.loaded.length() >= self.loaded_limit {
     for p in self.loaded.keys() {
       if !self.dirty.contains(p) { let _ = self.loaded.remove(p); break }
     }
   }
   self.loaded.set(prefix,page)
   Ok(page)
+}
+
+/// Deep-copies unmodified, still-current leaf pages from `prev` so a reopened writer avoids redundant `/idx/` GETs.
+fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
+  for p in prev.loaded.keys() {
+    if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
+    match (prev.pages.get(p), self.pages.get(p)) {
+      (Some(old_id), Some(cur_id)) if old_id == cur_id => {
+        let src = prev.loaded[p]
+        let copy : Map[String, String] = Map::new()
+        for k in src.keys() { copy.set(k, src[k]) }
+        self.loaded.set(p, copy)
+      }
+      _ => ()
+    }
+  }
 }
 
 fn Catalog::get(self : Catalog, k : String) -> Result[Option[String],String] {
@@ -376,13 +394,17 @@ fn Catalog::set(self : Catalog, k : String, v : Option[String]) -> Result[Unit,S
   if root { self.check_root_row(k,v)? } else { self.check_legacy_row(k,v)? }
   let p = if root { "" } else { self.bucket(k) }
   let page = if root { self.root_rows } else { self.page(p)? }
+  let archive_key = k.starts_with("a:") || k.starts_with("m:") || k.starts_with("q:") || k.starts_with("c:") || k.starts_with("b:") || k.starts_with("p:")
+  let any_write_mutates = k.starts_with("x:") || k.starts_with("u:") || k.starts_with("w:") || k.starts_with("d:") || k == "v:pending"
+  let had_old = page.contains(k)
   match v {
     Some(value) => {
       match page.get(k) { Some(old) if old == value => return Ok(()); _ => () }
       page.set(k,value)
     }
-    None => { if !page.contains(k) { return Ok(()) }; let _ = page.remove(k) }
+    None => { if !had_old { return Ok(()) }; let _ = page.remove(k) }
   }
+  if any_write_mutates || (archive_key && had_old) { self.archive_mutated = true }
   if root { self.root_dirty = true } else { self.dirty.set(p,true) }
   Ok(())
 }
@@ -475,13 +497,17 @@ fn Catalog::live_object(self : Catalog, key : String) -> Bool {
 fn Catalog::retire(self : Catalog, key : String) -> Result[Unit,String] {
   if !self.valid_object(key) || !key.starts_with(self.base+"/objects/") { return Err(catalog_bad) }
   let _ = self.allocated.remove(key)
-  if !self.live_object(key) { self.set("p:"+key,None)? }
+  if !self.live_object(key) {
+    self.set("p:"+key,None)?
+    self.archive_mutated = true
+  }
   self.retired.set(key,true)
   Ok(())
 }
 
 fn Catalog::retire_legacy(self : Catalog, key : String) -> Result[Unit,String] {
   if !self.valid_legacy(key) { return Err(catalog_bad) }
+  self.archive_mutated = true
   self.retired.set(key,true)
   Ok(())
 }
@@ -556,6 +582,7 @@ fn Catalog::sweep(self : Catalog, now : Int64) -> Result[Map[String,Bool],String
           Ok(None) => self.set(mark,Some(now.to_string()))
           Ok(Some(v)) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
             self.retired.set(k,true)
+            if !self.live_object(k) { self.archive_mutated = true }
             self.set(mark,None)
           } else { Ok(()) }
         }
@@ -645,6 +672,11 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
     (self.stage_pending)(pending)
     (a.save)(next.pin,false)?
+    if !self.archive_mutated && events.length() == 0 &&
+    state.pin.owner == next.pin.owner && state.pin.epoch == next.pin.epoch &&
+    state.pin.hash != "" && next.pin.hash != "" && state.pin.hash != next.pin.hash {
+      catalog_note_archive_preserving_pin(self.client.target, self.ws, self.origin, state.pin.hash, next.pin.hash)
+    }
     published.push(next)
     Ok(())
   })?

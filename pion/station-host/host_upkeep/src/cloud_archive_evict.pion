@@ -26,9 +26,10 @@ struct PreparedEvict {
   real_data : String
   target : station_replica::NormalizedS3Target
   target_scope : String
-  /// Whether the catalog read the archive was verified under still holds (its local pin unchanged), all `commit_evict`
-  /// needs of the archive: the pin check alone, never the opened catalog, whose pages and leaves a round of up to
-  /// `CLOUD_EVICT_MOST` prepared conversations would otherwise keep until it commits.
+  ws : String
+  /// Whether the catalog read the archive was verified under still holds (its local pin unchanged, or moved only via
+  /// archive-preserving commits), all `commit_evict` needs of the archive: the pin check alone, never the opened catalog,
+  /// whose pages and leaves a round of up to `CLOUD_EVICT_MOST` prepared conversations would otherwise keep until it commits.
   check_read : () -> Result[Unit, String]
 }
 
@@ -156,6 +157,8 @@ fn CloudArchive::prepare_evict_inner(
   let snap_evicted_sessions : Array[String] = []
   for m in conv.members { if m.evicted_at.is_some() { snap_evicted_sessions.push(m.key) } }
   let snap_max_touched = match station_store::cloud_max_touched_at(db, anchor) { Ok(t) => t; Err(e) => return Err(e.message) }
+  let sealer = if receipt.origin != "" { receipt.origin } else { self.cfg.origin }
+  let pre_mod_seq = catalog_mod_seq(target, receipt.ws, sealer)
   let result = fn() -> Result[CloudSource,String] {
     self.during("verify",fn() {
       let src = self.read_source(db,target,receipt,eviction=true)?
@@ -166,8 +169,9 @@ fn CloudArchive::prepare_evict_inner(
   let source = match result {
     Ok(m) => m
     Err(e) => {
-      // (once stopping, no answer says anything of the archive: it is checked again by the next process)
-      if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && !self.is_stopping() {
+      // (once stopping, or if a concurrent writer rotated a page during Half 1, no 404 says the archive is gone)
+      if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && !self.is_stopping() &&
+      catalog_mod_seq(target, receipt.ws, sealer) == pre_mod_seq {
         let _ = station_store::cloud_receipt_stale(db,anchor,receipt.target_id)
       }
       if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
@@ -262,6 +266,7 @@ fn CloudArchive::prepare_evict_inner(
     real_data: real_data,
     target: target,
     target_scope: station_replica::cloud_target_scope(target),
+    ws: receipt.ws,
     check_read: check_read,
   }))
 }
@@ -337,24 +342,28 @@ fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared :
   let committed : Array[PreparedEvict] = []
   let all_threads : Array[Int64] = []
   let all_members : Array[String] = []
-  for prep in prepared {
-    // (a stop: those let go already are told and removed, the rest wait for the next round)
-    if self.is_stopping() { break }
-    let went = match self.still_due(db, prep, now, days) {
-      Ok(true) => self.commit_evict(db, prep, cooldown_at=Some(now))
-      Ok(false) => Ok(false)
-      Err(e) => Err(e)
-    }
-    match went {
-      Ok(true) => {
-        committed.push(prep)
-        for t in prep.plan.threads { all_threads.push(t) }
-        for m in prep.plan.members { all_members.push(m) }
+  let wait = if self.cfg.seal_wait_ms < CLOUD_EVICT_WAIT_MS { self.cfg.seal_wait_ms } else { CLOUD_EVICT_WAIT_MS }
+  let _ = self.with_catalogs_still(evict_prepared_scopes(prepared), 0, clock_monotonic_us() + wait * 1000L, fn() {
+    for prep in prepared {
+      // (a stop: those let go already are told and removed, the rest wait for the next round)
+      if self.is_stopping() { break }
+      let went = match self.still_due(db, prep, now, days) {
+        Ok(true) => self.commit_evict(db, prep, cooldown_at=Some(now))
+        Ok(false) => Ok(false)
+        Err(e) => Err(e)
       }
-      Ok(false) => ()
-      Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
+      match went {
+        Ok(true) => {
+          committed.push(prep)
+          for t in prep.plan.threads { all_threads.push(t) }
+          for m in prep.plan.members { all_members.push(m) }
+        }
+        Ok(false) => ()
+        Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
+      }
     }
-  }
+    committed.length()
+  })
   if committed.length() == 0 { return 0 }
   (self.cfg.on_evicted)(all_threads, all_members)
   for prep in committed { self.let_go(prep) }
@@ -382,26 +391,22 @@ fn smallest_first(db : sql_db::Db, anchors : Array[String]) -> Array[String] {
   out
 }
 
-/// The catalogs `anchors` were sealed into by this station, each its target and workspace once.
-fn CloudArchive::evict_scopes(self : CloudArchive, db : sql_db::Db, anchors : Array[String]) -> Array[(station_replica::NormalizedS3Target, String)] {
-  let scopes : Array[(station_replica::NormalizedS3Target, String)] = []
-  let seen : Map[String, Bool] = Map::new()
-  for anchor in anchors {
-    let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(_) => continue }
-    match self.usable_receipt(db, anchor, conv) {
-      Ok(Some((r, t))) => {
-        let key = delete_target_scope(t) + "\n" + r.ws
-        if !seen.contains(key) { seen.set(key, true); scopes.push((t, r.ws)) }
-      }
-      _ => ()
-    }
+/// The catalogs `prepared` were verified against by this station, deduped and sorted for deterministic lock order.
+fn evict_prepared_scopes(prepared : Array[PreparedEvict]) -> Array[(station_replica::NormalizedS3Target, String)] {
+  let by_key : Map[String, (station_replica::NormalizedS3Target, String)] = Map::new()
+  for prep in prepared {
+    let key = delete_target_scope(prep.target) + "\n" + prep.ws
+    if !by_key.contains(key) { by_key.set(key, (prep.target, prep.ws)) }
   }
+  let keys = by_key.keys()
+  keys.sort()
+  let scopes : Array[(station_replica::NormalizedS3Target, String)] = []
+  for key in keys { scopes.push(by_key[key]) }
   scopes
 }
 
-/// `f` with no other writer in the catalogs of `scopes` from `at` on: what a round checked holds only while its catalog
-/// stays as it was read, and the live copy commits every `LIVE_STEP_MS`, sooner than a round's check ends. One not had by
-/// `until` is gone on without. The asks answered meanwhile write no catalog.
+/// `f` with no other writer in the catalogs of `scopes` from `at` on during the short SQLite commit phase
+/// (`evict_commit`: zero S3 reads, zero file hashing). One not had by `until` is gone on without.
 fn CloudArchive::with_catalogs_still(self : CloudArchive, scopes : Array[(station_replica::NormalizedS3Target, String)], at : Int,
   until : Int64, f : () -> Int) -> Int {
   if at >= scopes.length() { return f() }
@@ -409,7 +414,7 @@ fn CloudArchive::with_catalogs_still(self : CloudArchive, scopes : Array[(statio
   let over = fn() { self.is_stopping() || clock_monotonic_us() >= until }
   let next = fn() { self.with_catalogs_still(scopes, at + 1, until, f) }
   match with_catalog_write_lock(t, ws, self.cfg.origin, over, fn() -> Result[Int, String] { Ok(next()) },
-    try_only=clock_monotonic_us() >= until, on_wait=self.cfg.yield_asks,op="evict") {
+    try_only=clock_monotonic_us() >= until, on_wait=self.cfg.yield_asks, op="evict_commit") {
     Ok(n) => n
     Err(_) => next()
   }
@@ -417,14 +422,11 @@ fn CloudArchive::with_catalogs_still(self : CloudArchive, scopes : Array[(statio
 
 fn CloudArchive::evict_round(self : CloudArchive, db : sql_db::Db, candidates : Array[String],
   before : Map[String, Option[station_store::CloudCursor]], now : Int64, days : Int, evict_most : Int) -> Int {
-  // (every one waiting out its backoff: nothing to check, no catalog waited for)
+  // (every one waiting out its backoff: nothing to check, nothing to evict)
   let live : Array[String] = []
   for anchor in candidates { if !self.evict_backed_off(anchor, now) { live.push(anchor) } }
   if live.length() == 0 { return 0 }
-  let wait = if self.cfg.seal_wait_ms < CLOUD_EVICT_WAIT_MS { self.cfg.seal_wait_ms } else { CLOUD_EVICT_WAIT_MS }
-  self.with_catalogs_still(self.evict_scopes(db, live), 0, clock_monotonic_us() + wait * 1000L, fn() {
-    self.evict_checked(db, candidates, before, now, days, evict_most)
-  })
+  self.evict_checked(db, candidates, before, now, days, evict_most)
 }
 
 /// Whether `anchor`'s check ran out of a round's time lately and waits out its backoff (`evict_backoff`); one set further
