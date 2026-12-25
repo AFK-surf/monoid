@@ -1,0 +1,234 @@
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+let LA_AT : String = "/data/remote/outgoing/"
+
+/// One process of the station over `fs`: `asked` says each request it made of the other station, `told` each notice.
+struct LaProcess {
+  fs : MemFs
+  ctx : RemoteCtx
+  host : sessions_core::SessionHost
+  gen : sessions_core::HubGen
+  mem : sessions_core::MemHostTransport
+  cur : PumpCursor
+  asked : Array[String]
+  told : Array[String]
+  /// The other station's answer to a start, and to being asked for a task.
+  start : Array[Result[base_codec::Json, base_codec::Json]]
+  task : Array[Result[base_codec::Json, base_codec::Json]]
+  /// The disk calls made, and how many are let through: the others fail.
+  calls : Array[Int]
+  most : Array[Int]
+}
+
+fn la_json(text : String) -> base_codec::Json {
+  match sessions_core::parse_json_strict(text) { Ok(v) => v; Err(_) => panic(text) }
+}
+
+fn la_failed(kind : String, message : String) -> Result[base_codec::Json, base_codec::Json] {
+  Err(la_json("{\"kind\":\"" + kind + "\",\"message\":\"" + message + "\"}"))
+}
+
+fn la_taken() -> Result[base_codec::Json, base_codec::Json] { Ok(la_json("{\"push\":true}")) }
+
+fn la_over() -> Result[base_codec::Json, base_codec::Json] {
+  Ok(la_json("{\"job\":{\"state\":\"exited\",\"exitCode\":0,\"endedAt\":1500},\"notices\":[]}"))
+}
+
+fn la_running() -> Result[base_codec::Json, base_codec::Json] { Ok(la_json("{\"job\":{\"state\":\"running\"},\"notices\":[],\"push\":true}")) }
+
+fn LaProcess::new(fs : MemFs) -> LaProcess {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  gen.resources.add_retire_hook(fn() -> Unit { state.retire() })
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], task: [la_running()], calls: [0], most: [1000000] }
+}
+
+fn LaProcess::pump(self : LaProcess) -> Unit {
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
+    if f == "store.now" { return Ok(sessions_core::jnum(2000.0)) }
+    if f == "node.notify" { self.told.push(sessions_core::str_of(Some(args[1])).unwrap_or("")); return Ok(base_codec::json_null()) }
+    if f != "node.ask" { return Ok(base_codec::json_null()) }
+    let method = sessions_core::text_of(args[1], "method")
+    self.asked.push(method)
+    if method == "task.start" { return self.start[0] }
+    if method == "task.get" { return self.task[0] }
+    la_failed("Refused", "unsupported peer method")
+  }
+  let shell = fn(call : sessions_core::MemShellCall) -> (String, String) {
+    self.calls[0] = self.calls[0] + 1
+    if self.calls[0] > self.most[0] { return ("", "EIO: gone") }
+    self.fs.handle_shell(call)
+  }
+  pump_all_res(self.host, self.gen, self.mem, self.fs, self.cur, rpc, shell_handler=Some(shell))
+}
+
+fn LaProcess::run(self : LaProcess, work : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
+  fork_test(self.host, work)
+  self.pump()
+}
+
+fn LaProcess::resume(self : LaProcess) -> Unit { self.run(fn(k) { self.ctx.resume_k(k) }) }
+
+fn LaProcess::path(self : LaProcess) -> String { self.ctx.outgoing_path("w", "s", "peer", "k") }
+
+/// Asks for a start of `k`, not yet carried out.
+fn LaProcess::ask_start(self : LaProcess) -> Unit {
+  let req = la_json("{\"method\":\"task.start\",\"key\":\"k\"}")
+  fork_test(self.host, fn(k) {
+    self.ctx.tool_start_k("w", "s", "peer", "k", req, "/data/remote/prepared/x/k.json", "k.json", fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+}
+
+fn LaProcess::start_task(self : LaProcess) -> Unit { self.ask_start(); self.pump() }
+
+/// The other station says the task changed.
+fn LaProcess::changed(self : LaProcess) -> Unit {
+  let ref_ = self.path().slice(LA_AT.length(), self.path().length() - 5)
+  self.run(fn(k) { self.ctx.changed_there_k("w", la_json("{\"ref\":\"" + ref_ + "\"}"), fn(_ex) { k(effect::Exit::Succeeded(())) }) })
+  self.settle()
+}
+
+/// Goes through what is asked again after a while.
+fn LaProcess::settle(self : LaProcess) -> Unit {
+  for _ in 0..<4 {
+    let due : Array[Int] = []
+    for id in self.ctx.state.timers.keys() {
+      match self.ctx.state.timers.get(id) {
+        Some(t) => if t.action is RemoteTimerAction::AgainStep(_, _) { due.push(id) }
+        None => ()
+      }
+    }
+    for id in due { let _ = self.ctx.handle_due(id) }
+    self.pump()
+  }
+}
+
+fn LaProcess::kept(self : LaProcess) -> String { self.fs.files.get(self.path()).unwrap_or("") }
+
+fn LaProcess::started(self : LaProcess) -> Bool { self.asked.contains("task.start") }
+
+/// What the next process over the same disk is told, the task over by then.
+fn LaProcess::next_told(self : LaProcess) -> Int {
+  let next = LaProcess::new(self.fs)
+  next.task[0] = la_over()
+  next.resume()
+  next.settle()
+  next.told.length()
+}
+
+/// The station, its record of `k` told, with `more`.
+fn la_station(more : String) -> LaProcess {
+  let p = LaProcess::new(MemFs::new("/"))
+  p.fs.add_dir("/data/remote/outgoing")
+  p.fs.add_file(p.path(), "{\"workspace\":\"w\",\"session\":\"s\",\"station\":\"peer\",\"key\":\"k\",\"delivered\":true,\"since\":1000" + more + "}")
+  p
+}
+
+fn la_lost() -> LaProcess { la_station(",\"lost\":true") }
+
+test "a lost task started again is followed, and told once as it ends" {
+  let p = la_lost()
+  p.start_task()
+  p.settle()
+  assert(p.told.length() == 0 && p.kept().contains("\"delivered\":false") && !p.kept().contains("lost"))
+  p.task[0] = la_over()
+  p.changed()
+  p.changed()
+  assert(p.told.length() == 1 && p.kept().contains("\"delivered\":true") && p.next_told() == 0)
+}
+
+test "a lost task started again that was over there all along is told once" {
+  let p = la_lost()
+  p.task[0] = la_over()
+  p.start_task()
+  p.settle()
+  p.start_task()
+  p.settle()
+  assert(p.told.length() == 1 && p.kept().contains("\"delivered\":true"))
+}
+
+test "a lost task started again is told by the next process" {
+  let p = la_lost()
+  p.start_task()
+  assert(p.next_told() == 1)
+}
+
+test "a start of a lost task refused leaves it not followed, and the next one taken is told, over all along or not" {
+  let p = la_lost()
+  p.start[0] = la_failed("Refused", "busy")
+  p.start_task()
+  p.settle()
+  assert(p.kept().contains("\"delivered\":true") && p.told.length() == 0 && p.next_told() == 0)
+  p.start[0] = la_taken()
+  p.task[0] = la_over()
+  p.start_task()
+  p.settle()
+  assert(p.told.length() == 1)
+}
+
+test "a start of a lost task whose answer never came is told once if it was taken, and given up on again if it was not" {
+  for how in ["changed", "next", "unknown"] {
+    let p = la_lost()
+    p.start[0] = la_failed("Unreached", "gone")
+    p.start_task()
+    assert(p.told.length() == 0 && p.kept().contains("\"delivered\":false"))
+    p.task[0] = la_over()
+    if how == "next" { assert(p.next_told() == 1); continue }
+    if how == "unknown" {
+      // (its ten minutes gone by)
+      p.fs.add_file(p.path(), p.kept().replace("\"since\":2000", "\"since\":-600000"))
+      p.task[0] = la_failed("Refused", "unknown task")
+    }
+    p.changed()
+    assert(p.told.length() == 1 && p.kept().contains("\"lost\":true") == (how == "unknown") && p.next_told() == 0)
+  }
+}
+
+test "a process gone at any step of starting a lost task again leaves one the other station took to be told, and starts none it did not write down" {
+  let mut most = 0
+  let mut whole = false
+  let mut unwritten = 0
+  while !whole {
+    let p = la_lost()
+    p.most[0] = most
+    p.start_task()
+    whole = p.calls[0] <= most
+    if !p.started() { unwritten += 1; assert(p.kept().contains("\"lost\":true")) }
+    assert(p.next_told() == (if p.started() { 1 } else { 0 }))
+    most += 1
+    assert(most < 60)
+  }
+  assert(unwritten > 1)
+}
+
+test "two starts of a lost task at once leave it followed" {
+  let p = la_lost()
+  p.ask_start()
+  p.ask_start()
+  p.pump()
+  assert(p.kept().contains("\"delivered\":false") && p.told.length() == 0)
+  p.task[0] = la_over()
+  p.changed()
+  assert(p.told.length() == 1 && p.next_told() == 0)
+}
+
+test "a task told of its end and started again is not told a second time" {
+  let p = la_station("")
+  p.task[0] = la_over()
+  p.start_task()
+  p.settle()
+  assert(p.started() && p.told.length() == 0 && p.next_told() == 0)
+}
+
+test "a lost task taken by a station that tells of no ends is said to be not followed" {
+  let p = la_lost()
+  p.start[0] = Ok(la_json("{}"))
+  p.start_task()
+  assert(p.told.length() == 1 && p.told[0].contains("not followed") && p.next_told() == 0)
+}
