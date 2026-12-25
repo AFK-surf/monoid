@@ -2929,9 +2929,9 @@ export class Accounts {
     }
     if (force) return this.revoke(id, true);
     const generation = this.loginGeneration.get(id) ?? 0;
-    const quotaMeta: { unanswered?: boolean } = {};
+    const quotaMeta: { unanswered?: boolean; signedOut?: boolean } = {};
     const quota = quotaRead && this.quotaFn ? await this.readQuota(id, true, false, { stands: true, out: quotaMeta }).catch(() => null) : undefined;
-    if (localClaude(profile) && this.checks.get(id)?.state === "login") {
+    if (localClaude(profile) && quotaMeta.signedOut === true && this.checks.get(id)?.state === "login") {
       this.revoke(id, true);
       return;
     }
@@ -3628,7 +3628,7 @@ export class Accounts {
     id: string,
     afterReset: boolean,
     manual = false,
-    opts?: { stands?: boolean; out?: { unanswered?: boolean }; allowDisabled?: boolean },
+    opts?: { stands?: boolean; out?: { unanswered?: boolean; signedOut?: boolean }; allowDisabled?: boolean },
   ): Promise<ProfileQuota | null> {
     const busy = this.quotaBusy.get(id);
     if (busy && !afterReset) return Promise.resolve(this.quotas.get(id) ?? null);
@@ -3651,7 +3651,7 @@ export class Accounts {
   }
 
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
-  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }, allowDisabled = false): Promise<ProfileQuota | null> {
+  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean; signedOut?: boolean }, allowDisabled = false): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false && !allowDisabled) {
@@ -3720,7 +3720,10 @@ export class Accounts {
       if (!result) return this.quotas.get(id) ?? null;
       const { signedOut, unanswered, recheck, retryAfterMs, ...asked } = result;
       if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-      if (out) out.unanswered = unanswered === true;
+      if (out) {
+        out.unanswered = unanswered === true;
+        out.signedOut = signedOut === true;
+      }
       if (unanswered === true) this.noteQuotaUnanswered(id, this.background.now(), retryAfterMs, profile);
       else this.clearQuotaBackoff(id);
       // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by

@@ -435,3 +435,50 @@ test("recheckProfile skips redundant check(recheck=true) when Claude readQuota a
   assert.equal(checkCalls, 1, "recheckProfile must not call check(recheck=true) after Claude quota signedOut");
   assert.equal(accounts.health("cc").check?.state, "login");
 });
+
+test("recheckProfile still runs check to discover recovery when Claude was already in login state and quota succeeds or is skipped", async (t) => {
+  const checkCalls = new Map<string, number>();
+  const rig1 = makeRig(t, {
+    profiles: [{ id: "cc1", name: "Claude 1", runtime: "claude", home: "homes/cc1", access: { kind: "subscription" } }],
+    seedStatus: (store) => {
+      store.setProfileCheck("cc1", { state: "login", detail: "expired", models: null, checkedAt: 1000 });
+    },
+    check: async (req) => {
+      const id = req.profile?.id ?? "";
+      checkCalls.set(id, (checkCalls.get(id) ?? 0) + 1);
+      return { state: "ok", detail: "recovered", models: ["claude-opus-5-5"], checkedAt: rig1.now() };
+    },
+    quota: async () => ({
+      state: "ok",
+      windows: [{ label: "5h", usedPercent: 5, resetsAt: null }],
+      detail: null,
+      checkedAt: rig1.now(),
+    }),
+  });
+
+  await rig1.time.adjust(BASE);
+  assert.equal(rig1.accounts.health("cc1").check?.state, "login");
+  // Case 1: quota succeeds (not signedOut) -> check runs and recovers
+  await rig1.accounts.recheckProfile("cc1", false);
+  assert.ok((checkCalls.get("cc1") ?? 0) >= 1, "recheckProfile must run check when quota did not report signedOut");
+  assert.equal(rig1.accounts.health("cc1").check?.state, "ok", "cc1 recovered from login state");
+
+  // Case 2: quotaFn is null (readQuota skipped) -> check still runs and recovers
+  const rig2 = makeRig(t, {
+    profiles: [{ id: "cc2", name: "Claude 2", runtime: "claude", home: "homes/cc2", access: { kind: "subscription" } }],
+    seedStatus: (store) => {
+      store.setProfileCheck("cc2", { state: "login", detail: "expired", models: null, checkedAt: 1000 });
+    },
+    check: async (req) => {
+      const id = req.profile?.id ?? "";
+      checkCalls.set(id, (checkCalls.get(id) ?? 0) + 1);
+      return { state: "ok", detail: "recovered", models: ["claude-opus-5-5"], checkedAt: rig2.now() };
+    },
+    quota: null,
+  });
+  await rig2.time.adjust(BASE);
+  assert.equal(rig2.accounts.health("cc2").check?.state, "login");
+  await rig2.accounts.recheckProfile("cc2", false);
+  assert.equal(checkCalls.get("cc2") ?? 0, 1, "recheckProfile must run check when readQuota is skipped");
+  assert.equal(rig2.accounts.health("cc2").check?.state, "ok", "cc2 recovered from login state");
+});

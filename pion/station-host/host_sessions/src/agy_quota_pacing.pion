@@ -280,7 +280,8 @@ fn TokenQuotas::plan_claude_round(
       None => {
         if regular && !self.quota_backed_off(id, now) {
           let last = last_checked_at(id)
-          if last > 0L && now - last < CLAUDE_QUOTA_MIN_MS {
+          let age = now - last
+          if last > 0L && age >= 0L && age < CLAUDE_QUOTA_MIN_MS {
             due.set(id, claude_next_due_with(last, random()))
           } else if !self.quota_in_flight.contains(id) {
             batch.push(id)
