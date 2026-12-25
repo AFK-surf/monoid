@@ -3111,6 +3111,7 @@ let words_keys : String =
 "android-chat.composer.noFiles\u{1e}" +
 "android-chat.composer.noRecent\u{1e}" +
 "android-chat.composer.offline\u{1e}" +
+"android-chat.composer.recentReadFailed\u{1e}" +
 "android-chat.composer.restoring\u{1e}" +
 "android-chat.composer.send.failed\u{1e}" +
 "android-chat.file.allowInstall\u{1e}" +
@@ -8769,6 +8770,7 @@ let en_packed : String =
 "This version can't pick files on this device yet\u{1e}" +
 "This version can't read your recent photos yet\u{1e}" +
 "Can't reach the station right now. Showing previously loaded content; messages you send are delivered once it is reached.\u{1e}" +
+"Some selected photos could not be read. Select them again in Photos.\u{1e}" +
 "Restoring\u{1e}" +
 "Couldn't send: {error}\u{1e}" +
 "Allow {app} to install apps, then tap Install again\u{1e}" +
@@ -14415,6 +14417,7 @@ let ja_packed : String =
 "このバージョンでは、このデバイスでのファイル選択にまだ対応していません\u{1e}" +
 "このバージョンでは、最近の写真の読み込みにまだ対応していません\u{1e}" +
 "現在この station に接続できません。以前に読み込んだ内容を表示しています。送信したメッセージは再接続後に届きます。\u{1e}" +
+"選択した写真の一部を読み込めませんでした。「写真と動画」から選び直してください。\u{1e}" +
 "復元中\u{1e}" +
 "送信できませんでした：{error}\u{1e}" +
 "{app} にアプリのインストールを許可してから、もう一度「インストール」をタップしてください\u{1e}" +
@@ -20061,6 +20064,7 @@ let ko_packed : String =
 "이 버전에서는 아직 이 기기에서 파일을 선택할 수 없습니다\u{1e}" +
 "이 버전에서는 아직 최근 사진을 불러올 수 없습니다\u{1e}" +
 "지금은 이 station에 연결할 수 없습니다. 이전에 불러온 내용을 표시하며, 보낸 메시지는 연결되면 전달됩니다.\u{1e}" +
+"선택한 사진 중 일부를 읽을 수 없습니다. 사진 및 동영상에서 다시 선택하세요.\u{1e}" +
 "복원 중\u{1e}" +
 "보낼 수 없습니다: {error}\u{1e}" +
 "{app}의 앱 설치를 허용한 후 다시 설치를 탭하세요\u{1e}" +
@@ -25707,6 +25711,7 @@ let zh_packed : String =
 "这个版本在这台设备上还不能选文件\u{1e}" +
 "这个版本还不能读相册的最近照片\u{1e}" +
 "暂时连不上此 station：当前显示的是之前读取的内容，发出的消息会在连上后送达\u{1e}" +
+"部分所选照片无法读取，请从「照片和视频」重新选择。\u{1e}" +
 "正在还原\u{1e}" +
 "无法发送：{error}\u{1e}" +
 "允许 {app} 安装应用后，再次点击安装\u{1e}" +
@@ -31353,6 +31358,7 @@ let zh_tw_packed : String =
 "這個版本在這台裝置上還不能選取檔案\u{1e}" +
 "這個版本還不能讀取相簿的最近照片\u{1e}" +
 "暫時連不上此 station：目前顯示的是先前讀取的內容，傳出的訊息會在連上後送達\u{1e}" +
+"部分所選照片無法讀取，請從「照片和影片」重新選擇。\u{1e}" +
 "正在還原\u{1e}" +
 "無法傳送：{error}\u{1e}" +
 "允許 {app} 安裝應用程式後，再次點選安裝\u{1e}" +
