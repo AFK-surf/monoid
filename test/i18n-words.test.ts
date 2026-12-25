@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+// @ts-expect-error: the generators' own reading is plain JavaScript
+import { PACKAGES } from "../pion/app/scripts/word-tables.mjs";
 import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfC, literalsOfPion, literalsOfRust, literalsOfSwift, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
 
 function initTempGit(dir: string) {
@@ -250,12 +252,6 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
       `${app}sfbase/src/00_init_order.pion`,
       [
         'pub let read_only_words : String = "只读"',
-        "let words_keys : String =",
-        '"a.b\\u{1e}" +',
-        '""',
-        "let zh_packed : String =",
-        '"中文\\u{1e}" +',
-        '""',
         "pub let page_js : String =",
         "#|// 中文注释",
         "// non-ui: test that line numbers survive the blanking",
@@ -264,8 +260,9 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
         "",
       ].join("\n"),
     );
-    // (the web blocks are skipped in sfbase alone, a packed table in sfbase and settings alone)
-    write(`${app}settings/src/00_init_order.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', "pub let viz_css : String =", "#|中文", ""].join("\n"));
+    // (the web blocks are skipped in sfbase's 00_init_order alone, a packed table in both packages' words_tables alone)
+    write(`${app}sfbase/src/words_tables.pion`, ["let words_keys : String =", '"a.b\\u{1e}" +', '""', "let zh_packed : String =", '"中文\\u{1e}" +', '""', ""].join("\n"));
+    write(`${app}settings/src/words_tables.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', "pub let viz_css : String =", "#|中文", ""].join("\n"));
     write(`${app}sfpages/src/00_init_order.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', ""].join("\n"));
     // (a packed table in any other file is read, as the shape of one gen-carried does not write is)
     write(`${app}sfbase/src/broken.pion`, 'let ja_packed : String =\n"日\\u{1e}" +\nlet x = 1\n');
@@ -278,7 +275,7 @@ test("pion-app and pion-ui read what ships, blank what gen-carried writes, and c
     assert.equal(found.code, 1);
     const said = [...found.stderr.matchAll(/^\s*(\S+\.pion): (".*")$/gm)].map((m) => `${m[1]}: ${m[2]}`);
     assert.deepEqual(said, [
-      `${app}settings/src/00_init_order.pion: "中文"`,
+      `${app}settings/src/words_tables.pion: "中文"`,
       `${app}sfbase/src/00_init_order.pion: "只读"`,
       `${app}sfbase/src/00_init_order.pion: "尾巴"`,
       `${app}sfbase/src/broken.pion: "日\\\\u{1e}"`,
@@ -350,8 +347,7 @@ test("the gate's skipped shapes are what gen-carried.mjs writes", () => {
   const section = (name: string) => new RegExp(`const ${name} = \\[([\\s\\S]*?)\\n\\];?`).exec(gen)?.[1] ?? assert.fail(`no ${name}`);
   const langs = [...section("LANGS").matchAll(/\["(\w+)",/g)].map((m) => `${m[1]}_packed`);
   assert.deepEqual(langs, CARRIED_PACKED);
-  const packages = /const PACKAGES = \[([^\]]*)\]/.exec(gen)?.[1] ?? assert.fail("no PACKAGES");
-  assert.deepEqual([...packages.matchAll(/"packages\/(\w+)"/g)].map((m) => `${m[1]}/src/00_init_order.pion`), CARRIED_TABLE_FILES);
+  assert.deepEqual(PACKAGES.map((p: string) => `${p.replace("packages/", "")}/src/words_tables.pion`), CARRIED_TABLE_FILES);
   const web = [...section("WEB").matchAll(/\["(\w+)",/g)].map((m) => m[1]!);
   assert.deepEqual([...web, ...[...gen.matchAll(/block\("(\w+)"/g)].map((m) => m[1]!).filter((n) => !web.includes(n))], CARRIED_WEB);
 });

@@ -558,6 +558,7 @@ test("only the app path hints all critical boot files and never waits for a link
     { tag: "link", rel: "modulepreload", href: appFile("pion_mbcore_bridge.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pion_gpu_webgl2.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pdf_provider.mjs") },
+    { tag: "link", rel: "modulepreload", href: appFile("words.mjs") },
   ]);
   doc.head.appendChild = () => { throw new Error("no resource hints"); };
   assert.doesNotThrow(() => preloadApp(doc as unknown as Document));
@@ -1700,6 +1701,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   writeFileSync(join(dir, "pion_wasm_rt_web.mjs"), `export function createPionRuntime() { return { imports: {}, bindExports() {} }; }\n`);
   writeFileSync(join(dir, "pion_host_bridge.mjs"), `export function attachHostBridge() { return { enter(fn) { fn(); }, dead() { return null; } }; }\n`);
   writeFileSync(join(dir, "pion_mbcore_bridge.mjs"), `export function attachMbcoreBridge() {} export function carryAssets() {}\n`);
+  writeFileSync(join(dir, "words.mjs"), readFileSync(new URL("../pion/app/web/words.mjs", import.meta.url), "utf8"));
   writeFileSync(join(dir, "pdf_provider.mjs"), `export function createPdfProvider() { return {}; }\n`);
   writeFileSync(join(dir, "pion_gpu_webgl2.mjs"), `export function attachGpuBridge() { return { dispose() {} }; }\n`);
   const mod = await import(pathToFileURL(join(dir, "stillfail_web.mjs")).href) as {
@@ -1745,6 +1747,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
 
   const result = await mod.bootStillfail({
     wasmUrl: "https://app.example/mbui/stillfail_web.wasm?b=v1",
+    wordsText: "",
     fetchImpl: fakeFetch,
     retryDelays: [0, 0, 0, 0],
     stallMs: 5000,
@@ -1766,6 +1769,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   };
   await mod.bootStillfail({
     wasmUrl: "https://app.example/mbui/stillfail_web.wasm?b=v2",
+    wordsText: "",
     fetchImpl: async () => new Response(minimalWasm, {
       status: 200,
       headers: { "content-type": "application/wasm", "content-encoding": "br", "content-length": "10" },
@@ -1787,6 +1791,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   await assert.rejects(
     mod.bootStillfail({
       wasmUrl: "https://app.example/mbui/stillfail_web.wasm?b=v3",
+      wordsText: "",
       fetchImpl: async () => {
         linkFetches++;
         return new Response(minimalWasm, { status: 200, headers: { "content-type": "application/wasm" } });

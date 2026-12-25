@@ -527,6 +527,7 @@ export function preloadApp(doc = document): void {
     hint("pion_mbcore_bridge.mjs");
     hint("pion_gpu_webgl2.mjs");
     hint("pdf_provider.mjs");
+    hint("words.mjs");
   } catch {
     // The browser can refuse resource hints.
   }

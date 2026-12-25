@@ -35,7 +35,8 @@ pub fn language_said(src : Source) -> Unit {
 ///|
 /// The language and product named by a prefs value already read.
 pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  sf::set_language(if prefs is Some(_) { Some(settings::text(prefs, "lang")) } else { Option::None })
+  // (on the web said once its words are here)
+  sf::set_language(language_here(if prefs is Some(_) { Some(settings::text(prefs, "lang")) } else { Option::None }))
   // and the product the words name, its cloud's (still.fail, monoid)
   sf::set_product(settings::text(prefs, "product"))
   set_test_channel(if prefs is Some(_) { Some(settings::flag(prefs, "testChannel")) } else { Option::None })

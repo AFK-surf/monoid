@@ -279,6 +279,10 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/fetch-web-worker-deps.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/web-words.mjs",
+    "pion/app/scripts/word-tables.mjs",
+    "pion/app/packages/settings/src/words_fetched.pion",
+    "pion/app/packages/sfbase/src/words_fetched.pion",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
     "web/vendor/invar-wasm-delta.mjs",
     "web/src/app/boot-fetch.ts",

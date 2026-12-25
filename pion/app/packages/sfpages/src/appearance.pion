@@ -224,7 +224,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
           }, from=.Node(at), search=false)
           lang_presented.v = sf::last_presented()
         }
-      })
+      }, busy=fn() { sfbase::words_coming() })
     }
     // the window's zoom, picked beside its button
     // the window's zoom, picked beside its button

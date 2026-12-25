@@ -1,0 +1,130 @@
+// The words of the web's app, one language of them at a time: the wasm carries none of the tables in words_tables.pion
+// (a page has a size limit, and says one language), the page fetches the file of the one it says
+// (`/mbui/words-<lang>.txt`, pion/app/scripts/web-words.mjs) beside the wasm, and `main` runs once it is here. Another
+// language chosen is asked of the page (pion/app/web/words.mjs), and the app says what it said till the file came,
+// then changes at once, so no page is ever drawn with keys for words. Every other app: words_built_in.pion.
+
+import "codec"
+import "hostapi"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+
+extern "C" fn web_words_first() -> Ptr = "mb_stillfail_web_words_first"
+
+extern "C" fn web_words_file(lang : Ptr, lang_len : Int64) -> Ptr = "mb_stillfail_web_words_file"
+
+extern "C" fn web_words_want(lang : Ptr, lang_len : Int64) -> Unit = "mb_stillfail_web_words_want"
+
+///|
+// the language last asked for, first the page's own (what this browser said last, else its language), and below the one
+// said meanwhile
+// monoid-process-global: a tab's one app says one language
+let words_wanted : signals::Ref[String] = signals::ref_new("")
+
+///|
+// monoid-process-global: a tab's one app says one language
+let words_said : signals::Ref[String] = signals::ref_new("zh")
+
+///|
+// the language on its way ("" none), as it changes
+// monoid-process-global: a tab's one app says one language
+let words_on_way : signals::Signal[String] = signals::signal("")
+
+///|
+/// Where `lang`'s table is kept once it came.
+fn words_kept(lang : String) -> signals::Ref[Option[WordsTable]] {
+  match lang {
+    "en" => en_cache
+    "zh-TW" => zh_tw_cache
+    "ja" => ja_cache
+    "ko" => ko_cache
+    _ => zh_cache
+  }
+}
+
+///|
+/// This package's words in `lang` (@sf.language), none of them till they came (words_given).
+fn words_in(lang : String) -> WordsTable {
+  match words_kept(lang).v {
+    Some(t) => t
+    Option::None => lazy_words_table(signals::ref_new(Option::None), "", "")
+  }
+}
+
+///|
+/// `lang`'s file taken from the page and its tables kept: this package's keys and words, then settings', each ended by
+/// `\u{1d}` but the last. Whether the page had it.
+fn words_take(lang : String) -> Bool {
+  let p = web_words_file(str_data_ptr(lang), lang.length().to_int64())
+  let file = cstr_to_str(p)
+  ptr_free(p)
+  let parts = file.split("\u{1d}")
+  if parts.length() != 4 {
+    return false
+  }
+  let kept = words_kept(lang)
+  kept.v = Option::None
+  lazy_words_table(kept, parts[0], parts[1]) |> ignore
+  settings::words_given(lang, parts[2], parts[3])
+  true
+}
+
+///|
+/// The words the page fetched before `main`, taken before anything is said, and the ones it fetches later as they come
+/// (its "words" messages: `lang` came, or `failed` could not be fetched yet and is tried again by itself).
+pub fn words_begin() -> Unit {
+  let p = web_words_first()
+  let lang = cstr_to_str(p)
+  ptr_free(p)
+  words_said.v = lang
+  words_wanted.v = lang
+  words_take(lang) |> ignore
+  sf::set_language(Some(lang))
+  ui::on_message("words", fn(json, _) {
+    let said = match codec::parse_json(json) {
+      Ok(v) => Some(v)
+      Err(_) => Option::None
+    }
+    let came = settings::text(said, "lang")
+    let failed = settings::text(said, "failed")
+    if came != "" && words_take(came) {
+      if words_wanted.v == came {
+        words_on_way.set("")
+        words_said.v = came
+        sf::set_language(Some(came))
+      }
+      hostapi::request_frame()
+    } else if failed != "" && failed == words_on_way.untracked() {
+      toast_later(tr("web-pages.appearance.language.failed", args=[("language", tr("common.language." + failed))]))
+      hostapi::request_frame()
+    }
+  })
+}
+
+///|
+/// The language to say where the core says `said`: it, once its words are here (asked of the page if they are not), and
+/// what is said now till then (words_begin changes it as they come). With none said, the one asked last.
+fn language_here(said : Option[String]) -> Option[String] {
+  let want = match said {
+    Some("zh") | Some("zh-TW") | Some("en") | Some("ja") | Some("ko") => said.unwrap_or("")
+    _ => words_wanted.v
+  }
+  let here = words_kept(want).v is Some(_)
+  if words_wanted.v != want {
+    words_wanted.v = want
+    words_on_way.set(if here { "" } else { want })
+    web_words_want(str_data_ptr(want), want.length().to_int64())
+  }
+  if here {
+    words_said.v = want
+  }
+  Some(words_said.v)
+}
+
+///|
+/// Whether the words of the language chosen are still on their way: its row shows it.
+pub fn words_coming() -> Bool {
+  words_on_way.get() != ""
+}
