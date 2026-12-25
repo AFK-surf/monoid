@@ -40,14 +40,22 @@ export function useActionSaid<A = void, T = unknown>(say: (error: unknown) => vo
     running.current = true;
     setState((s) => ({ ...s, busy: true, error: null, arg }));
     const follows = () => (outlive ? active.current : mounted.current);
-    void latest.current.fn(arg).then((result) => {
+    let pending: Promise<T>;
+    try {
+      pending = Promise.resolve(latest.current.fn(arg));
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void pending.then((result) => {
+      running.current = false;
       if (mounted.current) setState((s) => ({ ...s, busy: false, error: null, arg, result }));
       if (follows()) latest.current.onDone?.(result, arg);
     }, (error: unknown) => {
+      running.current = false;
       const e = error instanceof Error ? error : new Error(String(error));
       if (mounted.current) setState((s) => ({ ...s, busy: false, error: e, arg }));
       if (follows()) latest.current.say(error);
-    }).finally(() => { running.current = false; });
+    });
   }, [active, outlive]);
   return { run, busy: state.busy, error: state.error, arg: state.arg, result: state.result };
 }
