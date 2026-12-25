@@ -12,6 +12,7 @@ import type { Held } from "../src/vault/keeper.ts";
 import { Proxy } from "../src/secret-run/proxy.ts";
 import { runWith } from "../src/vault/run.ts";
 import { makeCa, makeLeaf, pem } from "../src/secret-run/x509.ts";
+import { runAdminCli } from "../../bin/admin-cli.ts";
 import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
@@ -289,8 +290,9 @@ test("the station's admin works end-to-end through vault Proxy + runWith(mode: p
   }
 });
 
-// Every command of admin-cli.ts, run by Node and by the station against one cloud: the same exit code, the same bytes on
-// stdout and stderr, the same requests (method, path, key, headers, body) in the same order.
+// Every command of admin-cli.ts and of the station against one cloud: the same exit code, the same bytes on stdout and
+// stderr, the same requests (method, path, key, headers, body) in the same order. admin-cli.ts runs in this process (a
+// Node for each is seconds of this suite's time); as a program only where what is asked is what a process has.
 const adminTs = fileURLToPath(new URL("../../bin/admin-cli.ts", import.meta.url));
 const DAY = 86_400;
 
@@ -375,15 +377,21 @@ test("the station's admin says, exits and asks the cloud as admin-cli.ts does, c
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const cloud = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   let runs = 0;
-  const runOne = async (file: string, before: string[], argv: string[], env: (origin: string, dir: string) => Record<string, string>) => {
+  const runOne = async (program: string[] | null, argv: string[], env: (origin: string, dir: string) => Record<string, string>) => {
     const name = `r${++runs}`;
     const dir = join(root, name);
     mkdirSync(join(dir, "mesh"), { recursive: true });
     writeFileSync(join(dir, "mesh", "cloud.json"), JSON.stringify({ origin: `${cloud}/${name}//` }));
+    const given = { PATH: "", HOME: dir, TMPDIR: tmpdir(), STILLFAIL_CMD: "stillfail", STILLFAIL_DATA: dir, STILLFAIL_ADMIN_KEY: "k_ops", ...env(`${cloud}/${name}`, dir) };
+    if (!program) {
+      const said = { stdout: "", stderr: "" };
+      const code = await runAdminCli(argv, { stdout: (t) => void (said.stdout += t), stderr: (t) => void (said.stderr += t), env: given, argv0: "stillfail" });
+      return { code, ...said, asked: asked.get(name) ?? [] };
+    }
     const ran = await new Promise<Ran>((resolve, reject) => {
-      const child = spawn(file, [...before, ...argv], {
+      const child = spawn(program[0]!, [...program.slice(1), ...argv], {
         cwd: dir,
-        env: { PATH: "", HOME: dir, TMPDIR: tmpdir(), STILLFAIL_CMD: "stillfail", STILLFAIL_DATA: dir, STILLFAIL_ADMIN_KEY: "k_ops", ...env(`${cloud}/${name}`, dir) },
+        env: given,
         stdio: ["ignore", "pipe", "pipe"],
       });
       const out: Buffer[] = [];
@@ -395,12 +403,12 @@ test("the station's admin says, exits and asks the cloud as admin-cli.ts does, c
     });
     return { ...ran, asked: asked.get(name) ?? [] };
   };
-  const both = (argv: string[], env: (origin: string, dir: string) => Record<string, string>) =>
-    Promise.all([runOne(process.execPath, [adminTs], argv, env), runOne(binary!, ["admin"], argv, env)]);
+  const both = (argv: string[], env: (origin: string, dir: string) => Record<string, string>, asProgram = false) =>
+    Promise.all([runOne(asProgram ? [process.execPath, adminTs] : null, argv, env), runOne([binary!, "admin"], argv, env)]);
 
   const plain = () => ({});
   const key = (k: string) => () => ({ STILLFAIL_ADMIN_KEY: k });
-  type Case = [string[], (origin: string, dir: string) => Record<string, string>];
+  type Case = [string[], (origin: string, dir: string) => Record<string, string>, boolean?];
   const cases: Case[] = [
     ...[...words(READS), ...words(WRITES), ...words(REFUSED), []].map((argv): Case => [argv, plain]),
     ...[...words(READS), ...words(WRITES)].map((argv): Case => [["--json", ...argv], plain]),
@@ -410,11 +418,15 @@ test("the station's admin says, exits and asks the cloud as admin-cli.ts does, c
     [["whoami"], () => ({ STILLFAIL_ADMIN_KEY: "", STILLFAIL_SECRET: "k_secret" })],
     [["whoami", "--key", "k_a", "--key", "k_b"], plain],
     // whose cloud: --data over STILLFAIL_DATA, the last one given; the two variables; a path relative to where it is run
-    [["whoami", "--data", "/nowhere", "--data", "."], () => ({ STILLFAIL_DATA: "/nowhere" })],
+    [["whoami", "--data", "/nowhere", "--data", "."], () => ({ STILLFAIL_DATA: "/nowhere" }), true],
     [["whoami"], (origin) => ({ STILLFAIL_DATA: "/nowhere", STILLFAIL_ORIGIN: `${origin}/` })],
     [["whoami"], (origin) => ({ STILLFAIL_ORIGIN: "http://127.0.0.1:1", STILLFAIL_ADMIN_ORIGIN: origin })],
     // no proxy the environment names is asked for a plain http cloud
-    [["whoami"], () => ({ HTTP_PROXY: "http://127.0.0.1:1", http_proxy: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1" })],
+    [["whoami"], () => ({ HTTP_PROXY: "http://127.0.0.1:1", http_proxy: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1" }), true],
+    // its output, its exit code and its refusals as a program's
+    [["users", "list"], plain, true],
+    [["nope"], plain, true],
+    [["whoami"], key("k_wrong"), true],
   ];
   try {
     const differ: string[] = [];
@@ -435,7 +447,7 @@ test("the station's admin says, exits and asks the cloud as admin-cli.ts does, c
       [["--origin", "https://cloud.example.test", "whoami"], () => ({ HTTPS_PROXY: "http://person:pass-word@127.0.0.1:1" })],
     ];
     for (const [argv, env] of unreached) {
-      for (const ran of await both(argv, env)) {
+      for (const ran of await both(argv, env, true)) {
         assert.equal(ran.code, 1, argv.join(" "));
         assert.equal(ran.stdout, "");
         assert.match(ran.stderr, /^error: \S.*\n$/s);
