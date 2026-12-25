@@ -561,7 +561,8 @@ fn HistoriesStepper::collect_session_entries_with(
                       let ci = (miss_flags & 2) != 0
                       let ce = (miss_flags & 4) != 0
                       let na = (miss_flags & 8) != 0
-                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na) {
+                      let cs = (miss_flags & 16) != 0
+                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na, cs) {
                         Some(cnt) => {
                           self.fast_counted_lines = self.fast_counted_lines + 1
                           entry_idx = entry_idx + cnt

@@ -297,7 +297,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
     ([":1}"], false, "json structural :1} bypasses fast path"),
     (["a,b"], true, "normal word a,b uses fast path"),
     (["foo:"], true, "normal word foo: uses fast path"),
-    (["q/r"], false, "slash word bypasses fast path"),
+    (["q/r"], true, "slash word uses fast path"),
     (["\"quoted\""], false, "quote word bypasses fast path"),
     (["中文"], true, "safe non-ASCII uses fast path"),
   ]
