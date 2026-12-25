@@ -5598,3 +5598,217 @@ test "W101 R2: console_only station field, offline state, and ws_sync rollback s
   }
   if !(t_sync.audit() == []) { panic("W101 R2: rollback audit failed") }
 }
+
+///|
+test "profile account page waits instead of panicking when profileDetail is stale without profile" {
+  sfbase::profile_carried.clear()
+  let key = "sub:claude:main"
+  let cached_profile = settings::obj([
+    ("id", settings::str("cc")),
+    ("runtime", settings::str("claude")),
+    ("name", settings::str("Claude 主账号")),
+    ("email", settings::str("main@example.com")),
+    ("kindText", settings::str("订阅账号")),
+    ("planText", settings::str("Ultra")),
+    ("checkTone", settings::str("green")),
+    ("checkText", settings::str("订阅有效")),
+    ("check", settings::obj([("detail", settings::str("5 分钟前检查"))])),
+  ])
+  let cached_station = settings::obj([("station", settings::str("ws1/st1"))])
+  let cached_account = settings::obj([
+    ("key", settings::str(key)),
+    ("items", codec::Json::Array([
+      settings::obj([
+        ("station", settings::str("ws1/st1")),
+        ("profileId", settings::str("cc")),
+        ("role", settings::str("owner")),
+        ("title", settings::str("Willow")),
+        ("about", settings::str("订阅有效")),
+        ("online", codec::Json::True),
+        ("usable", codec::Json::True),
+        ("checkTone", settings::str("green")),
+      ]),
+    ])),
+  ])
+  let stale_empty = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("stale"))])
+  let stale_cached = settings::obj([
+    ("v", codec::Json::Number(1.0, Option::None)),
+    ("state", settings::str("stale")),
+    ("station", cached_station),
+    ("profile", cached_profile),
+    ("account", cached_account),
+  ])
+  let fresh_full = settings::obj([
+    ("v", codec::Json::Number(1.0, Option::None)),
+    ("state", settings::str("fresh")),
+    ("station", cached_station),
+    ("profile", cached_profile),
+    ("account", cached_account),
+  ])
+  let absent = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("absent"))])
+
+  // 1) Without a carried row: stale payload without profile waits instead of panicking or showing absent.
+  let phase = signals::signal(0)
+  let t = setting_tester(.ProfileAccount(key), 1280.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" {
+        let step = phase.get()
+        let v = match step {
+          0 => stale_empty
+          1 => stale_cached
+          2 => fresh_full
+          _ => absent
+        }
+        return sfbase::Topic::{ value: Some(v), version: step + 1, error: Option::None }
+      }
+      r
+    } }
+  })
+  if t.find("Profile 不存在") is Some(_) { panic("stale profileDetail without profile showed absent") }
+  if !(t.audit() == []) { panic("stale empty account audit: " + t.audit().join("; ")) }
+
+  // Cached stale payload renders the account right away while refresh settles.
+  phase.set(1)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("Willow") is Option::None {
+    panic("stale profileDetail with profile failed to render cached account")
+  }
+  if t.find("Profile 不存在") is Some(_) { panic("stale profileDetail with profile showed absent") }
+  if !(t.audit() == []) { panic("stale cached account audit: " + t.audit().join("; ")) }
+
+  // Fresh payload keeps rendering the account.
+  phase.set(2)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("Willow") is Option::None {
+    panic("fresh profileDetail failed to render account")
+  }
+
+  // Confirmed absent still shows the absent note.
+  phase.set(3)
+  t.frame()
+  if t.find("Profile 不存在") is Option::None { panic("absent profileDetail did not show absent note") }
+  if !(t.audit() == []) { panic("absent account audit: " + t.audit().join("; ")) }
+
+  // 2) With a carried row: stale payload without profile keeps the carried header.
+  let tc = setting_tester(.ProfileAccount(key), 1280.0, ready=fn() {
+    sfbase::profile_carry("", key, Some(cached_profile))
+  }, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" {
+        return sfbase::Topic::{ value: Some(stale_empty), version: 1, error: Option::None }
+      }
+      r
+    } }
+  })
+  if tc.find("Claude 主账号") is Option::None { panic("carried profile account lost title while stale") }
+  if tc.find("Profile 不存在") is Some(_) { panic("carried profile account showed absent while stale") }
+  if !(tc.audit() == []) { panic("carried stale account audit: " + tc.audit().join("; ")) }
+  sfbase::profile_carried.clear()
+}
+
+///|
+test "profile page waits instead of showing not found when profileDetail is stale without profile" {
+  sfbase::profile_carried.clear()
+  let stale_empty = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("stale"))])
+  let absent = settings::obj([("v", codec::Json::Number(1.0, Option::None)), ("state", settings::str("absent"))])
+  let phase = signals::signal(0)
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" {
+        let step = phase.get()
+        if step == 0 {
+          return sfbase::Topic::{ ..r, version: r.version + 1, value: Some(stale_empty) }
+        } else if step == 1 {
+          let cached = match r.value {
+            Some(codec::Json::Object(m)) => {
+              let out = m.copy()
+              out.set("state", settings::str("stale"))
+              Some(codec::Json::Object(out))
+            }
+            other => other
+          }
+          return sfbase::Topic::{ ..r, version: r.version + 2, value: cached }
+        } else if step == 2 {
+          return sfbase::Topic::{ ..r, version: r.version + 3 }
+        } else {
+          return sfbase::Topic::{ ..r, version: r.version + 4, value: Some(absent) }
+        }
+      }
+      r
+    } }
+  })
+
+  // 1) Without a carried row: stale payload without profile shows waiting skeleton, never notFound.
+  if t.find("找不到 ID 为 cc 的 Profile") is Some(_) {
+    panic("stale profileDetail without profile falsely showed notFound")
+  }
+  if t.find("Claude 主账号") is Some(_) {
+    panic("stale profileDetail without profile rendered full profile before data arrived")
+  }
+  if !(t.audit() == []) { panic("stale empty profile audit: " + t.audit().join("; ")) }
+
+  // Stale payload with cached profile renders the full profile right away.
+  phase.set(1)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("额度") is Option::None {
+    panic("stale profileDetail with profile failed to render cached profile")
+  }
+  if t.find("找不到 ID 为 cc 的 Profile") is Some(_) {
+    panic("stale profileDetail with profile showed notFound")
+  }
+  if !(t.audit() == []) { panic("stale cached profile audit: " + t.audit().join("; ")) }
+
+  // Fresh payload keeps rendering the profile.
+  phase.set(2)
+  t.frame()
+  if t.find("Claude 主账号") is Option::None || t.find("额度") is Option::None {
+    panic("fresh profileDetail failed to render profile")
+  }
+
+  // Confirmed absent still shows notFound.
+  phase.set(3)
+  t.frame()
+  if t.find("找不到 ID 为 cc 的 Profile") is Option::None {
+    panic("absent profileDetail did not show notFound")
+  }
+  if !(t.audit() == []) { panic("absent profile audit: " + t.audit().join("; ")) }
+
+  // 2) With a carried row: stale payload without profile shows the carried header, never notFound.
+  let carried_phase = signals::signal(0)
+  let carried_row = settings::obj([
+    ("id", settings::str("cc")),
+    ("runtime", settings::str("claude")),
+    ("name", settings::str("Claude 主账号")),
+    ("access", settings::obj([("kind", settings::str("subscription"))])),
+    ("kindText", settings::str("订阅账号")),
+    ("planText", settings::str("Ultra")),
+    ("checkTone", settings::str("green")),
+    ("checkLine", settings::str("订阅有效 · 5 分钟前检查")),
+  ])
+  let tc = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, ready=fn() {
+    sfbase::profile_carry("ws1/st1", "cc", Some(carried_row))
+  }, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      if name == "profileDetail" && carried_phase.get() == 0 {
+        return sfbase::Topic::{ ..r, version: r.version + 1, value: Some(stale_empty) }
+      }
+      r
+    } }
+  })
+  if tc.find("Claude 主账号") is Option::None { panic("carried profile lost header while stale") }
+  if tc.find("找不到 ID 为 cc 的 Profile") is Some(_) { panic("carried profile falsely showed notFound while stale") }
+  if tc.find("额度") is Some(_) { panic("carried profile rendered full body before data arrived") }
+  if !(tc.audit() == []) { panic("carried stale profile audit: " + tc.audit().join("; ")) }
+
+  carried_phase.set(1)
+  tc.frame()
+  if tc.find("额度") is Option::None || tc.find("星火助手") is Option::None {
+    panic("carried profile did not promote to full page once fresh")
+  }
+  if !(tc.audit() == []) { panic("carried fresh profile audit: " + tc.audit().join("; ")) }
+  sfbase::profile_carried.clear()
+}
