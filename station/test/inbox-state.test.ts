@@ -337,6 +337,9 @@ test("inbox-state ORSWOT: merging >64 live dots on one chat caps dots and assign
   assert.equal(kept.seq, 80);
   assert.deepEqual(merged.keptCtx, { devA: 40, devB: 40 }, "keptCtx preserves full causal context for dropped older dots");
   assert.equal(canonicalInboxState(inboxStateOf(merged)), canonicalInboxState(merged), "merged state passes inboxStateOf identically");
+  // (byte-for-byte parity with Pion station `inbox_state_test.pion` and Pion client-core `cc_inbox_state_test.pion`)
+  assert.equal(createHash("sha256").update(JSON.stringify(merged)).digest("hex"), "3807c946f935f3b63104b0d65ca60ba3dc009883a5f33f7fd11584073b936a46");
+  assert.equal(createHash("sha256").update(canonicalInboxState(merged)).digest("hex"), "b9a7e195cd7d733cc676b79f315178a3ed477636227fee37938f817b5022b86d");
 
   // 2. Commutativity, idempotence, and 3-way associativity hold under the 64-dot cap.
   assert.equal(canonicalInboxState(mergeInboxState(stateB, stateA, 0)), canonicalInboxState(merged));
@@ -345,10 +348,46 @@ test("inbox-state ORSWOT: merging >64 live dots on one chat caps dots and assign
   const right = mergeInboxState(stateA, mergeInboxState(stateB, stateC, 0), 0);
   assert.equal(left.kept?.["chat:1"]?.dots?.length, 64);
   assert.equal(canonicalInboxState(left), canonicalInboxState(right));
+  assert.equal(createHash("sha256").update(JSON.stringify(left)).digest("hex"), "17fd37a215a66c9c07ef710d99869846a708ad9c40c62e88cc0e3e21dfcc2519");
+  assert.equal(createHash("sha256").update(canonicalInboxState(left)).digest("hex"), "d7188f2910b59cd0fee193da30a4db4ee45cf3f92e2a4621b07216a82646df7d");
 
   // 3. Stale snapshot carrying only dropped older dots does not resurrect them (covered by keptCtx).
   const staleOld = mkState("devA", 10, 1000, 0);
   assert.equal(canonicalInboxState(mergeInboxState(merged, staleOld, 0)), canonicalInboxState(merged));
+
+  // 3b. Tie-breaker parity (same at, seq Some(0) > None, counter desc, actor desc) and dropping sole assigned dot omits assignedDots.
+  const tieDa: ([string, number, number] | [string, number, number, number])[] = [];
+  const tieAa: [string, number][] = [];
+  const tieDb: ([string, number, number] | [string, number, number, number])[] = [];
+  const tieAb: [string, number][] = [];
+  for (let i = 1; i <= 40; i++) {
+    tieDa.push(i <= 20 ? ["devA", i, 5000] : ["devA", i, 5000, i % 3]);
+    tieDb.push(i <= 20 ? ["devB", i, 5000] : ["devB", i, 5000, i % 3]);
+    if (i % 2 === 0) tieAa.push(["devA", i]);
+    if (i % 2 === 1) tieAb.push(["devB", i]);
+  }
+  const tieMerged = mergeInboxState(
+    st({ kept: { "chat:tie": { at: 5000, dots: tieDa, assignedDots: tieAa } }, keptCtx: { devA: 40 } }),
+    st({ kept: { "chat:tie": { at: 5000, dots: tieDb, assignedDots: tieAb } }, keptCtx: { devB: 40 } }),
+    0,
+  );
+  assert.equal(createHash("sha256").update(JSON.stringify(tieMerged)).digest("hex"), "a64221ee22ef527f418e9c684747d10d9a5b69b91b403fba821a749fdf903a49");
+  assert.equal(createHash("sha256").update(canonicalInboxState(tieMerged)).digest("hex"), "7622750c1cf2f29c448922696704929e1a8357206d720645df3642eea2f425e5");
+
+  const actMerged = mergeInboxState(
+    st({
+      kept: { "chat:actor": { at: 5000, dots: Array.from({ length: 33 }, (_, i) => ["devA", i + 1, 5000]), assignedDots: [["devA", 1]] } },
+      keptCtx: { devA: 33 },
+    }),
+    st({
+      kept: { "chat:actor": { at: 5000, dots: Array.from({ length: 32 }, (_, i) => ["devB", i + 1, 5000]) } },
+      keptCtx: { devB: 32 },
+    }),
+    0,
+  );
+  assert.equal(actMerged.kept?.["chat:actor"]?.assignedDots, undefined);
+  assert.equal(createHash("sha256").update(JSON.stringify(actMerged)).digest("hex"), "e86f49a1fdf24e7c592f79826d77d1ce2d439074734f82e1e70cb552fcaee40d");
+  assert.equal(createHash("sha256").update(canonicalInboxState(actMerged)).digest("hex"), "a3727969e5bbe9046ccdf2f34eabc79e7dcd23d5d991142a590ae82400e517cb");
 
   // 4. End-to-end route round-trip: PUT(A) -> PUT(B) -> GET must not wipe state as unreadable, and PUT(merged) returns 200.
   const { s, done } = makeStore();
