@@ -12,7 +12,7 @@ import { type Entry, endpointBytes, entryHash, signedBytes as lockBytes } from "
 import { TAG, newBoxPair, signedBytes, type KeyAsk, type Vault } from "../../../../station/test/support/vault/crypto.ts";
 import { VaultStore } from "../../../../station/test/support/vault/store.ts";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { Log, ed as movedEd, signed as movedSigned } from "../../../../station/test/lock-moved-world.ts";
+import { Log, ed as movedEd, signed as movedSigned } from "../../../../station/test/support/lock/moved-log.ts";
 import { LineReader, adminRaw, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
