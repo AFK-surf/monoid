@@ -5,8 +5,7 @@
 // A row's `ord` is a JSON number where it is a safe integer (a chat's is minus its last activity, in milliseconds),
 // else text: SQLite before 3.54 writes a JSON real in 15 digits, which loses a fraction's last ones, so it is written
 // in 17 (`printf('%!.17g')`) where those read back as exactly it, else NULL, and that row's `ord` read apart by its
-// key (`sql_chat_window_group_ord`). Far from 1 it is always read apart: there SQLite 3.51 may write 17 digits of the
-// next double and read them back as the first, so its own word that they are exact is none (sizes no chat's `ord` has).
+// key (`sql_chat_window_group_ord`). Text far from 1 is read apart too (`group_ord_said`).
 import "base_codec"
 import "shell"
 import "sql"
@@ -16,7 +15,7 @@ fn groups_json_folder(from : String) -> String {
   "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END ORDER BY ca DESC, th DESC, id DESC, station ASC) FROM (" +
   "SELECT k.station, k.id, k.pinned_at, k.last_active, " +
   "CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) " +
-  "WHEN abs(k.ord) BETWEEN 1e-9 AND 1e21 AND k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o, " +
+  "WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o, " +
   "k.ord = -k.last_active AND k.last_active <> 0 AS e, " +
   "coalesce(k.created_at, 0) AS ca, coalesce(k.thread, -1) AS th " + from + ")) FROM json_each(?1) AS g ORDER BY g.key"
 }
@@ -38,6 +37,14 @@ fn group_int64(j : base_codec::Json) -> Option[Int64] {
     }
     _ => None
   }
+}
+
+/// Whether an `ord` said in 17 digits is what its row holds. Far from 1 it may not be: there SQLite 3.51 can write the
+/// next double's digits and read them back as the first, so its own check that they are exact passes. (No chat's `ord`,
+/// milliseconds, is of such a size.)
+fn group_ord_said(d : Double) -> Bool {
+  let size = if d < 0.0 { 0.0 - d } else { d }
+  size >= 1.0e-9 && size <= 1.0e21
 }
 
 /// One row of a group's array, and whether its `ord` must be read apart: `[station, id, last_active]`, its `ord` minus
@@ -62,7 +69,7 @@ fn group_row(j : base_codec::Json) -> Option[(ChatWindowRow, Bool)] {
     match c[3] {
       base_codec::Json::Arr(xs) if xs.length() == 0 => (0.0 - last_active.to_double(), false)
       base_codec::Json::Num(d, repr) if repr.length() == 0 => (d, false)
-      base_codec::Json::Str(s) => match s.to_double() { Some(d) => (d, false); None => (0.0, true) }
+      base_codec::Json::Str(s) => match s.to_double() { Some(d) if group_ord_said(d) => (d, false); _ => (0.0, true) }
       _ => (0.0, true)
     }
   }
