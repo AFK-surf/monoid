@@ -1,0 +1,477 @@
+// A person going on in monoid with the account they have in still.fail, between two cores of hers on one device
+// (`handover_wire.pion`, `cc_handover_take.pion`, `cc_handover_give.pion`): what is signed and what of it is refused,
+// each step written down before the next, the person asked once and the sign-in approved once however it is cut short,
+// and never a device's id or key taken over.
+
+import "base_codec"
+import "form"
+import "lock"
+import "protocol"
+
+let HV_NOW : Int64 = 1000000L
+let HV_LOGIN : String = "loginloginloginloginloginloginloginloginlog"
+let HV_CHALLENGE : String = "challengechallengechallengechallengechallen"
+
+fn hv_must(cond : Bool, msg : String) -> Unit { if !cond { panic("check failed: " + msg) } }
+
+fn hv_times(s : String, n : Int) -> String {
+  let out : Array[String] = []
+  for _ in 0..<n { out.push(s) }
+  out.join("")
+}
+
+/// Two devices of alice's: still.fail's core on her own lock, monoid's with keys of its own on none.
+struct HvCase {
+  w : PtWorld
+  th : PlHost
+  nh : PlHost
+  chain : Array[form::Json]
+  intent : HandoverIntent
+  // (whether the person can really be asked, how often they were, and what refuses them)
+  mut can : Bool
+  mut cannot : String
+  mut asked : Int
+  mut refuse : Option[String]
+  // (each step as it was written, whether the next is)
+  steps : Array[String]
+  mut keeps : Bool
+  // (what the cloud says to each approval and each giving up, the last again)
+  mut approves : HandoverSaid
+  mut revokes : HandoverSaid
+  mut approvals : Int
+  mut givings_up : Int
+  mut stands : Bool
+  mut now : Int64
+  mut told : Array[HandoverOutcome]
+}
+
+fn hv_step(s : HandoverStep) -> String {
+  match s {
+    HandoverStep::Bound => "bound"
+    HandoverStep::Approving => "approving"
+    HandoverStep::Approved(_) => "approved"
+    HandoverStep::Signed => "signed"
+    HandoverStep::Revoking => "revoking"
+  }
+}
+
+fn hv_case(name : String, safe : Bool = true) -> HvCase {
+  let k = pt_keys()
+  let tp = lw_seed(801)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let (w, th, nh) = pp_world(name, [g], tp, lw_seed(802), safe=safe)
+  nh.base_seed = Some(k.n_base)
+  let c = HvCase::{
+    w, th, nh,
+    chain: [g],
+    intent: HandoverIntent::{ nonce: "0123456789abcdef0123456789abcdef", sub: "u-alice", email: "alice@example.com", channel: "beta", cloud_origin: "https://app.youdid.wtf", exp: HV_NOW + HANDOVER_INTENT_SECS },
+    can: true, cannot: "no_device_lock", asked: 0, refuse: None, steps: [], keeps: true,
+    approves: HandoverSaid::Done(HV_NOW + 300L), revokes: HandoverSaid::Done(0L), approvals: 0, givings_up: 0, stands: true, now: HV_NOW, told: [],
+  }
+  w.trusted.handover_host = Some(HandoverHost::{
+    strict_can: fn(k : (Result[Unit, String]) -> Unit) -> Unit { k(if c.can { Ok(()) } else { Err(c.cannot) }) },
+    unseal_strict: fn(_p : Option[(String, String)], _reason : String, _extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      c.asked += 1
+      match c.refuse {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
+      }
+      th.next += 1
+      th.seeds.set(th.next, th.seed)
+      k(Ok((th.next, [])))
+    },
+  })
+  c
+}
+
+/// The cloud's lock requests of still.fail answered: a read with the chain as it is, a write taken.
+fn hv_cloud(c : HvCase) -> Unit {
+  let cl = c.w.t_cloud
+  pt_settle(c.w.rt)
+  for _ in 0..<40 {
+    if cl.waiting() == 0 { break }
+    let (_, m, p, body) = cl.asked[cl.next]
+    if m == "GET" {
+      cl.reply(200, if p == PERSONAL_LOCK_PATH { lw_chain_json(c.chain) } else { lw_codec_entries(c.w.trusted) })
+    } else {
+      if p == PERSONAL_LOCK_PATH { for e in lw_posted_entries(body) { c.chain.push(e) } }
+      cl.reply(200, base_codec::json_obj([]))
+    }
+    pt_settle(c.w.rt)
+  }
+}
+
+fn lw_codec_entries(core : ClientCore) -> base_codec::Json { lw_chain_json(core.lock_kept_entries()) }
+
+fn hv_request(c : HvCase, exp : Int64 = HV_NOW + 600L, id : String = "00112233445566778899aabbccddeeff") -> (HandoverRequest, HandoverSigs) {
+  let out : Array[Option[Result[(HandoverRequest, HandoverSigs), protocol::CoreError]]] = [None]
+  c.w.fresh.handover_request_k(c.intent, HV_LOGIN, HV_CHALLENGE, id, "https://app.monoid.zone", exp, fn() -> Bool { true }, fn(r : Result[(HandoverRequest, HandoverSigs), protocol::CoreError]) -> Unit { out[0] = Some(r) })
+  pt_settle(c.w.rt)
+  match out[0] {
+    Some(Ok(x)) => x
+    Some(Err(e)) => panic("no request: " + e.code + " " + e.message)
+    None => panic("the request never made")
+  }
+}
+
+/// The request done from `step`, as a run after a stop does it: what the outcome was.
+fn hv_give(c : HvCase, r : HandoverRequest, step : HandoverStep = HandoverStep::Bound) -> String {
+  let from = c.told.length()
+  c.w.trusted.handover_give_k(HandoverRun::{
+    request: r,
+    email: c.intent.email,
+    step: step,
+    keep: fn(s : HandoverStep, k : (Bool) -> Unit) -> Unit {
+      if c.keeps { c.steps.push(hv_step(s)) }
+      k(c.keeps)
+    },
+    approve: fn(revoke : Bool, k : (HandoverSaid) -> Unit) -> Unit {
+      if revoke {
+        c.givings_up += 1
+        k(c.revokes)
+      } else {
+        c.approvals += 1
+        k(c.approves)
+      }
+    },
+    stands: fn() -> Bool { c.stands },
+    now_secs: fn() -> Int64 { c.now },
+  }, fn(o : HandoverOutcome) -> Unit { c.told.push(o) })
+  hv_cloud(c)
+  hv_must(c.told.length() <= from + 1, "one outcome alone")
+  hv_must(c.told.length() == from || c.th.seeds.length() == 0, "the key let go of")
+  if c.told.length() == from { return "none" }
+  match c.told[from] {
+    HandoverOutcome::Answered(a) => a.end.text()
+    HandoverOutcome::Later(_) => "later"
+    HandoverOutcome::Declined => "declined"
+    HandoverOutcome::Stopped => "stopped"
+  }
+}
+
+fn hv_answer(c : HvCase) -> HandoverAnswer {
+  match c.told[c.told.length() - 1] {
+    HandoverOutcome::Answered(a) => a
+    _ => panic("no answer")
+  }
+}
+
+/// Whether the request's device is on alice's own lock in still.fail, with its three keys.
+fn hv_on(c : HvCase, r : HandoverRequest) -> Bool {
+  match personal_check(c.w.trusted.personal_pinned(), "u-alice", c.w.trusted.verified_person_crypto()) {
+    Some(devs) => handover_on_person(devs.values(), r.base, r.key, r.sign_key) is HandoverOnLock::There
+    None => false
+  }
+}
+
+fn hv_done(c : HvCase) -> Unit {
+  c.w.trusted.stop()
+  c.w.fresh.stop()
+}
+
+test "handover: the request is signed by three keys, each field and each signature held to" {
+  let c = hv_case("hv-wire")
+  let (r, s) = hv_request(c)
+  hv_must(c.nh.asked.length() == 0, "a key made anew asks nobody")
+  hv_must(r.base == lw_pub_hex(c.w.k.n_base) && r.key == ed25519_key_id(lw_seed(802)) && r.sign_key == ed25519_key_id(c.w.k.n_sign), "this device's three keys")
+  hv_must(r.signed_by(s) && r.answers(c.intent), "signed, and of the intent")
+  let text = base_codec::json_stringify(r.to_json(s))
+  match handover_request_read(text) {
+    Some((r2, s2)) => hv_must(r2.same(r) && r2.signed_by(s2), "read back the same")
+    None => panic("not read back")
+  }
+  let changed = [
+    HandoverRequest::{ ..r, id: "ff112233445566778899aabbccddeeff" },
+    HandoverRequest::{ ..r, login: HV_CHALLENGE },
+    HandoverRequest::{ ..r, challenge: HV_LOGIN },
+    HandoverRequest::{ ..r, nonce: "ff23456789abcdef0123456789abcdef" },
+    HandoverRequest::{ ..r, sub: "u-bob" },
+    HandoverRequest::{ ..r, channel: "stable" },
+    HandoverRequest::{ ..r, cloud_origin: "https://other.example" },
+    HandoverRequest::{ ..r, base: lw_pub_hex(c.w.k.b_base) },
+    HandoverRequest::{ ..r, key: ed25519_key_id(lw_seed(803)) },
+    HandoverRequest::{ ..r, sign_key: ed25519_key_id(c.w.k.b_sign) },
+    HandoverRequest::{ ..r, label: "Another" },
+    HandoverRequest::{ ..r, exp: r.exp + 1L },
+  ]
+  for i in 0..<changed.length() { hv_must(!changed[i].signed_by(s) && !changed[i].same(r), "field " + i.to_string() + " changed") }
+  let zero = hv_times("00", 64)
+  hv_must(!r.signed_by(HandoverSigs::{ ..s, base: zero }), "the device's signature")
+  hv_must(!r.signed_by(HandoverSigs::{ ..s, person: zero }), "the person's")
+  hv_must(!r.signed_by(HandoverSigs::{ ..s, sign: zero }), "the signer's")
+  // (each stands for its own tag alone)
+  hv_must(!r.signed_by(HandoverSigs::{ base: s.sign, person: s.person, sign: s.base }), "signatures put in each other's place")
+  let twice = HandoverRequest::{ ..r, sign_key: r.key }
+  hv_must(handover_request_of(twice.to_json(s)).is_none(), "one key named twice")
+  hv_must(handover_request_read(text.replace("\"v\":1", "\"v\":2")).is_none(), "another version")
+  hv_must(handover_request_read("{}").is_none() && handover_request_read(hv_times("x", HANDOVER_MOST_BYTES + 1)).is_none(), "nothing of a request")
+  hv_done(c)
+}
+
+test "handover: an intent or an answer that is not whole is none, and times end" {
+  let c = hv_case("hv-forms")
+  let i = c.intent
+  match handover_intent_read(base_codec::json_stringify(i.to_json())) {
+    Some(x) => hv_must(x.nonce == i.nonce && x.email == i.email && x.exp == i.exp, "the intent read back")
+    None => panic("the intent not read back")
+  }
+  hv_must(handover_intent_of(HandoverIntent::{ ..i, channel: "dev" }.to_json()).is_none() && handover_intent_of(HandoverIntent::{ ..i, nonce: "x" }.to_json()).is_none(), "a channel or nonce that is none")
+  hv_must(handover_in_time(HV_NOW + 1L, 600L, HV_NOW) && !handover_in_time(HV_NOW, 600L, HV_NOW) && !handover_in_time(HV_NOW + 700L, 600L, HV_NOW), "over, and too far ahead")
+  let a = HandoverAnswer::{ id: i.nonce, nonce: i.nonce, end: HandoverEnd::Signed, sub: "u-alice", root: Some(hv_times("ab", 32)), by: hv_times("cd", 32), spaces: [HandoverSpace::{ ws: "w1", ok: false }] }
+  match handover_answer_read(base_codec::json_stringify(a.to_json())) {
+    Some(x) => hv_must(x.end is HandoverEnd::Signed && x.root == a.root && x.spaces.length() == 1 && !x.spaces[0].ok, "the answer read back")
+    None => panic("the answer not read back")
+  }
+  hv_must(handover_answer_of(HandoverAnswer::{ ..a, root: None }.to_json()).is_none() && handover_answer_of(HandoverAnswer::{ ..a, by: "" }.to_json()).is_none(), "one signed in names the lock and who approved")
+  hv_must(handover_answer_of(HandoverAnswer::{ ..a, end: HandoverEnd::Refused, root: None, by: "" }.to_json()).is_some(), "one refused names none")
+  hv_done(c)
+}
+
+test "handover: approved, signed on the person's lock and the workspace's, the person asked once" {
+  let c = hv_case("hv-whole")
+  let (r, _) = hv_request(c)
+  let end = hv_give(c, r)
+  hv_must(end == "signed", "signed: " + end + " " + c.steps.join(","))
+  hv_must(c.steps == ["approving", "approved", "signed"], "each step written: " + c.steps.join(","))
+  hv_must(c.asked == 1 && c.approvals == 1 && c.givings_up == 0 && c.th.asked.length() == 0, "asked once, approved once")
+  hv_must(hv_on(c, r), "on her own lock")
+  let a = hv_answer(c)
+  hv_must(a.root == c.w.trusted.personal_root() && a.by == c.w.trusted.device_id && a.id == r.id && a.nonce == r.nonce && a.sub == "u-alice", "the lock and who approved")
+  // (asked again wherever it was cut short: nobody asked, nothing signed again)
+  let len = c.chain.length()
+  for s in [HandoverStep::Approved(HV_NOW + 300L), HandoverStep::Signed] {
+    hv_must(hv_give(c, r, step=s) == "signed", "goes on from " + hv_step(s))
+  }
+  hv_must(hv_give(c, r, step=HandoverStep::Approving) == "signed" && c.approvals == 2, "an approval not heard of is asked again alone")
+  hv_must(c.asked == 1 && c.chain.length() == len, "nobody asked and nothing signed again")
+  hv_done(c)
+}
+
+test "handover: cut short once approved, the person is asked again and the cloud is not" {
+  let c = hv_case("hv-approved")
+  let (r, _) = hv_request(c)
+  hv_must(hv_give(c, r, step=HandoverStep::Approved(HV_NOW + 300L)) == "signed", "signed")
+  hv_must(c.asked == 1 && c.approvals == 0 && hv_on(c, r), "asked for the key alone")
+  hv_done(c)
+}
+
+test "handover: where the person cannot be asked, or says no, nothing is approved" {
+  let c = hv_case("hv-ask")
+  let (r, _) = hv_request(c)
+  c.can = false
+  hv_must(hv_give(c, r) == "fallback" && c.asked == 0, "no lock on the device")
+  c.can = true
+  c.refuse = Some("no_device_lock")
+  hv_must(hv_give(c, r) == "fallback" && c.asked == 1, "turned off meanwhile")
+  c.refuse = Some("user_cancelled")
+  hv_must(hv_give(c, r) == "declined" && c.asked == 2, "they said no")
+  hv_must(c.steps.length() == 0 && c.approvals == 0 && c.chain.length() == 1, "nothing written, approved or signed")
+  // (one approved before is given up)
+  hv_must(hv_give(c, r, step=HandoverStep::Approved(HV_NOW + 300L)) == "declined" && c.givings_up == 0, "no is theirs to change")
+  c.can = false
+  hv_must(hv_give(c, r, step=HandoverStep::Approved(HV_NOW + 300L)) == "refused" && c.givings_up == 1 && c.steps == ["revoking"], "given up first, then said")
+  hv_done(c)
+}
+
+test "handover: with no window in front to ask over, it is only not yet, and what was approved stands" {
+  let c = hv_case("hv-front")
+  let (r, _) = hv_request(c)
+  let later = fn(step : HandoverStep, what : String) -> Unit {
+    let end = hv_give(c, r, step=step)
+    hv_must(end == "later" && (match c.told[c.told.length() - 1] { HandoverOutcome::Later(why) => why == "not_in_front"; _ => false }), what + ": " + end)
+  }
+  c.can = false
+  c.cannot = "not_in_front"
+  later(HandoverStep::Bound, "looked at first")
+  later(HandoverStep::Approved(HV_NOW + 300L), "looked at first, approved")
+  hv_must(c.asked == 0, "nobody asked")
+  c.can = true
+  c.refuse = Some("not_in_front")
+  later(HandoverStep::Bound, "gone as they were asked")
+  later(HandoverStep::Approved(HV_NOW + 300L), "gone as they were asked, approved")
+  hv_must(c.asked == 2 && c.steps.length() == 0 && c.approvals == 0 && c.givings_up == 0 && c.chain.length() == 1, "nothing written, approved, given up or signed")
+  c.refuse = None
+  hv_must(hv_give(c, r, step=HandoverStep::Approved(HV_NOW + 300L)) == "signed" && c.approvals == 0, "asked again it goes on")
+  hv_done(c)
+}
+
+test "handover: signed already, a workspace that holds its id otherwise is told so and undoes nothing" {
+  let c = hv_case("hv-spaces")
+  let (r, _) = hv_request(c)
+  hv_must(hv_give(c, r) == "signed" && hv_on(c, r), "signed on her own lock")
+  // (cut short before the workspaces: by the next run hers follows her lock and holds monoid's id under another key)
+  let g = pt_genesis(c.w.k, PT_WS, [])
+  let bind = lw_entry(c.w.k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(c.chain[0])))]))
+  let other = lw_entry(c.w.k.a1_sign, PT_WS, 2, Some(lw_hash(bind)), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(r.base)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Old")), ("sign_key", lw_s(ed25519_key_id(lw_seed(821)))),
+  ]))
+  match c.w.trusted.apply_lock_chain([g, bind, other], lw_hash(g)) { Ok(_) => (); Err(e) => panic("chain: " + e) }
+  hv_must(c.w.trusted.personal_signs_bound(PT_WS).is_some(), "the workspace follows her lock")
+  let len = c.chain.length()
+  let from = c.w.t_cloud.asked.length()
+  let end = hv_give(c, r, step=HandoverStep::Signed)
+  let a = hv_answer(c)
+  hv_must(end == "signed" && c.givings_up == 0, "not given up: " + end)
+  hv_must(a.spaces.length() == 1 && a.spaces[0].ws == PT_WS && !a.spaces[0].ok, "the workspace told as it is")
+  hv_must(c.chain.length() == len, "nothing more on her own lock")
+  // (her phone, bound there and not on her own lock, is taken out as ever: nothing written names monoid)
+  for i in from..<c.w.t_cloud.asked.length() {
+    let (_, m, p, body) = c.w.t_cloud.asked[i]
+    hv_must(m == "GET" || !(body.contains(r.base) || body.contains(r.sign_key)), "nothing signed over it: " + p + " " + body)
+  }
+  // (not signed yet, the same workspace keeps it from going on; one being given up goes on being so, whatever they hold)
+  hv_must(hv_give(c, r, step=HandoverStep::Approved(HV_NOW + 300L)) == "refused" && c.givings_up == 1, "approved alone: given up")
+  hv_must(hv_give(c, r, step=HandoverStep::Revoking) == "refused" && c.givings_up == 2, "given up again")
+  hv_done(c)
+}
+
+test "handover: what the cloud says of the approval" {
+  let c = hv_case("hv-said")
+  let (r, _) = hv_request(c)
+  let says : Array[(HandoverSaid, String)] = [
+    (HandoverSaid::Used, "signed_in_only"),
+    (HandoverSaid::Gone, "refused"),
+    (HandoverSaid::Cancelled, "refused"),
+    (HandoverSaid::Unauthorized, "fallback"),
+    (HandoverSaid::NotApprover, "fallback"),
+    (HandoverSaid::Refused("sessions_full"), "fallback"),
+    (HandoverSaid::Unanswered("offline"), "later"),
+  ]
+  for x in says {
+    c.approves = x.0
+    let end = hv_give(c, r, step=HandoverStep::Approving)
+    hv_must(end == x.1, "said " + end + ", not " + x.1)
+  }
+  hv_must(c.chain.length() == 1 && c.asked == 0, "nothing signed")
+  hv_done(c)
+}
+
+test "handover: too late to sign, it is given up, and nobody is told before the cloud said so" {
+  let c = hv_case("hv-late")
+  let (r, _) = hv_request(c)
+  c.now = HV_NOW + 290L
+  c.revokes = HandoverSaid::Unanswered("offline")
+  hv_must(hv_give(c, r, step=HandoverStep::Approved(HV_NOW + 300L)) == "later" && c.steps == ["revoking"], "not said yet")
+  hv_must(hv_give(c, r, step=HandoverStep::Revoking) == "later" && c.givings_up == 2, "asked again")
+  c.revokes = HandoverSaid::Used
+  hv_must(hv_give(c, r, step=HandoverStep::Revoking) == "signed_in_only", "taken before it was given up")
+  hv_must(hv_answer(c).root == c.w.trusted.personal_root(), "the lock to be let in to named")
+  c.revokes = HandoverSaid::Done(0L)
+  hv_must(hv_give(c, r, step=HandoverStep::Revoking) == "refused", "given up")
+  hv_must(c.chain.length() == 1 && c.asked == 0, "nothing signed")
+  hv_done(c)
+}
+
+test "handover: a step not written, or another account or intent, goes no further" {
+  let c = hv_case("hv-stop")
+  let (r, _) = hv_request(c)
+  c.keeps = false
+  hv_must(hv_give(c, r) == "later" && c.approvals == 0, "not written, not approved")
+  c.keeps = true
+  c.stands = false
+  hv_must(hv_give(c, r) == "stopped", "another intent")
+  c.stands = true
+  hv_must(hv_give(c, HandoverRequest::{ ..r, sub: "u-bob" }) == "stopped", "another account")
+  hv_must(c.chain.length() == 1 && c.approvals == 0, "nothing approved or signed")
+  hv_done(c)
+}
+
+fn hv_person(id : String, key : String, sign_key : Option[String]) -> lock::PersonDevice {
+  let entry = lw_entry(lw_seed(801), "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("device", form::Json::Obj(match sign_key {
+      Some(s) => [("key", lw_s(ed25519_key_id(lw_seed(801)))), ("id", lw_s(id)), ("label", lw_s("D")), ("sign_key", lw_s(s))]
+      None => [("key", lw_s(ed25519_key_id(lw_seed(801)))), ("id", lw_s(id)), ("label", lw_s("D"))]
+    })),
+  ]))
+  match lock::fold_person([entry], "u-alice", native_lock_crypto()) {
+    Ok(p) => lock::PersonDevice::{ ..p.devices.values()[0], key: key }
+    Err(e) => panic(lock::error_msg(e))
+  }
+}
+
+test "handover: beside whom a device may stand on the person's lock" {
+  let id = lw_pub_hex(lw_seed(810))
+  let id2 = lw_pub_hex(lw_seed(811))
+  let k1 = ed25519_key_id(lw_seed(812))
+  let k2 = ed25519_key_id(lw_seed(813))
+  let s1 = ed25519_key_id(lw_seed(814))
+  let s2 = ed25519_key_id(lw_seed(815))
+  let word = fn(d : lock::PersonDevice) -> String { match handover_on_person([d], id, k1, s1) { HandoverOnLock::Free => "free"; HandoverOnLock::There => "there"; HandoverOnLock::Conflict => "conflict" } }
+  hv_must(word(hv_person(id2, k2, Some(s2))) == "free", "none of the three")
+  hv_must(word(hv_person(id, k1, Some(s1))) == "there", "all three")
+  let others = [(id, k2, Some(s2)), (id2, k1, Some(s2)), (id2, k2, Some(s1)), (id, k1, Some(s2)), (id, k1, None), (id, k2, Some(s1)), (id2, k1, Some(s1))]
+  for i in 0..<others.length() { hv_must(word(hv_person(others[i].0, others[i].1, others[i].2)) == "conflict", "one or two of them: " + i.to_string()) }
+}
+
+test "handover: another device of hers with this id, there before or come while it is signed, is left as it is" {
+  let c = hv_case("hv-conflict")
+  let (r, _) = hv_request(c)
+  // (monoid's id under another key of the person's, put there by another way)
+  let other = lw_entry(c.th.seed, "person:u-alice", 1, Some(lw_hash(c.chain[0])), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(820)))), ("id", lw_s(r.base)), ("label", lw_s("Old")),
+  ]))
+  // (the cloud has it only by the time still.fail signs)
+  c.w.trusted.handover_give_k(HandoverRun::{
+    request: r, email: "", step: HandoverStep::Bound,
+    keep: fn(s : HandoverStep, k : (Bool) -> Unit) -> Unit { c.steps.push(hv_step(s)); k(true) },
+    approve: fn(revoke : Bool, k : (HandoverSaid) -> Unit) -> Unit {
+      if revoke { c.givings_up += 1 } else { c.approvals += 1 }
+      k(HandoverSaid::Done(HV_NOW + 300L))
+    },
+    stands: fn() -> Bool { true }, now_secs: fn() -> Int64 { HV_NOW },
+  }, fn(o : HandoverOutcome) -> Unit { c.told.push(o) })
+  let cl = c.w.t_cloud
+  let mut met = false
+  for _ in 0..<40 {
+    pt_settle(c.w.rt)
+    if cl.waiting() == 0 { break }
+    let (_, m, _, _) = cl.asked[cl.next]
+    if m == "POST" && !met {
+      met = true
+      c.chain.push(other)
+      cl.reply(409, lw_conflict("lock_conflict", c.chain))
+    } else if m == "GET" {
+      cl.reply(200, lw_chain_json(c.chain))
+    } else {
+      panic("signed over another device")
+    }
+  }
+  hv_must(met && c.told.length() == 1 && hv_answer(c).end is HandoverEnd::Refused, "met as it was signed: given up")
+  hv_must(c.givings_up == 1 && c.chain.length() == 2 && !hv_on(c, r), "nothing signed over it")
+  // (there from the start: said before anybody is asked)
+  let asked = c.asked
+  hv_must(hv_give(c, r) == "fallback" && c.asked == asked, "nobody asked")
+  hv_done(c)
+}
+
+test "handover: monoid writes the lock's root down once, begins none of its own while it is not, and takes the lock it is told" {
+  let c = hv_case("hv-join")
+  let (r, _) = hv_request(c)
+  hv_must(hv_give(c, r) == "signed", "signed")
+  let a = hv_answer(c)
+  let fresh = c.w.fresh
+  let joined = fn() -> Result[Unit, String] {
+    let out : Array[Option[Result[Unit, String]]] = [None]
+    fresh.handover_join_k(a.root.unwrap_or(""), a.by, fn(x : Result[Unit, String]) -> Unit { out[0] = Some(x) })
+    pt_settle(c.w.rt)
+    match out[0] { Some(x) => x; None => panic("the join never said") }
+  }
+  fresh.handover_sync_blocked = true
+  let asked = c.w.n_cloud.asked.length()
+  fresh.personal_read_soon(None)
+  pt_settle(c.w.rt)
+  hv_must(c.w.n_cloud.asked.length() == asked, "nothing read while it is shut")
+  c.nh.fail_writes.push(personal_join_roots_key("u-alice"))
+  hv_must(joined().is_err() && fresh.lock_writes.personal.join_roots.is_none(), "not written: not joined")
+  hv_must(joined().is_ok() && c.nh.kv.get(personal_join_roots_key("u-alice")).is_some(), "tried again: written")
+  fresh.handover_sync_blocked = false
+  fresh.personal_read_soon(None)
+  pp_cloud_says(c.w, c.chain)
+  hv_must(fresh.personal_standing() == "member" && fresh.personal_root() == a.root, "on her lock: " + fresh.personal_standing())
+  hv_must(joined().is_ok(), "pinned already: nothing to write")
+  for q in c.w.n_cloud.asked { hv_must(q.1 == "GET", "no lock begun") }
+  hv_done(c)
+}

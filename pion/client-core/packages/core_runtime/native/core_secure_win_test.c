@@ -10,7 +10,7 @@
 //      changed, a directory, its key not had from `Local State`) fails the call, never none; one kept with the other
 //      `user` is none.
 //   4. a person asked with none of this process's windows in front: no prompt where Windows says Hello is surely not
-//      set up (DPAPI alone), not_in_front where it is or Windows could not be asked.
+//      set up (DPAPI alone), not_in_front where it is or Windows could not be asked; asked strictly, refused either way.
 // clang -O2 -Wall -Wextra -Werror -I host -I pion/base/packages/shell/native core_secure_win_test.c
 //   -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject
 static void (*before_write_back)(void);
@@ -367,15 +367,19 @@ int main(void) {
   //    not_in_front); set up, or Windows not to be asked (both 0), not_in_front, never a prompt over another's window
   front_none = 1;
   absent_said = 1;
-  CHECK(person_ask("test") == NULL, "no Hello set up, no window in front: not refused");
+  CHECK(person_ask("test", 0) == NULL, "no Hello set up, no window in front: not refused");
+  const char *strict = person_ask("test", 1);
+  CHECK(strict && strcmp(strict, "not_in_front") == 0, "strict, no Hello set up: never let through unasked: %s", strict ? strict : "(none)");
   absent_said = 0;
-  const char *away = person_ask("test");
+  const char *away = person_ask("test", 0);
   CHECK(away && strcmp(away, "not_in_front") == 0, "Hello set up or not known, no window in front: %s", away ? away : "(none)");
   // (the runner's own answer: an absent Hello asks nothing; any other is not_in_front)
   absent_said = -1;
-  const char *own = person_ask("test");
+  const char *own = person_ask("test", 0);
   CHECK(win_hello_definitely_no_lock() ? own == NULL : (own && strcmp(own, "not_in_front") == 0), "as Windows says: %s", own ? own : "(none)");
   front_none = 0;
+  const char *can = win_hello_check(), *can_strict = person_cannot(1);
+  CHECK(can ? can_strict && strcmp(can_strict, can) == 0 : can_strict == NULL, "strict: whether they can be asked is what Hello says: %s", can_strict ? can_strict : "(none)");
 #else
   (void)front_none;
   (void)absent_said;

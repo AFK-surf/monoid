@@ -246,6 +246,7 @@ fn sync_mem_accounts_from_list(
     }
   }
   let dev = slot_dev(sess)
+  handover_accounts_moved(dev, before)
   if added && dev.comma.is_none() {
     dev.core.push_accounts_changed()
   }

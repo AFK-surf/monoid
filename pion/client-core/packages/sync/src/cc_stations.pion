@@ -969,6 +969,9 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
+  if self.handover_sync_blocked {
+    return
+  }
   self.live = true
   self.run_epoch += 1L
   // (rows a read asked in a run that ended before its station took it showed read: put back as the station took it)

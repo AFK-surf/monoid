@@ -431,6 +431,7 @@ final class CoreHost {
     //   secure.get {key, user, reason} → {} + the bytes, or {none: true};
     //   secure.getMany {keys, user, reason} → {sizes} + concatenated bytes (-1 where absent);
     //   secure.set {key, user} + the bytes → {}; secure.delete {key} → {}; secure.ask {reason} → {} once the person said yes.
+    //   secure.canAsk → {} where secure.ask can ask them (a screen lock is set), nobody asked.
     // `user: false`: each value a file of <data>/secure (the key's UTF-8 in hex), sealed with AES-GCM under one key of
     // the Android Keystore (StrongBox where the phone has one), which never leaves it; the value's name is the cipher's
     // associated data, so one file can't stand in for another.
@@ -505,6 +506,11 @@ final class CoreHost {
         if (op.equals("secure.ask")) {
             if (!locked()) throw new SecureException("no_device_lock");
             ask(reason, null);
+            return new Answer("{}", null);
+        }
+        // whether they can be asked at all, asking nobody
+        if (op.equals("secure.canAsk")) {
+            if (!locked()) throw new SecureException("no_device_lock");
             return new Answer("{}", null);
         }
         if (op.equals("secure.getMany")) {

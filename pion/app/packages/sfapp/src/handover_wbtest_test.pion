@@ -1,0 +1,351 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "dmath"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// Going on in monoid with the account still.fail has (sfbase's handover.pion): what each app shows of it, what it tells
+// its host and what it does of what the host says, over the made-up core (sffixture's handover_fixture.pion). `can`: a
+// host that can do it.
+
+///|
+let handover_monoid : Array[(String, String)] = [("STILLFAIL_PRODUCT", "monoid")]
+
+///|
+fn handover_tester(calls : Array[Made], mode : String, w? : Double, h? : Double, platform? : Int, env? : Array[(String, String)], can? : Bool, answer? : (String) -> Option[Result[codec::Json, codec::Json]], over? : (String) -> Option[codec::Json]) -> ui::Tester {
+  let can = match can { Some(v) => v, None => true }
+  let answer = match answer { Some(f) => f, None => fn(_ : String) -> Option[Result[codec::Json, codec::Json]] { None } }
+  let over = match over { Some(f) => f, None => fn(_ : String) -> Option[codec::Json] { None } }
+  let env : Array[(String, String)] = match env { Some(v) => v, None => [] }
+  new_run()
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    match answer(name) {
+      Some(r) => done(r)
+      None => (base.call)(name, params, done)
+    }
+  }, topic_read: fn(name, params) {
+    let topic = base.topic(name, params).get().snapshot()
+    match over(name) {
+      Some(v) => sfbase::Topic::{ ..topic, value: Some(v) }
+      None => topic
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w.unwrap_or(390.0), h=h.unwrap_or(844.0), platform=platform.unwrap_or(2), env=env, begun=fn() {
+    let h = hostapi::host()
+    let said = h.app_said
+    h.app_said = fn(name) { if name == "handover.can" && can { "1" } else { said(name) } }
+  }, loc="src/sfapp/handover_wbtest.pion:41@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn handover_must(ok : Bool, what : String) -> Unit { if !ok { panic("handover: " + what) } }
+
+///|
+fn handover_last(t : ui::Tester, name : String) -> String {
+  let told = t.app_told(name)
+  if told.is_empty() { "none" } else { told[told.length() - 1] }
+}
+
+///|
+fn handover_says(t : ui::Tester, event : String, fields : Array[(String, String)]) -> Unit {
+  let all = [("event", settings::str(event))]
+  for f in fields { all.push((f.0, settings::str(f.1))) }
+  t.post("handover", settings::obj(all).stringify())
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "still.fail: 现在换 puts its account down for monoid, then opens it; a host or a version that cannot opens it alone" {
+  let calls : Array[Made] = []
+  let t = handover_tester(calls, "home-monoid-hint")
+  handover_must(t.find("聊天都在，登录一次就好。") is Some(_), "the card promises what was seen to work, no more")
+  t.click(.Button, label="现在换")
+  t.run_for(ui::move_most_ms)
+  let offers = named(calls, "handover.offer")
+  handover_must(offers.length() == 1 && settings::text(Some(offers[0].params), "account") == "u1", "the workspace's account offered once")
+  handover_must(handover_last(t, "handover.give") == "{\"intent\":\"{\\\"nonce\\\":\\\"n-1\\\"}\",\"id\":\"\"}", "the host keeps the intent: " + handover_last(t, "handover.give"))
+  handover_must(t.opened() == ["build.monoid.android.beta://back"], "monoid opened: " + t.opened().join(","))
+  // (not kept: opened all the same)
+  let refused = handover_tester([], "home-monoid-hint", answer=fn(name) { if name == "handover.offer" { Some(Ok(settings::obj([("ready", codec::Json::False), ("intent", codec::Json::Null)]))) } else { None } })
+  refused.click(.Button, label="现在换")
+  refused.run_for(ui::move_most_ms)
+  handover_must(handover_last(refused, "handover.give") == "" && refused.opened().length() == 1, "no intent, monoid opened")
+  // (a host that cannot; the released version, whatever its host; iOS and the web)
+  for case in [("home-monoid-hint", 2, false), ("home-monoid-hint-stable", 2, true), ("home-monoid-hint", 1, true), ("home-monoid-hint", 4, true)] {
+    let (mode, platform, can) = case
+    let calls : Array[Made] = []
+    let t = handover_tester(calls, mode, platform=platform, can=can)
+    t.click(.Button, label="现在换")
+    t.run_for(ui::move_most_ms)
+    handover_must(named(calls, "handover.offer").is_empty() && t.app_told("handover.give").is_empty() && t.opened().length() == 1, "opened alone: " + mode + " " + platform.to_string())
+  }
+}
+
+///|
+test "still.fail: 现在换 shows it is at work, and pressed meanwhile asks nothing more" {
+  let calls : Array[Made] = []
+  new_run()
+  let base = sffixture::fixture("home-monoid-hint")
+  let held : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "handover.offer" { held.v = Some(done) } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, begun=fn() {
+    let h = hostapi::host()
+    let said = h.app_said
+    h.app_said = fn(name) { if name == "handover.can" { "1" } else { said(name) } }
+  }, loc="src/sfapp/handover_wbtest.pion:106@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="现在换")
+  t.run_for(ui::move_most_ms)
+  handover_must(t.opened().is_empty(), "waits for what is written")
+  t.click(.Button, label="换到 monoid")
+  t.run_for(ui::move_most_ms)
+  handover_must(named(calls, "handover.offer").length() == 1, "asked once")
+  (collections::opt_unwrap(held.v))(Ok(settings::obj([("ready", codec::Json::True), ("intent", settings::str("i"))])))
+  t.run_for(ui::move_most_ms)
+  handover_must(t.opened().length() == 1, "then opened")
+}
+
+///|
+test "still.fail: a request the host brings is the core's to answer, each answer given under its own key" {
+  let calls : Array[Made] = []
+  let t = handover_tester(calls, "home-monoid-hint", answer=fn(name) { if name == "handover.receive" { Some(Ok(settings::obj([("answer", settings::str("a-1"))]))) } else { None } })
+  handover_says(t, "request", [("key", "k1"), ("request", "r-1")])
+  let got = named(calls, "handover.receive")
+  handover_must(got.length() == 1 && settings::text(Some(got[0].params), "request") == "r-1", "handed to the core")
+  handover_must(handover_last(t, "handover.answer") == "{\"key\":\"k1\",\"answer\":\"a-1\"}", "answered: " + handover_last(t, "handover.answer"))
+  let no = handover_tester([], "home-monoid-hint", answer=fn(name) { if name == "handover.receive" { Some(Err(settings::obj([("code", settings::str("handover_none")), ("message", settings::str("x"))]))) } else { None } })
+  handover_says(no, "request", [("key", "k2"), ("request", "r-2")])
+  handover_must(handover_last(no, "handover.answer") == "{\"key\":\"k2\",\"error\":\"handover_none\"}", "refused: " + handover_last(no, "handover.answer"))
+  // (monoid's own events mean nothing here)
+  handover_says(no, "intent", [("intent", "i")])
+  handover_says(no, "answer", [("answer", "a")])
+  handover_must(no.app_told("handover.ask").is_empty(), "never asks")
+}
+
+///|
+test "still.fail: monoid in, the card says so in the hint's place on every size; 继续用 lets it go for good" {
+  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0), (1280.0, 800.0, 3)] {
+    let (w, h, platform) = win
+    let at = dmath::format_double_shortest(w) + " " + platform.to_string()
+    let known = home_faults(w, h, platform, [])
+    let calls : Array[Made] = []
+    let t = handover_tester(calls, "home-monoid-moved", w=w, h=h, platform=platform)
+    handover_must(t.find("你已经换到 monoid") is Some(_) && t.query(.Button, label="现在换") is None, "moved: " + at)
+    handover_must(handover_last(t, "handover.give") == "", "nothing more kept for monoid: " + at)
+    let set = named(calls, "prefs.set")
+    handover_must(set.length() == 1 && settings::flag(Some(set[0].params), "monoidHintDismissed"), "the hint not shown again: " + at)
+    let faults = new_faults(t, known)
+    handover_must(faults.is_empty(), at + ": " + faults.join(" | "))
+    t.click(.Button, label="继续用 still.fail")
+    t.run_for(ui::move_most_ms)
+    handover_must(named(calls, "handover.confirmed").length() == 1 && t.find("你已经换到 monoid") is None && t.query(.Button, label="现在换") is None, "let go of: " + at)
+  }
+}
+
+///|
+test "still.fail: monoid says it is in once, however often it says so" {
+  let step = signals::signal("done")
+  let calls : Array[Made] = []
+  let t = handover_tester(calls, "home-monoid-hint", over=fn(name) {
+    if name == "handover" {
+      Some(settings::obj([("give", settings::obj([("step", settings::str(step.get())), ("id", settings::str("r-1")), ("intent", codec::Json::Null)])), ("take", codec::Json::Null)]))
+    } else {
+      None
+    }
+  })
+  handover_must(handover_last(t, "handover.give") == "{\"intent\":\"\",\"id\":\"r-1\"}", "the id alone once answered: " + handover_last(t, "handover.give"))
+  handover_says(t, "done", [("id", "r-2")])
+  handover_must(named(calls, "handover.confirmed").is_empty(), "another's is nothing")
+  handover_says(t, "done", [("id", "r-1")])
+  step.set("moved")
+  t.run_for(ui::move_most_ms)
+  handover_says(t, "done", [("id", "r-1")])
+  handover_must(named(calls, "handover.confirmed").length() == 1, "said to the core once")
+  handover_must(handover_last(t, "handover.give") == "", "the host lets go")
+}
+
+///|
+test "monoid: 接着用…的账号？ shows only where still.fail keeps one; 继续 hands the request over and waits; 用别的账号 is the sign-in's own" {
+  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0), (1280.0, 800.0, 3)] {
+    let (w, h, platform) = win
+    let at = dmath::format_double_shortest(w) + " " + platform.to_string()
+    let calls : Array[Made] = []
+    let t = handover_tester(calls, "monoid-carry", w=w, h=h, platform=platform, env=handover_monoid)
+    handover_must(t.app_told("handover.take") == [""], "still.fail looked at: " + at)
+    handover_must(t.find("接着用 still.fail 的账号？") is Some(_) && t.find("lin@example.com") is Some(_), "offered: " + at)
+    t.click(.Button, label="继续")
+    t.run_for(ui::move_most_ms)
+    handover_must(named(calls, "handover.continue").length() == 1 && t.app_told("handover.ask").length() == 1, "asked once: " + at)
+    // (put away in still.fail: 继续 is there again, nothing said)
+    handover_says(t, "failed", [("why", "user_cancelled")])
+    t.click(.Button, label="继续")
+    t.run_for(ui::move_most_ms)
+    handover_must(t.app_told("handover.ask").length() == 2, "asked again: " + at)
+    handover_says(t, "failed", [("why", "handover_timeout")])
+    handover_must(t.find("没连上 still.fail，打开它再试一次。") is Some(_), "said: " + at)
+    t.click(.Button, label="继续")
+    t.run_for(ui::move_most_ms)
+    handover_says(t, "answer", [("answer", "a-1")])
+    let got = named(calls, "handover.receive")
+    handover_must(got.length() == 1 && settings::text(Some(got[0].params), "answer") == "a-1", "the answer is the core's: " + at)
+    t.click(.Button, label="用别的账号登录")
+    t.run_for(ui::move_most_ms)
+    handover_must(t.find("接着用 still.fail 的账号？") is None, "passed over: " + at)
+    // (pressed again in still.fail: a new offer shows)
+    handover_says(t, "intent", [("intent", "i-2")])
+    handover_must(t.find("接着用 still.fail 的账号？") is Some(_), "a new press: " + at)
+  }
+  // (opened by itself: the sign-in page; a host that cannot, the same)
+  let plain = handover_tester([], "signin", env=handover_monoid)
+  handover_must(plain.find("接着用 still.fail 的账号？") is None, "opened by itself")
+  let cannot = handover_tester([], "monoid-carry", env=handover_monoid, can=false)
+  handover_must(cannot.find("接着用 still.fail 的账号？") is None && cannot.app_told("handover.take").is_empty(), "a host that cannot")
+}
+
+///|
+test "monoid: 没换成 leads back to still.fail; a root not written down keeps the app shut till it is, or signs out" {
+  let t = handover_tester([], "monoid-refused", env=handover_monoid)
+  handover_must(t.find("没换成") is Some(_), "refused")
+  t.click(.Button, label="打开 still.fail")
+  t.run_for(ui::move_most_ms)
+  handover_must(t.opened() == ["fail.still.android.beta://back"], t.opened().join(","))
+  let mac = handover_tester([], "monoid-refused", w=1280.0, h=800.0, platform=0, env=handover_monoid)
+  mac.click(.Button, label="打开 still.fail")
+  mac.run_for(ui::move_most_ms)
+  handover_must(mac.opened() == ["stillfail-beta://back"], mac.opened().join(","))
+  // (the released version: its own still.fail)
+  let released = fn(name : String) -> Option[codec::Json] { if name == "prefs" { Some(settings::obj([("testChannel", codec::Json::False)])) } else { None } }
+  let stable = handover_tester([], "monoid-unkept", env=handover_monoid, over=released)
+  handover_must(stable.find("还差一步没存好") is Some(_), "told whatever the switch says")
+  handover_must(handover_tester([], "monoid-carry", env=handover_monoid, over=released).find("接着用 still.fail 的账号？") is None, "nothing offered with the switch off")
+  for case in [(390.0, 2, "fail.still.android://back"), (1280.0, 3, "stillfail://back")] {
+    let (w, platform, link) = case
+    let t = handover_tester([], "monoid-refused", w=w, platform=platform, env=handover_monoid)
+    sfbase::set_test_channel(Some(false))
+    t.click(.Button, label="打开 still.fail")
+    t.run_for(ui::move_most_ms)
+    handover_must(t.opened() == [link], "the released one: " + t.opened().join(","))
+  }
+  let calls : Array[Made] = []
+  let u = handover_tester(calls, "monoid-unkept", env=handover_monoid)
+  handover_must(u.find("还差一步没存好") is Some(_) && u.app_told("handover.take").is_empty(), "nothing of the app shown, still.fail not asked")
+  u.click(.Button, label="再试一次")
+  u.run_for(ui::move_most_ms)
+  handover_must(named(calls, "handover.continue").length() == 1, "tried again")
+  u.click(.Button, label="退出登录")
+  u.run_for(ui::move_most_ms)
+  let out = named(calls, "auth.signOut")
+  handover_must(out.length() == 1 && settings::text(Some(out[0].params), "account") == "u1", "signed out of it")
+}
+
+///|
+test "monoid: 还差一步 asks once by itself and says where to look; 以后再说 leaves the waiting page as any device's" {
+  let calls : Array[Made] = []
+  let t = handover_tester(calls, "lock-monoid-half", env=handover_monoid)
+  handover_must(t.find("已经登录，还差一步") is Some(_), "the title")
+  handover_must(named(calls, "lock.pair").length() == 1, "asked once: " + named(calls, "lock.pair").length().to_string())
+  handover_must(t.find("无法发送批准请求") is None && t.find("输入你的受信任设备上显示的安全码") is Some(_), "the code is typed here")
+  t.click(.Button, label="以后再说")
+  t.run_for(ui::move_most_ms)
+  handover_must(named(calls, "handover.confirmed").length() == 1 && t.find("已经登录，还差一步") is None && t.query(.Button, label="以后再说") is None, "put off")
+  handover_must(named(calls, "lock.pair").length() == 1, "never asked again by itself")
+  let other : Array[Made] = []
+  let plain = handover_tester(other, "lock-waiting", env=handover_monoid)
+  handover_must(plain.find("等待批准此设备") is Some(_) && named(other, "lock.pair").is_empty(), "any other device asks nothing by itself")
+}
+
+///|
+test "monoid: in the person's lock, 换好了 is said, still.fail told and the core lets go" {
+  let calls : Array[Made] = []
+  let standing = signals::signal("outside")
+  let t = handover_tester(calls, "home", env=handover_monoid, over=fn(name) {
+    if name == "handover" {
+      Some(settings::obj([("give", codec::Json::Null), ("take", settings::obj([("step", settings::str("joined")), ("id", settings::str("r-1")), ("standing", settings::str(standing.get()))]))]))
+    } else {
+      None
+    }
+  })
+  handover_must(t.app_told("handover.done").is_empty(), "not before")
+  standing.set("member")
+  t.run_for(ui::move_most_ms)
+  handover_must(t.app_told("handover.done") == ["{\"id\":\"r-1\"}"] && named(calls, "handover.confirmed").length() == 1 && t.find("换好了") is Some(_), "over: " + t.app_told("handover.done").join(","))
+}
+
+///|
+/// Faults said without where their boxes stand: a line more above the six digits moves them down, and what they have
+/// on the waiting page already stays that page's own.
+fn handover_unplaced(faults : Array[String]) -> Array[String] {
+  collections::arr_map(faults, fn(f) {
+    let out = StringBuilder()
+    // (「(at 28,267 122×45)」: its place let go of, its size kept)
+    let mut placed = false
+    for word in aw_plain(f).split(" ") {
+      if !placed { out.write_string(word + " ") }
+      placed = word == "(at"
+    }
+    out.to_string()
+  })
+}
+
+///|
+/// `handover_tester` with what the core says of it come typed, as on a device: a value that tells nothing, `snap` found by it.
+fn handover_typed_tester(calls : Array[Made], mode : String, snap : core_bus::TypedHandoverView, env : Array[(String, String)]) -> ui::Tester {
+  let head = codec::Json::String("view of a handover")
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Handover(snap)) } else { None } }
+  handover_tester(calls, mode, env=env, over=fn(name) { if name == "handover" { Some(head) } else { None } })
+}
+
+///|
+test "each side come typed shows and tells its host the same" {
+  let was = sfbase::chats_typed_lookup.v
+  let none = core_bus::TypedHandoverView::{ give: None, take: None, shut: false, said: "" }
+  let give = core_bus::TypedHandoverGive::{ step: "", going: false, id: "", account: "u1", email: "lin@example.com", exp: 1796000000L, end: None, intent: Some("i-1") }
+  let take = core_bus::TypedHandoverTake::{ step: "offered", going: false, id: "", account: "u1", email: "lin@example.com", end: None, standing: "" }
+  let kept = handover_typed_tester([], "home-monoid-hint", core_bus::TypedHandoverView::{ ..none, give: Some(give) }, [])
+  handover_must(handover_last(kept, "handover.give") == "{\"intent\":\"i-1\",\"id\":\"\"}", "typed: the host keeps the intent: " + handover_last(kept, "handover.give"))
+  let moved = handover_typed_tester([], "home-monoid-hint", core_bus::TypedHandoverView::{ ..none, give: Some(core_bus::TypedHandoverGive::{ ..give, step: "moved", id: "r-1", intent: None }) }, [])
+  handover_must(handover_last(moved, "handover.give") == "" && moved.find("这里的东西都还在。") is Some(_), "typed: moved")
+  let carry = handover_typed_tester([], "monoid-carry", core_bus::TypedHandoverView::{ ..none, take: Some(take) }, handover_monoid)
+  handover_must(carry.find("接着用 still.fail 的账号？") is Some(_) && carry.find("lin@example.com") is Some(_), "typed: offered")
+  let refused = handover_typed_tester([], "monoid-refused", core_bus::TypedHandoverView::{ ..none, said: "refused" }, handover_monoid)
+  handover_must(refused.find("没换成") is Some(_), "typed: refused")
+  let unkept = handover_typed_tester([], "monoid-unkept", core_bus::TypedHandoverView::{ ..none, take: Some(core_bus::TypedHandoverTake::{ ..take, step: "signed_in" }), shut: true, said: "join" }, handover_monoid)
+  handover_must(unkept.find("还差一步没存好") is Some(_), "typed: not written down")
+  sfbase::chats_typed_lookup.v = was
+}
+
+///|
+test "its pages fit the narrowest phone, larger words and every language" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for scale in [1.0, 1.3] {
+      for mode in ["monoid-carry", "monoid-refused", "monoid-unkept", "lock-monoid-half"] {
+        let at = mode + " " + lang + " x" + dmath::format_double_shortest(scale)
+        // (what the page it stands beside has already is not this one's)
+        let known = {
+          let base = handover_tester([], if mode == "lock-monoid-half" { "lock-code" } else { "signin" }, w=320.0, h=568.0, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_LOCALE", lang)])
+          base.set_font_scale(scale)
+          base.run_for(ui::move_most_ms)
+          handover_unplaced(base.audit())
+        }
+        let again = handover_tester([], mode, w=320.0, h=568.0, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_LOCALE", lang)])
+        again.set_font_scale(scale)
+        again.run_for(ui::move_most_ms)
+        let faults = collections::arr_filter(handover_unplaced(new_faults(again, [])), fn(f) { !known.contains(f) })
+        handover_must(faults.is_empty(), at + ": " + faults.join(" | "))
+      }
+    }
+  }
+}

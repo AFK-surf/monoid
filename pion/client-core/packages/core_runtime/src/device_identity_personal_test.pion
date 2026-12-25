@@ -13,6 +13,8 @@ struct DpKeep {
   plain : Map[String, Bytes]
   mut ask : Result[Unit, String]
   mut asks : Int
+  /// Why the person cannot really be asked here (a strict read), None where they can.
+  mut strict_no : Option[String]
   mut sets : Int
   mut plain_err : Option[String]
   // (the id's write held until let go of)
@@ -22,7 +24,7 @@ struct DpKeep {
 }
 
 fn DpKeep::new() -> DpKeep {
-  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, sets: 0, plain_err: None, hold_plain: false, held: [], delete_err: None }
+  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, strict_no: None, sets: 0, plain_err: None, hold_plain: false, held: [], delete_err: None }
 }
 
 fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
@@ -83,6 +85,12 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
     delete_sealed: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.sealed.remove(key)
       k(Ok(()))
+    },
+    get_sealed_strict: fn(keys : Array[String], reason : String, k : (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit {
+      match self.strict_no {
+        Some(no) => k(Err(no))
+        None => (self.keep().get_sealed_many)(keys, reason, k)
+      }
     },
   }
 }

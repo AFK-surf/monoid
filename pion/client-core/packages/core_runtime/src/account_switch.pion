@@ -329,6 +329,7 @@ fn sign_out_found(
   withdraw_sign_out_k(sess, sub, fn() -> Unit {
     let _ = drain_and_emit(sess)
   })
+  handover_signing_out(sess, acct)
   cloud_logout_k(sess, acct.refresh, fn() -> Unit {
     let k_over = fn() -> Unit { sess.core.prereg_unblock(sub) }
     let dev = slot_dev(sess)

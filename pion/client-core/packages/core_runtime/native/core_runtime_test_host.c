@@ -661,6 +661,14 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
     secure_answer(id, "{}");
 }
 
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) {
+    pion_core_secure_ask(id, reason, reason_len);
+}
+
+void pion_core_secure_strict_can(int64_t id) {
+    secure_answer(id, "{}");
+}
+
 uint8_t *pion_core_secure_take(int64_t *out_len) {
     secure_answer_t *a = g_secure_head;
     if (a == NULL) {
