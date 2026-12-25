@@ -438,7 +438,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_pc_accounts.pion": 3,
   "packages/sync/src/cc_pc_settle.pion": 3,
   "packages/sync/src/cc_peek_readers.pion": 1,
-  "packages/sync/src/cc_profile_pace.pion": 13,
+  "packages/sync/src/cc_profile_pace.pion": 2,
   "packages/sync/src/cc_read_asked.pion": 3,
   "packages/sync/src/cc_said_mine.pion": 2,
   "packages/sync/src/cc_station_contact.pion": 1,

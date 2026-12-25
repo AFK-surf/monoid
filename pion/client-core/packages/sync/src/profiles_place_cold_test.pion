@@ -207,7 +207,7 @@ test "pace_compact_ok takes what decode_pace_compact takes, and nothing else" {
   }
 }
 
-test "a cold place reads every station's kept pace in one statement, the legacy rows in one more, none again" {
+test "a cold place reads what is kept packed in one statement, the bodies not packed in one, the legacy rows in one, none again" {
   let n = 12
   let per = 2
   let rt = effect::Runtime::new()
@@ -231,7 +231,7 @@ test "a cold place reads every station's kept pace in one statement, the legacy 
   for k in from..<s.ran.length() {
     if s.ran[k].contains("profile_pace") || s.ran[k].contains("profilePace") { pace_reads += 1 }
   }
-  ppc_must(pace_reads == 2, "the pace kept read in " + pace_reads.to_string() + " statements")
+  ppc_must(pace_reads == 3, "the pace kept read in " + pace_reads.to_string() + " statements")
   // (what each station holds is what `pace_held` reads of it alone)
   for i in 1..<(n + 1) {
     let a = pow_address(i)

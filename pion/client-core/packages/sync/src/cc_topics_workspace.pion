@@ -1290,7 +1290,9 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
   let said = self.overview_said(ws_scope)
   // (what is kept of every station's pace that none is held of yet, read at once: `pace_preload`)
   let raw = self.pace_preload_overview(ws_scope, stations)
+  let packed = pace_packed_of(raw)
   let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said, raw=Some(raw))
+  self.repack_pace_refused(packed, raw)
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::ProfilesOverview(pools)))
 }
 
