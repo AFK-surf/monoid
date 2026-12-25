@@ -28,7 +28,11 @@ export interface ChangelogEntry {
 export type ChangelogFix = { number: number; version: number; parts: Part[] };
 
 export function changelogFixesOf(entries: ChangelogEntry[]): ChangelogFix[] {
-  return entries.flatMap((e) => e.fixes.map((number) => ({ number, version: e.version, parts: e.parts })));
+  return entries.flatMap((e) =>
+    Array.isArray(e.fixes)
+      ? e.fixes.filter((n) => Number.isSafeInteger(n)).map((number) => ({ number, version: e.version, parts: e.parts }))
+      : [],
+  );
 }
 
 /** The build each part has out on a channel (0.1.<n>: n), null where there is none to read. still.fail cloud is the one deployed: all of it. */
@@ -210,7 +214,18 @@ async function read(bucket: Bucket, key: string, upstream?: string, failed: Fail
 export function parseChangelog(text: string | null): ChangelogEntry[] {
   try {
     const value = JSON.parse(text ?? "[]") as unknown;
-    return Array.isArray(value) ? (value as ChangelogEntry[]).filter((e) => Number.isSafeInteger(e?.version) && Array.isArray(e.text) && Array.isArray(e.parts)) : [];
+    if (!Array.isArray(value)) return [];
+    const out: ChangelogEntry[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const e = item as Record<string, unknown>;
+      if (!Number.isSafeInteger(e.version) || !Array.isArray(e.text) || !Array.isArray(e.parts)) continue;
+      const fixes = Array.isArray(e.fixes)
+        ? e.fixes.filter((n): n is number => Number.isSafeInteger(n))
+        : [];
+      out.push({ ...(e as unknown as ChangelogEntry), fixes });
+    }
+    return out;
   } catch {
     return [];
   }
@@ -241,7 +256,9 @@ async function entries(bucket: Bucket, key: string, failed: Failed = logged): Pr
 /** n of a version said as 0.<m>.<n> (or a bare n). */
 function build(said: unknown): number | null {
   const m = /^(?:0\.\d+\.)?(\d+)$/.exec(typeof said === "number" || typeof said === "string" ? String(said).trim() : "");
-  return m ? Number(m[1]) : null;
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) ? n : null;
 }
 const json = (text: string | null): Record<string, unknown> => {
   try {
@@ -252,14 +269,16 @@ const json = (text: string | null): Record<string, unknown> => {
 };
 
 export function parseReleased(station: string | null, android: string | null, mac: string | null, win: string | null, web: string | null): PlatformReleases {
+  const stationFeed = json(station);
+  const webFeed = json(web);
   const macos = build(json(mac).versionCode);
   const windows = build(json(win).versionCode);
   return {
-    station: build(json(station).build ?? json(station).version),
+    station: build(stationFeed.build) ?? build(stationFeed.version),
     android: build(json(android).versionCode),
     macos, windows,
     desktop: macos !== null && windows !== null ? Math.min(macos, windows) : null,
-    web: build(json(web).build ?? json(web).version),
+    web: build(webFeed.build) ?? build(webFeed.version),
   };
 }
 
