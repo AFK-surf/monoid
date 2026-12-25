@@ -342,6 +342,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   // notify S3, return workspaces to level, or schedule another pass (copies_pass.pion:122).
   c.workspaces.push("ws-stop")
   c.backup.s3.push(station_replica::NormalizedS3Target::{
+    ws: "ws-stop", legacy: true,
     include_attachments: true,
     id: "s3-1",
     name: "s3-1",

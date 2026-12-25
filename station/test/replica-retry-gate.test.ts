@@ -15,6 +15,8 @@ const PEER = "ws1\nstation:peer";
 
 /// The target both engines' tests take: its fingerprint is the same 64 hex digits in each.
 const target: NormalizedS3Target = {
+  ws: "ws1",
+  legacy: true,
   id: "r2",
   name: "R2",
   endpoint: "https://s3.example.com",

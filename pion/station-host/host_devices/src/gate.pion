@@ -173,7 +173,7 @@ fn gate_check_kind(
     Some(s) => s
     None => return Err("grant session does not exist")
   }
-  if live && session.archived_at != None {
+  if live && (!session.is_live_here() || store.is_session_handed_over(grant.session)?) {
     return Err("grant session is archived")
   }
   let session_ws = session.ws.unwrap_or(store.home_workspace)
@@ -389,7 +389,7 @@ pub fn gate_check_session_holders(
     Some(s) => s
     None => return Err("device session does not exist")
   }
-  if sinfo.archived_at != None {
+  if !sinfo.is_live_here() || store.is_session_handed_over(session)? {
     return Err("device session is archived")
   }
   let jobs = store.load_running_jobs()?

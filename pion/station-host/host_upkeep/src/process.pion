@@ -1,6 +1,7 @@
 import "host_shim"
 import "proc"
 import "host_runtime"
+import "station_sys"
 
 extern "C" fn upkeep_command_stdin(packed : Ptr, len : Int, argc : Int, stdin_path : Ptr, cancel : Int, timeout : Int, size : Ptr) -> Ptr
 extern "C" fn upkeep_git_query(packed : Ptr, len : Int, argc : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
@@ -50,6 +51,19 @@ fn git_query(args : Array[String], timeout : Int) -> Option[(Int, String)] {
   let text = bytes_from_ptr(p, n).to_string()
   ptr_free(p)
   Some((code, text))
+}
+
+// Low-priority where the machine has the tools: background work gives way to turns under way.
+fn background_argv(args : Array[String]) -> Array[String] {
+  let argv : Array[String] = []
+  if station_sys::os_name() == "linux" && stat("/usr/bin/ionice").kind != 0 {
+    for a in ["/usr/bin/ionice", "-c", "3"] { argv.push(a) }
+  }
+  if stat("/usr/bin/nice").kind != 0 {
+    for a in ["/usr/bin/nice", "-n", "10"] { argv.push(a) }
+  }
+  for a in args { argv.push(a) }
+  argv
 }
 
 pub fn command(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {

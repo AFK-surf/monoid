@@ -17,6 +17,7 @@ let RG_KEY : String = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1
 // The target both engines' tests take.
 fn rg_target() -> station_replica::NormalizedS3Target {
   station_replica::NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "r2", name: "R2", kind: "s3", endpoint: "https://s3.example.com", region: "us-east-1", bucket: "bucket-a", broker_domain: "", broker_token: "", prefix: "pfx/one",
     force_path_style: true, access_key_id: "AKIAEXAMPLE", secret_access_key: "secret-example", encryption_key: RG_KEY,

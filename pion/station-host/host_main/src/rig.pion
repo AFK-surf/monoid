@@ -339,7 +339,7 @@ fn serve_rig(
       Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) }
     }
   }
-  let plane = host_mesh::PlaneInbox::new()
+  let plane = host_mesh::PlaneInbox::new_unopened()
   let token = host_runtime::CancelToken::new()
   let shell_stop = host_runtime::CancelToken::new()
   let remoting_ready : Channel[Bool] = Channel::new(1)
@@ -468,7 +468,7 @@ fn serve_rig(
                 if i == 1 || (i == 0 && local_admin) {
                   register_devices_routes(w, routes, data, move door_devices, plane=Some(plane))
                 }
-                match host_http::serve_routes(w, None, token, fd, door, box, report, door_ready, routes, shown=shown) {
+                match host_http::serve_routes(w, None, token, fd, door, box, report, door_ready, routes, shown=shown, on_idle=rest_status_db(db, door)) {
                   Err(e) => { host_upkeep::station_log_error(w, "http", "rig http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
                   Ok(_) => ()
                 }

@@ -150,15 +150,6 @@ test "a list's panel as tall as what it holds, its share of the window the most 
 // where its words stand.
 
 ///|
-/// The corner rule's faults known in the context's dialog in a wide window's middle (Tester::corners_known), kept till
-/// the panels' layout is decided (the coordinator of the migration, 2026-11-12): its last row's ground under the hand or
-/// with the focus (choice_row_node's, 14 round) stands 16 in from the dialog's sides and 24 over its foot, in its 38
-/// corners, as far from neither edge as from the other, so no corner of it is concentric there (38 − 24 = 14 by its
-/// foot, 38 − 16 = 22 by its side). What would mend it: the row 16 over the foot too, its corner 22.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order_test.pion: context_corners_known
-
-///|
 test "an agent's context: how often its runtime session compacted it said over what can be done to it, the tile as it was; never yet, nothing" {
   let said = "当前会话已压缩 3 次"
   for mode in ["chat-agent-compacted", "chat-agent-context"] {
@@ -225,9 +216,6 @@ fn context_up(calls : Array[Made], platform? : Int, wide? : Bool, rest? : Bool) 
   open_fixture_over("chat-agent-unsaid", src)
   let (w, h) = if wide { (1200.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_asks_wbtest.mbt:127:11-127:89@stillfail")
-  if wide {
-    t.corners_known(context_corners_known)
-  }
   t.run_for(ui::move_most_ms)
   let tile = if t.find("压缩上下文") is Some(_) { "压缩上下文" } else { "上下文" }
   t.tap_text(tile)
@@ -373,8 +361,8 @@ test "an agent's context: its title over its rows, each row's note under its nam
     if screen.1 {
       // in the middle of the window: neither at its foot nor at its side
       if !(title.0 > 200.0 && title.0 < 800.0 && title.1 > 100.0 && title.1 < 500.0) { panic("assertion failed at chat_asks_wbtest.mbt:275: \{about}: \{repr_tuple([dmath::format_double_shortest(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3)])}") }
-      // (the corner rule's faults there, those known and no more: context_corners_known)
-      if !(collections::arr_map(t.corner_faults(), ui::corner_fault_unplaced) == collections::arr_map(context_corners_known, ui::corner_fault_unplaced)) { panic("assert_eq failed at chat_asks_wbtest.mbt:277: " + about) }
+      // (its last row concentric with its foot corners)
+      if !(t.corner_faults() == []) { panic("assert_eq failed at chat_asks_wbtest.mbt:277: " + about) }
     } else {
       // a sheet from the foot: its rows in the window's lower half
       if !(clear_note.1 > 422.0) { panic("assertion failed at chat_asks_wbtest.mbt:284: \{about}: \{repr_tuple([dmath::format_double_shortest(clear_note.0), dmath::format_double_shortest(clear_note.1), dmath::format_double_shortest(clear_note.2), dmath::format_double_shortest(clear_note.3)])}") }

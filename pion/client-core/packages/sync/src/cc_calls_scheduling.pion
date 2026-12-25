@@ -231,7 +231,7 @@ fn sched_answered(explain : Bool, station : String, a : base_codec::Json) -> bas
     }
   }
   if !explain {
-    return base_codec::json_obj([
+    let said = [
       ("supported", base_codec::json_bool(true)),
       ("station", base_codec::json_str(station)),
       ("epoch", match base_codec::json_get(a, "epoch") { Some(base_codec::Json::Num(n, raw)) => base_codec::Json::Num(n, raw); _ => base_codec::json_int(0) }),
@@ -239,7 +239,10 @@ fn sched_answered(explain : Bool, station : String, a : base_codec::Json) -> bas
       ("policy", obj("policy")),
       ("defaultPolicy", obj("defaultPolicy")),
       ("shadowStats", obj("shadowStats")),
-    ])
+    ]
+    // (whether the station would take a change from this member; one from before says nothing of it)
+    match base_codec::json_get(a, "canEdit") { Some(base_codec::Json::Bool(b)) => said.push(("canEdit", base_codec::json_bool(b))); _ => () }
+    return base_codec::json_obj(said)
   }
   let lines : Array[base_codec::Json] = []
   match base_codec::json_get(a, "lines") {

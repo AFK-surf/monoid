@@ -42,13 +42,13 @@ test("the_overview_says_what_is_on_and_graduated_features_on_every_channel", () 
   const beta = app("beta");
   const stable = app("stable");
   const before = app(null);
-  assert.deepEqual(GRADUATED_SAID, ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
-  assert.deepEqual(stationFeatures({}, beta), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "memberMentions"]);
-  assert.deepEqual(stationFeatures({}, stable), ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
-  assert.deepEqual(stationFeatures({}, before), ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
-  assert.deepEqual(stationFeatures({ updateChannel: "beta" }, stable), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "memberMentions"]);
-  assert.deepEqual(stationFeatures({}, beta, REGISTRY), ["sampleBeta", "terminal", "projects", "folders", "stationMove", "memberMentions"]);
-  assert.deepEqual(stationFeatures({}, stable, REGISTRY), ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(GRADUATED_SAID, ["terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
+  assert.deepEqual(stationFeatures({}, beta), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
+  assert.deepEqual(stationFeatures({}, stable), ["terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
+  assert.deepEqual(stationFeatures({}, before), ["terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
+  assert.deepEqual(stationFeatures({ updateChannel: "beta" }, stable), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
+  assert.deepEqual(stationFeatures({}, beta, REGISTRY), ["sampleBeta", "terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
+  assert.deepEqual(stationFeatures({}, stable, REGISTRY), ["terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"]);
 });
 
 test("an_experimental_feature_on_by_default_is_on_until_the_device_turns_it_off", () => {

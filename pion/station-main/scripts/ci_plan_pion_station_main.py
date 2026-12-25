@@ -227,6 +227,8 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/org-oneway-ctrl-relay.test.ts",
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
     "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
+    "pion/station-host/tests/e2e/lock-logins-parity.test.ts",
+    "pion/station-host/tests/e2e/profiles-residual-parity.test.ts",
 })
 
 # The real client core against the host (tests/e2e/core-station.test.ts in station-host-token): the core's own sources,
@@ -1334,6 +1336,8 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.test.mjs",
     "scripts/git-sparse-expand.test.mjs",
+    "scripts/host-sessions-guards.sh",
+    "scripts/host-sessions-made-with.sh",
     "scripts/github-ci-wait-test.sh",
     "scripts/helper-version.ts",
     "scripts/installers.ts",
@@ -1385,6 +1389,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
     "scripts/station-deltas.sh",
+    "scripts/ci-mac-state.sh",
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",

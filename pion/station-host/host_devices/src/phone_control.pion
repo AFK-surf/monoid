@@ -328,7 +328,7 @@ fn handle_open_phone_reverse_tunnel(
       Ok(None) => { let _ = reply.send(Err("grant session does not exist")); return }
       Err(e) => { let _ = reply.send(Err(e)); return }
     }
-    if sinfo.archived_at != None {
+    if !sinfo.is_live_here() || store.is_session_handed_over(g.session).unwrap_or(true) {
       let _ = reply.send(Err("grant session is archived"))
       return
     }
@@ -593,8 +593,8 @@ fn handle_phone_control_op(
       _ => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json("scope: hour, idle, eight or chat") }); return }
     }
     if scope_opt.is_some() {
-      match store.get_session_info(existing.session) {
-        Ok(Some(si)) if si.archived_at == None => ()
+      match store.session_is_live_here(existing.session) {
+        Ok(true) => ()
         _ => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json("the chat is archived") }); return }
       }
     }

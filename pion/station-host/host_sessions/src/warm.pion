@@ -62,7 +62,7 @@ fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
   for id in owner.left.keys() {
     let due = owner.left[id].due
     if due <= now {
-      if end_left_runner_hard(station_drivers::runners_dir(owner.data,"/"),id).is_ok() {
+      if end_left_on_actor(station_drivers::runners_dir(owner.data,"/"),id).kept().is_none() {
         owner.left_drop(id)
       } else {
         owner.keep_left(id, now + 1000L)
@@ -557,7 +557,7 @@ fn end_left_of(owner : TurnOwner, key : String) -> Unit {
   let now = owner.mono_ms()
   let mut all_ended = true
   for id in ids {
-    if end_left_runner_hard(runners,id).is_ok() { owner.left_drop(id) } else { owner.keep_left(id,now); all_ended = false }
+    if end_left_on_actor(runners,id).kept().is_none() { owner.left_drop(id) } else { owner.keep_left(id,now); all_ended = false }
   }
   // (no process of it left: no reopen owed)
   if all_ended && !owner.warm.contains(key) { let _ = owner.cmft.reopen_on_end.remove(key) }
@@ -601,9 +601,10 @@ fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners 
     LeftLink => false
     // Handshaking parent exited naturally before emitting `ready`: confirm child waited and no residual `.json`.
     NaturalEof => child_waited && end_left_runner_hard(runners, id).is_ok()
-    // Forced-killed a stuck non-ready parent: fail closed (`false`) so `owner.left` + disk scan catch any delayed `.json`.
+    // One that did not get ready was ended with its agent (`runner_spawn_attach`), or is not over yet: `false` either way,
+    // so `owner.left` and the disk scan look again. One of its id there now is an earlier start's, let be (Windows: its own).
     ForcedKill => {
-      let _ = end_left_runner_hard(runners, id)
+      if station_sys::os_name() == "win32" { let _ = end_left_runner_hard(runners, id) }
       false
     }
   }
@@ -687,7 +688,7 @@ fn end_foreign_runners(runners : String) -> Array[String] {
     let id = name.slice(0,name.length()-5)
     // (a person's terminal's is never an agent's: station_devices terminals, hub.ts `isTerminalRunner`)
     if id.starts_with("term-") || runner_kind_of_id(id).is_some() { continue }
-    if end_left_runner_hard(runners,id).is_err() { kept.push(id) }
+    if end_left_on_actor(runners,id).kept().is_some() { kept.push(id) }
   }
   kept
 }
@@ -844,7 +845,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
       match codex {
         Some(wanted) => match wanted.get(id) {
           Some(said) => owner.left_put(id,LeftRunner::{ due: until, key: "", agent: base_codec::json_stringify(said) })
-          None => if end_left_runner_hard(runners,id).is_err() { owner.keep_left(id, now) }
+          None => if end_left_on_actor(runners,id).kept().is_some() { owner.keep_left(id, now) }
         }
         // (not read: none ended, each kept for its time, whose unknown)
         None => owner.left_put(id,LeftRunner::{ due: until, key: "", agent: "" })
@@ -855,7 +856,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
       let said = agents.get(held[id]).unwrap_or("")
       owner.left_put(id,LeftRunner::{ due: until, key: held[id], agent: said })
       match warm_kind_of_id(id) { Some(k) => background_left(owner,held[id],left_background(owner.data,held[id],station_drivers::runtime_kind_to_str(k),said,now)); None => () }
-    } else if end_left_runner_hard(runners,id).is_err() {
+    } else if end_left_on_actor(runners,id).kept().is_some() {
       // Stop failed at startup: keep tracked in owner.left so trim_warm and rig_downgrade retry it.
       owner.keep_left(id, now)
     }
@@ -870,8 +871,10 @@ fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, ag
 }
 
 // Reads metadata of a runner left by the process before (`unheld`).
-// Fails closed (retaining files and `owner.left`) on unreadable/corrupt JSON, invalid PID, or missing socket.
-// Returns `Ok(None)` ONLY on `ENOENT` or after `end_left_runner_hard` confirms the runner is dead/PID-reused.
+// Fails closed (retaining files and `owner.left`) on unreadable JSON, invalid PID, or missing socket.
+// Returns `Ok(None)` ONLY on `ENOENT` or a `.json` cut short (what one it does not name left is ended as one of its id is
+// started: `runner_spawn_attach`) or once `end_left_on_actor` does not keep it.
+// On the sessions actor: nothing here looks through the machine's processes.
 fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Option[(String,Int)],String] {
   if !unheld { return Ok(None) }
   let path = runners + "/" + id + ".json"
@@ -884,6 +887,8 @@ fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Opti
   }
   let doc = match base_codec::json_parse(raw) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
+    // (cut short by a power cut: it names nobody, as none does)
+    _ if station_sys::os_name() != "win32" => return Ok(None)
     Ok(_) => return Err("corrupt runner metadata " + id + ": root is not an object")
     Err(e) => return Err("corrupt runner metadata " + id + ": " + e)
   }
@@ -896,8 +901,8 @@ fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Opti
     return Err("corrupt runner metadata " + id + ": missing socket")
   }
   if station_sys::proc_kill(pid,station_sys::SIG_PROBE,false) == 0 { return Ok(Some((socket,pid))) }
-  end_left_runner_hard(runners,id)?
-  Ok(None)
+  // (one out of reach is ended as the new one starts)
+  match end_left_on_actor(runners,id).kept() { Some(why) => Err(why); None => Ok(None) }
 }
 
 enum LeftAdopt[T] {
@@ -925,24 +930,24 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
             owner.left_drop(id)
             Ok(LeftAdopt::Adopted(link))
           }
-          Err(link_err) => match end_left_runner_hard(runners,id) {
-            Ok(()) => {
+          Err(link_err) => match end_left_on_actor(runners,id).kept() {
+            None => {
               owner.left_drop(id)
               Ok(LeftAdopt::SpawnFresh)
             }
-            Err(hard_err) => {
+            Some(hard_err) => {
               owner.keep_left(id, now)
               Err(link_err + ": " + hard_err)
             }
           }
         }
       } else {
-        match end_left_runner_hard(runners,id) {
-          Ok(()) => {
+        match end_left_on_actor(runners,id).kept() {
+          None => {
             owner.left_drop(id)
             Ok(LeftAdopt::SpawnFresh)
           }
-          Err(hard_err) => {
+          Some(hard_err) => {
             owner.keep_left(id, now)
             Err(hard_err)
           }

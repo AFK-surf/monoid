@@ -109,18 +109,18 @@ pub fn drop_legacy_claude_tmp(workspace : String, cwd : String = "") -> Unit {
   }
 }
 
-fn drop_session_tmp_in(workspace : String, tmp_base : String = "/tmp", cwd : String = "") -> Unit {
+fn drop_session_tmp_in(workspace : String, tmp_base : String = "/tmp", cwd : String = "", stopped : () -> Bool = fn() -> Bool { false }) -> Unit {
   if cwd != "" || al_basename(workspace) != "workspace" { return }
   let room_tmp = parent_of(slashed(workspace)) + "/tmp"
-  let _ = al_remove_tree_best_effort(room_tmp)
+  let _ = al_remove_tree_best_effort(room_tmp, stopped=stopped)
   match legacy_claude_tmp_in(workspace, tmp_base=tmp_base) {
-    Some(dir) => { let _ = al_remove_tree_best_effort(dir) }
+    Some(dir) => { let _ = al_remove_tree_best_effort(dir, stopped=stopped) }
     None => ()
   }
 }
 
-fn drop_session_tmp(workspace : String, cwd : String = "") -> Unit {
-  drop_session_tmp_in(workspace, cwd=cwd)
+fn drop_session_tmp(workspace : String, cwd : String = "", stopped : () -> Bool = fn() -> Bool { false }) -> Unit {
+  drop_session_tmp_in(workspace, cwd=cwd, stopped=stopped)
 }
 
 fn carried_on(parent : String, id : String, current : Option[String], file : String) -> Option[String] {

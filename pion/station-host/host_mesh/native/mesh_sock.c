@@ -16,6 +16,30 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+int mesh_abort_rst(int fd) {
+  struct linger lg;
+  lg.l_onoff = 1;
+  lg.l_linger = 0;
+  (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+  return close(fd);
+}
+
+// Raise AF_UNIX SO_SNDBUF on both ends; macOS defaults to 8 KiB and Unix stream capacity is governed by the sender.
+int mesh_set_buf_pair(int a, int b, int bytes) {
+  if (bytes <= 0) return -1;
+  int r1 = setsockopt(a, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+  int r2 = setsockopt(b, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+  return (r1 == 0 && r2 == 0) ? 0 : -1;
+}
+
+int mesh_get_sock_buf(int fd, int is_rcv) {
+  int val = 0;
+  socklen_t len = (socklen_t)sizeof(val);
+  int opt = is_rcv ? SO_RCVBUF : SO_SNDBUF;
+  if (getsockopt(fd, SOL_SOCKET, opt, &val, &len) != 0) return -1;
+  return val;
+}
+
 // The write end of `pid`'s stdin pipe among this process' descriptors (presence_tools.pion), made non-blocking so a
 // child that stops reading (or a grandchild of another session holding the pipe) never holds its writer: -1 when not
 // found. Asked right after the spawn, while the child's fd 0 is still the pipe std/proc gave it.
@@ -146,6 +170,34 @@ int mesh_write_regular_file(
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static SOCKET mesh_sock(int fd) { return (SOCKET)(uintptr_t)(unsigned)fd; }
+
+int mesh_abort_rst(int fd) {
+  struct linger lg;
+  lg.l_onoff = 1;
+  lg.l_linger = 0;
+  (void)setsockopt(mesh_sock(fd), SOL_SOCKET, SO_LINGER, (const char *)&lg, (int)sizeof(lg));
+  return closesocket(mesh_sock(fd)) == 0 ? 0 : -1;
+}
+
+// Windows host_socketpair is a loopback TCP pair, so raise both send and receive buffers.
+int mesh_set_buf_pair(int a, int b, int bytes) {
+  if (bytes <= 0) return -1;
+  int r1 = setsockopt(mesh_sock(a), SOL_SOCKET, SO_SNDBUF, (const char *)&bytes, (int)sizeof(bytes));
+  int r2 = setsockopt(mesh_sock(a), SOL_SOCKET, SO_RCVBUF, (const char *)&bytes, (int)sizeof(bytes));
+  int r3 = setsockopt(mesh_sock(b), SOL_SOCKET, SO_SNDBUF, (const char *)&bytes, (int)sizeof(bytes));
+  int r4 = setsockopt(mesh_sock(b), SOL_SOCKET, SO_RCVBUF, (const char *)&bytes, (int)sizeof(bytes));
+  return (r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0) ? 0 : -1;
+}
+
+int mesh_get_sock_buf(int fd, int is_rcv) {
+  int val = 0;
+  int len = (int)sizeof(val);
+  int opt = is_rcv ? SO_RCVBUF : SO_SNDBUF;
+  if (getsockopt(mesh_sock(fd), SOL_SOCKET, opt, (char *)&val, &len) != 0) return -1;
+  return val;
+}
 
 static wchar_t *mesh_wide(const char *utf8, size_t len) {
   int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, NULL, 0);

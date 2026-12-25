@@ -45,6 +45,8 @@ pub fn main(w : World) -> Int {
   }
   if a.mode != "" { return special(w, a) }
   if rr_session() != 0 { return fail(w, "cannot leave session") }
+  // Before anything waits for the disk: a station takes a process started long before this for another one.
+  let time = rr_now(1)
   let n = rr_dir(a.dir.as_cstr())
   if n < 0 { return fail(w, "cannot create " + a.dir) }
   let dir = bytes_from_ptr(rr_path(), n).to_string()
@@ -67,7 +69,6 @@ pub fn main(w : World) -> Int {
     rr_clean(path.as_cstr(), out.as_cstr(), err.as_cstr())
     return fail(w, "cannot listen on " + sock)
   }
-  let time = rr_now(1)
   let pid = start(w, a)
   if pid < 0 {
     rr_clean(path.as_cstr(), out.as_cstr(), err.as_cstr())

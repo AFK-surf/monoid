@@ -172,11 +172,124 @@ pub struct HandedRecord {
   pub at : Int64
 }
 
+/// Parse a JSON array of vault owner strings stored in `handed_over.vault_owners`.
+pub fn parse_vault_owners_json(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  if raw.length() == 0 { return out }
+  match base_codec::json_parse(raw) {
+    Ok(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Str(s) if s.length() > 0 && !out.contains(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn encode_vault_owners_json(owners : Array[String]) -> Option[String] {
+  if owners.length() == 0 { return None }
+  let arr : Array[base_codec::Json] = []
+  for o in owners {
+    arr.push(base_codec::json_str(o))
+  }
+  Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+}
+
+/// Snapshot the distinct vault owners currently held in `vault_grants` for `session` as a JSON array string
+/// (or `None` when the chat holds no vault grants). Called inside the move commit transaction before grants are revoked.
+pub fn session_vault_owners_json(db : sql_db::Db, session : String) -> Result[Option[String], sql_db::SqlError] {
+  if !db.has_schema("table", "vault_grants")? {
+    return Ok(None)
+  }
+  let rows = db.all("SELECT body FROM vault_grants WHERE session = ?1 LIMIT 500", [base_codec::json_str(session)])?
+  let owners : Array[String] = []
+  for r in rows {
+    let owner = match row_str_opt(r, "body") {
+      Some(b) => match base_codec::json_parse(b) {
+        Ok(j) => match base_codec::json_get(j, "request") {
+          Some(req) => match base_codec::json_get(req, "owner") {
+            Some(base_codec::Json::Str(o)) => o
+            _ => ""
+          }
+          None => ""
+        }
+        Err(_) => ""
+      }
+      None => ""
+    }
+    if owner.length() > 0 && !owners.contains(owner) {
+      owners.push(owner)
+    }
+  }
+  Ok(encode_vault_owners_json(owners))
+}
+
+/// Saved vault owners recorded on `handed_over` for a moved-out chat (`chat_needs` / `back`).
+pub fn handed_over_vault_owners(db : sql_db::Db, session : String) -> Result[Array[String], sql_db::SqlError] {
+  match db.first("SELECT vault_owners FROM handed_over WHERE session = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => Ok(parse_vault_owners_json(row_str(r, "vault_owners", "")))
+    Ok(None) => Ok([])
+    Err(e) => if e.message.contains("no such column") || e.message.contains("no such table") { Ok([]) } else { Err(e) }
+  }
+}
+
+/// Batched PK lookup of saved `handed_over.vault_owners` for a page of session keys (0 table SCAN).
+pub fn handed_over_vault_owners_batch(
+  db : sql_db::Db,
+  keys : Array[String],
+) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  let out : Map[String, Array[String]] = Map::new()
+  if keys.length() == 0 { return Ok(out) }
+  let arr : Array[base_codec::Json] = []
+  for k in keys { arr.push(base_codec::json_str(k)) }
+  let rows = match db.all(
+    "SELECT session, vault_owners FROM handed_over WHERE session IN (SELECT value FROM json_each(?1)) AND vault_owners IS NOT NULL",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return if e.message.contains("no such column") || e.message.contains("no such table") { Ok(out) } else { Err(e) }
+  }
+  for r in rows {
+    let sk = row_str(r, "session", "")
+    if sk.length() == 0 { continue }
+    let owners = parse_vault_owners_json(row_str(r, "vault_owners", ""))
+    if owners.length() > 0 {
+      out.set(sk, owners)
+    }
+  }
+  Ok(out)
+}
+
+/// Preserve `owner` in `handed_over.vault_owners` if `session` already has a `handed_over` row (upgrade/restart backfill
+/// before purging a stale `vault_grants` row).
+pub fn backfill_handed_over_vault_owner(db : sql_db::Db, session : String, owner : String) -> Result[Unit, sql_db::SqlError] {
+  if session.length() == 0 || owner.length() == 0 { return Ok(()) }
+  match db.first("SELECT vault_owners FROM handed_over WHERE session = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => {
+      let owners = parse_vault_owners_json(row_str(r, "vault_owners", ""))
+      if owners.contains(owner) { return Ok(()) }
+      owners.push(owner)
+      let _ = db.run(
+        "UPDATE handed_over SET vault_owners = ?1 WHERE session = ?2",
+        [opt_str_to_json(encode_vault_owners_json(owners)), base_codec::json_str(session)],
+      )?
+      Ok(())
+    }
+    Ok(None) => Ok(())
+    Err(e) => if e.message.contains("no such column") || e.message.contains("no such table") { Ok(()) } else { Err(e) }
+  }
+}
+
 pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_record_handed_over", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let vault_owners = session_vault_owners_json(t, rec.session)?
     match t.run_projects_live_session(
-      "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)" +
-      " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
+      "INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)" +
+      " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at, vault_owners = COALESCE(excluded.vault_owners, handed_over.vault_owners)",
       [
         base_codec::json_str(rec.session),
         base_codec::json_str(rec.station),
@@ -184,6 +297,7 @@ pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, s
         opt_i64_to_json(rec.thread),
         opt_i64_to_json(rec.there),
         sql_db::int64_to_json(rec.at),
+        opt_str_to_json(vault_owners),
       ],
       rec.session,
     ) {

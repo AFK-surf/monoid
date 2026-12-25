@@ -176,7 +176,7 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
   host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{
     home: "ws-home",
     owner: "here",
-    destinations: "[[\"r\",\"physical\",\"here\"]]",
+    destinations: "[[\"r\",\"physical\",\"here\",\"ws-home\"]]",
   }))
   let jobs = abp_jobs(dir)
   let owner = wt_test_owner(dir)
@@ -379,7 +379,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{
     home: "ws-home",
     owner: "here",
-    destinations: "[[\"r\",\"physical\",\"here\"]]",
+    destinations: "[[\"r\",\"physical\",\"here\",\"ws-home\"]]",
   }))
   let sh_pool = WaitPool::new(1, 8)
   owner.failover.waits = Some(sh_pool)

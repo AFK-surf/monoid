@@ -159,11 +159,34 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       Option::None => f()
     }
   }
+  let is_away = fn(from_foot : Double, shows : Double) { from_foot > sf::dmax(160.0, shows * 0.45) }
+  // What a press opens or shuts is told in sight only as its way ends. The button to the newest is decided as that way
+  // begins, by where it ends, so it comes or goes with the press and not a moment after it.
+  let foot_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let list_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let unfolding : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
+  let unfolds = fn(more : Double, going : () -> Bool) {
+    guard !gliding.untracked() && place.sight_live() is Some(s) else { return }
+    // (a list shorter than its room: what it grows by fills that room first)
+    let spare = match (foot_view.v, list_view.v) {
+      (Some(f), Some(l)) if s.from_top <= 0.5 && s.from_foot <= 0.5 && f.alive() => {
+        let (_, fy, _, fh) = f.laid_window_now()
+        let (_, ly, _, lh) = l.laid_window_now()
+        sf::dmax(0.0, ly + lh - fy - fh)
+      }
+      _ => 0.0
+    }
+    unfolding.v = going
+    set_float(fn() { away.set(is_away(s.from_foot + more - spare, s.shows)) })
+  }
   place.on_sight(fn(s) {
     let at_foot = s.at_foot || s.from_foot <= 0.5
     if at_foot {
+      let settled = !(unfolding.v)()
       set_float(fn() {
-        away.set(false)
+        if settled {
+          away.set(false)
+        }
         gliding.set(false)
       })
       steps_own.kept_place.remove(lkey)
@@ -175,11 +198,14 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       if !place.asking() && s.from_foot > 24.0 {
         steps_own.kept_place.set(lkey, (s.first, s.into))
       }
+      let settled = !(unfolding.v)()
       set_float(fn() {
         if gliding.untracked() && !place.asking() && !signals::untracked(fn() { scroll.goes_by_code() }) {
           gliding.set(false)
         }
-        away.set(!gliding.untracked() && s.from_foot > sf::dmax(160.0, s.shows * 0.45))
+        if settled {
+          away.set(!gliding.untracked() && is_away(s.from_foot, s.shows))
+        }
       })
     }
   })
@@ -191,7 +217,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       gliding.set(false)
       if place.sight_now() is Some(s) {
         let at_foot = s.at_foot || s.from_foot <= 0.5
-        away.set(!at_foot && s.from_foot > sf::dmax(160.0, s.shows * 0.45))
+        away.set(!at_foot && is_away(s.from_foot, s.shows))
       }
     })
   }, at_start=false)
@@ -374,6 +400,8 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     steps_fills(b)
     b.box(fn(l) {
       steps_fills(l)
+      list_view.v = Some(l)
+      l.lends(steps_unfolds_lent, unfolds) |> ignore
       let make_row = fn(p : view::View, row : StepsRow) {
         let row_style = match row {
           .Edge => steps_row_first()
@@ -424,7 +452,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
           Some(title)
         }
       }
-      l.scrolls_window(scroll, fn() { rows.get().0 }, est=steps_est, est_of=estimate, bar=ui::tree_scroll_bar(), foot=fn(f) { f.height(.Is(Some(steps_foot_room)), loc="src/sfpages/history_steps_node.mbt:317:22-317:57@stillfail") |> ignore }, holds=fn(k) { k != "edge" }, follows=fn() { !steps_own.went.contains(lkey) }, place=place, comes=fn(k) { !io_toggled.v && k != "edge" }, goes=fn(k) { !io_toggled.v && k != "edge" }, near_top=(0.5, wants_older, ask_older), reused=fn(k) { steps_row_shape(collections::ordered_map_get_mapkey(rows.untracked().1, k), station, key) }, make_reused=fn(slot, row_key) {
+      l.scrolls_window(scroll, fn() { rows.get().0 }, est=steps_est, est_of=estimate, bar=ui::tree_scroll_bar(), foot=fn(f) { foot_view.v = Some(f); f.height(.Is(Some(steps_foot_room)), loc="src/sfpages/history_steps_node.mbt:317:22-317:57@stillfail") |> ignore }, holds=fn(k) { k != "edge" }, follows=fn() { !steps_own.went.contains(lkey) }, place=place, comes=fn(k) { !io_toggled.v && k != "edge" }, goes=fn(k) { !io_toggled.v && k != "edge" }, near_top=(0.5, wants_older, ask_older), reused=fn(k) { steps_row_shape(collections::ordered_map_get_mapkey(rows.untracked().1, k), station, key) }, make_reused=fn(slot, row_key) {
         steps_reused_row_node(slot, src, station, key, row_of, row_key, lit, tips, make_row, on_link=on_link)
       }, fn(slot, k) {
         slot.pick(at_once=true, fn() { StepsPicked::{ row: row_of(k) } }, fn(p, picked) {
@@ -1045,12 +1073,35 @@ fn StepsReveal::progress(self : StepsReveal) -> Double {
 /// In a windowed list a show scales and fades the whole block. A keyed row makes the same
 /// way in the column but lets the clip alone reveal the unshrunk contents.
 fn steps_reveal_node(parent : view::View, open : () -> Bool, reveal : StepsReveal, make : (view::View) -> Unit) -> Unit {
+  let unfolds = parent.lent(steps_unfolds_lent)
+  // (how much taller it still gets: what it holds less what shows of it, or as much shorter as shows of it)
+  let still = fn() {
+    guard signals::untracked(fn() { reveal.views.get() }) is Some((room, body)) && room.alive() else { return 0.0 }
+    let shown = match signals::untracked(fn() { room.laid_size_told() }) { Some((_, h)) => h; None => 0.0 }
+    let full = match signals::untracked(fn() { body.laid_size_told() }) { Some((_, h)) => h; None => 0.0 }
+    if signals::untracked(open) { full - shown } else { -shown }
+  }
+  let tell = fn() {
+    let more = still()
+    if more.abs() > 0.5 && unfolds is Some(f) {
+      f(more, fn() { still().abs() > 0.5 })
+    }
+  }
+  parent.reacts(open, fn(_) { tell() }, at_start=false)
   parent.each(fn() { if open() { [0] } else { [] } }, fn(k) { k }, fn(room, _) {
     room.fills_across(.Is(true)).holds_whole().cuts_softly(.Is(true)) |> ignore
     room.box(fn(body) {
       body.fills_across(.Is(true)).shrink(.Is(0.0)) |> ignore
       reveal.views.set(Some((room, body)))
       signals::on_cleanup(fn() { reveal.views.set(Option::None) })
+      // (how tall it is, known once it is first laid out)
+      let measured = signals::ref_new(false)
+      body.reacts(fn() { body.laid_size_told() }, fn(size) {
+        if !measured.v && size is Some((_, h)) && h > 0.0 {
+          measured.v = true
+          tell()
+        }
+      })
       make(body)
     }) |> ignore
   })
@@ -2793,7 +2844,7 @@ fn step_kind(name : String) -> String {
     "Task" | "Agent" | "spawn_agent" | "subagent" | "invoke_subagent" | "define_subagent" | "manage_subagents" | "swarm" | "send_message" | "SendMessage" | "followup_task" | "list_agents" | "wait_agent" => "web-main.history.tool.agent"
     "chat_history" | "chat_list" | "chat_read" | "session_history" | "chat_archive" | "chat_leave" => "web-main.history.tool.thread"
     "chat_post" | "chat_state" | "session_send" | "chat_create" | "feishu_api" | "slack_api" => "web-main.history.tool.message"
-    "station_task" | "station_file" | "station_list" | "station_tool" | "relays" | "workspace_limit" => "web-main.history.tool.remote"
+    "station_task" | "station_file" | "station_list" | "station_tool" | "relays" | "workspace_limit" | "scheduling_policy" => "web-main.history.tool.remote"
     "job_start" | "job_list" | "job_log" | "job_stop" | "sleep" | "get_output" | "clock__curr_time" | "TaskOutput" | "TaskStop" | "schedule" => "web-main.history.tool.job"
     "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" => "web-main.history.tool.plan"
     "AskUserQuestion" | "ask_question" => "web-main.history.tool.ask"

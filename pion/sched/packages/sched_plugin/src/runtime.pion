@@ -764,7 +764,17 @@ pub fn SchedPluginRuntime::faults_json(self : SchedPluginRuntime) -> form::Json 
 ///| `pluginFaults` (and `pluginFaultsDropped` past `MAX_FAULTS`); with no plugins and no binding it is `decide_json`'s, byte for byte.
 pub fn decide_json_with_plugins(input : form::Json, rt : SchedPluginRuntime) -> form::Json {
   rt.begin()
-  let out = sched_core::decide_json_with_hooks(input, rt.hooks())
+  rt.with_faults(sched_core::decide_json_with_hooks(input, rt.hooks()))
+}
+
+///| `sched_core::decide_read` with the runtime's plugins as hooks: `decide_json_with_plugins`' bytes for the same input.
+pub fn decide_read_with_plugins(under : sched_core::ReadPolicy, over : sched_core::ReadWorld, request : form::Json, now_ms : Double, rt : SchedPluginRuntime) -> form::Json {
+  rt.begin()
+  rt.with_faults(sched_core::decide_read(under, over, request, now_ms, "", rt.hooks()))
+}
+
+///| A decision's answer with what its plugins failed at.
+fn SchedPluginRuntime::with_faults(rt : SchedPluginRuntime, out : form::Json) -> form::Json {
   if rt.plugins.length() == 0 && rt.faults.length() == 0 { return out }
   match out {
     form::Json::Obj(e) => {

@@ -86,6 +86,7 @@ fn request_name(req : Request) -> String {
     Request::TranscriptLengthRead(_, _, _) => "TranscriptLengthRead"
     Request::TierDecided(_) => "TierDecided"
     Request::TaskPlaced(_) => "TaskPlaced"
+    Request::SchedCompared(_) => "SchedCompared"
     Request::CcDone(_) => "CcDone"
     Request::StationSaid(_, _, _) => "StationSaid"
     Request::StationSaidTs(_, _, _, _) => "StationSaidTs"

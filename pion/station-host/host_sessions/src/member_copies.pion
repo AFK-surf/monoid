@@ -100,7 +100,7 @@ fn copies_refused(reason : host_upkeep::BackupRefusal) -> host_http::Reply {
   match reason {
     Invalid(why) => copies_said(400,why)
     Conflict(why) => copies_said(409,why)
-    TargetsHomeOnly => s3_home_only()
+    HeldOthers(why,n,code) => coded(409,why,code,args=[("n",base_codec::json_int(n))])
     ArchiveHeld(why,n) => copies_archive_held(why,n)
     CleanupPending(why,p,token) => {
       let code = station_ops::notice_code("station.refused.copies.cleanupPending",args=[
@@ -112,16 +112,6 @@ fn copies_refused(reason : host_upkeep::BackupRefusal) -> host_http::Reply {
     }
   }
 }
-
-// Why an S3 target is not tried for `viewer`: the owners and admins of the home workspace alone, since every workspace's
-// chats go to every target and a test signs with what is kept of one.
-fn s3_test_refusal(viewer : host_mesh::Viewer) -> Option[host_http::Reply] {
-  if !viewer.manages() { return Some(coded(403,"only the workspace's owners and admins test backup targets","station.refused.copies.testManagersOnly")) }
-  if !viewer.home { return Some(s3_home_only()) }
-  None
-}
-
-fn s3_home_only() -> host_http::Reply { coded(403,"backup to your own storage bucket can be set up only in this station's home workspace","station.refused.copies.s3HomeOnly") }
 
 fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
   let viewer = self.ask.viewer
@@ -136,7 +126,7 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
     ("PUT","/copies/settings") => {
       if !viewer.manages() { coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
       else {
-        match self.copies.put_settings(w,self.data,ws,self.ask_json(),home=viewer.home) {
+        match self.copies.put_settings(w,self.data,ws,self.ask_json(),stop=self.stop) {
           Ok(v) => {
             if self.box.send(Request::PersonChangedOverview) { wake() }
             reply(200,base_codec::json_stringify(v))
@@ -148,9 +138,9 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
     ("POST","/copies/compact") => compact_reply(viewer.manages(), ws, self.ask.body,
       fn(space : String) -> Result[Unit, (Int, String)] { host_upkeep::request_compaction(self.data, space) })
     ("POST","/copies/s3/test") => {
-      match s3_test_refusal(viewer) {
-        Some(no) => no
-        None => match host_upkeep::copies_s3_test(w,self.data,self.ask_json(),self.stop) {
+      if !viewer.manages() { coded(403,"only the workspace's owners and admins test backup targets","station.refused.copies.testManagersOnly") }
+      else {
+        match host_upkeep::copies_s3_test(w,self.data,ws,self.ask_json(),self.stop) {
           Ok(v) => reply(200,base_codec::json_stringify(v))
           Err((status,why)) => copies_said(status,why)
         }

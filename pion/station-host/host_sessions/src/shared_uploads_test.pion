@@ -178,7 +178,7 @@ test "shared upload paths are cleared for a surviving Slack member in another wo
       debug_assert(station_sys::mkdir_p(del_dirname(file)) && station_sys::write_file_atomic(file,"picture".to_bytes()),"write attachment")
     }
     let previous = host_upkeep::cloud_delete_routes()
-    host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{home:"home",owner:"here",destinations:"[[\"r\",\"physical\",\"here\"]]"}))
+    host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{home:"home",owner:"here",destinations:"[[\"r\",\"physical\",\"here\",\"home\"]]"}))
     let owner = wt_test_owner(dir)
     let jobs = abp_jobs(dir)
     lw_insert_session(db,"a","codex",a,a,"sid-a")

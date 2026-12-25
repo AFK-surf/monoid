@@ -1411,6 +1411,7 @@ fn spawn_broker_server(w : World, s : Scope, domain : String, clock_offset : Ato
 
 fn make_s3_client(w : World, port : Int, bucket : String, prefix : String) -> S3Client {
   let target = NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "loopback-s3",
     name: "loopback-s3",

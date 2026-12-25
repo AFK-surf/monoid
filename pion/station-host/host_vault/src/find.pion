@@ -313,13 +313,9 @@ fn cross_rows_for_session(db : sql_db::Db, ws : String, session : String, owner 
   let out : Array[FoundListing] = []
   let owner_lc = jscase::lower(owner.trim())
   if owner_lc == "" || session == "" { return out }
-  match db.first("SELECT archived_at FROM sessions WHERE key = ?", [text(session)]) {
-    Ok(Some(r)) => match r.get("archived_at") {
-      Some(Num(_, _)) => return out
-      _ => ()
-    }
-    Ok(None) => return out
-    Err(_) => return out
+  match station_store::session_is_live_here(db, session) {
+    Ok(true) => ()
+    _ => return out
   }
   let rows = match db.all("SELECT body FROM vault_cross_listings WHERE ws = ? AND session = ? ORDER BY item", [text(ws), text(session)]) {
     Ok(rs) => rs

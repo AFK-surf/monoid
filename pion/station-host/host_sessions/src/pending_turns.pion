@@ -1190,7 +1190,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     cached_preturn[0]
   }
-  deliver_pending_with(
+  owner.failover.pass_status.within(fn() -> Result[Unit, String] { deliver_pending_with(
     db,
     owner,
     only_keys,
@@ -1284,5 +1284,5 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
-  )
+  ) })
 }

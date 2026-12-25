@@ -245,7 +245,7 @@ struct KimiHandedJob {
 }
 
 fn KimiHandedJob::run(self : KimiHandedJob, w : World) -> Unit {
-  let _ = renew_kimi_profile_core(self.home, self.base, clock_now_ms(w), interactive_http_fn(w, self.stop))
+  let _ = renew_kimi_profile_core(self.home, self.base, clock_now_ms(w), kimi_renewal_http_fn(w, self.stop))
   if self.box.send(Request::KimiHanded(self.profile)) { wake() }
 }
 
@@ -269,6 +269,17 @@ fn kimi_device_token(
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> Result[DevicePollAnswer, String] {
   Ok(device_poll_from_core(pion_auth_core::poll_kimi_device(kimi_config(base), device_id, device_code, http_fn)?))
+}
+
+// `interactive_http_fn` for a renewal's one request: none sent once `stop` or the station's stop came, and one sent not
+// ended by it (renewal_stop.pion). What follows the answer (`renew_kimi_profile_in_flight`) takes no stop.
+fn kimi_renewal_http_fn(w : World, stop : host_runtime::CancelToken, leaving~ : RenewalStop = STATION_RENEWALS) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
+  fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
+    renewal_through(w, "kimi", stop, fn(r : Renewal) -> Result[(Int, String), String] {
+      if !r.goes_out() { return Err("the station is stopping") }
+      (interactive_http_fn(w, r.token()))(method, url, hdrs, body)
+    }, leaving~)
+  }
 }
 
 fn renew_kimi_token(
@@ -443,7 +454,7 @@ fn maybe_renew_kimi_before_check(
   provider : String = "kimi-code",
 ) -> (String, Bool) {
   let now = clock_now_ms(w)
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = kimi_renewal_http_fn(w, stop)
   let saved = match read_kimi(home) { Some(l) => l.auth_base; None => None }
   let _ = renew_kimi_profile_core(home, kimi_auth_origin_for(w, provider, saved), now, http_fn)
   match read_kimi(home) {

@@ -87,7 +87,7 @@ test "desk composer: ⌘Z and ⇧⌘Z undo and redo one word at a time in the fi
   let calls : Array[Made] = []
   let (t, src) = desk_composer_tester(calls)
   t.draw()
-  t.tap(450.0, 500.0 - 16.0 - 22.0)
+  desk_field_tap(t)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   { let s = "hello world"; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     t.type_text(ch.to_string())

@@ -69,6 +69,14 @@ test "scheduling.policy: none configured reads epoch 0 and no policy, with the d
   maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}")
   let _ = rt.run_ready()
   sc_is(ch_at(ch_later(core, 3), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}", "the default")
+  // (whether the station would take a change from this member, as it says it; not said where it is no yes or no)
+  for said in [("true", ",\"canEdit\":true"), ("false", ",\"canEdit\":false"), ("\"yes\"", "")] {
+    let _ = ch_call(core, 4, "scheduling.policy", "{\"stations\":" + sc_stations(["st1"]) + "}")
+    let _ = rt.run_ready()
+    maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"canEdit\":" + said.0 + ",\"shadowStats\":" + SC_STATS + "}")
+    let _ = rt.run_ready()
+    sc_is(ch_at(ch_later(core, 4), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":null,\"shadowStats\":" + SC_STATS + said.1 + "}", "canEdit " + said.0)
+  }
 }
 
 test "scheduling.policy: stations all from before say it is not supported, never an error" {

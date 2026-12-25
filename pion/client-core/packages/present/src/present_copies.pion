@@ -83,6 +83,14 @@ fn pcp_restored_line(o : base_codec::Json, c : PresentClock, quiet : Bool) -> Op
   }
 }
 
+/// A whole number above zero as the station said it, else none.
+fn pcp_above_zero(o : base_codec::Json, key : String) -> Option[Double] {
+  match cj_num(o, key) {
+    Some(n) => if n - n == 0.0 && n > 0.0 && n == n.floor() { Some(n) } else { None }
+    None => None
+  }
+}
+
 /// `s3TargetOf`: one S3 / R2 target of the station's backup settings, with its line and level.
 fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) -> base_codec::Json {
   let lang = c.lang
@@ -111,7 +119,7 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
       }
     }
   }
-  base_codec::json_obj([
+  let out : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
     ("name", base_codec::json_str(name)),
     ("endpoint", base_codec::json_str(pcp_str(s, "endpoint"))),
@@ -129,7 +137,12 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
     ("reason", cj_opt_str(reason)),
     ("statusLine", base_codec::json_str(line)),
     ("level", base_codec::json_str(level)),
-  ])
+  ]
+  match pcp_above_zero(s, "othersHeld") {
+    Some(n) => out.push(("othersHeld", pt_num(n)))
+    None => ()
+  }
+  base_codec::json_obj(out)
 }
 
 /// `backupOf`: the overview's `backup` settings, in words; none from a station older than them.
@@ -228,6 +241,22 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
   match cj_get(b, "canEditS3") {
     Some(Bool(can)) => out.push(("canEditS3", base_codec::json_bool(can)))
     _ => ()
+  }
+  match pcp_above_zero(b, "s3StoppedAt") {
+    Some(at) => out.push(("s3Stopped", base_codec::json_str(views::format_date_clock(at.to_int64(), c.offset_min, lang))))
+    None => ()
+  }
+  let returning = cj_at(b, "s3Returning")
+  match pcp_above_zero(returning, "left") {
+    Some(left) => {
+      let still : Array[(String, base_codec::Json)] = [("left", pt_num(left))]
+      match pcp_above_zero(returning, "short") {
+        Some(bytes) => still.push(("short", pt_num(bytes)))
+        None => ()
+      }
+      out.push(("s3Returning", base_codec::json_obj(still)))
+    }
+    None => ()
   }
   let s3_version = pcp_str(b, "s3Version")
   if s3_version != "" {

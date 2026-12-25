@@ -23,7 +23,7 @@ fn feishu_accounts_base(w : World, domain : String) -> String {
 fn domain_of(v : base_codec::Json) -> String { if v is Str("lark") { "lark" } else { "feishu" } }
 
 // A call as Feishu answers it (web.ts `raw`): its JSON with code 0, rate limits waited out, else `feishu <what>: <code> <msg>`.
-fn feishu_raw(w : World, base : String, method : String, path : String, body : base_codec::Json, token : String, deadline_us~ : Int64 = 0L, stop~ : Option[host_runtime::CancelToken] = None, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
+fn feishu_raw(w : World, base : String, method : String, path : String, body : base_codec::Json, token : String, deadline_us~ : Int64 = 0L, stop~ : Option[host_runtime::CancelToken] = None, cancel~ : Option[host_runtime::CancelToken] = None, now_us~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[base_codec::Json,String] {
   let headers : Array[(String,String)] = []
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let payload = if body is Null || method == "GET" { "" } else { headers.push(("Content-Type","application/json; charset=utf-8")); base_codec::json_stringify(body) }
@@ -33,7 +33,7 @@ fn feishu_raw(w : World, base : String, method : String, path : String, body : b
   while true {
     match eff_cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
     let req_timeout = if deadline_us > 0L {
-      let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+      let rem = (deadline_us - now_us() + 999L) / 1000L
       if rem <= 0L { return Err("feishu " + what + ": timed out") }
       if rem > 30000L { 30000 } else { rem.to_int() }
     } else {
@@ -47,7 +47,7 @@ fn feishu_raw(w : World, base : String, method : String, path : String, body : b
       None => host_connects::http_request(method,base + path,headers,payload,req_timeout)?
     }
     if status == 429 && tries < FEISHU_TRIES {
-      if !slack_429_deadline_ok(1000, clock_monotonic_us(), deadline_us) {
+      if !slack_429_deadline_ok(1000, now_us(), deadline_us) {
         return Err("feishu " + what + ": rate limited past deadline")
       }
       tries = tries + 1
@@ -57,7 +57,7 @@ fn feishu_raw(w : World, base : String, method : String, path : String, body : b
     let data = if text == "" { base_codec::json_obj([]) } else { match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return Err("feishu " + what + ": " + status.to_string() + " " + station_common::truncate_utf16(text,200)) } }
     let code = match prop(data,"code") { Num(n,_) => n.to_int(); _ => if status >= 200 && status < 300 { 0 } else { status } }
     if (code == 99991400 || code == 11232 || code == 230020) && tries < FEISHU_TRIES {
-      if !slack_429_deadline_ok(1000, clock_monotonic_us(), deadline_us) {
+      if !slack_429_deadline_ok(1000, now_us(), deadline_us) {
         return Err("feishu " + what + ": rate limited past deadline")
       }
       tries = tries + 1

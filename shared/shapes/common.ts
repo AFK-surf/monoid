@@ -96,7 +96,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["terminal", opt("String"), { doc: "For `terminal`: the terminal's id on the station (`/w/<workspace>/s/<station>/terminal/<id>`)." }],
     ["login", opt("String"), { doc: "For `login`: the login's id on the station (`/w/<workspace>/s/<station>/login/<id>`), its card on the station's page." }],
     ["path", opt("String"), { doc: "For a service named by an address of its own machine (`http://localhost:<port>/x` tapped in a chat): the path its page opens at." }],
-  ], { doc: "What one of still.fail's links opens in the app (`link.parse`): `invite` (`token`), a chat's page (`chat`), or an\nitem (`item`: its `session`, and `service` its web service), each maybe with `history`, one of its agents' execution\nhistory (at `entry`); `history` alone (`?history=…`): that history in the chat the link is in; `service`, a station's web\nservice on its own (`/w/<workspace>/s/<station>/services/<job>`); `screen`, one of a station's screens\n; `login`, a login an agent started. The call answers\nnull for any other link." }),
+  ], { doc: "What one of still.fail's links opens in the app (`link.parse`): `invite` (`token`), a chat's page (`chat`), or an\nitem (`item`: its `session`, and `service` its web service), each maybe with `history`, one of its agents' execution\nhistory (at `entry`); `history` alone (`?history=…`): that history in the chat the link is in; `service`, a station's web\nservice on its own (`/w/<workspace>/s/<station>/services/<job>`); `screen`, one of a station's screens\n; `login`, a login an agent started; `backup`, a station's backup page. The call answers\nnull for any other link." }),
   ListNote: struct([
     ["reading", "bool"],
     ["text", opt("String"), { said: true, doc: "While reading, what it waits on (正在连接 Willow, 正在读取会话); absent from a core before it." }],
@@ -191,7 +191,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["author", "String", { said: true, doc: "Who said it." }],
     ["text", "String", { said: true, doc: "Its words as a chat's row has them; a file's word for one without any." }],
     ["time", opt(map("Stamp")), { doc: "When it was said, in words (`at`)." }],
-  ], { doc: "One message of a chat a link names, for the link's card (the `messagePeek` topic, GET /threads/:id/entries of\nthat entry alone): as first said, an edit made since on Slack or Feishu not in it." }),
+  ], { doc: "One message of a chat a link names, for the link's card (the `messagePeek` topic, GET /threads/:id/entries of\nthat entry alone): as it reads now, its latest edit in it (as first said, of a station from before `mergedEntry`)." }),
   StatusView: struct([
     ["state", opt("String")],
     ["text", opt("String"), { said: true }],
@@ -228,7 +228,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["url", "String"],
     ["target", opt("InboxTarget")],
     ["at", "i64", { client: "I54" }],
-  ], { doc: "A chat or system event that wants its person: its agent is blocked on them (`block`), failed (`failed`), finished with something\nnew to read (`done`), someone else said something (`message`), or a system notice (`billed`, `connect_error`, `profile_login`, `invite`). `tag` names the source,\n`url` or `target` opens it." }),
+  ], { doc: "A chat or system event that wants its person: its agent is blocked on them (`block`), failed (`failed`), finished with something\nnew to read (`done`), someone else said something (`message`), or a system notice (`billed`, `connect_error`, `profile_login`, `backup_stopped`, `invite`). `tag` names the source,\n`url` or `target` opens it." }),
   StatusItem: struct([
     ["state", "String"],
     ["text", "String", { said: true }],

@@ -774,7 +774,7 @@ test "touch long-pressing links in a message offers per-type menus for service, 
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   hold_at("外部文档")
-  if !(t.find(sf::t("common.link.open")) is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:928: touch hold external offers common.link.open") }
+  if !(t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:928: touch hold external offers 在系统浏览器中打开") }
   if !(t.find(sf::t("common.link.copy")) is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:929: touch hold external offers common.link.copy") }
   if !(t.find("打开服务") is Option::None && t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:930: touch hold external has no in-app items") }
 }

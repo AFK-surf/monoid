@@ -533,3 +533,48 @@ test "move-plan parity: peer move.accounts unanswered fails closed with cannot+a
   db.close()
   mpp_cleanup(dir)
 }
+
+test "handed_over.vault_owners preserves chat vault needs after grant revocation and clears on return" {
+  let db = mpb_create_base_db()
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES" +
+      "('chat:v1','chat','thread','claude','cc','/tmp/w1','t1',1,1,'ws1','V1')," +
+      "('chat:v2','chat','thread','claude','cc','/tmp/w2','t2',1,1,'ws1','V2');" +
+      "INSERT INTO vault_grants(ws,id,session,body) VALUES" +
+      "('ws1','vg-1','chat:v1','{\"request\":{\"owner\":\"alice@example.com\"}}');" +
+      "INSERT INTO handed_over(session,station,ws,at) VALUES('chat:v2','st-b','ws1',10);",
+    ).is_ok(),
+    "seed sessions and vault_grants",
+  )
+  // 1. Recording handed_over captures vault_owners inside the commit transaction.
+  debug_assert(
+    station_store::record_handed_over(db, station_store::HandedRecord::{
+      session: "chat:v1", station: "st-b", ws: Some("ws1"), thread: None, there: None, at: 20L,
+    }).is_ok(),
+    "record_handed_over",
+  )
+  // 2. Revoking source vault_grants leaves chat_needs and chat_needs_batch intact via handed_over.vault_owners.
+  debug_assert(db.exec("DELETE FROM vault_grants WHERE session='chat:v1';").is_ok(), "revoke vault_grants")
+  let needs_one = match chat_needs(db, "ws1", "chat:v1") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(needs_one == ["vault:alice@example.com@ws1"], "chat_needs reads handed_over.vault_owners after revoke")
+  // 3. Idempotent replay after revocation preserves saved vault_owners (COALESCE does not clobber with NULL).
+  debug_assert(
+    station_store::record_handed_over(db, station_store::HandedRecord::{
+      session: "chat:v1", station: "st-b", ws: Some("ws1"), thread: None, there: None, at: 30L,
+    }).is_ok(),
+    "idempotent replay",
+  )
+  let needs_replay = match chat_needs(db, "ws1", "chat:v1") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(needs_replay == ["vault:alice@example.com@ws1"], "replay preserves handed_over.vault_owners")
+  // 4. Legacy NULL row backfill before stale grant purge on restart.
+  debug_assert(station_store::backfill_handed_over_vault_owner(db, "chat:v2", "bob@example.com").is_ok(), "backfill legacy row")
+  let batch = match chat_needs_batch(db, "ws1", ["chat:v1", "chat:v2"]) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(batch.get("chat:v1") == Some(["vault:alice@example.com@ws1"]), "batch v1")
+  debug_assert(batch.get("chat:v2") == Some(["vault:bob@example.com@ws1"]), "batch v2")
+  // 5. Returning the chat deletes its handed_over row and clears saved vault_owners.
+  debug_assert(db.exec("DELETE FROM handed_over WHERE session='chat:v1';").is_ok(), "return clears handed_over")
+  let needs_back = match chat_needs(db, "ws1", "chat:v1") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(needs_back.length() == 0, "returned chat has no stale handed_over vault_owners")
+  db.close()
+}

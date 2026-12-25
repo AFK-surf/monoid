@@ -104,7 +104,7 @@ fn link_profile_home(data : String, p : base_codec::Json, say : (String) -> Unit
 }
 
 // The homes under `<data>/homes/` that `config` does not name, linked too: what they hold is the station's. `stopped`
-// ends it between two directories, and before one is moved aside: what is not done then is done at the next start.
+// ends it at any step: what is not done then is done at the next start.
 pub fn link_left_homes(data : String, config : String, stopped : () -> Bool, say : (String) -> Unit) -> Unit {
   let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => return }
   let named : Array[String] = []
@@ -119,9 +119,9 @@ pub fn link_left_homes(data : String, config : String, stopped : () -> Bool, say
     for runtime in RUNTIME_KINDS {
       if stopped() { return }
       let dir = home + "/" + transcript_dir(runtime)
-      if kind_of(dir) != "dir" { continue }
+      if kind_of(dir) != "dir" { if asides_of(dir).length() == 0 { continue } }
       // (Codex keeps its rollouts by date, in directories; Claude Code's own sessions/ in a home of its holds files only)
-      if runtime == "codex" && !station_sys::holds_dir(dir) { continue }
+      else if runtime == "codex" && !station_sys::holds_dir(dir) { continue }
       let _ = link_dir(say,dir,data + "/transcripts/" + runtime,true,stopped=stopped)
     }
   }
@@ -142,21 +142,26 @@ fn is_linked(dir : String, shared : String) -> Bool {
   match (station_sys::realpath(dir),station_sys::realpath(shared)) { (Some(a),Some(b)) => a == b; _ => false }
 }
 
-// Directory `dir` linked to `shared` (`share`), unless another thread is doing that one now: it is left to that thread,
-// or, with `waits`, waited for until that is cancelled. True: it is linked now.
+// Directory `dir` linked to `shared` (`share`) and what is aside of it settled (`settle_asides`), unless another thread is
+// doing that one now: it is left to that thread, or, with `waits`, waited for until that is cancelled. True: it is linked
+// now.
 fn link_dir(say : (String) -> Unit, dir : String, shared : String, gathers : Bool, stopped~ : () -> Bool = fn() -> Bool { false }, waits~ : Option[host_runtime::CancelToken] = None) -> Bool {
   while true {
-    // (linked before: seen by a few reads)
-    if is_linked(dir,shared) { return true }
+    // (done before: seen by a few reads)
+    let linked = is_linked(dir,shared)
+    if linked && (!gathers || asides_of(dir).length() == 0) { return true }
     let ended : Channel[Bool] = Channel::new(1)
     let other = LINKING.with_lock(fn(m) -> Option[Channel[Bool]] { match m.get(dir) { Some(c) => Some(c); None => { m.set(dir,ended); None } } })
     match (other,waits) {
       (None,_) => {
-        let done = share(say,dir,shared,gathers,stopped)
+        let done = linked || share(say,dir,shared,gathers,stopped)
+        if gathers { settle_asides(say,dir,shared,stopped) }
         LINKING.with_lock(fn(m) { let _ = m.remove(dir) })
         ended.close()
         return done
       }
+      // (linked: that thread is at what is aside)
+      _ if linked => return true
       (Some(_),None) => return false
       (Some(c),Some(stop)) => {
         say("agent home: waits for another thread to link " + dir)
@@ -167,10 +172,47 @@ fn link_dir(say : (String) -> Unit, dir : String, shared : String, gathers : Boo
   false
 }
 
+// The directories moved aside from `dir` for its link (`share`) and not settled yet.
+fn asides_of(dir : String) -> Array[String] {
+  let parent = parent_of(dir)
+  let name = dir.slice(parent.length() + 1,dir.length()) + ".unshared"
+  let out : Array[String] = []
+  for n in station_sys::read_dir(parent).unwrap_or([]) {
+    if (n == name || n.starts_with(name + "-")) && kind_of(parent + "/" + n) == "dir" { out.push(parent + "/" + n) }
+  }
+  out
+}
+
+// `at`, or with the first number that makes it a name nothing has.
+fn free_name(at : String) -> String {
+  let mut free = at
+  let mut n = 2
+  while kind_of(free) != "" { free = at + "-" + n.to_string(); n += 1 }
+  free
+}
+
+// What is aside of `dir`, moved there now or by a process that ended before it was done: what was written there meanwhile
+// gathered into `shared` too, then taken away once all of it is there, each file looked at once more as it goes. One that
+// `shared` has others of the same names of is kept as `<dir>.kept`, so that no later start compares it again. Told to stop,
+// the rest is the next start's.
+fn settle_asides(say : (String) -> Unit, dir : String, shared : String, stopped : () -> Bool) -> Unit {
+  for aside in asides_of(dir) {
+    let left = gather(aside,shared,[],[],stopped)
+    if stopped() { return }
+    if left.length() > 0 {
+      let kept = free_name(dir + ".kept")
+      let at = if station_sys::rename(aside,kept) { kept } else { aside }
+      say("agent home: transcripts kept aside, the shared place has others of the same names: " + at + " (" + left.length().to_string() + ", first " + left[0] + ")")
+      continue
+    }
+    let rest = remove_shared(aside,shared,[],stopped)
+    if rest.length() > 0 { say("agent home: transcripts moved to the shared place, their old directory not removed whole: " + aside + " (first " + rest[0] + ")") }
+  }
+}
+
 // Transcript directory `dir` made a link to the shared place `shared` (agent-home.ts `share`): a real one, where it
-// `gathers`, has what it holds put there and is moved aside for the link (back where it was when no link can be made),
-// what was written meanwhile gathered too, and what is aside goes only where all of it is there, each file looked at once
-// more as it goes.
+// `gathers`, has what it holds put there and is moved aside for the link (back where it was when no link can be made).
+// What is aside is `settle_asides`'s.
 fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool, stopped : () -> Bool) -> Bool {
   let _ = station_sys::mkdir_p(shared)
   let mut slash = -1
@@ -192,9 +234,7 @@ fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool, 
     let _ = gather(dir,shared,[],[],stopped)
     // (told to stop: `dir` is still whole where it was)
     if stopped() { return false }
-    let mut aside = dir + ".unshared"
-    let mut n = 2
-    while kind_of(aside) != "" { aside = dir + ".unshared-" + n.to_string(); n += 1 }
+    let aside = free_name(dir + ".unshared")
     if !station_sys::rename(dir,aside) { say("agent home: a home's transcripts not moved to the shared place: " + dir); return false }
     let made = match station_ops::link_os(shared, dir, station_ops::StandIns::junction_only()) {
       Ok(station_ops::Made::Link) | Ok(station_ops::Made::Junction) => true
@@ -205,14 +245,6 @@ fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool, 
       let _ = station_sys::rename(aside,dir)
       say("agent home: a home's transcripts could not be linked to the shared place: " + dir)
       return false
-    }
-    // (a stop does not end this one: no later start looks at what is aside)
-    let left = gather(aside,shared,[],[],fn() -> Bool { let _ = stopped(); false })
-    if left.length() > 0 { say("agent home: transcripts kept aside, the shared place has others of the same names: " + aside + " (" + left.length().to_string() + ", first " + left[0] + ")") }
-    else {
-      // (all of it is in the shared place too: told to stop, the rest only stays on the disk)
-      let rest = remove_shared(aside,shared,[],stopped)
-      if rest.length() > 0 { say("agent home: transcripts moved to the shared place, their old directory not removed whole: " + aside + " (first " + rest[0] + ")") }
     }
     if made { return true }
   }

@@ -5,6 +5,7 @@ import "station_replica"
 
 fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] {
   let target = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true,
     include_attachments: true,
     id: "mp-http",
     name: "mp-http",

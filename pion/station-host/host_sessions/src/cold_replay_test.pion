@@ -18,6 +18,7 @@ test "cold replay checks every member again before it deletes a shared chat" (w 
   let jobs = abp_jobs(dir)
   let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let target = station_replica::NormalizedS3Target::{
+    ws: "w", legacy: true,
     include_attachments: true,
     id:"r", name:"r", kind:"s3", endpoint:"https://s3.example.com", region:"auto", bucket:"backup", broker_domain:"", broker_token:"", prefix:"test",
     force_path_style:true, access_key_id:"example", secret_access_key:"example", encryption_key:origin, include_transcripts:true,

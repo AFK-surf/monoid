@@ -357,7 +357,8 @@ fn hr_preview_workspace(explicit : Bool) -> Unit {
   debug_assert(!station_replica::bundle_eligible(png.length()), "the PNG must use a separate object")
   debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
   let cfg = rig.cloud().cfg
-  let initial = (cfg.backup)()
+  let owner = if explicit { "second" } else { "ws" }
+  let initial = ca_backup_cfg(true, true, station_replica::default_evict_archived_after_days, "kept", owner=owner)
   let target = initial.s3[0]
   let mut backup = initial
   let mut change = ""
@@ -374,7 +375,7 @@ fn hr_preview_workspace(explicit : Bool) -> Unit {
         reads += 1
         if url.ends_with("/fence.enc") {
           fences += 1
-          if change == "target" { backup = ca_backup_cfg(true, true, 15, "other") }
+          if change == "target" { backup = ca_backup_cfg(true, true, 15, "other", owner=owner) }
           if change == "delete" { cloud_deleting_begin("s1") }
           if change == "workspace" { cb_run(db, "UPDATE sessions SET ws='moved' WHERE key='s1'") }
           if change == "alias" {

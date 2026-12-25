@@ -113,12 +113,12 @@ test "Live restore filters deletions from an old head and keeps a neighbor and a
   let empty = rw3_open_db(dest_db)
   // Replay and persist both pages on the empty station before selecting the old head.
   let access = live_ok(catalog_access(empty,client.target,RW3_HOME,RW3_ORIGIN,RW3_ORIGIN,[],
-    fn() { station_replica::read_backup_config(config) }))
+    fn() { station_replica::read_backup_config(config, home=RW3_HOME) }))
   pages.clear()
   let confirmed = live_ok(Catalog::open(client,RW3_HOME,RW3_ORIGIN,Some(access)))
   debug_assert(pages.length() == 2,"both pages replayed")
   let saved = live_ok(catalog_access(empty,client.target,RW3_HOME,RW3_ORIGIN,RW3_ORIGIN,[],
-    fn() { station_replica::read_backup_config(config) }))
+    fn() { station_replica::read_backup_config(config, home=RW3_HOME) }))
   debug_assert(match saved.pin { Some(pin) => pin.ledger == Some(live_ledger(confirmed)); None => false },"same saved ledger")
   empty.close()
   debug_assert(rw7_count_rows(dest_db,"SELECT COUNT(*) AS n FROM cloud_fence_pins WHERE ledger IS NOT NULL") == 1,"saved pin")

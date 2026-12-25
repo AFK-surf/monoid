@@ -261,31 +261,143 @@ pub fn cloud_touched(db : sql_db::Db, anchor : String, at : Int64, wholly : Bool
   Ok(())
 }
 
-fn archive_bindings(targets : Array[(String,String)]) -> base_codec::Json {
+fn archive_bindings(targets : Array[(String,String,String)]) -> base_codec::Json {
   let rows : Array[base_codec::Json] = []
-  for t in targets { rows.push(base_codec::json_arr([base_codec::json_str(t.0),base_codec::json_str(t.1)])) }
+  for t in targets { rows.push(base_codec::json_arr([base_codec::json_str(t.0),base_codec::json_str(t.1),base_codec::json_str(t.2)])) }
   base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(rows)))
 }
 
 /// Count cold conversations that lose their last readable target. An older receipt needs the same ID and binding.
-pub fn cloud_stranded(db : sql_db::Db, before : Array[(String,String)], after : Array[(String,String)]) -> Result[Int, sql_db::SqlError] {
+/// `after`'s third: the one workspace that reads there ("": every one). `not`: those of every workspace but this.
+pub fn cloud_stranded(db : sql_db::Db, before : Array[(String,String)], after : Array[(String,String,String)], not : Option[String] = None) -> Result[Int, sql_db::SqlError] {
   if before.length()==0 { return Ok(0) }
+  let was : Array[(String,String,String)] = []
+  for t in before { was.push((t.0,t.1,"")) }
   let row = db.first(
     "WITH prior AS (SELECT json_extract(value,'$[0]') id,json_extract(value,'$[1]') scope FROM json_each(?1)), " +
-    "kept AS (SELECT json_extract(value,'$[0]') id,json_extract(value,'$[1]') scope FROM json_each(?2)) " +
+    "kept AS (SELECT json_extract(value,'$[0]') id,json_extract(value,'$[1]') scope,json_extract(value,'$[2]') ws FROM json_each(?2)) " +
     "SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted " +
-    "WHERE c.evicted_at IS NOT NULL AND EXISTS (SELECT 1 FROM prior p WHERE " +
+    "WHERE c.evicted_at IS NOT NULL AND (?3 IS NULL OR c.ws<>?3) AND EXISTS (SELECT 1 FROM prior p WHERE " +
     "c.target_scope=p.scope OR (c.target_scope='' AND c.target_id=p.id)) " +
     "AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN kept k ON " +
     "o.target_scope=k.scope OR (o.target_scope='' AND o.target_id=k.id AND EXISTS (" +
     "SELECT 1 FROM prior p WHERE p.id=k.id AND p.scope=k.scope)) " +
-    "WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL)",
-    [archive_bindings(before),archive_bindings(after)],
+    "WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL AND (k.ws='' OR k.ws=c.ws))",
+    [archive_bindings(was),archive_bindings(after),match not { Some(ws) => base_codec::json_str(ws); None => base_codec::json_null() }],
   )?
-  match row {
-    Some(r) => match r.get("n") { Some(base_codec::Json::Num(n, _)) => Ok(n.to_int()); _ => Ok(0) }
-    None => Ok(0)
+  Ok(match row { Some(r) => num_of(r, "n").to_int(); None => 0 })
+}
+
+fn num_of(r : Map[String, base_codec::Json], k : String) -> Int64 {
+  match r.get(k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+}
+
+// (the evicted receipts alone, by their partial index: a station's archived conversations, never its chats)
+let AWAY_SQL : String = "WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)) " +
+"SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes " +
+"FROM cloud_archives c INDEXED BY cloud_archives_evicted CROSS JOIN t " +
+"WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
+"AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id) " +
+"WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)"
+
+pub struct CloudAway {
+  pub anchor : String
+  pub ws : String
+  pub bytes : Int64
+}
+
+/// The conversations let go to one of `targets` (id, scope and the workspace whose it is) alone that is another
+/// workspace's, and to none of their own: they are read back from there until they are brought back (host_upkeep
+/// `home_again`). One row a conversation, the smallest first, but those of `except`; `bytes`: what its receipt says it
+/// takes (0: not known).
+pub fn cloud_away(db : sql_db::Db, targets : Array[(String,String,String)], except : Array[String], limit : Int) -> Result[Array[CloudAway], sql_db::SqlError] {
+  let out : Array[CloudAway] = []
+  if targets.length() == 0 { return Ok(out) }
+  let skip : Array[base_codec::Json] = []
+  for a in except { skip.push(base_codec::json_str(a)) }
+  let rows = db.all(AWAY_SQL + " AND c.conversation_key NOT IN (SELECT value FROM json_each(?2)) GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?3",
+    [archive_bindings(targets), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(skip))), base_codec::json_num(limit.to_double())])?
+  for r in rows { out.push(CloudAway::{ anchor: text_of(r, "anchor"), ws: text_of(r, "ws"), bytes: num_of(r, "bytes") }) }
+  Ok(out)
+}
+
+pub struct CloudAwayCount {
+  pub target_id : String
+  pub ws : String
+  pub n : Int
+  pub bytes : Int64
+}
+
+/// How many such conversations each workspace has in each target, and what they take.
+pub fn cloud_away_counts(db : sql_db::Db, targets : Array[(String,String,String)]) -> Result[Array[CloudAwayCount], sql_db::SqlError] {
+  let out : Array[CloudAwayCount] = []
+  if targets.length() == 0 { return Ok(out) }
+  let rows = db.all("SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM (" + AWAY_SQL +
+    " GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws", [archive_bindings(targets)])?
+  for r in rows {
+    out.push(CloudAwayCount::{ target_id: text_of(r, "target_id"), ws: text_of(r, "ws"), n: num_of(r, "n").to_int(), bytes: num_of(r, "bytes") })
   }
+  Ok(out)
+}
+
+/// Whether this station still has anything of workspace `ws`: a session (one put out of sight as it was retired too), an
+/// archive or a deletion waiting. `home`: whether it is the home one, whose sessions say none.
+pub fn cloud_has_of(db : sql_db::Db, ws : String, home : Bool) -> Result[Bool, sql_db::SqlError] {
+  let row = db.first("SELECT 1 FROM sessions WHERE ws IN (?1, 'retired:' || ?1) OR (?2 AND ws IS NULL) " +
+    "UNION ALL SELECT 1 FROM cloud_archives WHERE ws = ?1 " +
+    "UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?1 LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_num(if home { 1.0 } else { 0.0 })])?
+  Ok(row.is_some())
+}
+
+// (a receipt from before scopes were kept names its target alone)
+let CLOUD_THERE : String = "(target_scope = ?2 OR (target_scope = '' AND target_id = ?1))"
+
+/// Whether anything of another workspace than `owner` is still in target `id` (of scope `held`): a receipt, its
+/// conversation back on the disk or not, a deletion waiting, or a fence (its Live copy, `cloud_forget_there`). `takers`:
+/// the workspaces with a target of their own in the same place, whose copies are theirs to keep.
+pub fn cloud_left_there(db : sql_db::Db, id : String, held : String, owner : String, takers : Array[String]) -> Result[Bool, sql_db::SqlError] {
+  let others = "ws > '' AND ws <> ?3 AND ((target_scope = ?2 AND ws NOT IN (SELECT value FROM json_each(?4))) OR (target_scope = '' AND target_id = ?1))"
+  let list : Array[base_codec::Json] = []
+  for t in takers { list.push(base_codec::json_str(t)) }
+  let row = db.first("SELECT 1 FROM cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE " + others +
+    " UNION ALL SELECT 1 FROM cloud_delete_queue INDEXED BY cloud_delete_domain WHERE " + others +
+    " UNION ALL SELECT 1 FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?2 AND ws <> ?3 " +
+    "AND ws NOT IN (SELECT value FROM json_each(?4)) LIMIT 1",
+    [base_codec::json_str(id), base_codec::json_str(held), base_codec::json_str(owner),
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))])?
+  Ok(row.is_some())
+}
+
+/// Whether a receipt or a waiting deletion of workspace `ws` is in target `id` (of scope `held`).
+pub fn cloud_owed_there(db : sql_db::Db, id : String, held : String, ws : String) -> Result[Bool, sql_db::SqlError] {
+  let row = db.first("SELECT 1 FROM cloud_archives WHERE ws = ?3 AND " + CLOUD_THERE +
+    " UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?3 AND " + CLOUD_THERE + " LIMIT 1",
+    [base_codec::json_str(id), base_codec::json_str(held), base_codec::json_str(ws)])?
+  Ok(row.is_some())
+}
+
+/// Workspace `ws`'s Live copy was let go from target `id` (of scope `held`), one written for it no more: with nothing else
+/// of it there nor any clean-up waiting, its fence there is forgotten, so nothing keeps the target for it. Whether it was.
+pub fn cloud_forget_there(db : sql_db::Db, id : String, held : String, ws : String) -> Result[Bool, sql_db::SqlError] {
+  db.tx_err(fn(t) {
+    if cloud_owed_there(t, id, held, ws)? { return Ok(false) }
+    let at = [base_codec::json_str(held), base_codec::json_str(ws)]
+    let waits = t.first("SELECT 1 FROM cloud_catalog_upkeep WHERE target_scope = ?1 AND ws = ?2 AND (pending_legacy <> 0 OR pending_compaction <> 0) LIMIT 1", at)?
+    if waits.is_some() { return Ok(false) }
+    for table in ["cloud_fence_pins", "cloud_catalog_upkeep", "cloud_compactions"] {
+      let _ = t.run("DELETE FROM " + table + " WHERE target_scope = ?1 AND ws = ?2", at)?
+    }
+    Ok(true)
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+}
+
+/// The workspaces whose chats this station has written to the target of `scope` (a fence there).
+pub fn cloud_pinned_ws(db : sql_db::Db, held : String) -> Result[Array[String], sql_db::SqlError] {
+  let rows = db.all("SELECT DISTINCT ws FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?1 LIMIT 1024", [base_codec::json_str(held)])?
+  let out : Array[String] = []
+  for r in rows { out.push(text_of(r, "ws")) }
+  Ok(out)
 }
 
 /// Persistent outbox item for deleting a conversation's remote cloud archive objects on S3/R2.
@@ -323,7 +435,8 @@ fn ensure_cloud_delete_queue_in_tx(t : sql_db::Db) -> Result[Unit, sql_db::SqlEr
 }
 
 /// A deletion goes to every receipt and every live destination, including former stations.
-/// The store needs no S3 credentials. The caller gives it only target IDs and digests.
+/// The store needs no S3 credentials. The caller gives it only target IDs, digests and origins, and the workspace whose
+/// chats go there: `[id,scope,origin,ws]`. What another workspace's left there is found by its fence's pin and its receipts.
 pub struct DeleteRoutes {
   pub home : String
   pub owner : String
@@ -401,7 +514,7 @@ fn enqueue_cloud_deletes_on_delete_in_tx(
   "conversation_key,created_at,session_key,session_created_at,survivor,removed_threads,upload_transfers) " +
   "WITH configured AS ( " +
   "SELECT min(json_extract(value,'$[0]')) AS target_id,json_extract(value,'$[1]') AS scope,json_extract(value,'$[2]') AS origin " +
-  "FROM json_each(?1) GROUP BY scope,origin " +
+  "FROM json_each(?1) WHERE json_extract(value,'$[3]')=(SELECT COALESCE(ws,?3) FROM sessions WHERE key=?6) GROUP BY scope,origin " +
   "), routes AS ( " +
   "SELECT target_id,scope,origin FROM configured " +
   "UNION ALL " +
