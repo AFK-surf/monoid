@@ -14,6 +14,8 @@ test "80-add-station" {
     f.run_for(ui::move_most_ms)
     f.tap("icon:settings", loc="src/sfreplay/flows/settings_add_station_test.mbt:9:5-9:27@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_add_station_test.mbt:10:5-10:27@stillfail")
+    // (the settings open on the person's own: the workspace's are the segment beside it)
+    f.tap("=Workspace")
     f.tap("=Station", loc="src/sfreplay/flows/settings_add_station_test.mbt:11:5-11:22@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_add_station_test.mbt:12:5-12:27@stillfail")
     f.see("=willow", loc="src/sfreplay/flows/settings_add_station_test.mbt:13:5-13:21@stillfail")

@@ -86,7 +86,6 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
   // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
-  // The wide lists of the settings lie over a new chat, whose hint stays with the cursor in its field.
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 20083:fbd873eb
     #|waiting wide 15489:4f56a601
@@ -204,19 +203,21 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
   // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
   // Unified skeleton/waiting bones use `sf::skeleton_bone_color` (7.5% ink), `skeleton_ms` (1600ms), and `wait_low` (0.58): only `me-reading` changes; all 8 `settings` and `station` draw lists match byte for byte.
+  // The settings' list has two scopes, 个人 and Workspace, one at a time: the settings and the sidebar beside a wide page draw fewer rows; only A8 atlas UV slots 12 and 13 change on the
+  // narrow station and me-reading lists.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 35097:5d020f4
-    #|station narrow 76468:414cf77
-    #|me-reading narrow 34173:61e001b5
-    #|settings wide 90752:3d739815
-    #|station wide 112183:4586a1f
-    #|me-reading wide 81480:25a06d3c
-    #|settings-dark narrow 35118:91bbf114
-    #|station-dark narrow 76173:66192087
-    #|me-reading-dark narrow 34201:53a5e0bb
-    #|settings-dark wide 90374:d19e1b6
-    #|station-dark wide 111632:21302600
-    #|me-reading-dark wide 81220:4b16e9bc
+    #|settings narrow 33003:4ac14ea
+    #|station narrow 76473:2ce8f1a0
+    #|me-reading narrow 34173:c9a67e76
+    #|settings wide 68555:bea8fa21
+    #|station wide 92215:177f9829
+    #|me-reading wide 59283:e33440d1
+    #|settings-dark narrow 33036:938447d
+    #|station-dark narrow 76178:8f6d1303
+    #|me-reading-dark narrow 34201:c4488906
+    #|settings-dark wide 68387:a8fd7108
+    #|station-dark wide 91846:f2323cc8
+    #|me-reading-dark wide 59233:c2a6364a
     #|
 
   ), "style_ref_wbtest.mbt:186")

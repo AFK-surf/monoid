@@ -2731,3 +2731,18 @@ test "tape layout Place(profiles) reactively updates and clears bar_actions acro
   }
   t.dispose()
 }
+
+///|
+test "the settings' list beside a page: the places the rail has are left to it on a desktop, back once off the rail; on an iPhone Duo, whose bar marks none of them, every row stays" {
+  let rows = fn(t : ui::Tester) { collections::arr_filter(["Station", "连接", "Profile", "用量"], fn(k) { collections::arr_iter(t.words()).any(fn(w) { w.0 == k }) }) }
+  let duo = native_chat(951.0, 669.0, true, side=84.0, mode="settings-home")
+  sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(.Workspace)])
+  duo.run_for(ui::move_most_ms)
+  if rows(duo) != ["Station", "连接", "Profile", "用量"] { panic("Duo: " + rows(duo).join(",")) }
+  let desk = native_chat(1280.0, 800.0, false, mode="settings-home", platform=0)
+  sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(.Workspace)])
+  desk.run_for(ui::move_most_ms)
+  let railed = sfdesk::rail_items(sffixture::fixture("settings-home"), "ws1")
+  let left = collections::arr_filter([("stations", "Station"), ("connects", "连接"), ("profiles", "Profile"), ("usage", "用量")], fn(p) { !railed.contains(p.0) })
+  if !(railed.contains("stations") && rows(desk) == collections::arr_map(left, fn(p) { p.1 })) { panic("desktop: " + rows(desk).join(",") + " beside " + railed.join(",")) }
+}

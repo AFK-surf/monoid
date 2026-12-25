@@ -35,24 +35,22 @@ fn ot_hide(ws : String, hidden : Array[String]) -> Unit {
 ///|
 test "settings' groups: rows of what an org hid left out, a group left with none not shown at all" {
   sfbase::reset()
-  let parts = [
-    SettingsPart::{ key: "who", heading: "who", rows: [ot_row("me"), ot_row("workspace")] },
-    SettingsPart::{ key: "access", heading: "access", rows: [ot_row("vault")] },
-    SettingsPart::{ key: "run", heading: "run", rows: [ot_row("stations"), ot_row("connects"), ot_row("profiles")] },
-    SettingsPart::{ key: "work", heading: "work", rows: [ot_row("presets"), ot_row("mcp"), ot_row("usage"), ot_row("backup")] },
-    SettingsPart::{ key: "device", heading: "device", rows: [ot_row("general")] },
-  ]
-  let keys = fn(ps : Array[SettingsPart]) -> String {
-    collections::arr_map(ps, fn(p) { p.key + ":" + collections::arr_map(p.rows, fn(r) { r.key }).join(",") }).join(" ")
+  let rows = collections::arr_map(["me", "workspace", "members", "vault", "stations", "connects", "profiles", "presets", "mcp", "usage", "backup", "general"], ot_row)
+  let keys = fn(ws : String) -> String {
+    let shown = settings_rows_shown(rows, ws)
+    let parts = settings_scoped(shown, false, .Mine, [], false)
+    parts.extend(settings_scoped(shown, false, .Theirs, [], false))
+    collections::arr_map(parts, fn(p) { p.key + ":" + collections::arr_map(p.rows, fn(r) { r.key }).join(",") }).join(" ")
   }
-  ot_must(keys(settings_parts_shown(parts, "corp")) == keys(parts), "nothing hidden: as before")
+  let all = "who:me device:general space:workspace,members run:stations,connects,profiles,usage work:presets,mcp access:vault,backup"
+  ot_must(keys("corp") == all, "nothing hidden: every row, in its scope's order: " + keys("corp"))
   ot_hide("corp", ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"])
-  let shown = keys(settings_parts_shown(parts, "corp"))
-  ot_must(shown == "who:me,workspace work:presets device:general", "org defaults: " + shown)
-  ot_must(keys(settings_parts_shown(parts, "")) == keys(parts), "no workspace: as before")
+  let shown = keys("corp")
+  ot_must(shown == "who:me device:general space:workspace,members work:presets", "org defaults: " + shown)
+  ot_must(keys("") == all, "no workspace: as before")
   ot_must(!settings_row_shown("corp", "usage") && settings_row_shown("corp", "general") && settings_row_shown("corp", "security"), "rows")
-  let own = keys(settings_parts_shown(parts, sfbase::local_workspace))
-  ot_must(!own.contains("who:") && own.contains("device:general"), "this device's own space, with no account: " + own)
+  let own = keys(sfbase::local_workspace)
+  ot_must(!own.contains("who:") && !own.contains("space:") && own.contains("device:general"), "this device's own space, with no account: " + own)
   sfbase::reset()
 }
 
@@ -66,7 +64,7 @@ test "an org's workspace page: its members the org's but its guests, leaving a g
   ot_must(!ws_member_editable(w, Some(so_obj([("source", settings::str("iam"))]))) && ws_member_editable(w, Some(so_obj([("source", settings::str("guest"))]))), "editable in an org")
   ot_must(ws_member_editable(plain, Some(so_obj([]))), "editable in a workspace of none")
   ot_must(ws_org_allows(w, "allow_guests") && !ws_org_allows(Some(so_obj([("org", so_obj([("allow_guests", codec::Json::False)]))])), "allow_guests"), "allows")
-  ot_must(!ws_block_keys([], false, leave=false).contains("leave") && ws_block_keys([], false).contains("leave"), "leave block")
+  ot_must(!ws_block_keys(false, leave=false).contains("leave") && ws_block_keys(false).contains("leave"), "leave block")
 }
 
 ///|
@@ -79,7 +77,10 @@ test "an org's workspace's settings page: name read only, no icon, L4ES, provisi
   ot_must(t.find(sf::t("web-pages.settings.l4es.title")) is None && t.find(sf::t("web-pages.settings.provisionKeys.title")) is None, "org: no L4ES")
   ot_must(t.find(sf::t("android-settings.workspace.delete")) is None, "org: no delete")
   ot_must(t.find(sf::t("android-settings.workspace.leaveRow")) is None, "org: an IAM member cannot leave")
-  ot_must(t.find(sf::t("web-pages.settings.members.add")) is None, "org without guests: no add")
+  let people = setting_tester(.Members, 390.0, platform=2, over=so_view_with("org", Some(org)))
+  ot_must(people.find(sf::t("web-pages.settings.members.add")) is None, "org without guests: no add")
+  let open_people = setting_tester(.Members, 390.0, platform=2)
+  ot_must(open_people.find(sf::t("web-pages.settings.members.add")) is Some(_), "personal: people added")
 }
 
 ///|

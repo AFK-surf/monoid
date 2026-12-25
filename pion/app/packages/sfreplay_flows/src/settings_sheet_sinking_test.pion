@@ -14,6 +14,8 @@ test "53-settings-sheet-sinking" {
     let f = sfreplay::Flow::start(sfreplay::trace("settings-sheet-sinking"), seed=seed, loc="src/sfreplay/flows/settings_sheet_sinking_test.mbt:8:13-8:84@stillfail")
     f.tap("icon:settings", loc="src/sfreplay/flows/settings_sheet_sinking_test.mbt:9:5-9:27@stillfail")
     f.run_for(ui::move_most_ms)
+    // (the settings open on the person's own: the workspace's are the segment beside it)
+    f.tap("=Workspace")
     f.tap("=Station", loc="src/sfreplay/flows/settings_sheet_sinking_test.mbt:11:5-11:22@stillfail")
     f.run_for(ui::move_most_ms)
     f.tap("=willow", loc="src/sfreplay/flows/settings_sheet_sinking_test.mbt:13:5-13:21@stillfail")

@@ -13,6 +13,7 @@ pub enum Route {
   Tags
   Fonts
   Workspace
+  Members
   Security
   SecurityOpen
   Vault
@@ -76,6 +77,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Tags => "Tags"
     Route::Fonts => "Fonts"
     Route::Workspace => "Workspace"
+    Route::Members => "Members"
     Route::Security => "Security"
     Route::SecurityOpen => "SecurityOpen"
     Route::Vault => "Vault"
@@ -154,7 +156,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
     Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => SettingsPrototype::Doc
-    Route::Home | Route::Tags | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
+    Route::Home | Route::Tags | Route::Members | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
@@ -225,6 +227,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Appearance | Route::Shortcuts | Route::Notifications | Route::Experimental => [topic("prefs", [])]
     Route::Tags => [area_topic("tags", ws)]
     Route::Workspace => [workspace_topic("workspace", ws), workspace_topic("workspaceWays", ws)]
+    Route::Members => [workspace_topic("workspace", ws)]
     // (each page deciding of the lock says so, `lockLive`: what its stations keep is read while it shows; `lock` and
     // `vaults` alone read none of it behind a Hub)
     Route::Security => [workspace_topic("lock", ws), topic("lockPrompts", []), workspace_topic("lockLive", ws)]
@@ -649,6 +652,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Fonts" => Some(Route::Fonts)
     "VaultGrants" => Some(Route::VaultGrants)
     "Workspace" => Some(Route::Workspace)
+    "Members" => Some(Route::Members)
     "Security" => Some(Route::Security)
     "SecurityOpen" => Some(Route::SecurityOpen)
     "Vault" => Some(Route::Vault)

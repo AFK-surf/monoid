@@ -208,6 +208,9 @@ test "settings: 经典模式 sits after 快捷键 and before 本机缓存, shows
       let t = sfapptest::wide_tester([], mode="settings", h=1200.0, before=fn(s) { held.v = Some(s) })
       t.key(ui::key_of_char(','), mods=ui::mod_cmd)
       t.run_for(ui::move_most_ms)
+      // (the seldom ones, 本机缓存 and 实验性功能 among them, are folded under 高级 in the sidebar)
+      t.tap_text("高级")
+      t.run_for(ui::move_most_ms)
       (t, collections::opt_unwrap(held.v))
     } else {
       let (t, src, _) = cl_at("settings-home", 390.0, 2400.0, platform=2)

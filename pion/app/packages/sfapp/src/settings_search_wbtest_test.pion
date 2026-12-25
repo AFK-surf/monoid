@@ -53,7 +53,7 @@ test "settings search finds account and workspace settings by their names as wel
   if !(t.find("成员") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:43: expected true") }
   t.tap_text("成员")
   t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace)) { panic("assertion failed at settings_search_wbtest.mbt:46: expected true") }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Members)) { panic("assertion failed at settings_search_wbtest.mbt:46: expected true") }
 }
 
 ///|
@@ -160,7 +160,8 @@ test "settings search shows a row's own page's settings only where the words say
     if !(t.find("通知类别") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:153: " + at) }
     settings_search_for(t, "归档")
     if !(t.find("归档") is Some(_) && t.find("归档建议") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:155: " + at) }
-    if !(t.find("提示归档") is Option::None && t.find("自动归档") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:156: " + at) }
+    // (提示归档 and 左滑归档对话 are 通用's, found under it by more than its name)
+    if !(t.find("提示归档") is Some(_) && t.find("自动归档") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:156: " + at) }
     settings_search_for(t, "自动归档")
     if !(t.find("自动归档") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:158: " + at) }
     // (the workspace's row by what it is: its name's setting only for more than that)
@@ -275,7 +276,10 @@ test "settings search's results hold every rule on each screen, in each language
     let (win, lang, scale) = c
     let at = "\{win.0} \{lang} at \{dmath::format_double_shortest(scale)}"
     let t = screen_in("settings-home", win, lang, font_scale=scale, loc="src/sfapp/settings_search_wbtest.mbt:270:13-270:68@stillfail")
+    // (at rest, and as a search finds a row, its list where the scopes stood)
     let before = t.audit()
+    settings_search_for(t, "MCP")
+    before.extend(t.audit())
     // The same pane divider is reported with the first result's changing label.
     let geometry = fn(f : String) {
       let parts = aw_plain(f).split("」 (a node of the window")

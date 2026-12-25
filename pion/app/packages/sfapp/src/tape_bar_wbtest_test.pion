@@ -291,6 +291,8 @@ fn tape_station_memory(platform? : Int, said? : Bool, font? : Double, w? : Doubl
   t.draw()
   sfbase::open_page(.Settings)
   t.run_for(ui::move_most_ms)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
   t.click(.Link, label="记忆与技能")
   t.run_for(ui::move_most_ms)
   page_over(t, w)

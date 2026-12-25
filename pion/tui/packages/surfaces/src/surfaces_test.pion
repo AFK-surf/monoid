@@ -528,7 +528,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 58 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 59 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -585,7 +585,7 @@ test "all 58 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 58, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
   }
   report()
 }
@@ -800,6 +800,24 @@ test "background jobs read every job and watch, presets list the workspace's own
   let presets = Settings::new(Route::Presets, ctx)
   presets.receive("newChat", decode("{\"presets\":[{\"id\":\"review\",\"name\":\"Review\",\"station\":\"team/maple\",\"stationName\":\"Maple\"}]}")) |> ignore
   require(presets.list.current() is Some(row) && row.label == "Review" && row.note == "Maple", "the preset is listed")
+}
+
+test "the members page lists who joined, and those still to join for a manager alone" {
+  say(tui_words::Lang::En)
+  let ctx = test_context(140, 42).settings
+  let people = "\"members\":[{\"sub\":\"lin\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"added\":[{\"email\":\"wei@example.com\",\"role\":\"member\"}],\"invitations\":[{\"id\":\"i1\",\"email\":\"mia@example.com\",\"role\":\"admin\"}]"
+  let page = Settings::new(Route::Members, ctx)
+  page.receive("workspace", decode("{\"role\":\"owner\"," + people + "}")) |> ignore
+  let shown = scene_roundtrip(Surface::Configuration(page), 140, 42)
+  require(shown.contains("Lin") && shown.contains("lin@example.com") && shown.contains("Owner"), "lost who joined: " + shown)
+  require(shown.contains("wei@example.com") && shown.contains("mia@example.com"), "lost who is still to join: " + shown)
+  page.handle(press(106), 140, 42) |> ignore
+  let added = scene_roundtrip(Surface::Configuration(page), 140, 42)
+  require(added.contains("Pending") && added.contains("Member"), "lost where one added stands: " + added)
+  let member = Settings::new(Route::Members, ctx)
+  member.receive("workspace", decode("{\"role\":\"member\"," + people + "}")) |> ignore
+  let theirs = scene_roundtrip(Surface::Configuration(member), 140, 42)
+  require(theirs.contains("Lin") && !theirs.contains("wei@example.com") && !theirs.contains("mia@example.com"), "a member saw who is still to join: " + theirs)
 }
 
 test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {

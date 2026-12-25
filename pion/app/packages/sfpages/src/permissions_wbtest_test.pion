@@ -87,13 +87,12 @@ test "权限 is found once by its name: a row of its own where the host says its
 }
 
 ///|
-test "归档, at each width and with either hand: the hint, its two ways, each station a row saying how it archives; its row opens its page" {
+test "归档, at each width and with either hand: each station a row saying how it archives; its row opens its page" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(.Archiving, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.find("提示归档") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:21: " + at) }
-    if !(t.find("做完就提示") is Some(_) && t.find("不提示") is Some(_)) { panic("the hint's two ways: " + at) }
+    if !(t.find("提示归档") is Option::None) { panic("the hint, this device's, is 通用's: " + at) }
     if !(t.find("按模型判断") is Option::None) { panic("no review way any more: " + at) }
     if !(t.find("空闲就归档 · 1 天 · Slack：3 天") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:23: " + at) }
     t.tap_text("Willow")
