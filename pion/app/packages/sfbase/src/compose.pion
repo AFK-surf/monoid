@@ -870,15 +870,17 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
 /// up to `station`, reading it from the host a part at a time as it goes (`composer.add` with `blob: {hostFile, size,
 /// type}`: still.fail's Android app's PickedFiles.kt); its tile the host's picture of it (a video's still).
 pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi::Picked) -> Unit {
-  // (the same file picked again, where the host has it: one tile, one upload)
+  // A staged Android share has no source URI. Its name and size alone cannot identify a repeat pick.
   let seed = held_seed(station, f)
-  if writing_has(w, seed) {
+  if f.src != "" && writing_has(w, seed) {
     release_held_file(src, f.held, f.name, f.size)
     return
   }
   writing_n.v += 1
   let id = "f" + upload_id(w.key + "\u{1}held\u{1}" + station + "\u{1}" + f.name + "\u{1}\{dmath::format_double_shortest(f.size)}", writing_n.v)
-  writing_seeds.set(id, seed)
+  if f.src != "" {
+    writing_seeds.set(id, seed)
+  }
   let mut held_dims : Option[(Int, Int)] = Option::None
   match host_picture(f.name, f.src) {
     "" => ()
