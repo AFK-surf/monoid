@@ -1005,6 +1005,17 @@ if part ts; then
     # shellcheck disable=SC2086
     step --inline "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
   fi
+  # The apps' SQLite and the bounds that would show another one slower never move in one change (check-structure.mjs's
+  # rule 25 says which SQLite the apps run).
+  if touches '^pion/client-core/scripts/(check-structure|engine-bounds)\.mjs$'; then
+    case "$mode" in
+      commit) engine_base=HEAD ;;
+      push|full) engine_base=${range%%..*} ;;
+      *) engine_base=$(git merge-base origin/main HEAD 2>/dev/null) || engine_base="" ;;
+    esac
+    step --inline "client core: the engine-bounds check's own test" node pion/client-core/scripts/engine-bounds.mjs --self-test
+    [ -z "$engine_base" ] || step --inline "client core: no bound moved beside another SQLite" node pion/client-core/scripts/engine-bounds.mjs --base "$engine_base"
+  fi
   # The retired MoonBit compat package and transpiler names stay gone from every Pion workspace, not only those whose
   # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen). Git
   # quotes a non-ASCII path (core.quotePath), so the path may start with `"`.

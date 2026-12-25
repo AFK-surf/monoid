@@ -32,7 +32,8 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   statement. `sql_native`'s `real_size_test.pion` runs the hot operations on that driver with ten times the chats, the
   stations and the opened chat's items, each in turn: a new hot one is added there.
 - A change of engine, driver or its pragmas (`pion/client-core/scripts/check-structure.mjs` rule 25) passes that test
-  with its bounds as they are, raises no step or page ceiling of any gate in the same change, and shows the timed
+  with its bounds as they are, changes no line of any gate's bounds in the same change
+  (`pion/client-core/scripts/engine-bounds.mjs`), and shows the timed
   comparison of `client-db-real-shapes` (this organization's private repository on Monoid Garden: an account in the
   shape of real stations): one slower by the same factor at every size, or slower in no more steps, passes the test.
 
