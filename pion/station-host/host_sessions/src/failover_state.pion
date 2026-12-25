@@ -211,6 +211,12 @@ struct FailoverState {
   account_leases : AccountLeases
   // session_key -> active in-flight relay claim tokens (blocks concurrent zero-file handoff).
   relay_session_claims : Map[String, Array[String]]
+  // session_key -> inputs committed and activity observed on the active turn, for zero-output failure requeue.
+  turn_deliveries : Map[String, TurnDeliveryLedger]
+  // session_key -> ended_at of a rate_limit/borrow waiting turn restored across restart, for lazy failed_input hold.
+  restored_retry_waits : Map[String, Int64]
+  // Optional observer callback for structured zero-output rate_limit / borrow_not_lent failure logs.
+  mut on_zero_output_failed : Option[(Array[(String, base_codec::Json)]) -> Unit]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -313,6 +319,9 @@ fn FailoverState::new() -> FailoverState {
     handoff_sweep_backoff_ms: 0L,
     account_leases: AccountLeases::new(),
     relay_session_claims: Map::new(),
+    turn_deliveries: Map::new(),
+    restored_retry_waits: Map::new(),
+    on_zero_output_failed: None,
   }
 }
 

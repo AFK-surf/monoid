@@ -2158,7 +2158,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
               Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
-              Some(Worked(key,turn)) => owner.failover.worked.set(key,turn)
+              Some(Worked(key,turn)) => { owner.failover.worked.set(key,turn); ledger_note_worked(owner,key,turn) }
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
@@ -2729,6 +2729,7 @@ fn actor_handle_ended_with(
     let _ = owner.stopping.remove(key)
     let _ = owner.nudging.remove(key)
     clear_said_turn(owner, key)
+    ledger_clear(owner, key, turn=turn)
     owner.failover.tools.reset_restarts(key)
     // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
     // chat's, told as it was archived)
@@ -2755,6 +2756,7 @@ fn actor_handle_ended_with(
   if error.is_none() {
     let _ = owner.failover.worked.remove(key)
     let _ = owner.failover.auth_reopens.remove(key)
+    ledger_clear(owner, key, turn=turn)
     // (the account the turn ran on, as its limits were marked by, and the model group of its model: `spend_profile_commit`)
     let (succeeded_acc, turn_started, group) = if owner.failover.spent_at.length() > 0 || owner.failover.spent_strikes.length() > 0 || owner.failover.credit_strikes.length() > 0 {
       let srow = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => Map::new() }
@@ -2788,7 +2790,20 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  if !is_compact && error.is_some() && !gives_again { fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered) }
+  let mut requeued_newest : Option[String] = None
+  if !is_compact && error.is_some() {
+    match requeue_zero_output_failed_turn(w_opt, db, owner, key, run.turn, run.profile, error.unwrap_or(""), fail_kind) {
+      Some(rep) if rep.requeued => requeued_newest = rep.newest
+      _ => ()
+    }
+    ledger_clear(owner, key, turn=turn)
+  }
+  if !is_compact && error.is_some() && !gives_again {
+    match requeued_newest {
+      Some(newest) if !(fail_kind is TurnFailKind::Unanswered) => fail_input(owner, key, newest)
+      _ => fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered)
+    }
+  }
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
     let _ = owner.nudging.remove(key)

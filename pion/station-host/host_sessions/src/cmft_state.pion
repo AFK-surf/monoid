@@ -197,7 +197,7 @@ fn mark_confirmed_key(item : InputMark) -> Option[String] {
   Some(th.to_string() + ":" + nn.to_string())
 }
 
-fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : String, deliveries : Array[InputMark], db~ : Option[sql_db::Db] = None) -> Unit {
+fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : String, deliveries : Array[InputMark], db~ : Option[sql_db::Db] = None, confirmed~ : Option[Array[CmftFrameToken]] = None) -> Unit {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || turn_id == "" || deliveries.length() == 0 { return }
   let t = match self.turns.get(key) { Some(t) if t.ordinary_router && t.turn_id != "" && t.turn_id == turn_id => t; _ => return }
   match db { Some(d) => cmft_take_carried(d, self, key); None => () }
@@ -223,7 +223,10 @@ fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : Strin
   }
   for item in deliveries {
     match take_staged_delivery(list, item) {
-      Some(f) => self.promote_frame(key, t, f)
+      Some(f) => {
+        self.promote_frame(key, t, f)
+        match confirmed { Some(out) => out.push(f); None => () }
+      }
       None => note_unstaged(item)
     }
   }
@@ -231,6 +234,51 @@ fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : Strin
     let _ = self.staged.remove(key)
     let _ = self.staged_overflow.remove(key)
   }
+}
+
+fn CmftState::unconfirm_turn_frames(self : CmftState, key : String, turn_id : String, frames : Array[CmftFrameToken]) -> Int {
+  let mut restored = 0
+  if frames.length() > 0 {
+    let existing = self.staged.get(key).unwrap_or([])
+    let seen : Map[String, Bool] = Map::new()
+    let combined : Array[CmftFrameToken] = []
+    for f in frames {
+      if !seen.contains(f.frame_id) {
+        seen.set(f.frame_id, true)
+        combined.push(f)
+        restored += 1
+      }
+    }
+    for f in existing {
+      if !seen.contains(f.frame_id) {
+        seen.set(f.frame_id, true)
+        combined.push(f)
+      }
+    }
+    let keep : Array[CmftFrameToken] = []
+    let drop_n = if combined.length() > CMFT_STAGED_MAX { combined.length() - CMFT_STAGED_MAX } else { 0 }
+    if drop_n > 0 { self.staged_overflow.set(key, true) }
+    for i in drop_n..<combined.length() { keep.push(combined[i]) }
+    self.staged.set(key, keep)
+  }
+  let mut touched = restored > 0
+  match self.turns.get(key) {
+    Some(t) if turn_id == "" || t.turn_id == turn_id => {
+      t.first50_ids.clear()
+      t.ids_truncated = false
+      t.id_counts.clear()
+      t.first50_tokens.clear()
+      t.last_confirmed = None
+      t.confirmed_keys.clear()
+      t.unnamed_blocked = false
+      t.preview = ""
+      t.last_sent = ""
+      touched = true
+    }
+    _ => ()
+  }
+  if touched { self.keep_carry(key) }
+  restored
 }
 
 fn CmftState::mounted(self : CmftState, key : String) -> Bool { self.servers.contains(key) }

@@ -244,4 +244,5 @@ fn disarm_waiting(owner : TurnOwner, key : String) -> Unit {
   owner.unclaim(key)
   let _ = owner.waiting.remove(key)
   let _ = owner.failover.allowance_reset_turns.remove(key)
+  let _ = owner.failover.restored_retry_waits.remove(key)
 }
