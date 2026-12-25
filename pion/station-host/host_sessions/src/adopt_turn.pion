@@ -428,22 +428,32 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   let at = clock_now_ms(w)
   match end_cut_off_in_db(db, key, turn, at, words=Some(host_upkeep::config_lang(w, owner.data))) {
-    Ok(true) => {
-      let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
-      // (offered to be taken up again, or let be, by a person: session_actions.pion `resume_interrupted`)
-      owner.interrupted.set(key, true)
-      let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
-        Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-        _ => 0L
-      }
-      group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "", data=owner.data, remote_live=owner.remote_live)
-      match owner.opener {
-        Some(tell) => tell(turn,key,"failed",cut_off_notice(host_upkeep::config_lang(w, owner.data)).0)
-        None => ()
-      }
-    }
+    Ok(true) => end_cut_off_told(w, e, db, owner, key, turn)
     Ok(false) => ()
-    Err(err) => io_eprintln(w, "handover: a turn cut off not ended: " + err.message)
+    Err(err) => {
+      // (its card, where it is still read, outlives the cut as it does in the write; a wait does not)
+      let (declared, wait) = match db.first("SELECT declared,wait_seconds FROM turns WHERE id=?1 AND ifnull(declared,'')<>'waiting'", [base_codec::json_str(turn)]) {
+        Ok(Some(r)) => (sql_db::row_val(r, "declared"), sql_db::row_val(r, "wait_seconds"))
+        _ => (base_codec::json_null(), base_codec::json_null())
+      }
+      e.owed.owe_quiet(key, turn, "aborted", base_codec::json_str("other: cut off by restart"), at, declared~, wait_seconds=wait, notice=Some(OwedNotice::CutOff))
+      owed_end_log(Some(w), key, turn, err.message)
+    }
+  }
+}
+
+fn end_cut_off_told(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
+  // (offered to be taken up again, or let be, by a person: session_actions.pion `resume_interrupted`)
+  owner.interrupted.set(key, true)
+  let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "", data=owner.data, remote_live=owner.remote_live)
+  match owner.opener {
+    Some(tell) => tell(turn,key,"failed",cut_off_notice(host_upkeep::config_lang(w, owner.data)).0)
+    None => ()
   }
 }
 
