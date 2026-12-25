@@ -1096,6 +1096,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.tools_alpn_tick(now)
     p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
+    p.rtt_tick(now)
     p.tick(now,secs)
     p.hub_tick(clock_ms(),secs)
     p.rescue_tick(now,secs)
