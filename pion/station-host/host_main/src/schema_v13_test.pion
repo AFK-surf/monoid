@@ -807,7 +807,7 @@ test "checkpoint timeout records a failed station exit once before immediate exi
   finish_detached_wal_checkpoint(flag, done, 1L, fn() -> Unit { record_exit_crash(exit_crash(data, "0.1.1", Ok(()))) })
   debug_assert(station_sys::stat_raw(path).is_none(), "successful exit")
   finish_detached_wal_checkpoint(flag, done, 1L, failed)
-  debug_assert(report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
+  debug_assert(le_crash(data, fn(fields : base_codec::Json) -> Unit {
     debug_assert(station_common::json_str_field(fields, "origin") == Some("stationExit"), "origin")
     debug_assert(station_common::json_str_field(fields, "version") == Some("0.1.1"), "version")
     debug_assert(station_common::json_str_field(fields, "error") == Some("serve failed"), "error")
