@@ -249,3 +249,54 @@ test "iOS native overlay bar emits Share for chat video and starts a share downl
     panic("expected 1 download.start with purpose=share from native media overlay bar, got \{share_call_count(calls)}")
   }
 }
+
+///|
+test "narrow 360px phone chat .md reader with Source + Share + Find + Download keeps title readable without squeeze faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let sample = utf16::encode_utf8("# 发布清单\n\n## 第一节\n\n正文内容。\n\n## 第二节\n\n更多内容。\n")
+  let src = sfbase::Source::{
+    ..base,
+    read_going: fn(name, params, on_value, done) {
+      if name == "station.file" && settings::text(Some(params), "name") == "notes.md" {
+        let head = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text/markdown"))]))
+        done(Ok((head, sample)))
+      } else {
+        (base.read_going)(name, params, on_value, done)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(c) { sfapp::view(c, src) },
+    tree=sfapp::app_tree(src),
+    w=360.0,
+    h=740.0,
+    platform=2,
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:244:11-244:70@stillfail",
+  )
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  sfbase::open_preview(
+    "ws1/st1",
+    "s-c1",
+    sfbase::Attachment::{
+      ..sfbase::attachment_of(sffixture::file("notes.md", 0, 0, sample.length())),
+      name: "notes.md",
+      path: "notes.md",
+    },
+  )
+  t.run_for(sf::reader_place_ms + ui::move_most_ms)
+  if t.all(.Button, label="分享").length() == 0 {
+    t.tap(180.0, 370.0)
+    t.run_for(sf::reader_bars_ms + ui::move_most_ms)
+  }
+  let _ = t.get(.Button, label="源码")
+  let _ = t.get(.Button, label="分享")
+  let _ = t.get(.Button, label="下载")
+  if t.squeeze_faults() != [] {
+    panic("unexpected squeeze_faults on 360px .md reader with 4-key pill: " + t.squeeze_faults().join("; "))
+  }
+  if t.corner_faults() != [] {
+    panic("unexpected corner_faults on 360px .md reader: " + t.corner_faults().join("; "))
+  }
+}

@@ -1389,11 +1389,27 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
         }, loc="src/controls/reader_node.pion@ui")
         |> ignore
         // frameless centred title over the top progressive blur (no glass behind the title, matching mobile chat)
+        let chapter_name = fn() {
+          match r.book.get() {
+            Some(_) => {
+              let ch = chapter()
+              let all = chapters()
+              if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }
+            }
+            Option::None => ""
+          }
+        }
         bar.box(fn(title) {
           style_node(title, fn() { narrow_title_box() }, in_row=true, loc="src/controls/reader_node.pion@ui")
           title
           .shrink(.Is(1.0), loc="src/controls/reader_node.pion@ui")
-          .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+          .min_width(.By(fn() {
+            let start_min = if show_start() { pg_back_pill_h } else { 0.0 }
+            let bar_w = dmin(width() - narrow_bar_side, narrow_top_most)
+            let avail = dmax(0.0, bar_w - start_min - trailing_w - 16.0)
+            let want = if r.book.get() is Some(_) && chapter_name() != "" { 160.0 } else { pg_title_least }
+            Some(dmin(avail, want))
+          }), loc="src/controls/reader_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
           |> ignore
           words_node(title, fn() {
@@ -1406,16 +1422,6 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
           |> ignore
-          let chapter_name = fn() {
-            match r.book.get() {
-              Some(_) => {
-                let ch = chapter()
-                let all = chapters()
-                if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }
-              }
-              Option::None => ""
-            }
-          }
           let small_look = fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }
           title.show(fn() { r.book.get() is Some(_) && (chapter_name() != "" || pct() != "") }, fn(s) {
             s
