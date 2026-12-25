@@ -3140,10 +3140,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 if (name.startsWith("blackbox-http-") && name.endsWith(".test.ts")) visit(posix.join(dir, name));
               }
               visit(manifest);
-              for (const file of pionTests) {
-                assert.ok(existsSync(join(root, file)), file);
-                visit(file);
-              }
+              // run-node-http-blackbox.mjs reads only suite_file and test_names from the manifest, never pion_refs,
+              // so the shard needs no checkout of the referenced files: only check that each one exists.
+              for (const file of pionTests) assert.ok(existsSync(join(root, file)), file);
             } else if (shard) {
               for (const file of ["pion/station-host/host_plugins/testdata/kv_counter.wasm",
                 "pion/plugin_sdk/examples/kv_counter/manifest.json", "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
