@@ -1,0 +1,141 @@
+// A chat row tells what its agent declared of an open turn only once the turn ended or its process stopped (the
+// station's `quiet_running_agents`), unless it asks. Two cores hold the same chat: one is told each state as it is
+// declared (a station from before), the other nothing until then. What people see and are told of it is the same.
+
+import "base_codec"
+import "effect"
+import "present"
+
+fn rt_row(process : String, turn : String, seq : Int, more : String) -> String {
+  "{\"id\":\"c1\",\"session\":\"c1\",\"thread\":7,\"title\":\"Deploy\",\"mine\":true,\"unread\":true,\"connect\":null,\"creator\":\"lin@example.com\",\"lastActiveAt\":" + seq.to_string() +
+  ",\"agents\":[{\"key\":\"c1\",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"process\":\"" + process + "\",\"pending\":0,\"lastTurn\":" + turn + "}]" +
+  ",\"last\":{\"seq\":" + seq.to_string() + ",\"authorKind\":\"agent\",\"author\":\"c1\",\"text\":\"words " + seq.to_string() + "\"}" + more + "}"
+}
+
+/// `said`: the fields of the state declared, `declared` first; `end`: the turn's outcome, detail and end.
+fn rt_turn(said : String, end : String) -> String {
+  "{\"id\":\"t1\",\"kind\":\"input\",\"startedAt\":1500," + end + "," + said + "}"
+}
+
+let RT_OPEN : String = "\"outcome\":null,\"detail\":null,\"endedAt\":null"
+let RT_QUIET : String = "\"declared\":null"
+
+fn rt_core(rt : effect::Runtime) -> ClientCore {
+  let core = ch_core(rt, ChStation::new())
+  let _ = ch_ok(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = ch_topic(core, 90, "{\"topic\":\"notices\"}")
+  let _ = ch_topic(core, 91, "{\"topic\":\"notify\"}")
+  nr_listed(core, [rt_row("running", rt_turn(RT_QUIET, RT_OPEN), 3, "")])
+  core
+}
+
+/// All that is shown of the chat now, a line a topic, and each notice heard.
+fn rt_shown(core : ClientCore, at : Int) -> String {
+  let st = ch_st("st1")
+  let mut out = ""
+  let mut id = at
+  for t in [
+    "{\"topic\":\"chats\"}", "{\"topic\":\"chats\",\"attention\":true}", "{\"topic\":\"workspaceMarks\"}", "{\"topic\":\"doing\"}",
+    "{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"c1\"}", "{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"c1\"}",
+    "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":7}", "{\"topic\":\"chatPeek\",\"station\":\"" + st + "\",\"session\":\"c1\"}",
+  ] {
+    out = out + t + " " + base_codec::json_stringify(ch_topic(core, id, t)) + "\n"
+    id += 1
+  }
+  for n in core.notices_items(None) { out = out + "notice " + n.kind + " " + n.seq.unwrap_or(0).to_string() + " " + n.body + "\n" }
+  out + "shown " + nr_shown(core)
+}
+
+/// `shown` without what the open chat's page may say of a running agent's turn. The app reads none of it while it runs
+/// (where it went, `about`, as the agent is no more at work); `monoid-tui exec` reads `ending`, so it ends a declared
+/// wait as the turn ends (app_core's `exec_test.pion`).
+fn rt_running(shown : String, said : String) -> String {
+  shown.replace("\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\"" + said + "}", "\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\"}")
+}
+
+fn rt_opened(row : String) -> String {
+  base_codec::json_stringify(present::opened_state_json(present::opened_state(am_json(row), "en")))
+}
+
+fn rt_same(what : String, a : String, b : String) -> Unit {
+  if a == b { return }
+  let (xs, ys) = (a.split("\n"), b.split("\n"))
+  for i in 0..<xs.length() { if i >= ys.length() || xs[i] != ys[i] { panic(what + ":\n" + xs[i] + "\n" + (if i < ys.length() { ys[i] } else { "" })) } }
+  panic(what + ": more told")
+}
+
+test "a running agent's declared state left out of its chat's row changes nothing shown or told, then or as it stops" {
+  let about = ",\"about\":{\"thread\":7,\"seq\":3,\"ts\":\"1.3\"}"
+  // (each state as the station says it, and as the open chat's page does)
+  let states = [
+    ("waiting", "\"declared\":\"waiting\",\"ending\":\"waiting\",\"need\":\"the build\",\"about\":{\"thread\":7,\"seq\":3,\"ts\":\"1.3\"},\"waitSeconds\":600,\"waitFor\":\"the build\",\"waitWatch\":false", ",\"ending\":\"waiting\",\"need\":\"the build\"" + about),
+    ("watching", "\"declared\":\"waiting\",\"ending\":\"waiting\",\"need\":null,\"about\":null,\"waitSeconds\":600,\"waitFor\":\"the build\",\"waitWatch\":true", ",\"ending\":\"waiting\""),
+    ("needs", "\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"a key\",\"about\":{\"thread\":7,\"seq\":3,\"ts\":\"1.3\"},\"waitSeconds\":null,\"waitFor\":null,\"waitWatch\":null", ",\"ending\":\"need_help\",\"need\":\"a key\"" + about),
+    ("done", "\"declared\":\"final\",\"ending\":\"all_done\",\"need\":null,\"about\":{\"thread\":7,\"seq\":3,\"ts\":\"1.3\"},\"waitSeconds\":null,\"waitFor\":null,\"waitWatch\":null", ",\"ending\":\"all_done\"" + about),
+  ]
+  let ended = "\"outcome\":\"completed\",\"detail\":null,\"endedAt\":2500"
+  // (as the process and the turn's end are told, in either order, or at once)
+  let stops = [
+    ("at once", [("cold", ended)]), ("crash", [("cold", "\"outcome\":\"failed\",\"detail\":\"agent disconnected\",\"endedAt\":2500")]),
+    ("stopped", [("cold", "\"outcome\":\"aborted\",\"detail\":\"stopped\",\"endedAt\":2500")]),
+    ("process first", [("cold", RT_OPEN), ("cold", ended)]), ("end first", [("running", ended), ("cold", ended)]),
+  ]
+  for state in states {
+    for stop in stops {
+      let what = state.0 + ", " + stop.0
+      let (ra, rb) = (effect::Runtime::new(), effect::Runtime::new())
+      let (a, b) = (rt_core(ra), rt_core(rb))
+      // declared: the row of a station from before moves, the other's does not
+      nr_told(a, [("chat-shared", rt_row("running", rt_turn(state.1, RT_OPEN), 3, ""))])
+      rt_same(what + ", declared", rt_running(rt_shown(a, 100), state.2), rt_shown(b, 100))
+      // (the chat as another chat's page lists it)
+      rt_same(what + ", opened", rt_opened(rt_row("running", rt_turn(state.1, RT_OPEN), 3, "")), rt_opened(rt_row("running", rt_turn(RT_QUIET, RT_OPEN), 3, "")))
+      // a message more while it runs
+      nr_told(a, [("chat-shared", rt_row("running", rt_turn(state.1, RT_OPEN), 4, ""))])
+      nr_told(b, [("chat-shared", rt_row("running", rt_turn(RT_QUIET, RT_OPEN), 4, ""))])
+      rt_same(what + ", said more", rt_running(rt_shown(a, 200), state.2), rt_shown(b, 200))
+      ch_must(nr_kinds(a) == "" && nr_kinds(b) == "", what + ": told while it runs")
+      let mut at = 300
+      for s in stop.1 {
+        let row = rt_row(s.0, rt_turn(state.1, s.1), 4, if state.0 == "needs" { ",\"need\":{\"seq\":3,\"message\":{\"seq\":3,\"text\":\"which key?\"}}" } else { "" })
+        nr_told(a, [("chat-shared", row)])
+        nr_told(b, [("chat-shared", row)])
+        rt_same(what + ", stops", rt_shown(a, at), rt_shown(b, at))
+        at += 100
+      }
+      // (one that waits for its own work is told to nobody)
+      let told = match state.0 { "needs" => "block;"; "done" => "done;"; _ => "" }
+      ch_must(nr_kinds(a) == told && nr_kinds(b) == told, what + ": told " + nr_kinds(a) + " and " + nr_kinds(b))
+    }
+  }
+}
+
+test "a running agent's declared state is said beside what its chat asks: a card, a need without one, a card withdrawn" {
+  let said = "\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"a key\",\"about\":{\"thread\":7,\"seq\":3,\"ts\":\"1.3\"},\"waitSeconds\":null,\"waitFor\":null,\"waitWatch\":null"
+  let page = ",\"ending\":\"need_help\",\"need\":\"a key\",\"about\":{\"thread\":7,\"seq\":3,\"ts\":\"1.3\"}"
+  let asks = [
+    ("card", ",\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]},\"message\":{\"seq\":3,\"thread\":7,\"ts\":\"1.3\",\"text\":\"Merge it?\"}}"),
+    ("need", ",\"need\":{\"seq\":3,\"message\":{\"seq\":3,\"text\":\"which key?\"}}"),
+  ]
+  for ask in asks {
+    let (ra, rb) = (effect::Runtime::new(), effect::Runtime::new())
+    let (a, b) = (rt_core(ra), rt_core(rb))
+    let full = rt_turn(said, RT_OPEN)
+    // declared before the row asks: only the station from before says it
+    nr_told(a, [("chat-shared", rt_row("running", full, 3, ""))])
+    rt_same(ask.0 + ", declared", rt_running(rt_shown(a, 100), page), rt_shown(b, 100))
+    // the row asks: both say it, and the text wanted is the one it declared
+    for core in [a, b] { nr_told(core, [("chat-shared", rt_row("running", full, 3, ask.1))]) }
+    let asking = rt_shown(b, 200)
+    rt_same(ask.0 + ", asks", rt_shown(a, 200), asking)
+    ch_must(asking.contains("a key"), ask.0 + ": the text wanted is not shown")
+    ch_must(nr_kinds(a) == nr_kinds(b), ask.0 + ": told " + nr_kinds(a) + " and " + nr_kinds(b))
+    // withdrawn as it runs on: no longer said by the station of now
+    nr_told(a, [("chat-shared", rt_row("running", full, 4, ""))])
+    nr_told(b, [("chat-shared", rt_row("running", rt_turn(RT_QUIET, RT_OPEN), 4, ""))])
+    rt_same(ask.0 + ", withdrawn", rt_running(rt_shown(a, 300), page), rt_shown(b, 300))
+    for core in [a, b] { nr_told(core, [("chat-shared", rt_row("cold", rt_turn(said, "\"outcome\":\"completed\",\"detail\":null,\"endedAt\":2500"), 4, ""))]) }
+    rt_same(ask.0 + ", stops", rt_shown(a, 400), rt_shown(b, 400))
+    ch_must(nr_kinds(a) == nr_kinds(b), ask.0 + ", stops: told " + nr_kinds(a) + " and " + nr_kinds(b))
+  }
+}

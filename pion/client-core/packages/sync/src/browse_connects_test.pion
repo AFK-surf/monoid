@@ -224,6 +224,16 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
   ch_must(surface.contains("\"stillfail.sp_cur_area_non_shift\":0"), "sp_cur_area_non_shift: " + surface)
   ch_must(surface.contains("\"stillfail.sp_cur_area_gt_90\":1"), "sp_cur_area_gt_90: " + surface)
   ch_must(surface.contains("\"stillfail.sp_ab_mask\":5"), "sp_ab_mask: " + surface)
+  // (Android's redraws over an offscreen layer, and each cause of jank: every one goes out, by its own name)
+  let told = ["sp_miss_layer_written", "sp_hits_with_layer", "aj_never_shown", "aj_rate_change", "aj_cpu_late", "aj_gpu_late", "aj_skipped_beat", "aj_system_late", "aj_unknown", "aj_host_drawn", "aj_draw_blocked"]
+  let mut said = "\"present_jank\":3"
+  for i in 0..<told.length() {
+    said = said + ",\"" + told[i] + "\":" + (i + 11).to_string()
+  }
+  let causes = one(99, said)
+  for i in 0..<told.length() {
+    ch_must(causes.contains("\"stillfail." + told[i] + "\":" + (i + 11).to_string()), told[i] + ": " + causes)
+  }
   let rate = one(9, "\"present_jank\":3,\"active_hz_60\":1,\"active_vote_top\":2,\"active_settling\":3,\"settling_redraws\":4,\"thermal_flags\":5,\"peak_rate_setting\":0,\"display_mode_hz\":120,\"display_mode_changes\":6,\"surface_rate_hz\":0,\"surface_rate_calls\":7")
   ch_must(rate.contains("\"stillfail.active_hz_60\":1"), "active_hz_60: " + rate)
   ch_must(rate.contains("\"stillfail.active_vote_top\":2"), "active_vote_top: " + rate)

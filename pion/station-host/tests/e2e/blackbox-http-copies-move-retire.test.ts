@@ -99,17 +99,19 @@ test("blackbox HTTP: copies/backup settings & history, RBAC (member/viewer 403),
     assert.equal(after.status, 200, after.text);
     assert.equal(after.text.includes("super-secret-s3-key-never-leak"), false, "secretAccessKey must not leak");
 
-    // A joined workspace's owner saves the switches; the S3 targets are the home workspace's, a mixed save refused whole.
-    const refused = (r: Awaited<ReturnType<typeof s.ask>>) => assert.deepEqual([r.status, r.json?.errorCode?.key], [403, "station.refused.copies.s3HomeOnly"], r.text);
+    // Another workspace's owner sees and saves the targets of their own alone, and nothing of this one's.
     const seen = await s.ask(s.joined, "GET", "/copies/settings");
-    assert.deepEqual([seen.status, seen.json.canEditS3, after.json.canEditS3], [200, false, true], seen.text);
-    const same = await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: false, s3: seen.json.s3 });
-    assert.deepEqual([same.status, same.json?.acceptOthers, same.json?.s3Version], [200, false, after.json.s3Version], same.text);
-    refused(await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: true, s3: [] }));
-    refused(await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: true, s3: [{ ...seen.json.s3[0], bucket: "elsewhere" }] }));
-    refused(await s.ask(s.joined, "POST", "/copies/s3/test", { id: "s3-1" }));
+    assert.deepEqual([seen.status, seen.json.canEditS3, seen.json.s3], [200, true, []], seen.text);
+    assert.ok(!seen.text.includes("s3-1") && !seen.text.includes("bkt"), seen.text);
+    const theirs = { name: "Other", endpoint: "https://s3.example.test", bucket: "other", accessKeyId: "AKIAOTHER", secretAccessKey: "another-secret-never-leak" };
+    const taken = await s.ask(s.joined, "PUT", "/copies/settings", { s3: [{ ...theirs, id: "s3-1" }] });
+    assert.equal(taken.status, 400, taken.text);
+    const tried = await s.ask(s.joined, "POST", "/copies/s3/test", { id: "s3-1" });
+    assert.equal(tried.status, 400, tried.text);
+    const made = await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: false, s3: [theirs] });
+    assert.deepEqual([made.status, made.json?.acceptOthers, made.json?.s3?.length], [200, false, 1], made.text);
     const still = await s.ask(s.owner, "GET", "/copies/settings");
-    assert.deepEqual([still.json.acceptOthers, still.json.s3Version], [false, after.json.s3Version], still.text);
+    assert.deepEqual([still.json.acceptOthers, still.json.s3Version, still.json.s3], [false, after.json.s3Version, after.json.s3], still.text);
 
     // GET /copies/history returns history payload cleanly.
     const hist = await s.ask(s.owner, "GET", "/copies/history");

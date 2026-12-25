@@ -594,7 +594,7 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
         None => ("release", [("request", base_codec::json_str(r.id))])
       }
       let body_str = base_codec::json_stringify(base_codec::json_obj(body_fields))
-      let _ = rig_outbox_queue(store.db, r.ws, r.rig, kind, body_str)
+      let _ = rig_change_queue(store, r.ws, r.rig, kind, body_str)
       if defer_release_flush[0] {
         rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
       } else if outbox.async_flush is Some(flush) && store.rig_host_bridge.is_some() {

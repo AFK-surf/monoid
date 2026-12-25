@@ -13,6 +13,7 @@ import { TestClock } from "effect/testing";
 import { SystemCards } from "../src/sessions/system-cards.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const DAY = 86_400;
 const START = 1_800_000_000;
@@ -54,7 +55,7 @@ async function world() {
     cards = new SystemCards(store as never, notify);
     const hub = { store, notify, systemCards: cards };
     return new Secrets({
-      db, vaults, plain: {} as never, data: ".", proxy: {} as never, home: () => "w", lock: () => null,
+      db, vaults, plain: noPlain, data: ".", proxy: {} as never, home: () => "w", lock: () => null,
       hub: hub as never, clock, now: () => clock.currentTimeMillisUnsafe(),
       cardOutcomes: { save: (item, save) => { save(); outcomes.push(item); if (item.close) answered.add(item.ts); return String(outcomes.length); } },
     });

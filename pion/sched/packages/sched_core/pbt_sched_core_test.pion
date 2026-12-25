@@ -651,6 +651,26 @@ fn sc_deterministic(input : form::Json) -> Option[prop::PropFailure] {
   if a != c {
     return sc_fail("sched_deterministic", "the input read back decides otherwise:\n" + a + "\n" + c)
   }
+  // (a policy and a world read once say the same however many requests are asked of them, another between)
+  let under = read_policy(jfield(input, "policy"))
+  let over = read_world(jfield(input, "world"))
+  let apart = read_world(sc_set(jfield(input, "world"), "fairShareUsage", form::Json::Null)).with_fair_usage(jfield(jfield(input, "world"), "fairShareUsage"))
+  let seed = match jget(input, "seed") {
+    Some(form::Json::Str(s)) => s
+    Some(form::Json::Num(n)) => form::json_stringify(form::Json::Num(n))
+    _ => ""
+  }
+  for kind in ["", "chat_placement", "", "turn_account_route", "compute_task", ""] {
+    let asked = jfield(input, "request")
+    let request = if kind == "" { asked } else { sc_set(asked, "kind", form::Json::Str(kind)) }
+    let read = form::json_stringify(decide_read(under, over, request, jnum(input, "nowMs", 0.0), seed, no_hooks()))
+    if read != form::json_stringify(decide_read(under, apart, request, jnum(input, "nowMs", 0.0), seed, no_hooks())) {
+      return sc_fail("sched_read_share", "its fair share read apart, decided otherwise than:\n" + read)
+    }
+    if kind == "" && read != a {
+      return sc_fail("sched_read_once", "read once, decided otherwise:\n" + a + "\n" + read)
+    }
+  }
   match form::parse_json(a) {
     Ok(v) => if form::json_stringify(v) != a { return sc_fail("sched_output_json", "the answer reads back as other bytes") }
     Err(e) => return sc_fail("sched_output_json", "the answer does not read back: " + e + "\n" + a)

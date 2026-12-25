@@ -256,6 +256,7 @@ impl Listener {
             #[cfg(unix)]
             Listener::Unix(l) => {
                 let (stream, _) = l.accept().await.map_err(err)?;
+                tune_unix_send_buffer(&stream, UNIX_ACCEPT_SNDBUF);
                 let (read, write) = stream.into_split();
                 Ok((Handle::tcp(read, write), String::new()))
             }
@@ -1436,16 +1437,25 @@ pub(crate) async fn open_unix_routed_ack(
 }
 
 #[cfg(unix)]
+const UNIX_CONNECT_SNDBUF: libc::c_int = 1 << 20;
+// Accepted sockets (`mesh-*.sock`) carry both screen frames and unpaced streams such as terminals; 256 KiB
+// matches one coalesced screen chunk without buffering a megabyte ahead of a slow viewer on macOS.
+#[cfg(unix)]
+const UNIX_ACCEPT_SNDBUF: libc::c_int = 256 << 10;
+
+#[cfg(unix)]
+fn tune_unix_send_buffer(stream: &tokio::net::UnixStream, size: libc::c_int) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: setsockopt on a live socket fd borrowed from `stream`, with one initialized `c_int`.
+    unsafe {
+        libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&size as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+    }
+}
+
+#[cfg(unix)]
 pub(crate) async fn open_unix_with_backoff(path: &str, head: &[u8], backoff_ms: &[u64]) -> Result<(SocketRead, SocketWrite), String> {
     let socket = connect_unix_with_backoff(path, backoff_ms).await?;
-    {
-        use std::os::fd::AsRawFd;
-        // A stream's pieces written a megabyte ahead of the other side's reads (a Unix socket's own is 8 KiB on
-        // macOS): fewer turns of both for what a stream carries.
-        let size: libc::c_int = 1 << 20;
-        // SAFETY: setsockopt on a socket this function holds, with an int it reads.
-        unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&size as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t) };
-    }
+    tune_unix_send_buffer(&socket, UNIX_CONNECT_SNDBUF);
     let (read, mut write) = socket.into_split();
     write.write_all(head).await.map_err(err)?;
     let read: SocketRead = Arc::new(tokio::sync::Mutex::new(Box::new(read)));
@@ -2509,6 +2519,40 @@ mod tests {
         let too_long = "a".repeat(256);
         assert!(listen_unix(&too_long, UNIX_LISTEN_BACKLOG, None).is_err());
         assert!(listen_unix("/tmp/bad\0path.sock", UNIX_LISTEN_BACKLOG, None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_listener_accept_raises_send_buffer() {
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        let dir = std::env::temp_dir().join(format!("sf-unix-buf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let listener = Listener::Unix(listen_unix(path.to_str().unwrap(), UNIX_LISTEN_BACKLOG, Some(0o600)).unwrap());
+        let path_client = path.clone();
+        let client_task = tokio::spawn(async move { tokio::net::UnixStream::connect(&path_client).await.unwrap() });
+        let (handle, _) = listener.accept().await.unwrap();
+        let mut client = client_task.await.unwrap();
+        let Handle::Tcp { write, .. } = handle else { panic!("expected Handle::Tcp") };
+
+        let payload = vec![0x5Au8; 65_536];
+        let mut w = write.lock().await;
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let polled = pin!(w.write_all(&payload)).poll(&mut cx);
+        assert!(matches!(polled, Poll::Ready(Ok(()))), "accepted AF_UNIX send buffer must fit 64 KiB without blocking, got: {polled:?}");
+        drop(w);
+
+        let mut got = vec![0u8; payload.len()];
+        client.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, payload);
+        drop(client);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

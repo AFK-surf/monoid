@@ -3,6 +3,7 @@ import "collections"
 import "crypto"
 import "dmath"
 import "settings"
+import "sf"
 import "sfbase"
 import "signals"
 import "ui"
@@ -349,4 +350,92 @@ test "a station with no PUT /memory route is told as an old station, whatever it
   t.run_for(ui::move_most_ms)
   if !(collections::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") })) { panic("old station: " + t.drawn_text()) }
   if collections::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") }) { panic("not gone: " + t.drawn_text()) }
+}
+
+///|
+/// The global memory edited and sent, its answers kept in `held`; then left by 关闭, reading again.
+fn memory_left_saving(held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
+  let t = setting_tester(.MemoryDoc("ws1/st1", "", 0), 1280.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "memory.put" { held.push(done) } else { (base.call)(name, params, done) }
+    } }
+  })
+  t.click(.Button, label="编辑")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="全局记忆")
+  t.type_text("- 新的一条\n")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if held.length() != 1 || t.find("取消") is Some(_) { panic("sent once, no 取消 while it is saved") }
+  t.click(.Button, label="关闭")
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() || t.find("MEMORY.md ·") is Some(_) { panic("left at once, nothing asked") }
+  if t.query(.Button, label="编辑") is Some(_) { panic("not edited again before the answer") }
+  t
+}
+
+///|
+test "a memory page left while it is saved: saved, that is said and it may be edited again" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = memory_left_saving(held)
+  held[0](Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "已保存" { panic("said: " + sfbase::toast_words()) }
+  if t.query(.Button, label="编辑") is None || t.find("MEMORY.md ·") is Some(_) { panic("reading, to be edited again") }
+  t.dispose()
+}
+
+///|
+test "a memory page left while it is saved: refused, why is said and what was written is back to be saved" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = memory_left_saving(held)
+  held[0](Err(settings::obj([("code", settings::str("station_offline")), ("message", settings::str("the laptop is asleep"))])))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::toast_words().contains("保存失败") { panic("why is said: " + sfbase::toast_words()) }
+  if t.find("MEMORY.md ·") is None { panic("edited again") }
+  t.click(.TextField, label="全局记忆")
+  if !t.field_words().contains("- 新的一条") { panic("what was written is kept") }
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if held.length() != 2 { panic("sent again") }
+  t.dispose()
+}
+
+///|
+/// A skill's first copy merged with nothing written and saved, its answers kept in `sent`.
+fn memory_merge_saving(sent : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
+  let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 1280.0, platform=0, mode="settings-memory-doc-copies", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "memory.put" { sent.push(done) } else { (base.call)(name, params, done) }
+    } }
+  })
+  t.tap_text("手动合并")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.memory.conflict.saveMerge"))
+  t.run_for(ui::move_most_ms)
+  if sent.length() != 1 { panic("sent once") }
+  t
+}
+
+///|
+test "a merge left by 关闭 while it is saved: no copy is settled over it till its answer" {
+  let sent : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = memory_merge_saving(sent)
+  t.click(.Button, label="关闭")
+  t.run_for(ui::move_most_ms)
+  if t.find("来自 laptop-studio 的版本") is None { panic("reading again: " + t.drawn_text()) }
+  if t.find("手动合并") is Some(_) || t.find("采用这个版本") is Some(_) { panic("another is settled over what is on its way") }
+  sent[0](Err(settings::obj([("message", settings::str("offline"))])))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.memory.conflict.saveMerge")) is None { panic("the merge is back to be saved") }
+  t.dispose()
+}
+
+///|
+test "a page gone while its merge is saved, nothing changed in it: refused, why is said all the same" {
+  let sent : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = memory_merge_saving(sent)
+  t.dispose()
+  sent[0](Err(settings::obj([("message", settings::str("offline"))])))
+  if !sfbase::toast_words().contains("保存失败") { panic("why is said: " + sfbase::toast_words()) }
 }

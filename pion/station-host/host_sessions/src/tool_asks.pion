@@ -59,7 +59,7 @@ fn tool_json(raw : String) -> base_codec::Json {
 }
 
 // What the agent is told of `got`. A chat read whose attachments are still to be fetched asks for them on this thread.
-fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Result[String,String] {
+fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], reads~ : Option[IndexStop] = None) -> Result[String,String] {
   match self.answer {
     AnswerText => text_from_peer(got?)
     AnswerArchive(station) => match got {
@@ -69,7 +69,7 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
     AnswerTags => Ok(base_codec::json_stringify(tag_result(got?.json())))
     AnswerList(args) => remote_chat_list_text(got?,tool_json(args))
     AnswerSkill(named) => skill_told(named, match got { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
-    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?)
+    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?,reads~)
     AnswerLeader(mode) => {
       let answer = got?
       remember_peer_leader(self.call,self.station,mode,answer.json())?
@@ -85,10 +85,10 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
 }
 
 // The tool's next step, of its answer `got`; `stopping`: nothing more is asked.
-fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false) -> ToolStep {
+fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false, reads~ : Option[IndexStop] = None) -> ToolStep {
   match (self.answer, got) {
     (AnswerOpened(opening), Ok(a)) => opening.next(self.call,self.plane,a.json(),stopping)
-    _ => ToolSaid(self.told(got))
+    _ => ToolSaid(self.told(got,reads~))
   }
 }
 
@@ -109,7 +109,16 @@ fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String
 
 // Asked and waited for on the calling thread: where no `ToolAsks` runs.
 fn ToolAsk::wait(self : ToolAsk) -> ToolStep {
-  self.next(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
+  let r = self.plane.ask_cancel_reply(self.call.stop,self.ws,self.station,tool_json(self.request),None)
+  self.unheard(r.unheard()).next(r.result)
+}
+
+// As it went out: `lost`, with no answer heard, so its station may have done what was asked.
+fn ToolAsk::unheard(self : ToolAsk, lost : Bool) -> ToolAsk {
+  match self.answer {
+    AnswerSent(to,key,sending) if lost => ToolAsk::{..self,answer:AnswerSent(to,key,XshareSending::{..sending,unheard:true})}
+    _ => self
+  }
 }
 
 fn ToolAsk::say(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
@@ -245,7 +254,8 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
         match ask {
           None => ()
           // (its caller went: nobody to tell, nothing more to fetch)
-          Some(ask) => if ask.keeps() || !ask.call.done.is_gone() {
+          Some(asked) => if asked.keeps() || !asked.call.done.is_gone() {
+            let ask = asked.unheard(r.unheard())
             if !ask.for_worker(r.result) { ask.say(r.result) }
             else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
           }
@@ -267,6 +277,6 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
     h.gathers.clear()
     (left.to_imm(),gathers.to_imm())
   })
-  for ask in left { ask.say_stopping(Err(READ_STOPPED)) }
+  for ask in left { ask.unheard(true).say_stopping(Err(READ_STOPPED)) }
   for g in gathers { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
 }

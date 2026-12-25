@@ -493,7 +493,7 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
         if now_ms > 0L && packed_left < hit_cap {
           let _ = drop_left_tmp_in(db, r.key, r.id, now_ms, stopped=fn() -> Bool { host_runtime::cancelled(t) })
           if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
-          if let Ok(hist_files) = session_history_files(db, data, r.key, false) {
+          if let Ok(hist_files) = session_history_files(db, data, r.key, false, t=t) {
             for hf in hist_files {
               if hf.contains(r.id) && hf.ends_with(".jsonl") {
                 packed_left += 1
@@ -546,18 +546,22 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
     t,
     db,
     data,
-    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(db, data, key) },
+    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(t, db, data, key) },
     do_wait=do_wait,
     segment_bytes=segment_bytes,
   )
 }
 
-pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,now : Int64,ttl : Int64,owner : SessionMaintenance,pack_fn : Option[(String) -> Result[Unit, String]] = None) -> Result[Int,String] {
+// With no `ttl` (the retention policy cannot be read) nothing is packed; the rest of the round goes on.
+pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,now : Int64,ttl : Option[Int64],owner : SessionMaintenance,pack_fn : Option[(String) -> Result[Unit, String]] = None) -> Result[Int,String] {
   let fields = state_fields(w,data)?
   let state = base_codec::json_obj(fields)
   let last = station_common::json_int64_field(state,"lastArchiveUpkeepAt").unwrap_or(0L)
   if now-self.started < 60000L || now-last < 600000L { return Ok(0) }
-  let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl,pack_fn=pack_fn)
+  let packed = match ttl {
+    Some(age) => self.pack_unfinished_archived(w,t,db,data,if age>0L { now-age } else { -1L },owner,now_ms=now,archived_ms=age,pack_fn=pack_fn)
+    None => { io_eprintln(w,"archive upkeep: archivedWorkspaceDays in config.json cannot be read, no archived chat packed this round"); Ok(0) }
+  }
   // (each part begins only while the station is not stopping)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let measured = clean_idle(w,t,db,data,now,owner)
@@ -719,7 +723,9 @@ fn patrol_sessions_loop(
 
 // The session owner starts this worker once it can grant leases. Its stop
 // token also interrupts pack and reclaim operations during handover.
-pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String],first_ms : Int64 = WORKSPACE_FIRST_MS,step_ms : Int = 60000) -> Result[Unit,String] {
+// `ttl` is asked before each round of archive upkeep: with None (the policy
+// cannot be read) that round packs nothing. `pack_control` is what a person opening a chat again cancels its pack by.
+pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : () -> Option[Int64],measure : (sql_db::Db,Int64) -> Result[Unit,String],first_ms : Int64 = WORKSPACE_FIRST_MS,step_ms : Int = 60000,started : Option[Int64] = None,pack_control : Option[ColdPackControl] = None) -> Result[Unit,String] {
   let poll = match w {
     Some(ww) => {
       let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(ww,t)
@@ -734,8 +740,8 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
       return Err(e.message)
     }
   }
-  let started = match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L }
-  let cadence = ArchiveCadence::new(started)
+  let began = match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L }
+  let cadence = ArchiveCadence::new(started.unwrap_or(began),pack_control=pack_control)
   let mut ticks = 0
   let result = patrol_sessions_loop(
     t,
@@ -743,7 +749,7 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     measure,
     fn(now : Int64) -> Unit {
       match w {
-        Some(ww) => match cadence.run_archive_upkeep_if_due(ww, t, db, data, now, ttl, owner) { Err(e) => io_eprintln(ww, e); Ok(_) => () }
+        Some(ww) => match cadence.run_archive_upkeep_if_due(ww, t, db, data, now, ttl(), owner) { Err(e) => io_eprintln(ww, e); Ok(_) => () }
         None => ()
       }
     },

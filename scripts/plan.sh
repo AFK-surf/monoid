@@ -224,6 +224,9 @@ decide() {
   # host tests; `check` runs them on Linux): only when one of them or CI's own files changed.
   check_mac=false
   if has '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh)|ios-bundle\.sh)$|pion/app/native/(apple_product|push_lang)\.h$|pion/app/ios/|client/i18n/(push-notice-vectors\.json|brand\.ts)$|web/src/push-notice\.ts$|shared/plain\.ts$|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac|browser_mac)(_test)?\.m$|pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
+  # The Helper's own Swift tests (helper-tests), where it, what it is built of, what runs them or their job changed.
+  helper_tests=false
+  if has '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/|scripts/helper-tests\.ts$|\.github/workflows/pipeline\.yml$)'; then helper_tests=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
   # (all 6 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false
@@ -308,7 +311,7 @@ decide() {
   # Linux also tests changes to the host even when the PR skips all Mac jobs.
   # Split macOS station-host into 3 independent shards (unit, sessions, build) and exclude external unit tests/docs.
   local station_host_all=false
-  if [ "${range:-}" = all ] || has '^(client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh)$|\.github/workflows/pipeline\.yml$|\.github/actions/pion-cas/|pion/station-host/pion\.(toml|lock)$)' || has_but '^(pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/(packages/|pion\.(toml|lock)$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/station/packages/smoke/)' || has_but '^pion/station-host/host_[^/]+/' '(^pion/station-host/host_main/|_test\.(pion|c)$|/(tests|integration)/|/README\.md$)'; then station_host_all=true; fi
+  if [ "${range:-}" = all ] || has '^(client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh|host-sessions-(guards|made-with)\.sh)$|\.github/workflows/pipeline\.yml$|\.github/actions/pion-cas/|pion/station-host/pion\.(toml|lock)$)' || has_but '^(pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/(packages/|pion\.(toml|lock)$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/station/packages/smoke/)' || has_but '^pion/station-host/host_[^/]+/' '(^pion/station-host/host_main/|_test\.(pion|c)$|/(tests|integration)/|/README\.md$)'; then station_host_all=true; fi
   station_host_macos_unit=$station_host_all
   station_host_macos_sessions=$station_host_all
   station_host_macos_build=$station_host_all
@@ -340,6 +343,7 @@ decide() {
     station_host_macos_sessions=false
     station_host_macos_build=false
     check_mac=false
+    helper_tests=false
     mac_build_macos=false
     release_smoke=false
     windows_natives=false
@@ -402,6 +406,7 @@ print() {
     echo "pion_scale=$pion_scale"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
+    echo "helper_tests=$helper_tests"
     echo "check_base=$check_base"
     echo "check_base_g3=$check_base_g3"
     echo "check_linux=$check_linux"

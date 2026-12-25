@@ -57,12 +57,16 @@ pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::
 ///|
 /// Decorate `node` as a card standing on a grey ground (the sidebar's, a list's): the page's own white in the light, a
 /// step lit in the dark, a hairline round it and in Comma's look the least of its shadows, clipped to `card_corner`.
-/// Never the card ground, which is the sidebar's own grey in Comma's look and would leave the card unseen there.
-pub fn raised_card_decorate(node : view::View, radius? : Double) -> view::View {
+/// Never the card ground there, which is the sidebar's own grey in Comma's look and would leave the card unseen;
+/// `ground` is for a card on another page's ground.
+pub fn raised_card_decorate(node : view::View, radius? : Double, ground? : () -> Int64) -> view::View {
   let radius = match radius { Some(v) => v, None => look_corner(card_corner) }
-  let ground = fn() {
-    let t = theme()
-    if t.dark { t.p.raised } else { t.p.canvas }
+  let ground = match ground {
+    Some(g) => g
+    None => fn() {
+      let t = theme()
+      if t.dark { t.p.raised } else { t.p.canvas }
+    }
   }
   if comma_look_now() {
     return comma_ui::host_surface_decorate(node, radius=radius, ground=ground, level=.Xs, clips=true)

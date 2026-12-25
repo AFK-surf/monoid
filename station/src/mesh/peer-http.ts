@@ -24,6 +24,7 @@ import { PEER_ALPN, member } from "./peer.ts";
 import { pipeTcp, reachLocal } from "./peer-forward.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { type PeerRelays, peerRelaysOf } from "./peer-relays.ts";
+import type { RigWait } from "./rig-gate.ts";
 import { Reader, writeLine } from "./serve.ts";
 
 export const PEER_HTTP_ALPN = Buffer.from("stillfail/http/1");
@@ -266,8 +267,11 @@ export class PeerHttp implements PeerRoute {
   }
 
   /// A new stream to station `id` (asked in `workspace`): on the connection kept, or a new one when that one is gone, or
-  /// goes through a relay the workspace's ways turned off since.
-  private async stream(id: string, given: string, workspace: string): Promise<Stream> {
+  /// goes through a relay the workspace's ways turned off since; `head` written on it, its first line.
+  private async stream(id: string, given: string, workspace: string, head: object): Promise<Stream> {
+    const gate: RigWait = { until: null };
+    const refused = (error: Error) => { throw new HttpRefusal(503, error.message); };
+    await this.cloud.rigFirst?.(workspace, id, gate)?.catch(refused);
     await this.relaysHeld?.hold(id);
     this.askedIn.set(id, workspace);
     for (let attempt = 0; ; attempt++) {
@@ -279,6 +283,7 @@ export class PeerHttp implements PeerRoute {
         connecting.catch(() => this.forget(id, connecting));
       }
       const conn = await made;
+      let s: Stream;
       if (attempt === 0 && !this.holds() && !conn.isClosed() && goesThrough(conn, this.addr(id, workspace).disabledRelays)) {
         this.forget(id, made);
         log.info("mesh", "a station's web connection goes through a relay turned off: closed, dialed anew", { peer: id.slice(0, 12) });
@@ -287,10 +292,25 @@ export class PeerHttp implements PeerRoute {
       }
       try {
         if (conn.isClosed()) throw new Error("connection lost");
-        return await conn.openBi();
+        s = await conn.openBi();
       } catch (error) {
         this.forget(id, made);
         if (attempt > 0) throw new HttpRefusal(502, `station ${given} cannot be reached: ${(error as Error).message}`, true);
+        continue;
+      }
+      try {
+        // (a grant ended while it was dialed: nothing written, its stream let go, a new one once the rig was told)
+        const ended = this.cloud.rigFirst?.(workspace, id, gate);
+        if (ended == null) {
+          await writeLine(s, head);
+          return s;
+        }
+        void s.reset(0).catch(() => {});
+        await ended.catch(refused);
+        attempt = -1;
+      } catch (error) {
+        void s.reset(0).catch(() => {});
+        throw error;
       }
     }
   }
@@ -313,9 +333,8 @@ export class PeerHttp implements PeerRoute {
     const peer = peerNamed(this.cloud, given);
     // Named in what it says by its name (a forward asks by the id).
     const station = nameOf(this.cloud, peer.id);
-    const s = await this.stream(peer.id, station, peer.workspace);
+    const s = await this.stream(peer.id, station, peer.workspace, { workspace: peer.workspace, ...to, tcp: true, ...(probe ? { probe: true } : {}) });
     try {
-      await writeLine(s, { workspace: peer.workspace, ...to, tcp: true, ...(probe ? { probe: true } : {}) });
       if (probe) await s.finish();
       const reader = new Reader(s, MAX_HEAD);
       const answer = await reader.line();
@@ -339,10 +358,9 @@ export class PeerHttp implements PeerRoute {
     let stream: Stream | null = null;
     try {
       const peer = peerNamed(this.cloud, target.station);
-      const s = (stream = await this.stream(peer.id, target.station, peer.workspace));
       const length = req.headers["content-length"];
       const body = length !== undefined ? length !== "0" : req.headers["transfer-encoding"] !== undefined;
-      await writeLine(s, { workspace: peer.workspace, port: target.port, method: req.method ?? "GET", path: target.path, headers: passed(req.rawHeaders), body });
+      const s = (stream = await this.stream(peer.id, target.station, peer.workspace, { workspace: peer.workspace, port: target.port, method: req.method ?? "GET", path: target.path, headers: passed(req.rawHeaders), body }));
       // The caller gone before the whole answer: so is the request there.
       res.on("close", () => {
         if (!res.writableFinished) void s.reset(0).catch(() => {});
@@ -387,8 +405,7 @@ export class PeerHttp implements PeerRoute {
     try {
       if ((req.headers.upgrade ?? "").toLowerCase() !== "websocket") throw new HttpRefusal(400, "only WebSocket upgrades go to other stations");
       const peer = peerNamed(this.cloud, target.station);
-      const s = (stream = await this.stream(peer.id, target.station, peer.workspace));
-      await writeLine(s, { workspace: peer.workspace, port: target.port, method: "GET", path: target.path, headers: passed(req.rawHeaders), socket: true });
+      const s = (stream = await this.stream(peer.id, target.station, peer.workspace, { workspace: peer.workspace, port: target.port, method: "GET", path: target.path, headers: passed(req.rawHeaders), socket: true }));
       const reader = new Reader(s, MAX_HEAD);
       const answer = await reader.line();
       if (answer?.status !== 101) {

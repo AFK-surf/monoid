@@ -308,7 +308,7 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
   let home = field(cloud, "workspace")
   let wss : Array[String] = []
   match home { "" => (); h => wss.push(h) }
-  for ws in joined_workspaces(self.data) { if !wss.contains(ws) { wss.push(ws) } }
+  for ws in host_upkeep::joined_workspaces(self.data).unwrap_or([]) { if !wss.contains(ws) { wss.push(ws) } }
   let full : Array[String] = []
   for ws in wss { if full_member(cloud, Some(ws)) { full.push(ws) } }
   let here = field(cloud, "station")

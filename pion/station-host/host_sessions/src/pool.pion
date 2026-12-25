@@ -184,6 +184,7 @@ enum Job {
   SchedPlace(SchedPlaceJob)
   // Where the scheduler puts a station_task with no station named (scheduling_task.pion).
   SchedTask(SchedTaskJob)
+  SchedCompare(SchedCompareJob)
   MemberScreens(MemberScreens)
   ScreenSnapshot(ScreenSnapshot)
   ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
@@ -605,7 +606,7 @@ fn WaitPool::run_worker(
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
-      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
+      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got,reads~))
       Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
@@ -668,6 +669,7 @@ fn WaitPool::run_worker(
       Some(SchedEvaluate(job)) => job.run(w,sched_cache)
       Some(SchedPlace(job)) => job.run(w,sched_cache)
       Some(SchedTask(job)) => job.run(w,sched_cache)
+      Some(SchedCompare(job)) => job.run(w,sched_cache)
       Some(ConnectsAsked(job)) => job.run(w)
       Some(ProjectRenameAsked(job)) => job.run(w)
       Some(PeerRename(job)) => job.run(w)
@@ -929,6 +931,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     SchedEvaluate(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedPlace(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedTask(j) => answer(j.rid,Err("station stopping"),j.done)
+    SchedCompare(j) => answer(j.rid,Err("station stopping"),j.done)
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
     ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerRename(j) => j.ask.answer(Err("station stopping"))

@@ -126,9 +126,6 @@ pub fn frame_told(core : sync::ClientCore, tally : Bool, links : Bool, now : Boo
     out("adbShare", every)
     out("adbCard", every)
   }
-  if core.take_lock_brands_touched() {
-    out("lock", every)
-  }
 }
 
 /// A chat's page told as the drain tells it: the subscriptions of the threads touched (none: every one), and of those

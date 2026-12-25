@@ -3176,10 +3176,6 @@
     "other": "{n} web sessions"
   },
   "web-pages.security.members": "Members",
-  "web-pages.security.mixedBrandsBodyMonoid": "Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once every workspace opens normally in monoid, remove old {legacy} devices below.",
-  "web-pages.security.mixedBrandsBodyStillfail": "Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once every workspace opens normally in monoid, remove old {legacy} devices below and stop using or uninstall this app.",
-  "web-pages.security.mixedBrandsGuide": "View migration guide",
-  "web-pages.security.mixedBrandsTitle": "Mixing {legacy} and monoid devices",
   "web-pages.security.trustUses": "Use these devices to approve computer tasks and phone debugging, access your vault, and approve new devices. They are also the devices your vault is authorized on: removing one also takes away its access to your vault.",
   "web-pages.security.trustFirst": "Trust this device",
   "web-pages.security.trustNone": "If you don’t have a trusted device yet, trust this one to approve computer tasks and phone debugging, use your vault, and approve new devices.",
@@ -3735,6 +3731,22 @@
   "web-pages.stations.copies.s3Heading": "R2 / S3 storage",
   "web-pages.stations.copies.s3HomeOnly": "Backup to your own storage bucket can be set up only in the home workspace for now.",
   "web-pages.stations.copies.s3KeyFp": "Key {fp}",
+  "web-pages.stations.copies.s3OthersHeld": {
+    "one": "{n} archived chat from another workspace is only stored here and is being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.",
+    "other": "{n} archived chats from other workspaces are only stored here and are being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix."
+  },
+  "web-pages.stations.copies.s3Returning": {
+    "one": "{n} archived chat still to move back from the previous bucket",
+    "other": "{n} archived chats still to move back from the previous bucket"
+  },
+  "web-pages.stations.copies.s3ReturningShort": {
+    "one": "Not enough disk space: {size} more needed. {n} archived chat will move back once there is room.",
+    "other": "Not enough disk space: {size} more needed. The remaining {n} archived chats will move back once there is room."
+  },
+  "web-pages.stations.copies.s3ReturningTitle": "Moving archived chats back",
+  "web-pages.stations.copies.s3Stopped": "Chats in this workspace stopped backing up to a storage bucket on {when}. To continue, add your own bucket.",
+  "web-pages.stations.copies.s3StoppedMember": "Chats in this workspace stopped backing up to a storage bucket on {when}. To continue, ask an owner or admin to add a bucket.",
+  "web-pages.stations.copies.s3StoppedTitle": "Bucket backup stopped",
   "web-pages.stations.copies.s3Test": "Test connection",
   "web-pages.stations.copies.s3TestConditionalFail": "Write test failed. {help} A test file may remain under .stillfail-test/.",
   "web-pages.stations.copies.s3TestFail": "Connection failed: {error}",

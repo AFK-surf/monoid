@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "builders_replica"
 import "sql_db"
 import "station_connects"
 import "host_runtime"
@@ -85,7 +85,7 @@ fn cmft_session_row(db : sql_db::Db, chat_key : String) -> Option[Map[String, ba
 
 /// `cmftSessionWorkspaceDir`: a dispatch's session's room, by a digest of its key.
 fn cmft_room(data : String, chat_key : String) -> String {
-  data + "/sessions/channel/c-" + crypto::sha256_hex(chat_key.to_bytes()).slice(0, 24) + "/workspace"
+  builders_replica::cmft_room_dir(data, chat_key) + "/workspace"
 }
 
 fn cmft_profiles_json(ps : Option[Array[String]]) -> base_codec::Json {

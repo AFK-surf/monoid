@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cloudConversation, cloudEvictInTx, cloudEvictedThreads, cloudLastEvictAt, cloudReceipts, cloudRows, setCloudLastEvictAt, transcriptReferencedOutside } from "../src/store/cloud-archive.ts";
+import { cloudAway, cloudAwayCounts, cloudConversation, cloudEvictInTx, cloudEvictedThreads, cloudHasOf, cloudLeftThere, cloudOwedThere, cloudLastEvictAt, cloudReceipts, cloudRows, setCloudLastEvictAt, transcriptReferencedOutside } from "../src/store/cloud-archive.ts";
 import { Store } from "../src/store/store.ts";
 
 const BIG = new Set(["threads", "entries", "letters", "sessions", "turns", "thread_sessions", "runtime_sessions", "opened_chats", "cloud_archives", "deliveries", "pending_cards", "pending_system_cards"]);
@@ -62,6 +62,37 @@ test("a conversation's reads for its cloud archive seek, whatever else the stati
       }
     }
     assert.deepEqual(scans, [], "every read seeks");
+  } finally {
+    store.close();
+  }
+});
+
+test("what lies in another workspace's target, and what a workspace still has here, seek whatever else the station holds", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    db.exec("ANALYZE");
+    const asked: string[] = [];
+    const seen = new Proxy(db, {
+      get(target, property) {
+        if (property === "prepare") return (sql: string) => { asked.push(sql); return target.prepare(sql); };
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    assert.deepEqual(cloudAway(seen, [["t", "s", "home"]], [], 8), []);
+    assert.deepEqual(cloudAwayCounts(seen, [["t", "s", "home"]]), []);
+    assert.equal(cloudHasOf(seen, "ws", false), false);
+    assert.equal(cloudLeftThere(seen, "t", "s", "home", []), false);
+    assert.equal(cloudOwedThere(seen, "t", "s", "ws"), false);
+    assert.equal(asked.length, 5);
+    for (const sql of asked) {
+      const args = Math.max(...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])));
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array.from({ length: args }, () => null)).map((r) => String((r as { detail: string }).detail));
+      // (the receipts let go of alone, by their partial index; each archive and deletion by its workspace; the
+      // sessions of one this station left, asked as it leaves and as its last goes, by their small covering index)
+      for (const step of plan) assert.doesNotMatch(step, /^SCAN (?:c|o|sessions|cloud_archives|cloud_delete_queue|cloud_fence_pins)\b(?! USING (?:INDEX cloud_archives_evicted|COVERING INDEX sessions_ws)\b)/, `${step} :: ${plan.join("; ")}`);
+    }
   } finally {
     store.close();
   }

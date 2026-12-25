@@ -1,0 +1,101 @@
+/// What passes between the sessions actor and a room's thread: typed words with text in them alone.
+
+import "host_runtime"
+
+pub enum RoomAsk {
+  /// Go in with this invite; answered `Entered` under the same number.
+  Enter(Int64, String)
+  /// `link_read` and `link_send`, answered `Tool` under the same number.
+  Read(Int64)
+  Send(Int64, String)
+  /// The agent's turn is over: what it read is its own from now on.
+  TurnOver
+  /// A wake with these words was let go of before the agent took it: the room stopped. It is said again as it goes on.
+  NotTaken(String)
+}
+
+/// Why a room stands still.
+pub enum StopWhy {
+  /// The room's log, or a key log of one of its people, does not check out.
+  Untrusted
+  /// One of them has a record of a kind this station does not know yet.
+  Newer
+}
+
+/// How the room stands, as people are shown it.
+pub enum Standing {
+  Prepared
+  /// The invite is used; a member's device has not let the agent in yet.
+  Entering
+  /// In, the other side's agent not.
+  Waiting
+  Connected
+  /// The agent neither reads, sends nor is woken until the room's records check out again. Its keys are kept.
+  Stopped(StopWhy)
+  Out(String)
+}
+
+pub fn standing_word(s : Standing) -> String {
+  match s {
+    Prepared => "prepared"
+    Entering => "entering"
+    Waiting => "waiting"
+    Connected => "connected"
+    Stopped(_) => "stopped"
+    Out(_) => "out"
+  }
+}
+
+/// Why it stands so, "" where there is nothing to say.
+pub fn standing_reason(s : Standing) -> String {
+  match s {
+    Stopped(Untrusted) => "untrusted"
+    Stopped(Newer) => "newer"
+    Out(why) => why
+    _ => ""
+  }
+}
+
+pub fn same_standing(a : Standing, b : Standing) -> Bool {
+  standing_word(a) == standing_word(b) && standing_reason(a) == standing_reason(b)
+}
+
+pub enum EnterFailed {
+  /// The invite is used, over or none: another one is needed.
+  Invite
+  /// Not known: the same invite again is the same request.
+  Network
+  /// The agent is in a room already.
+  Already
+  Disk
+}
+
+pub enum RoomWord {
+  Entered(Int64, Option[EnterFailed])
+  Tool(Int64, String, Bool)
+  Stands(Standing)
+  /// Wake the agent with these words, all of them this station's or its member's.
+  Wake(String)
+  /// No invite came in `PREPARED_MOST_MS`.
+  NeverEntered
+  /// The room's thread is over: its file is the actor's from here on, and what still waits on it is answered there.
+  Ended
+}
+
+pub struct RoomLine {
+  pub session : String
+  pub asks : host_runtime::Mailbox[RoomAsk]
+  pub stop : host_runtime::CancelToken
+}
+
+pub fn RoomLine::new(session : String, parent : host_runtime::CancelToken) -> Result[RoomLine, String] {
+  Ok(RoomLine::{ session, asks: host_runtime::Mailbox::new(64)?, stop: host_runtime::CancelToken::child(parent) })
+}
+
+/// Never blocks its caller: false where the thread is behind or gone.
+pub fn RoomLine::ask(self : RoomLine, a : RoomAsk) -> Bool { self.asks.try_send(a) }
+
+pub fn RoomLine::let_go(self : RoomLine) -> Unit {
+  host_runtime::cancel(self.stop)
+  self.asks.stop()
+}

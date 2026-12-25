@@ -19,7 +19,7 @@ fn cb_target() -> station_replica::NormalizedS3Target {
     ("accessKeyId", base_codec::json_str("ak")), ("secretAccessKey", base_codec::json_str("sk")),
     ("encryptionKey", base_codec::json_str(CB_KEY_HEX)),
   ]), 0) {
-    Ok(t) => t
+    Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "ws1", legacy: true }
     Err(e) => panic(e)
   }
 }

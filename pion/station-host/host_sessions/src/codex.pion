@@ -370,7 +370,7 @@ fn codex_handle_notification_for_turn(
     let tid = field(params, "threadId")
     let p_turn_id = field(params, "turnId")
     if tid != "" && thread_id != "" && thread_id == tid && p_turn_id != "" && (turn_id == "" || turn_id == p_turn_id) {
-      if sessions.send(Request::Compacted(key, turn)) { wake() }
+      let _ = tell_in_order(sessions, key, turn, Request::Compacted(key, turn))
       return true
     }
   }
@@ -894,14 +894,13 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   let _ = account.handed.send(said.join("\n"))
   account.box.stop()
   account.holds.gone()
-  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
+  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this. Said once
+  // for one under way and any still to be taken, as an answer to it would be)
+  let mut renewal = codex_renewing(state)
   account.renew.close()
   account.rate_limits.close()
   for id in state.pending.keys() {
     match state.pending[id] {
-      Renew => {
-        if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
-      }
       RateLimits(reply, _) => {
         let _ = reply.send(Err("Codex app-server stopped"))
       }
@@ -910,12 +909,11 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   }
   while true {
     match account.renew.try_recv() {
-      Ok(Some(_)) => {
-        if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
-      }
+      Ok(Some(_)) => renewal = true
       _ => break
     }
   }
+  if renewal && state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
   while true {
     match account.rate_limits.try_recv() {
       Ok(Some(ask)) => {
@@ -1078,8 +1076,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
       // (what kept it from starting, as it said it: nothing of a station stopping)
       Err(why) if !state.ready => {
         let (why, kind) = if why == CODEX_LET_GO { (CODEX_START_SLOW, TurnFailKind::OpenTimeout) } else { codex_not_started(why, host_runtime::cancelled(account.stop)) }
-        let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some(why),kind))
-        wake()
+        let _ = request.input.report(Request::Ended(request.input.key,request.input.turn,Some(why),kind))
       }
       _ => ()
     }

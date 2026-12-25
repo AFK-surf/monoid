@@ -151,6 +151,17 @@ test("blackbox HTTP: another station's /peer web requests and WebSockets are ser
     await refused({ workspace: "w2", port, method: "GET", path: "/hello", headers: [], body: false }, 403, /not admitted/);
     await refused({ workspace: "w1", port: deadPort, method: "GET", path: "/", headers: [], body: false }, 502, new RegExp(`localhost:${deadPort}`));
     await refused({ workspace: "w1", port, method: "GE T", path: "/", headers: [], body: false }, 400, /GE T/);
+    // The station's own ports (its MCP door and its admin page) are no service's, asked any way: a web request, a
+    // WebSocket or a forwarded connection.
+    const mcpPort = readJson(join(a.data, "run", "mcp.json"))?.port as number;
+    const adminPort = readJson(join(a.data, "run", "ports.json"))?.admin as number;
+    assert.ok(mcpPort > 0 && adminPort > 0 && mcpPort !== adminPort, `the station's ports: ${mcpPort}, ${adminPort}`);
+    for (const own of [mcpPort, adminPort]) {
+      const words = new RegExp(`^port ${own} is the station's own there, not a service's$`);
+      await refused({ workspace: "w1", port: own, method: "GET", path: "/", headers: [], body: false }, 403, words);
+      await refused({ workspace: "w1", port: own, path: "/", headers: [], socket: true }, 403, words);
+      await refused({ workspace: "w1", port: own, tcp: true }, 403, words);
+    }
 
     // 2. An answer's head as [name, value] pairs, repeats kept, its body whole; HEAD has none.
     const hello = await ask(conn, { workspace: "w1", port, method: "GET", path: "/hello", headers: [["accept", "*/*"]], body: false });

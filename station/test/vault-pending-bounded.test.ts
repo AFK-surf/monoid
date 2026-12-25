@@ -5,6 +5,7 @@ import { PENDING_DUE, PENDING_MEMBER, PENDING_NO_TIME, PENDING_OTHER_TIME, PENDI
 import { PLAIN } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 async function visited(kind: "history" | "pending", others: number) {
   const db = new DatabaseSync(":memory:");
@@ -24,7 +25,7 @@ async function visited(kind: "history" | "pending", others: number) {
   try {
     const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s',?,?)");
     const put = (id: string, owner: string, status: string) => insert.run(id, status, JSON.stringify({
       ws: "w", id, session: "s", vault: PLAIN, owner, at: 0, item: "i", mode: "env", status,
@@ -62,7 +63,7 @@ test("an unlocked pending list does not prepare old vault memberships", async ()
     try {
       const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-        proxy: {} as never, vaults: new VaultStore(observed), plain: {} as never });
+        proxy: {} as never, vaults: new VaultStore(observed), plain: noPlain });
       await secrets.preparePending("w");
       assert.deepEqual(secrets.pending("w", null, { sub: "alice", email: "alice@example.test" }), []);
       return seen;
@@ -88,7 +89,7 @@ test("a pending list reads its member vaults and follows membership changes", as
     putVault("theirs", ["bob"]);
     const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
     const put = (id: string, vault: string) => insert.run(id, JSON.stringify({ ws: "w", id, session: "s", vault, at: 0, item: "i", mode: "env", status: "pending" }));
     put("mine", "mine");
@@ -127,7 +128,7 @@ test("a pending list checks each member vault once, however many of its requests
       vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice"] } as never);
       const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-        proxy: {} as never, vaults, plain: {} as never });
+        proxy: {} as never, vaults, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
       for (let i = 0; i < n; i++) {
         const id = `r-${i}`;
@@ -151,7 +152,7 @@ test("an unreadable old vault preserves the original request-list behavior until
     const vaults = new VaultStore(db);
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
     const put = (id: string, vault: string) => insert.run(id, JSON.stringify({ ws: "w", id, session: "s", vault,
       owner: "alice@example.test", at: 0, item: "i", mode: "env", status: "pending" }));
@@ -175,7 +176,7 @@ test("pending lists remain available while the previous process is still writing
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => null, backfill: { previousGone }, coming: () => coming,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     preparing = secrets.preparePending("w");
     assert.equal(await Promise.race([preparing.then(() => true), new Promise<boolean>((resolve) => setImmediate(() => resolve(false)))]), true);
     const request = { ws: "w", id: "lost", session: "s", vault: PLAIN, owner: "bob@example.test", at: 0,
@@ -196,7 +197,7 @@ test("a later handover keeps a save even after the pending list was prepared", a
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const request = { ws: "w", id: "save", session: "s", vault: PLAIN, owner: "bob@example.test", at: 0,
       item: "i", mode: "env", status: "pending", save: { typed: false } };
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','save','s','pending',?)").run(JSON.stringify(request));
@@ -223,7 +224,7 @@ test("other people's carried saves do not get read on every prepared list", asyn
     try {
       const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-        proxy: {} as never, vaults: {} as never, plain: {} as never });
+        proxy: {} as never, vaults: {} as never, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
       const carried: ReturnType<Secrets["carried"]> = { keeper: { boxes: [], held: [] }, unsaved: [] };
       for (let i = 0; i < n; i++) {
@@ -249,7 +250,7 @@ test("forgetting a carried save rechecks the same request id in its other worksp
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "a", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } }, notify() {} } as never,
-      proxy: {} as never, vaults: {} as never, plain: { item: () => null } as never });
+      proxy: {} as never, vaults: {} as never, plain: { ...noPlain, item: () => null } as never });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,'same','s','pending',?)");
     for (const ws of ["a", "b"]) insert.run(ws, JSON.stringify({ ws, id: "same", session: "s", vault: PLAIN,
       owner: "bob@example.test", at: 0, item: "i", mode: "env", status: "pending", save: { typed: false } }));
@@ -268,7 +269,7 @@ test("an old unscoped handover forgotten immediately restores lost saves in othe
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "a", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } }, notify() {} } as never,
-      proxy: {} as never, vaults: {} as never, plain: { item: () => null } as never });
+      proxy: {} as never, vaults: {} as never, plain: { ...noPlain, item: () => null } as never });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,'same','s','pending',?)");
     for (const ws of ["a", "b"]) insert.run(ws, JSON.stringify({ ws, id: "same", session: "s", vault: PLAIN,
       owner: "bob@example.test", at: 0, item: "i", mode: "env", status: "pending", save: { typed: false } }));
@@ -286,7 +287,7 @@ test("a held request discovered in another workspace is reconsidered when its fi
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "a", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } }, notify() {} } as never,
-      proxy: {} as never, vaults: {} as never, plain: { item: () => null } as never });
+      proxy: {} as never, vaults: {} as never, plain: { ...noPlain, item: () => null } as never });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,'same','s','pending',?)");
     for (const ws of ["a", "b"]) insert.run(ws, JSON.stringify({ ws, id: "same", session: "s", vault: PLAIN,
       owner: "bob@example.test", at: 0, item: "i", mode: "env", status: "pending", save: { typed: false } }));
@@ -309,7 +310,7 @@ test("the prepared list has the same results and expiry events as the original a
     let now = 100_000_000;
     const secrets = new Secrets({ db, data: ".", now: () => now, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     const events: [string, string][] = [];
     secrets.listen((r) => events.push([r.id, r.status]));
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,'s',?,?)");
@@ -351,7 +352,7 @@ test("a prepared list settles other people's lost and overdue saves in request o
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 100_000_000, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
     const put = (id: string, fields: Record<string, unknown>) => insert.run(id, JSON.stringify({
       ws: "w", id, session: "s", vault: PLAIN, owner: "bob@example.test", at: 100_000, item: "i", mode: "env", status: "pending", ...fields,
@@ -379,7 +380,7 @@ test("reading a prepared list still expires another person's overdue request", a
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 100_000_000, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
     const put = (id: string, owner: string, at: number) => insert.run(id, JSON.stringify({
       ws: "w", id, session: "s", vault: PLAIN, owner, at, item: "i", mode: "env", status: "pending",
@@ -419,7 +420,7 @@ test("archiving or removing a session expires its pending vault requests immedia
             restateCard() {},
           },
         } as never,
-        proxy: {} as never, vaults: {} as never, plain: {} as never });
+        proxy: {} as never, vaults: {} as never, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w',?,?,?, ?, ?, ?)");
       const put = (id: string, session: string, status: string, thread: number | null = null, cardTs: string | null = null) => insert.run(
         id, session, status, JSON.stringify({ ws: "w", id, session, vault: PLAIN, owner: "alice@example.test", at: 100_000, item: "i", mode: "env", status }),
@@ -463,7 +464,7 @@ test("pending() converges pre-existing pending requests whose session is already
           restateCard() {},
         },
       } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,?,'pending',?)");
     const put = (id: string, session: string) => insert.run(
       id, session, JSON.stringify({ ws: "w", id, session, vault: PLAIN, owner: "alice@example.test", at: 100_000, item: "i", mode: "env", status: "pending" }),
@@ -505,7 +506,7 @@ test("archiving a session expires pending requests even before preparePending ha
             restateCard() {},
           },
         } as never,
-        proxy: {} as never, vaults: {} as never, plain: {} as never });
+        proxy: {} as never, vaults: {} as never, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,?,?,?)");
       const put = (id: string, session: string, status: string) => insert.run(
         id, session, status, JSON.stringify({ ws: "w", id, session, vault: PLAIN, owner: "alice@example.test", at: 100_000, item: "i", mode: "env", status }),
@@ -544,7 +545,7 @@ test("an unauthorized caller cannot probe or expire another user's archived-sess
           restateCard() {},
         },
       } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r-priv','s-archived','pending',?)").run(
       JSON.stringify({ ws: "w", id: "r-priv", session: "s-archived", vault: "v1", owner: "alice@example.test", at: 100_000, item: "i", mode: "env", status: "pending", describe: { name: "x", about: "" } }),
     );

@@ -1126,7 +1126,7 @@ pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : bas
       }
     }
     used_stations = true
-    let mark = lender_mark(lent.unwrap_or(base_codec::Json::Null), map)
+    let mark = lender_mark(lent.unwrap_or(base_codec::Json::Null), map, lang)
     let name = cj_string(mark, "name").unwrap_or("")
     let fs = cj_fields(o).copy()
     let patch : Array[(String, base_codec::Json)] = [

@@ -1,0 +1,244 @@
+import "host_runtime"
+import "sql_db"
+import "station_store"
+
+// A turn input or steer acknowledgement whose store write failed (for example, SQLITE_BUSY during a restart or handover).
+// The runner already sent the prompt or receipt to the agent, and in-memory state still tracks what was not committed
+// (`run.pending`, `run.unread`, `run.queue.written`). Retrying here completes the idempotent store write and emits the
+// matching `session-pending` update without waiting for a lock or losing track for the rest of the turn.
+enum OwedAckKind {
+  Written
+  Read
+  SteerKeep(Int)
+  SteerPrefix
+}
+
+struct OwedAck {
+  key : String
+  turn : String
+  kind : OwedAckKind
+  at_ms : Int64
+  mut due_mono_ms : Int64
+  mut tries : Int
+}
+
+struct OwedAcks {
+  by : Map[String, OwedAck]
+}
+
+let OWED_ACK_FIRST_MS : Int64 = 250L
+
+let OWED_ACK_MOST_MS : Int64 = 5000L
+
+let OWED_ACKS_GO_MS : Int64 = 200L
+
+fn OwedAcks::new() -> OwedAcks { OwedAcks::{ by: Map::new() } }
+
+fn owed_ack_tag(kind : OwedAckKind) -> String {
+  match kind {
+    Written => "written"
+    Read => "read"
+    SteerKeep(seq) => "steer_keep:" + seq.to_string()
+    SteerPrefix => "steer_prefix"
+  }
+}
+
+fn owed_ack_map_key(key : String, kind : OwedAckKind) -> String {
+  key + "\u{0}" + owed_ack_tag(kind)
+}
+
+fn owed_ack_name(kind : OwedAckKind) -> String {
+  match kind {
+    Written => "written"
+    Read => "read"
+    SteerKeep(_) => "steer keep"
+    SteerPrefix => "steer prefix"
+  }
+}
+
+fn OwedAck::put_off(self : OwedAck, now_mono_ms : Int64) -> Unit {
+  let mut wait = OWED_ACK_FIRST_MS
+  for _ in 0..<self.tries { if wait < OWED_ACK_MOST_MS { wait = wait * 2L } }
+  self.tries += 1
+  self.due_mono_ms = now_mono_ms + (if wait < OWED_ACK_MOST_MS { wait } else { OWED_ACK_MOST_MS })
+}
+
+fn OwedAcks::owe(self : OwedAcks, key : String, turn : String, kind : OwedAckKind, at_ms : Int64, now_mono_ms : Int64) -> Unit {
+  let k = owed_ack_map_key(key, kind)
+  match self.by.get(k) {
+    Some(o) if o.turn == turn => return
+    _ => ()
+  }
+  let o = OwedAck::{ key, turn, kind, at_ms, due_mono_ms: 0L, tries: 0 }
+  o.put_off(now_mono_ms)
+  self.by.set(k, o)
+}
+
+fn OwedAcks::clear(self : OwedAcks, key : String, turn : String, kind : OwedAckKind) -> Unit {
+  let k = owed_ack_map_key(key, kind)
+  match self.by.get(k) {
+    Some(o) if o.turn == turn => { let _ = self.by.remove(k) }
+    _ => ()
+  }
+}
+
+fn OwedAcks::clear_read_keeps(self : OwedAcks, key : String, turn : String, upto : Int) -> Unit {
+  let gone : Array[String] = []
+  for k in self.by.keys() {
+    let o = self.by[k]
+    if o.key == key && o.turn == turn {
+      match o.kind {
+        SteerKeep(seq) if seq <= upto => gone.push(k)
+        _ => ()
+      }
+    }
+  }
+  for k in gone { let _ = self.by.remove(k) }
+}
+
+// How long until the next owed ack is due (-1: none).
+fn OwedAcks::delay(self : OwedAcks, now_mono_ms : Int64) -> Int64 {
+  let mut least = -1L
+  for k in self.by.keys() {
+    let left = self.by[k].due_mono_ms - now_mono_ms
+    let wait = if left > 0L { left } else { 0L }
+    if least < 0L || wait < least { least = wait }
+  }
+  least
+}
+
+fn written_steer_for_seq(run : Running, seq : Int) -> Option[WrittenInput] {
+  for b in run.queue.written {
+    if b.seq == seq { return Some(b) }
+  }
+  None
+}
+
+fn has_steer_prefix_work(run : Running) -> Bool {
+  let has_written = run.queue.written.length() > 0 && run.queue.written[0].seq <= run.queue.read
+  has_written || run.queue.read > run.queue.declared_read
+}
+
+fn owed_ack_needed(run : Running, kind : OwedAckKind) -> Bool {
+  match kind {
+    Written => run.pending.is_some()
+    Read => run.pending.is_some() || run.unread || run.direct_in_flight()
+    SteerKeep(seq) => run.queue.exact && seq > run.queue.read && written_steer_for_seq(run, seq).is_some()
+    SteerPrefix => has_steer_prefix_work(run)
+  }
+}
+
+fn note_owed_turn_ack(owner : TurnOwner, key : String, turn : String, kind : OwedAckKind, at_ms : Int64, now_mono_ms : Int64) -> Unit {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn && owed_ack_needed(r, kind) => owner.failover.owed_acks.owe(key, turn, kind, at_ms, now_mono_ms)
+    _ => ()
+  }
+}
+
+fn note_owed_steer_receipt(owner : TurnOwner, key : String, turn : String, seq : Int, receipt : BatchReceipt, at_ms : Int64, now_mono_ms : Int64) -> Unit {
+  let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return }
+  if receipt is Wrote && r.queue.exact && seq > r.queue.read && written_steer_for_seq(r, seq).is_some() {
+    owner.failover.owed_acks.owe(key, turn, OwedAckKind::SteerKeep(seq), at_ms, now_mono_ms)
+  }
+  if has_steer_prefix_work(r) {
+    owner.failover.owed_acks.owe(key, turn, OwedAckKind::SteerPrefix, at_ms, now_mono_ms)
+  }
+}
+
+fn clear_settled_steer_receipt(owner : TurnOwner, key : String, turn : String, seq : Int, receipt : BatchReceipt) -> Unit {
+  if receipt is Wrote { owner.failover.owed_acks.clear(key, turn, OwedAckKind::SteerKeep(seq)) }
+  let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return }
+  if !has_steer_prefix_work(r) { owner.failover.owed_acks.clear(key, turn, OwedAckKind::SteerPrefix) }
+  if r.queue.exact { owner.failover.owed_acks.clear_read_keeps(key, turn, r.queue.read) }
+}
+
+fn clear_rejected_turn_acks(owner : TurnOwner, key : String, turn : String) -> Unit {
+  owner.failover.owed_acks.clear(key, turn, OwedAckKind::Written)
+  owner.failover.owed_acks.clear(key, turn, OwedAckKind::Read)
+}
+
+fn owed_ack_log(w_opt : Option[World], o : OwedAck, why : String) -> Unit {
+  match w_opt {
+    Some(w) => io_eprintln(w, "the " + owed_ack_name(o.kind) + " ack of turn " + o.turn + " of " + o.key + " is not written, tried again: " + why)
+    None => ()
+  }
+}
+
+fn retry_owed_ack(db : sql_db::Db, owner : TurnOwner, o : OwedAck, r : Running) -> Result[Bool, sql_db::SqlError] {
+  station_store::try_now_db(db, fn() -> Result[Bool, sql_db::SqlError] {
+    match o.kind {
+      Written => handle_turn_written(db, owner, o.key, o.turn, o.at_ms)
+      Read => handle_turn_read(db, owner, o.key, o.turn, at_ms=o.at_ms)
+      SteerKeep(seq) => match written_steer_for_seq(r, seq) {
+        Some(b) => { written_steers_keep(db, o.key, o.turn, b.pending)?; Ok(false) }
+        None => Ok(false)
+      }
+      SteerPrefix => {
+        commit_written_prefix(db, owner, o.key, r, r.queue.read, o.at_ms)?
+        if r.queue.read > r.queue.declared_read {
+          r.queue.declared_read = r.queue.read
+          r.refresh_unread()
+          undeclare_read(db, owner, o.key, o.turn)
+        }
+        Ok(should_deliver_after_turn_ack(db, owner, o.key, r))
+      }
+    }
+  })
+}
+
+// Retries owed turn acknowledgements that are due (`all`: every one, as the station stops). Never waits on a locked
+// store and stops trying more entries in this round once the store is busy or `OWED_ACKS_GO_MS` has elapsed.
+// Returns true when `deliver_pending` should run again for newly freed steer capacity.
+fn settle_owed_acks(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, all~ : Bool = false) -> Bool {
+  if owner.failover.owed_acks.by.length() == 0 { return false }
+  let written : Array[(String, OwedAck)] = []
+  let reads : Array[(String, OwedAck)] = []
+  let keeps : Array[(String, OwedAck)] = []
+  let prefixes : Array[(String, OwedAck)] = []
+  let stale : Array[String] = []
+  for k in owner.failover.owed_acks.by.keys() {
+    let o = owner.failover.owed_acks.by[k]
+    match owner.active.get(o.key) {
+      Some(r) if r.turn == o.turn && owed_ack_needed(r, o.kind) => {
+        if all || o.due_mono_ms <= now_mono_ms {
+          match o.kind {
+            Written => written.push((k, o))
+            Read => reads.push((k, o))
+            SteerKeep(_) => keeps.push((k, o))
+            SteerPrefix => prefixes.push((k, o))
+          }
+        }
+      }
+      _ => stale.push(k)
+    }
+  }
+  for k in stale { let _ = owner.failover.owed_acks.by.remove(k) }
+  let due : Array[(String, OwedAck)] = []
+  for item in written { due.push(item) }
+  for item in reads { due.push(item) }
+  for item in keeps { due.push(item) }
+  for item in prefixes { due.push(item) }
+  let began = owner.mono_ms()
+  let mut held = false
+  let mut notify = false
+  for item in due {
+    let (k, o) = item
+    let r = match owner.active.get(o.key) {
+      Some(r) if r.turn == o.turn && owed_ack_needed(r, o.kind) => r
+      _ => { let _ = owner.failover.owed_acks.by.remove(k); continue }
+    }
+    if held || owner.mono_ms() - began >= OWED_ACKS_GO_MS { o.put_off(now_mono_ms); continue }
+    match retry_owed_ack(db, owner, o, r) {
+      Ok(more) => {
+        let _ = owner.failover.owed_acks.by.remove(k)
+        if more { notify = true }
+      }
+      Err(why) => {
+        o.put_off(now_mono_ms)
+        owed_ack_log(w_opt, o, why.message)
+        held = sql_db::is_busy(why)
+      }
+    }
+  }
+  notify
+}

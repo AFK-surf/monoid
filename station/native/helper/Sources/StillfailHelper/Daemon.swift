@@ -124,7 +124,7 @@ final class Daemon {
   /// What starting again does outside this class (a test's its own): the work off this thread, its deadline, the version
   /// waiting put in its place, the next process, and this one's end with why.
   var apart: (@escaping () -> Void) -> Void = { DispatchQueue.global().async(execute: $0) }
-  var after: (TimeInterval, @escaping () -> Void) -> Void = { DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1) }
+  var after: (TimeInterval, @escaping () -> Void) -> Void = { Deadlines.queue.asyncAfter(deadline: .now() + $0, execute: $1) }
   var updates: () throws -> Void = { try Install(directory: URL(fileURLWithPath: home, isDirectory: true)).update() }
   var again: (Daemon) -> Void = { daemon in DispatchQueue.main.async { daemon.restart() } }
   var ends: (String?) -> Void = { why in
@@ -234,6 +234,13 @@ final class Daemon {
     }
   }
 
+  // macOS defaults AF_UNIX SO_SNDBUF to 8 KiB, and Unix stream capacity is governed by the sender.
+  static func tuneSocketSendBuffer(_ fd: Int32, bytes: Int32 = 1 << 20) {
+    var size = bytes
+    let len = socklen_t(MemoryLayout<Int32>.size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, len)
+  }
+
   func serve(_ fd: Int32) {
     lock.lock()
     connections += 1
@@ -252,6 +259,7 @@ final class Daemon {
     var euid: uid_t = 0
     var egid: gid_t = 0
     guard getpeereid(fd, &euid, &egid) == 0, euid == geteuid() else { return }
+    Self.tuneSocketSendBuffer(fd)
     guard let line = channel.readLine(), let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
     guard let given = request["token"] as? String, same(given, token) else {
       channel.line(["error": "not the station's token"])

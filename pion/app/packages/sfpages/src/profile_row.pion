@@ -122,10 +122,13 @@ pub fn profile_rows_of(value : Option[codec::Json], was : signals::Ref[Array[Pro
 }
 
 ///|
-/// A station's own profile (`p` of its `profiles` part) as a row of that station's list: `state` and `usable` as its
-/// station's page has them, `manual` where it was turned off by hand.
-fn profile_row_of_station(station : String, p : core_bus::TypedProfile, state : core_bus::TypedProfileState, usable : Bool, manual : Bool) -> ProfileRow {
+/// A station's own profile (`p` of its `profiles` part) as a row of that station's list: how it is as the core's
+/// `states` of the station's page say it, whether it runs in workspace `ws` by its station's row `s` among the
+/// workspace's and by which stations are `up`.
+fn profile_row_of_station(station : String, p : core_bus::TypedProfile, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[codec::Json], ws : String, up : (String) -> Bool) -> ProfileRow {
   let kind = collections::opt_map(p.access, fn(a) { a.kind }).unwrap_or("")
+  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
+  let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), ws, up)
   ProfileRow::{
     ..no_profile_row,
     key: p.id,
@@ -142,15 +145,77 @@ fn profile_row_of_station(station : String, p : core_bus::TypedProfile, state : 
     usable,
     machine: p.machine,
     pooled: share_is_pooled(p.share),
-    manual,
-    state,
+    manual: on.manual(states, usable),
+    state: on.state(states),
+  }
+}
+
+///|
+/// What of a station's own profile says how it is there, the same in its `profiles` part and in its overview.
+struct ProfileOn {
+  id : String
+  enabled : Option[Bool]
+  serves : Option[Bool]
+  workspaces : ImmArray[String]
+  share : Option[core_bus::TypedProfileShare]
+  kind : String
+  check_text : String
+  check_tone : String
+  trouble : Option[core_bus::TypedProfileTrouble]
+}
+
+/// What the core's `states` say of it: None before they came, Some(None) where it is simply fine.
+fn ProfileOn::said(self : ProfileOn, states : Option[ImmArray[core_bus::TypedProfileStateEntry]]) -> Option[Option[core_bus::TypedProfileState]] {
+  collections::opt_map(states, fn(xs) {
+    collections::opt_map(collections::arr_iter(xs.to_array()).find_first(fn(x) { x.id == self.id }), fn(x) { x.state })
+  })
+}
+
+/// How it is: as `states` say it, by its own check and trouble only before they came.
+fn ProfileOn::state(self : ProfileOn, states : Option[ImmArray[core_bus::TypedProfileStateEntry]]) -> core_bus::TypedProfileState {
+  let fine = no_profile_row.state
+  match (self.said(states), self.trouble) {
+    (Some(st), _) => st.unwrap_or(fine)
+    (None, Some(t)) =>
+    if self.check_tone == "green" {
+      core_bus::TypedProfileState::{ ..fine, text: t.title, tone: "amber" }
+    } else {
+      core_bus::TypedProfileState::{ ..fine, text: first_said(self.check_text, t.title), tone: self.check_tone }
+    }
+    (None, None) => if self.check_tone == "green" { fine } else { core_bus::TypedProfileState::{ ..fine, text: self.check_text, tone: self.check_tone } }
+  }
+}
+
+/// Whether it was turned off by hand, by its state where that says its `kind`; else (before that came, or from a core
+/// saying none) by the profile itself: turned off or withheld here, and not a copy turned off where it is lent from.
+fn ProfileOn::manual(self : ProfileOn, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], usable : Bool) -> Bool {
+  match self.said(states) {
+    Some(Some(st)) if st.kind.unwrap_or("") != "" => st.kind == Some("manual")
+    _ => !usable && !self.host_off() && (self.enabled == Some(false) || self.serves == Some(false))
+  }
+}
+
+/// Whether it is a copy turned off where it is lent from.
+fn ProfileOn::host_off(self : ProfileOn) -> Bool {
+  self.share is Some(sh) && sh.role == "user" && self.enabled == Some(false) && (sh.host_off == Some(true) || sh.pausable != Some(true))
+}
+
+/// Whether it runs in workspace `ws`: turned on, serving there, its station `online`, and a subscription lent to it
+/// within reach (its host among those `up`; a pool's, by its station's word).
+fn ProfileOn::runs(self : ProfileOn, online~ : Bool, joined~ : Bool, ws : String, up : (String) -> Bool) -> Bool {
+  let serves = self.serves.unwrap_or(!joined || self.workspaces.to_array().contains(ws))
+  if self.enabled == Some(false) || !serves || !online { return false }
+  match self.share {
+    Some(sh) if sh.role == "user" && self.kind == "subscription" => sh.reachable != Some(false) && (share_is_pooled(self.share) || up(sh.host))
+    _ => true
   }
 }
 
 ///|
 /// A profile of a station's overview `ov` as a row of 批量管理 opened on that station (`address`, its row `s` among the
-/// workspace's `stations`), listed under `group` as the station's own groups have it.
-fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, ov : core_bus::TypedStationOverview, s : Option[codec::Json], stations : Array[codec::Json], group~ : String = "", group_title~ : String = "") -> ProfileRow {
+/// workspace's `stations`), listed under `group` as the station's own groups have it; how it is, as its row in the
+/// station's own list.
+fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, ov : core_bus::TypedStationOverview, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[codec::Json], stations : Array[codec::Json], group~ : String = "", group_title~ : String = "") -> ProfileRow {
   let access = p.access
   let kind = collections::opt_map(access, fn(a) { a.kind }).unwrap_or("")
   let why = if p.share is Some(sh) && sh.role == "user" {
@@ -165,6 +230,10 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
     ""
   }
   let share_auto = p.share is Some(sh) && sh.allow_auto == Some(true)
+  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
+  let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), settings::workspace_of(address), fn(id) {
+    collections::arr_iter(stations).any(fn(st) { settings::text(Some(st), "id") == id && settings::flag(Some(st), "online") })
+  })
   ProfileRow::{
     ..no_profile_row,
     key: p.id,
@@ -182,8 +251,12 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
     labels: p.labels.unwrap_or([].take_imm()),
     quota: p.quota,
     asks_quota: asks_quota_of(p.quota, kind, collections::opt_map(access, fn(a) { a.login }).unwrap_or(false)),
+    usable,
+    look: usable && p.trouble is Some(_),
     machine: p.machine,
     pooled: share_is_pooled(p.share),
+    manual: on.manual(states, usable),
+    state: on.state(states),
     shared: p.share is Some(_),
     share_auto,
     share_stations: match p.share {

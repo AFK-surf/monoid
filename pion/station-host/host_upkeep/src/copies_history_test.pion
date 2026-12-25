@@ -73,9 +73,9 @@ test "the copies' history: what the last restore came to is among the records, a
 test "the backup settings as config.json keeps them: stations auto or named, uploadMbps only where not the default" {
   let raw = parsed("{\"backup\":{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"bucket\":\"bkt\",\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\"}],\"uploadMbps\":8}}")
   let cfg = station_replica::read_backup_config(raw)
-  debug_assert(base_codec::json_stringify(backup_raw(cfg)) == "{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"region\":\"auto\",\"bucket\":\"bkt\",\"prefix\":\"stillfail-backup\",\"forcePathStyle\":true,\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\",\"includeTranscripts\":true}]}", base_codec::json_stringify(backup_raw(cfg)))
+  debug_assert(base_codec::json_stringify(station_replica::backup_raw(cfg)) == "{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"region\":\"auto\",\"bucket\":\"bkt\",\"prefix\":\"stillfail-backup\",\"forcePathStyle\":true,\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\",\"includeTranscripts\":true}]}", base_codec::json_stringify(station_replica::backup_raw(cfg)))
   let auto = station_replica::read_backup_config(base_codec::json_null())
-  debug_assert(base_codec::json_stringify(backup_raw(auto)) == "{\"stations\":\"auto\",\"acceptOthers\":true,\"s3\":[]}", "the defaults")
+  debug_assert(base_codec::json_stringify(station_replica::backup_raw(auto)) == "{\"stations\":\"auto\",\"acceptOthers\":true,\"s3\":[]}", "the defaults")
 }
 
 test "stations' names: one read gives what each of them is called, as asking for one does" (w : World) {

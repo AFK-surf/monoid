@@ -285,11 +285,8 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
         parts.push(sfpages::NodePart::{ key: "stale-build-card", make: fn(p) { sfpages::stale_build_card_node(p, src) } })
       }
       match workspace() {
-        Some(w) =>
-        match sfpages::monoid_hint_of(src, w.id) {
-          "mixed" => parts.push(sfpages::NodePart::{ key: "monoid-hint-mixed", make: fn(p) { sfpages::monoid_hint_card_node(p, src, tips, true) } })
-          "workspace" => parts.push(sfpages::NodePart::{ key: "monoid-hint-workspace", make: fn(p) { sfpages::monoid_hint_card_node(p, src, tips, false) } })
-          _ => ()
+        Some(w) => if sfpages::monoid_hint_shown(src, w.id) {
+          parts.push(sfpages::NodePart::{ key: "monoid-hint", make: fn(p) { sfpages::monoid_hint_card_node(p, src, tips, on_page=false) } })
         }
         Option::None => ()
       }

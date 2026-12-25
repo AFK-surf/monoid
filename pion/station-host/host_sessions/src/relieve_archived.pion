@@ -280,17 +280,25 @@ fn archive_conflict(path : String, root : String, missing_workspace~ : Bool = fa
   room_overlap(p, root, win)
 }
 
-// A failed read is not the default policy. Only a valid object with no
-// explicit retention value gets the normal seven days.
-fn archive_policy_current(data : String, age : Int64) -> Bool {
-  let snap = match host_native::config_snapshot(data) { Ok(b) => b; Err(_) => return false }
-  let cfg = match base_codec::json_parse(snap.raw) { Ok(Obj(fields)) => base_codec::json_obj(fields); _ => return false }
+let ARCHIVE_DAYS_MOST : Double = 36500.0
+
+// How long an archived chat keeps its workspace, 0 for good: what packing and
+// emptying it both go by. A failed read is not the default policy (None). Only
+// a valid object with no explicit retention value gets the normal seven days.
+// At most ARCHIVE_DAYS_MOST, so a time and an age add up; a positive value under
+// 1 ms is no policy, never "for good".
+pub fn archive_policy_age(data : String) -> Option[Int64] {
+  let snap = match host_native::config_snapshot(data) { Ok(b) => b; Err(_) => return None }
+  let cfg = match base_codec::json_parse(snap.raw) { Ok(Obj(fields)) => base_codec::json_obj(fields); _ => return None }
   match base_codec::json_get(cfg, "archivedWorkspaceDays") {
-    None => age == 7L * 86400000L
-    Some(Num(_, _)) => age > 0L && (archived_workspace_days_from_cfg(cfg) * 86400000.0).to_int64() == age
-    _ => false
+    None => Some(7L * 86400000L)
+    Some(Num(d, _)) if d <= 0.0 => Some(0L)
+    Some(Num(d, _)) if d * 86400000.0 >= 1.0 => Some(((if d < ARCHIVE_DAYS_MOST { d } else { ARCHIVE_DAYS_MOST }) * 86400000.0).to_int64())
+    _ => None
   }
 }
+
+fn archive_policy_current(data : String, age : Int64) -> Bool { age > 0L && archive_policy_age(data) == Some(age) }
 
 // Just the live job identities cross the actor boundary. Resolving a cwd
 // can block, so the worker compares it under the room lease.
@@ -316,8 +324,8 @@ fn lease_archive(
     if cwd != "" { paths.set(cwd, true) }
   }
   // Job admission checks held_path even when the incoming session differs.
-  if !owner.rooms.start(room, true) { return None }
-  if !owner.rooms.start(key, true) {
+  if !owner.rooms.start(room, true, what="empty_path") { return None }
+  if !owner.rooms.start(key, true, what="empty") {
     owner.rooms.end(room)
     return None
   }
@@ -523,7 +531,7 @@ fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
 fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : String, room : String) -> Unit {
   // A path has no deferred turns. Only the key needs actor bookkeeping.
   rooms.end(room)
-  release_room(box, rooms, key)
+  release_room(box, rooms, key, "empty")
 }
 
 fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> (ArchiveStep, Bool) {

@@ -1,0 +1,486 @@
+import "base_codec"
+import "crypto"
+import "jscase"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Whose a plain library is. Its items, requests, grants and default (`vault_plain_lasts`) are kept under a name
+// (`owner`), its person's email; an email may go to another account later, so which account a name belongs to is kept
+// beside them by its id, and only that account is given what stands under it:
+// - `vault_plain_owners`: name -> account, one library an account. `sub` "": kept for nobody (`email`: the address it
+//   was saved under; `why`: "" more than one account used it, `WHY_LOST` the record of who did was damaged).
+// - `vault_plain_emails`: the emails each account came with here. One seen before is a device whose credential is from
+//   before a change of email: it never takes the name back.
+// The name follows the account's email, so a station from before, which goes by the name alone, gives an account its
+// own library and nobody else's. The Node station keeps the same tables (vault/plain-accounts.ts): forward only.
+
+let PLAIN_ACCOUNTS_DDL : String =
+"CREATE TABLE IF NOT EXISTS vault_plain_owners (ws TEXT NOT NULL,owner TEXT NOT NULL,sub TEXT NOT NULL,email TEXT NOT NULL,why TEXT NOT NULL DEFAULT '',PRIMARY KEY(ws,owner));" +
+"CREATE UNIQUE INDEX IF NOT EXISTS vault_plain_owners_by_sub ON vault_plain_owners (ws,sub) WHERE sub<>'';" +
+"CREATE TABLE IF NOT EXISTS vault_plain_emails (ws TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,PRIMARY KEY(ws,email,sub));"
+
+let PLAIN_BUSY : String = "the station's store is busy: try again in a moment"
+let SEEN_UNREAD : String = "this station could not read which accounts came to it: open the app again in a moment, then try again"
+let WHY_LOST : String = "seen_lost"
+
+// An account the station once saw with an email (a row of `<data>/mesh/seen-devices.json`, or an email it had before).
+struct SeenAccount {
+  ws : String
+  sub : String
+  email : String
+  at : Int64
+}
+
+// Every account the station saw. `lost`: what it kept of them was damaged once (the file is, or was set aside as
+// `.corrupt`, host_mesh `SeenDevices`), so one missing from `rows` may still have come.
+struct Seen {
+  rows : Array[SeenAccount]
+  lost : Bool
+}
+
+// A file that cannot be read now is an error, never taken for one naming nobody.
+fn seen_accounts(data : String) -> Result[Seen, sql_db::SqlError] {
+  let out : Array[SeenAccount] = []
+  if data == "" { return Ok(Seen::{ rows: out, lost: false }) }
+  let path = data + "/mesh/seen-devices.json"
+  let mut lost = false
+  let rows = match station_sys::read_file_strict(path) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(Arr(a)) => a; _ => { lost = true; [] } }
+    Err(NotFound) => []
+    Err(_) => return Err(sql_db::sql_error(-1, SEEN_UNREAD))
+  }
+  // (looked for after the file was read: whoever set it aside meanwhile did so before)
+  match station_sys::read_file_strict(path + ".corrupt") { Err(NotFound) => (); _ => lost = true }
+  for r in rows {
+    let ws = field(r, "workspace")
+    let sub = field(r, "sub")
+    let add = fn(raw : String, at : Int64) -> Unit {
+      let email = jscase::lower(raw.trim())
+      if sub != "" && email != "" { out.push(SeenAccount::{ ws, sub, email, at }) }
+    }
+    add(field(r, "email"), match integer(r, "last_seen") { Some(n) => n; None => integer(r, "lastSeen").unwrap_or(0L) })
+    for e in arr(r, "emails_before") { add(e, 0L) }
+  }
+  Ok(Seen::{ rows: out, lost })
+}
+
+// The name of a library whose account's email is not known now: an address nobody has.
+fn parked_name(sub : String) -> String {
+  "account-" + crypto::bytes_to_hex(crypto::sha256(sub.to_bytes())).slice(0, 32) + "@account.invalid"
+}
+
+// The name of what is kept for nobody: saved under `email`, which more than one account used.
+fn held_name(email : String) -> String {
+  "held-" + crypto::bytes_to_hex(crypto::sha256(email.to_bytes())).slice(0, 32) + "@account.invalid"
+}
+
+fn is_email_name(name : String) -> Bool { !name.ends_with("@account.invalid") }
+
+fn no_table(e : sql_db::SqlError) -> Bool { jscase::lower(e.message).contains("no such table") }
+
+// One row; none in a store without the table asked.
+fn row_or_none(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  match db.first(sql, args) {
+    Err(e) if no_table(e) => Ok(None)
+    r => r
+  }
+}
+
+fn rows_or_none(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  match db.all(sql, args) {
+    Err(e) if no_table(e) => Ok([])
+    r => r
+  }
+}
+
+// The account the name `owner` belongs to ("": kept for nobody); none: no account's yet.
+fn name_account(db : sql_db::Db, ws : String, owner : String) -> Result[Option[String], sql_db::SqlError] {
+  Ok(match row_or_none(db, "SELECT sub FROM vault_plain_owners WHERE ws=?1 AND owner=?2", [text(ws), text(owner)])? {
+    Some(r) => Some(row_text(r, "sub"))
+    None => None
+  })
+}
+
+// The name account `sub`'s library is kept under; none: it has none yet.
+fn account_library(db : sql_db::Db, ws : String, sub : String) -> Result[Option[String], sql_db::SqlError] {
+  if sub == "" { return Ok(None) }
+  Ok(match row_or_none(db, "SELECT owner FROM vault_plain_owners WHERE ws=?1 AND sub=?2 AND sub<>''", [text(ws), text(sub)])? {
+    Some(r) => Some(row_text(r, "owner"))
+    None => None
+  })
+}
+
+// Up to two accounts that came with `email` here: two are already more than one.
+fn email_accounts(db : sql_db::Db, ws : String, email : String) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  for r in rows_or_none(db, "SELECT sub FROM vault_plain_emails WHERE ws=?1 AND email=?2 LIMIT 2", [text(ws), text(email)])? { out.push(row_text(r, "sub")) }
+  Ok(out)
+}
+
+fn came_with(db : sql_db::Db, ws : String, email : String, sub : String) -> Result[Bool, sql_db::SqlError] {
+  Ok(row_or_none(db, "SELECT 1 AS x FROM vault_plain_emails WHERE ws=?1 AND email=?2 AND sub=?3", [text(ws), text(email), text(sub)])?.is_some())
+}
+
+fn note_email(tx : sql_db::Db, ws : String, email : String, sub : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = tx.run("INSERT OR IGNORE INTO vault_plain_emails(ws,email,sub) VALUES(?1,?2,?3)", [text(ws), text(email), text(sub)])?
+  Ok(())
+}
+
+// Whether an item or a default stands under `name`.
+fn name_kept(db : sql_db::Db, ws : String, name : String) -> Result[Bool, sql_db::SqlError] {
+  if row_or_none(db, "SELECT 1 AS x FROM vault_plain WHERE ws=?1 AND lower(owner)=?2 LIMIT 1", [text(ws), text(name)])?.is_some() { return Ok(true) }
+  Ok(row_or_none(db, "SELECT 1 AS x FROM vault_plain_lasts WHERE ws=?1 AND owner=?2 LIMIT 1", [text(ws), text(name)])?.is_some())
+}
+
+// The accounts that started chats of `ws` with `email` (`session_creators`). A creator kept with an address for its id
+// (one given the chats of the app beside the station, `local_given.pion`) names no account.
+fn chat_accounts(db : sql_db::Db, ws : String, email : String) -> Result[Array[String], sql_db::SqlError] {
+  let home = match row_or_none(db, "SELECT home FROM station_home_ws WHERE id=1", [])? { Some(r) => row_text(r, "home"); None => "" }
+  let out : Array[String] = []
+  for r in rows_or_none(db, "SELECT DISTINCT c.sub AS sub FROM session_creators c WHERE c.email_lower=?1 AND EXISTS(SELECT 1 FROM sessions s WHERE s.key=c.session_key AND COALESCE(s.ws,?2)=?3) LIMIT 50", [text(email), text(home), text(ws)])? {
+    let sub = row_text(r, "sub").trim()
+    if sub != "" && !sub.contains("@") { out.push(sub) }
+  }
+  Ok(out)
+}
+
+// Every account this station knows had `email` in `ws`.
+fn accounts_known(db : sql_db::Db, ws : String, email : String, seen : Seen) -> Result[Array[String], sql_db::SqlError] {
+  let out = chat_accounts(db, ws, email)?
+  for s in seen.rows { if s.ws == ws && s.email == email && !out.contains(s.sub) { out.push(s.sub) } }
+  for s in email_accounts(db, ws, email)? { if !out.contains(s) { out.push(s) } }
+  Ok(out)
+}
+
+// Whose what stands under an email no account has is, by what the station knows.
+enum Whose {
+  // No account known with it.
+  Unsaid
+  One(String)
+  Several(Array[String])
+  // Those known: another may have come, of whom the station lost its record.
+  Lost(Array[String])
+}
+
+fn whose(db : sql_db::Db, ws : String, email : String, seen : Seen) -> Result[Whose, sql_db::SqlError] {
+  let subs = accounts_known(db, ws, email, seen)?
+  // (the chats are the store's own record: one account by them, and none other by anything, is still an answer)
+  if seen.lost && !(subs.length() == 1 && chat_accounts(db, ws, email)?.contains(subs[0])) { return Ok(Whose::Lost(subs)) }
+  Ok(match subs.length() { 0 => Whose::Unsaid; 1 => Whose::One(subs[0]); _ => Whose::Several(subs) })
+}
+
+// All that is kept under `from` goes under `to`, in the caller's transaction: the items and their bodies, the default
+// (the one said later stands) and the requests and grants of the plain library. An encrypted vault's are not its.
+fn move_library(tx : sql_db::Db, ws : String, from : String, to : String) -> Result[Unit, sql_db::SqlError] {
+  if from == to { return Ok(()) }
+  let args = [text(ws), text(from), text(to)]
+  let _ = tx.run("UPDATE vault_plain SET owner=?3,body=CASE WHEN json_valid(body) THEN json_set(body,'$.owner',?3) ELSE body END WHERE ws=?1 AND lower(owner)=?2", args)?
+  let _ = tx.run("INSERT INTO vault_plain_lasts(ws,owner,lasts,at) SELECT ws,?3,lasts,at FROM vault_plain_lasts WHERE ws=?1 AND owner=?2 ON CONFLICT(ws,owner) DO UPDATE SET lasts=excluded.lasts,at=excluded.at WHERE excluded.at>vault_plain_lasts.at", args)?
+  let _ = tx.run("DELETE FROM vault_plain_lasts WHERE ws=?1 AND owner=?2", [text(ws), text(from)])?
+  let _ = write_request(tx, "UPDATE vault_requests SET body=json_set(body,'$.owner',?3) WHERE ws=?1 AND CASE WHEN json_valid(body) THEN json_extract(body,'$.vault')='plain' AND lower(json_extract(body,'$.owner'))=?2 ELSE 0 END", args)?
+  let _ = tx.run("UPDATE vault_grants SET body=json_set(body,'$.request.owner',?3) WHERE ws=?1 AND CASE WHEN json_valid(body) THEN json_extract(body,'$.request.vault')='plain' AND lower(json_extract(body,'$.request.owner'))=?2 ELSE 0 END", args)?
+  station_store::handed_over_vault_owner_moved(tx, ws, from, to)
+}
+
+// Name `name`, no account's yet, is `sub`'s: joined to the library it has, kept under the name `prefer` where that is
+// this one.
+fn give_name(tx : sql_db::Db, ws : String, name : String, sub : String, prefer : String) -> Result[Unit, sql_db::SqlError] {
+  match account_library(tx, ws, sub)? {
+    Some(has) if name != prefer => move_library(tx, ws, name, has)?
+    Some(has) => {
+      move_library(tx, ws, has, name)?
+      let _ = tx.run("UPDATE vault_plain_owners SET owner=?3,email=?3 WHERE ws=?1 AND owner=?2", [text(ws), text(has), text(name)])?
+    }
+    None => {
+      let _ = tx.run("INSERT INTO vault_plain_owners(ws,owner,sub,email) VALUES(?1,?2,?3,?4)", [text(ws), text(name), text(sub), text(if is_email_name(name) { name } else { "" })])?
+    }
+  }
+  if is_email_name(name) { note_email(tx, ws, name, sub)? }
+  Ok(())
+}
+
+// The name what was saved under `email` is kept under for nobody, `why` once.
+fn held_row(tx : sql_db::Db, ws : String, email : String, why : String) -> Result[String, sql_db::SqlError] {
+  let held = held_name(email)
+  let _ = tx.run("INSERT OR IGNORE INTO vault_plain_owners(ws,owner,sub,email,why) VALUES(?1,?2,'',?3,?4)", [text(ws), text(held), text(email), text(why)])?
+  Ok(held)
+}
+
+// What stands under `email` is kept for nobody: no record says which of `subs`, if any, saved it.
+fn hold_name(tx : sql_db::Db, ws : String, email : String, subs : Array[String], why : String) -> Result[Unit, sql_db::SqlError] {
+  move_library(tx, ws, email, held_row(tx, ws, email, why)?)?
+  for s in subs { note_email(tx, ws, email, s)? }
+  Ok(())
+}
+
+// The name goes to nobody: its library is kept for its own account, under an address nobody has.
+fn park_name(tx : sql_db::Db, ws : String, name : String, sub : String) -> Result[Unit, sql_db::SqlError] {
+  let parked = parked_name(sub)
+  move_library(tx, ws, name, parked)?
+  let _ = tx.run("UPDATE vault_plain_owners SET owner=?3,email='' WHERE ws=?1 AND owner=?2", [text(ws), text(name), text(parked)])?
+  Ok(())
+}
+
+// The names no account has yet that something stands under, of every workspace.
+fn unsettled_names(db : sql_db::Db) -> Result[Array[(String, String)], sql_db::SqlError] {
+  let out : Array[(String, String)] = []
+  for r in db.all("SELECT n.ws AS ws,n.owner AS owner FROM (SELECT DISTINCT ws,lower(owner) AS owner FROM vault_plain UNION SELECT ws,owner FROM vault_plain_lasts) n WHERE n.owner<>'' AND NOT EXISTS(SELECT 1 FROM vault_plain_owners o WHERE o.ws=n.ws AND o.owner=n.owner) ORDER BY n.ws,n.owner", [])? {
+    out.push((row_text(r, "ws"), row_text(r, "owner")))
+  }
+  Ok(out)
+}
+
+// Gives each library kept from before to its account, once, as the station starts: later its records say less (a
+// device's row goes after a month). One account known with the email: its. Several, or the record of them damaged: kept for
+// nobody. None: left for the first account that comes with it. A second start changes nothing.
+fn settle_plain_names(db : sql_db::Db, data : String) -> Result[Unit, sql_db::SqlError] {
+  if unsettled_names(db)?.length() == 0 { return Ok(()) }
+  let seen = seen_accounts(data)?
+  db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for n in unsettled_names(tx)? {
+      let (ws, name) = n
+      match whose(tx, ws, name, seen)? {
+        Unsaid => ()
+        One(sub) => {
+          let mut latest = ""
+          let mut at = -1L
+          for s in seen.rows { if s.ws == ws && s.sub == sub && s.at > at { at = s.at; latest = s.email } }
+          give_name(tx, ws, name, sub, latest)?
+        }
+        Several(subs) => hold_name(tx, ws, name, subs, "")?
+        Lost(subs) => hold_name(tx, ws, name, subs, WHY_LOST)?
+      }
+    }
+    Ok(())
+  })
+}
+
+fn plain_storage(e : sql_db::SqlError) -> GrantError {
+  if sql_db::is_busy(e) { Refused(503, PLAIN_BUSY) } else if e.message == SEEN_UNREAD { Refused(503, SEEN_UNREAD) } else { Storage }
+}
+
+// The name member `sub`, here with `email`, has their plain library under. An email this account came with for the
+// first time takes the library along; whoever had that name keeps theirs under another.
+fn plain_library_of(db : sql_db::Db, data : String, ws : String, sub : String, email : String) -> Result[String, GrantError] {
+  let name = jscase::lower(email.trim())
+  let quick = fn(d : sql_db::Db) -> Result[Option[String], sql_db::SqlError] {
+    match account_library(d, ws, sub)? {
+      Some(has) => Ok(if name == "" || came_with(d, ws, name, sub)? { Some(has) } else { None })
+      None => Ok(None)
+    }
+  }
+  if sub == "" {
+    return match name_account(db, ws, name) {
+      Ok(None) => Ok(name)
+      Ok(Some(_)) => Err(Refused(403, "this device does not say which account it is: sign in to the app again"))
+      Err(e) => Err(plain_storage(e))
+    }
+  }
+  match quick(db) { Ok(Some(has)) => return Ok(has); Ok(None) => (); Err(e) => return Err(plain_storage(e)) }
+  if name == "" { return Err(Refused(403, "this device does not say its account's email: sign in to the app again")) }
+  let settled = fn() -> Result[String, sql_db::SqlError] {
+    install_vault_schema(db, "vault_plain_accounts", PLAIN_ACCOUNTS_DDL, [])?
+    db.tx(fn(tx : sql_db::Db) -> Result[String, sql_db::SqlError] {
+      match quick(tx)? { Some(has) => return Ok(has); None => () }
+      if name_account(tx, ws, name)?.is_none() && name_kept(tx, ws, name)? {
+        match whose(tx, ws, name, seen_accounts(data)?)? {
+          // (this very device was noted with the email as it came in: it says nothing of who saved these)
+          Unsaid => ()
+          One(s) => if s != sub { give_name(tx, ws, name, s, name)? }
+          Several(subs) => hold_name(tx, ws, name, subs, "")?
+          Lost(subs) => hold_name(tx, ws, name, subs, WHY_LOST)?
+        }
+      }
+      match name_account(tx, ws, name)? {
+        Some(s) if s != sub => park_name(tx, ws, name, s)?
+        _ => ()
+      }
+      match name_account(tx, ws, name)? {
+        Some(_) => note_email(tx, ws, name, sub)?
+        None => give_name(tx, ws, name, sub, name)?
+      }
+      Ok(name)
+    })
+  }
+  match settled() { Ok(has) => Ok(has); Err(e) => Err(plain_storage(e)) }
+}
+
+let WHOSE_UNKNOWN_NEXT : String = ", and this chat does not say which of them started it: start a new chat from the app and ask there."
+
+// The name of the plain library a chat's asks for `owner` (`listing_owner`) go to. The account that started the chat
+// is its creator's; anyone else is known by their email alone, which must have been one account's only.
+fn plain_library_asked(db : sql_db::Db, ws : String, session : String, owner : String) -> Result[String, GrantError] {
+  let owner_lc = jscase::lower(owner)
+  if owner_lc == "" || is_platform_starter(owner_lc) { return Ok(owner_lc) }
+  let several = "More than one account has used " + owner_lc + " here"
+  let found = fn() -> Result[Result[String, String], sql_db::SqlError] {
+    let creator = match row_or_none(db, "SELECT sub FROM session_creators WHERE session_key=?1 AND email_lower=?2", [text(session), text(owner_lc)])? {
+      Some(r) => row_text(r, "sub").trim()
+      None => ""
+    }
+    let from = if creator.contains("@") { "" } else { creator }
+    if from != "" { match account_library(db, ws, from)? { Some(has) => return Ok(Ok(has)); None => () } }
+    let free = name_account(db, ws, owner_lc)?.is_none()
+    // (what stands under an email no account has is settled by all the station knows, as for a member)
+    let settled = free && name_kept(db, ws, owner_lc)?
+    let by = if settled { whose(db, ws, owner_lc, seen_accounts(data_of(db.path()))?)? } else { Whose::Unsaid }
+    let known = if from != "" { [from] } else {
+      match by {
+        One(s) => [s]
+        Several(subs) => subs
+        Lost(_) => return Ok(Err("This station's record of who used " + owner_lc + " was damaged"))
+        Unsaid => if settled { [] } else { accounts_known(db, ws, owner_lc, Seen::{ rows: [], lost: false })? }
+      }
+    }
+    if known.length() > 1 { return Ok(Err(several)) }
+    if known.length() == 0 { return Ok(if free { Ok(owner_lc) } else { Err(several) }) }
+    match account_library(db, ws, known[0])? { Some(has) => return Ok(Ok(has)); None => () }
+    // (an account that never opened its library here: what stands under its email is its, unless another's or in doubt)
+    let mine = if settled {
+      match by { Unsaid => true; One(s) => s == known[0]; _ => false }
+    } else {
+      let mut others = false
+      for s in chat_accounts(db, ws, owner_lc)? { if s != known[0] { others = true } }
+      free && !others
+    }
+    Ok(Ok(if mine { owner_lc } else { parked_name(known[0]) }))
+  }
+  match found() {
+    Ok(Ok(name)) => Ok(name)
+    Ok(Err(why)) => Err(Refused(403, why + WHOSE_UNKNOWN_NEXT))
+    Err(e) => Err(plain_storage(e))
+  }
+}
+
+let HELD_NEXT : String = "save them again. The old ones are kept on the station, given to nobody."
+
+// How many items saved under `email` are kept for nobody (0: none).
+fn held_count(db : sql_db::Db, ws : String, email : String) -> Int {
+  let held = held_name(jscase::lower(email))
+  match db.first("SELECT count(*) AS n FROM vault_plain WHERE ws=?1 AND lower(owner)=?2 AND CASE WHEN json_valid(body) THEN COALESCE(json_extract(body,'$.deleted'),0)=0 ELSE 1 END", [text(ws), text(held)]) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+// What saved under `email` is kept for nobody: how much, and in words with why; "" where nothing is.
+fn held_said(db : sql_db::Db, ws : String, email : String) -> (Int, String) {
+  let n = held_count(db, ws, email)
+  if n == 0 { return (0, "") }
+  let lost = match row_or_none(db, "SELECT why FROM vault_plain_owners WHERE ws=?1 AND owner=?2", [text(ws), text(held_name(jscase::lower(email)))]) { Ok(Some(r)) => row_text(r, "why") == WHY_LOST; _ => false }
+  let because = if lost { "this station's record of which accounts used that email was damaged" } else { "more than one account used that email" }
+  (n, n.to_string() + " saved under " + email + " cannot be given to anyone: " + because + ", and nothing says whose they are. Whoever needs them: " + HELD_NEXT)
+}
+
+// What is kept for nobody of what account `sub` may have saved, in words; "" where nothing is.
+fn held_for_account(db : sql_db::Db, ws : String, sub : String) -> (Int, String) {
+  let mut count = 0
+  let lines : Array[String] = []
+  let rows = match rows_or_none(db, "SELECT o.email AS email FROM vault_plain_owners o JOIN vault_plain_emails e ON e.ws=o.ws AND e.email=o.email AND e.sub=?2 WHERE o.ws=?1 AND o.sub='' LIMIT 20", [text(ws), text(sub)]) { Ok(rs) => rs; Err(_) => [] }
+  for r in rows {
+    let (n, said) = held_said(db, ws, row_text(r, "email"))
+    if n > 0 { count += n; lines.push(said) }
+  }
+  (count, lines.join(" "))
+}
+
+// Whether item owner `owner` is a library kept for nobody.
+fn is_held_name(owner : String) -> Bool { owner.starts_with("held-") && !is_email_name(owner) }
+
+// Whom a change of what stands under `owner` is told: its account's devices, whatever email they came with.
+fn plain_told_to(db : Option[sql_db::Db], ws : String, owner : String) -> base_codec::Json {
+  let sub = match db {
+    Some(d) => match name_account(d, ws, jscase::lower(owner)) { Ok(Some(s)) => s; _ => "" }
+    None => ""
+  }
+  base_codec::json_obj([("workspace", text(ws)), if sub != "" { ("subs", strings([sub])) } else { ("email", text(owner)) }])
+}
+
+// The person a card for library `name` is for: nobody named while its account's email is not known.
+fn library_person(name : String) -> String { if is_email_name(name) { name } else { "" } }
+
+let MOVED_UNSAID : String = "the station these secrets come from is of a version that does not say whose they are: update that station, then move them again"
+
+// The name a library another station moves here (`owner` there) is kept under, in the move's transaction, as `body`
+// says of it (`moved_library_said`): its account's here; for nobody, one kept for nobody there; and one no account had
+// there is settled as one kept here from before. A station from before says none of these: refused, never guessed.
+fn moved_library_name(tx : sql_db::Db, data : String, ws : String, owner : String, body : base_codec::Json) -> Result[String, sql_db::SqlError] {
+  let name = jscase::lower(owner)
+  let sub = field(body, "plainSub").trim()
+  let held = field(body, "plainHeld").trim()
+  if held != "" { return held_row(tx, ws, jscase::lower(held), field(body, "plainHeldWhy")) }
+  if sub != "" {
+    match account_library(tx, ws, sub)? { Some(has) => return Ok(has); None => () }
+    let free = name_account(tx, ws, name)?.is_none() && !name_kept(tx, ws, name)?
+    let to = if free { name } else { parked_name(sub) }
+    give_name(tx, ws, to, sub, to)?
+    return Ok(to)
+  }
+  if !(base_codec::json_get(body, "plainNone") is Some(Bool(true))) { return Err(sql_db::sql_error(-1, MOVED_UNSAID)) }
+  let free = name_account(tx, ws, name)?.is_none()
+  match whose(tx, ws, name, seen_accounts(data)?)? {
+    Unsaid => if free { Ok(name) } else { held_row(tx, ws, name, "") }
+    One(s) => match account_library(tx, ws, s)? {
+      Some(has) => Ok(has)
+      None => if free { give_name(tx, ws, name, s, name)?; Ok(name) } else { held_row(tx, ws, name, "") }
+    }
+    Several(_) => held_row(tx, ws, name, "")
+    Lost(_) => held_row(tx, ws, name, WHY_LOST)
+  }
+}
+
+// `item` as kept under the name `owner`.
+fn owned_by(item : base_codec::Json, owner : String) -> base_codec::Json {
+  match item {
+    Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { out.push(kv) }
+      base_codec::json_obj_set(out, "owner", text(owner))
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+/// What a move says of the library `owner` beside its items (`move.vault.put`): its account, or the address of one kept
+/// for nobody and why, or that no account has it yet. A station from before reads none of it.
+pub fn moved_library_said(db : sql_db::Db, ws : String, owner : String) -> Result[Array[(String, base_codec::Json)], String] {
+  match row_or_none(db, "SELECT sub,email,why FROM vault_plain_owners WHERE ws=?1 AND owner=?2", [text(ws), text(jscase::lower(owner))]) {
+    Ok(Some(r)) => Ok(if row_text(r, "sub") != "" { [("plainSub", text(row_text(r, "sub")))] } else { [("plainHeld", text(row_text(r, "email"))), ("plainHeldWhy", text(row_text(r, "why")))] })
+    Ok(None) => Ok([("plainNone", base_codec::json_bool(true))])
+    Err(e) => Err(e.message)
+  }
+}
+
+let LIBRARY_CHANGED : String = "whose library this is changed meanwhile: try again"
+
+// Whether the library `name` is account `sub`'s as the store is now. No `sub`: a caller that knows no account, for which
+// only a name no account has will do.
+fn library_still(db : sql_db::Db, ws : String, name : String, sub : String) -> Result[Bool, sql_db::SqlError] {
+  Ok(match name_account(db, ws, name)? { Some(s) => sub != "" && s == sub; None => name != "" && sub == "" })
+}
+
+// The one way a member's step writes to a plain library: `write` in one transaction in which `name` is still account
+// `sub`'s, refused otherwise. The name was taken at the entrance, and may have gone to another account since.
+fn library_write[T](db : sql_db::Db, ws : String, name : String, sub : String, write : (sql_db::Db) -> Result[T, GrantError]) -> Result[T, GrantError] {
+  db.tx_err(fn(tx : sql_db::Db) -> Result[T, GrantError] {
+    match library_still(tx, ws, name, sub) {
+      Ok(true) => write(tx)
+      Ok(false) => Err(Refused(409, LIBRARY_CHANGED))
+      Err(e) => Err(plain_storage(e))
+    }
+  }, plain_storage)
+}
+
+// The one way a member's plain library is read: `read` under its name, again where that went to another account while
+// it was read (a read that waits, for an index among others).
+fn library_read(db : sql_db::Db, m : Member, library : () -> Result[String, GrantError], read : (String) -> (Int, String)) -> (Int, String) {
+  for _i in 0..<3 {
+    let name = match library() { Ok(n) => n; Err(Refused(s, why)) => return said(s, "vault_unavailable", why); Err(_) => return said(500, "vault_error", "vault storage unavailable") }
+    let answer = read(name)
+    // ("": none that can be said now, and none of it in the answer)
+    if name == "" || library_still(db, m.workspace, name, m.sub) is Ok(true) { return answer }
+  }
+  said(409, "vault_conflict", LIBRARY_CHANGED)
+}

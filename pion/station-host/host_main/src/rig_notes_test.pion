@@ -1,0 +1,80 @@
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "station_cloud"
+import "station_sys"
+
+let RIG_NOTES_RIG : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+fn rig_notes_op(ops : Channel[host_devices::RigHostOp]) -> Channel[Result[String, String]] {
+  match ops.recv() {
+    Some(host_devices::RigHostOp::ForwardRigGrant("ws1", RIG_NOTES_RIG, body, reply)) => {
+      debug_assert(body.contains("rig.revoke"), "the grant's end itself: " + body)
+      reply
+    }
+    _ => panic("expected the grant's end on its way to the rig")
+  }
+}
+
+// The devices actor, the plane and what goes between them, each on its own thread as in a station; only the mesh to the
+// rig is played here. With `clock`, which stands still, the actor tries nothing again by itself.
+fn rig_notes_ask(w : World, got_there : Bool, clock : Option[host_devices::DevicesClock]) -> String {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/rig-notes-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "scratch made")
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let cfg = host_devices::DevicesConfig::{ db_path: dir + "/stillfail.db", home_workspace: "ws1", self_pid: getpid() }
+    let devices = match host_devices::DevicesService::start(w, s, cfg, host_runtime::CancelToken::new(), clock=clock) { Ok(d) => d; Err(e) => panic(e) }
+    let ops : Channel[host_devices::RigHostOp] = Channel::new(1)
+    devices.set_rig_host_bridge(ops)
+    let plane = host_mesh::PlaneInbox::new()
+    plane.set_rig_unsent(devices.rig_unsent())
+    let carried = devices.clone()
+    spawn(s, fn() -> Unit { carry_rig_notes(move carried, plane) })
+    spawn(s, fn() -> Unit {
+      let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) { Ok(k) => k; Err(e) => panic(e) }
+      host_mesh::run_presence(w, dir, "0.1.0", host_native::cloud_files(w), key, plane)
+    })
+    let ending = devices.clone()
+    spawn(s, fn() -> Unit { let _ = ending.rig_outbox_enqueue_and_flush("ws1", RIG_NOTES_RIG, "revoke", "{}") })
+    // (on its way, and slow: what is asked now waits)
+    let first = rig_notes_op(ops)
+    let answers = host_mesh::ReplyQueue::new(1)
+    let task = base_codec::json_obj([("method", base_codec::json_str("task.start"))])
+    debug_assert(plane.ask_to(Some("ws1"), RIG_NOTES_RIG, task, None, host_mesh::Reply::{ queue: answers, token: 1L, wake: 0L }, allow_rig=true), "asked")
+    let told : Channel[String] = Channel::new(1)
+    let still = clock.is_some()
+    spawn(s, fn() -> Unit {
+      let _ = told.send(match answers.recv() { Some(r) => match r.result { Err(e) => e; Ok(_) => "answered" }; None => "closed" })
+      // (nothing more can come: a try still waited for below never does)
+      if still { ops.close() }
+    })
+    // (that try fails. What waits has it tried again at once: with the clock still, nothing else does)
+    let _ = first.send(Err("timed out"))
+    let second = rig_notes_op(ops)
+    debug_assert(match told.try_recv() { Ok(_) => false; Err(_) => true }, "neither sent nor refused by the try before it")
+    let _ = second.send(if got_there { Ok("{}") } else { Err("timed out") })
+    said = told.recv().unwrap_or("closed")
+    // (told by that try's end: left to the plane's own deadline, the actor's next try would have come first)
+    debug_assert(still || match ops.try_recv() { Ok(_) => false; Err(_) => true }, "answered as the try ended")
+    ops.close()
+    while true {
+      match ops.recv() { Some(host_devices::RigHostOp::ForwardRigGrant(_, _, _, reply)) => { let _ = reply.send(Ok("{}")) }; Some(_) => (); None => break }
+    }
+    plane.stop(0L)
+    devices.stop()
+  })
+  let _ = wt_live_remove_tree(dir)
+  said
+}
+
+test "a task asked as its rig's grant ends: the devices actor's word lets it go, or refuses it" (w : World) {
+  let refused = rig_notes_ask(w, false, None)
+  debug_assert(refused.contains("nothing was sent to that station: a grant on it was ended"), refused)
+  // (let go, it goes the plane's ordinary way, which here has no mesh to go on)
+  let gone = rig_notes_ask(w, true, Some(host_devices::DevicesClock::new(1000000L)))
+  debug_assert(gone != "" && gone != "answered" && gone != "closed" && !gone.contains("a grant on it was ended"), gone)
+}

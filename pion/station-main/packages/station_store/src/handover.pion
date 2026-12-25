@@ -264,6 +264,19 @@ pub fn handed_over_vault_owners_batch(
   Ok(out)
 }
 
+/// The plain library kept under `from` in `ws` stands under `to` now (host_vault `move_library`): so do the owners kept
+/// for the chats that moved away, whose way back would else name the library of whoever has `from` next.
+pub fn handed_over_vault_owner_moved(db : sql_db::Db, ws : String, from : String, to : String) -> Result[Unit, sql_db::SqlError] {
+  for t in ["handed_over", "station_home_ws"] { if !db.has_schema("table", t)? { return Ok(()) } }
+  match db.run(
+    "UPDATE handed_over SET vault_owners=(SELECT json_group_array(v) FROM (SELECT DISTINCT CASE WHEN lower(value)=?2 THEN ?3 ELSE value END AS v FROM json_each(handed_over.vault_owners))) WHERE COALESCE(ws,(SELECT home FROM station_home_ws WHERE id=1))=?1 AND CASE WHEN json_valid(vault_owners) THEN EXISTS(SELECT 1 FROM json_each(handed_over.vault_owners) WHERE lower(value)=?2) ELSE 0 END",
+    [base_codec::json_str(ws), base_codec::json_str(from), base_codec::json_str(to)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => if e.message.contains("no such column") { Ok(()) } else { Err(e) }
+  }
+}
+
 /// Preserve `owner` in `handed_over.vault_owners` if `session` already has a `handed_over` row (upgrade/restart backfill
 /// before purging a stale `vault_grants` row).
 pub fn backfill_handed_over_vault_owner(db : sql_db::Db, session : String, owner : String) -> Result[Unit, sql_db::SqlError] {

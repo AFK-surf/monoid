@@ -141,17 +141,19 @@ test "backup_config: view redacts brokerToken and encryptionKey and omits broker
     1,
   ))
   let cfg = NormalizedBackupConfig::{
+    unread_own: [],
     include_attachments: true, include_transcripts: false,
     mode: "auto",
     stations: [],
     accept_others: true,
-    s3: [brk, s3t],
+    s3: [NormalizedS3Target::{ ..brk, ws: "ws" }, NormalizedS3Target::{ ..s3t, ws: "ws" }],
+    unread: [],
     upload_mbps: 8.0,
     evict_archived_after_days: 7,
   }
   let view = build_backup_view(cfg, [], fn(_ : String) -> S3TargetStatus {
     S3TargetStatus::{ to: 0L, at: None, error: None, reason: None }
-  })
+  }, "ws", fn(_) { 0 })
   assert(view.s3[0].kind == "broker")
   assert(view.s3[0].broker_domain == "org-alpha.prod")
   assert(view.s3[0].broker_token_mask == mask_value(bb_token))
@@ -204,7 +206,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r1 = bb_ok(apply_backup_update(existing, patch_omit, bb_gen_hex))
+  let r1 = bb_ok(apply_backup_update(existing, patch_omit, bb_gen_hex, "ws", "ws"))
   assert(r1.backup.s3.length() == 1)
   assert(r1.backup.s3[0].name == "Cloud Broker Renamed")
   assert(r1.backup.s3[0].kind == "broker")
@@ -223,7 +225,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r2 = bb_ok(apply_backup_update(existing, patch_empty, bb_gen_hex))
+  let r2 = bb_ok(apply_backup_update(existing, patch_empty, bb_gen_hex, "ws", "ws"))
   assert(r2.backup.s3[0].broker_token == bb_token)
 
   // Non-empty brokerToken rotates token.
@@ -237,7 +239,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r3 = bb_ok(apply_backup_update(existing, patch_rotate, bb_gen_hex))
+  let r3 = bb_ok(apply_backup_update(existing, patch_rotate, bb_gen_hex, "ws", "ws"))
   assert(r3.backup.s3[0].broker_token == "brktok_rotated_987654")
 
   // Switching an existing broker target to "s3" clears broker fields and requires S3 creds.
@@ -252,7 +254,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  assert(apply_backup_update(existing, patch_to_s3_missing, bb_gen_hex).is_err())
+  assert(apply_backup_update(existing, patch_to_s3_missing, bb_gen_hex, "ws", "ws").is_err())
 
   let patch_to_s3_ok = base_codec::json_obj([
     ("s3", base_codec::json_arr([
@@ -267,7 +269,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r4 = bb_ok(apply_backup_update(existing, patch_to_s3_ok, bb_gen_hex))
+  let r4 = bb_ok(apply_backup_update(existing, patch_to_s3_ok, bb_gen_hex, "ws", "ws"))
   assert(r4.backup.s3[0].kind == "s3")
   assert(r4.backup.s3[0].broker_domain == "")
   assert(r4.backup.s3[0].broker_token == "")
@@ -282,7 +284,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r5 = bb_ok(apply_backup_update(existing, patch_equiv_ep, bb_gen_hex))
+  let r5 = bb_ok(apply_backup_update(existing, patch_equiv_ep, bb_gen_hex, "ws", "ws"))
   assert(r5.backup.s3[0].endpoint == "https://broker.example.test")
   assert(r5.backup.s3[0].broker_domain == "org-alpha.prod")
   assert(r5.backup.s3[0].broker_token == bb_token)
@@ -297,7 +299,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  match apply_backup_update(existing, patch_diff_host, bb_gen_hex) {
+  match apply_backup_update(existing, patch_diff_host, bb_gen_hex, "ws", "ws") {
     Err(e) => assert(e.contains("brokerToken"))
     Ok(_) => panic("expected error when changing broker host without brokerToken")
   }
@@ -311,7 +313,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  match apply_backup_update(existing, patch_diff_port, bb_gen_hex) {
+  match apply_backup_update(existing, patch_diff_port, bb_gen_hex, "ws", "ws") {
     Err(e) => assert(e.contains("brokerToken"))
     Ok(_) => panic("expected error when changing broker port without brokerToken")
   }
@@ -326,7 +328,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  match apply_backup_update(existing, patch_diff_domain, bb_gen_hex) {
+  match apply_backup_update(existing, patch_diff_domain, bb_gen_hex, "ws", "ws") {
     Err(e) => assert(e.contains("brokerToken"))
     Ok(_) => panic("expected error when changing brokerDomain without brokerToken")
   }
@@ -342,7 +344,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r6 = bb_ok(apply_backup_update(existing, patch_move_ep_with_tok, bb_gen_hex))
+  let r6 = bb_ok(apply_backup_update(existing, patch_move_ep_with_tok, bb_gen_hex, "ws", "ws"))
   assert(r6.backup.s3[0].endpoint == "https://other.example.test")
   assert(r6.backup.s3[0].broker_token == "brktok_moved_ep_123456")
 
@@ -357,7 +359,7 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
       ]),
     ])),
   ])
-  let r7 = bb_ok(apply_backup_update(existing, patch_move_dom_with_tok, bb_gen_hex))
+  let r7 = bb_ok(apply_backup_update(existing, patch_move_dom_with_tok, bb_gen_hex, "ws", "ws"))
   assert(r7.backup.s3[0].broker_domain == "org-beta.prod")
   assert(r7.backup.s3[0].broker_token == "brktok_moved_dom_123456")
 }
@@ -366,6 +368,7 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
   let brk = bb_ok(normalize_s3_target(bb_broker_json(), 0))
   let brk_other_domain = bb_ok(normalize_s3_target(bb_broker_json(domain="org-beta.prod"), 0))
   let s3t = NormalizedS3Target::{
+    ws: "ws", legacy: true,
     include_attachments: true,
     id: "s3a",
     name: "BYO",
@@ -431,8 +434,9 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
   assert(s3_known_fingerprint(brk) != s3_known_fingerprint(brk_rot))
 
   let cfg_a = NormalizedBackupConfig::{
+    unread_own: [],
     include_attachments: true, include_transcripts: false,
-    mode: "auto", stations: [], accept_others: true, s3: [brk], upload_mbps: 8.0, evict_archived_after_days: 7,
+    mode: "auto", stations: [], accept_others: true, s3: [brk], unread: [], upload_mbps: 8.0, evict_archived_after_days: 7,
   }
   let cfg_b = NormalizedBackupConfig::{ ..cfg_a, s3: [brk_other_domain] }
   let cfg_s3 = NormalizedBackupConfig::{ ..cfg_a, s3: [NormalizedS3Target::{ ..s3t, id: brk.id }] }
@@ -446,4 +450,32 @@ test "station content policy defaults and overrides" {
   debug_assert(def.include_attachments && !def.include_transcripts, "defaults")
   let cfg = read_backup_config(base_codec::json_obj([("backup",base_codec::json_obj([("includeAttachments",base_codec::json_bool(false)),("includeTranscripts",base_codec::json_bool(true))]))]))
   debug_assert(!cfg.include_attachments && cfg.include_transcripts, "overrides")
+}
+
+test "backup_config: a target of a kind this build does not read keeps its keys through every save" {
+  let later = base_codec::json_obj([
+    ("id", base_codec::json_str("later1")),
+    ("name", base_codec::json_str("Later")),
+    ("kind", base_codec::json_str("later-kind")),
+    ("bucket", base_codec::json_str("")),
+    ("laterToken", base_codec::json_str("synthetic-token")),
+    ("encryptionKey", base_codec::json_str(bb_key)),
+  ])
+  let raw = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([later, bb_broker_json()]))]))])
+  let read = read_backup_config(raw)
+  assert(read.s3.length() == 1 && read.s3[0].id == "brk1")
+  let want = base_codec::json_stringify(later)
+  for patch in [
+    base_codec::json_obj([("acceptOthers", base_codec::json_bool(false))]),
+    base_codec::json_obj([("s3", base_codec::json_arr([]))]),
+  ] {
+    let next = bb_ok(apply_backup_update(raw, patch, bb_gen_hex, "ws", "ws")).backup
+    assert(next.unread.length() == 1 && base_codec::json_stringify(next.unread[0]) == want)
+  }
+  // Its id is not given to another target, which would leave two of one id.
+  let taken = base_codec::json_obj([("id", base_codec::json_str("later1")), ("name", base_codec::json_str("Other"))])
+  match apply_backup_update(raw, base_codec::json_obj([("s3", base_codec::json_arr([taken]))]), bb_gen_hex, "ws", "ws") {
+    Err(e) => assert(e == "duplicate s3 target id: later1")
+    Ok(_) => panic("an id in use was given again")
+  }
 }

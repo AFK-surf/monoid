@@ -87,3 +87,39 @@ test "a caller holding no reader shows what was read ahead, once" {
   client.subscribe("chat", params=one) |> ignore
   ta_must(ta_count(sent, "\"shown\":true") == 1, "shown once: " + sent.join(" "))
 }
+
+///|
+test "a topic read ahead and never shown takes no place among those kept" {
+  let sent : Array[String] = []
+  let client = Client::new(fn(s) { sent.push(s) })
+  client.keep(fn(_, _) { 1 })
+  let one = collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String("a"))])
+  let two = collections::ordered_map_from_array([("station", codec::Json::String("ws/s")), ("session", codec::Json::String("b"))])
+  let open = fn(p : collections::OrderedMap[String, codec::Json], ahead : Bool) -> Int {
+    if ahead { client.reading_ahead(fn() { client.subscribe("chat", params=p) |> ignore }) } else { client.subscribe("chat", params=p) |> ignore }
+    let id = client.sub_id("chat", params=p)
+    client.receive("{\"id\":" + id.to_string() + ",\"value\":{\"n\":1}}") |> ignore
+    id
+  }
+  let close = fn(p : collections::OrderedMap[String, codec::Json]) { client.unsubscribe_topic("chat", params=p) }
+  // (the one a person opened, kept: the room there is)
+  let a = open(one, false)
+  close(one)
+  ta_must(ta_count(sent, "\"keep\":true") == 1, "one opened is kept")
+  client.receive("{\"id\":" + a.to_string() + ",\"v\":\"va\"}") |> ignore
+  // (another read ahead and let go of: none of the room)
+  let b = open(two, true)
+  close(two)
+  ta_must(ta_count(sent, "\"keep\":true") == 1 && ta_count(sent, "{\"id\":" + b.to_string() + ",\"unsubscribe\":true}") == 1, "one read ahead is let go of whole")
+  // (the first read ahead: asked with what is kept of it, and kept still)
+  let c = open(one, true)
+  ta_must(ta_count(sent, "\"have\":\"va\"") == 1, "it is kept still")
+  close(one)
+  ta_must(ta_count(sent, "\"keep\":true") == 2, "one kept before keeps its place")
+  client.receive("{\"id\":" + c.to_string() + ",\"v\":\"vb\"}") |> ignore
+  // (read ahead, then shown: kept as any opened)
+  open(two, true) |> ignore
+  client.subscribe("chat", params=two) |> ignore
+  close(two)
+  ta_must(ta_count(sent, "\"keep\":true") == 3, "one shown is kept")
+}

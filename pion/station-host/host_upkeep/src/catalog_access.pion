@@ -414,7 +414,7 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
   let check = fn() -> Result[Unit, String] {
     if !failed && (owner == origin || prior) {
       for t in backup().s3 {
-        if t.id == target.id && delete_target_scope(t) == delete_target_scope(target) { return Ok(()) }
+        if t.id == target.id && station_replica::reads_ws(t, ws) && delete_target_scope(t) == delete_target_scope(target) { return Ok(()) }
       }
     }
     Err("The backup configuration or replay changed. Open the catalog again.")

@@ -52,7 +52,7 @@ fn relogin_case(tag : String, old_ok : Bool, late : Bool, replace : Bool) -> Uni
   let jobs = ajq_drain_pool_jobs(pool)
   debug_assert(jobs.length() == 1, "one check")
   let (ticket, follow) = match jobs[0].work {
-    Check(pid, _, then, t, gen, _, _) => {
+    Check(pid, _, then, t, gen, _, _, _) => {
       debug_assert(pid == id && gen == door.check_generation(id) && then == replace, "current check")
       (t, then)
     }

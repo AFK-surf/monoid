@@ -889,7 +889,7 @@ test("former Live root retires only after a full successor backup and keeps cold
         const { client, place, objects } = bucket();
         const owner = "b".repeat(64);
         client.target.includeTranscripts = false;
-        const backup = () => ({ mode: "manual" as const, s3: [client.target], stations: [], acceptOthers: true,
+        const backup = () => ({ mode: "manual" as const, s3: [{ ...client.target, ws, legacy: true }], stations: [], acceptOthers: true,
           uploadMbps: 8, evictArchivedAfterDays: 15 });
         const open = (w: string, o: string, holder = o) =>
           Catalog.open(client, w, o, catalogAccess(store, client.target, w, o, holder, holder === o ? [] : [o], backup));
@@ -997,7 +997,7 @@ test("former Live root waits for the first transcript sweep before publishing", 
   const address = s3.address();
   assert.ok(address && typeof address === "object");
   const fake = bucket().client.target;
-  const target = { ...fake, endpoint: `http://127.0.0.1:${address.port}`, includeTranscripts: true };
+  const target = { ...fake, endpoint: `http://127.0.0.1:${address.port}`, includeTranscripts: true, ws, legacy: true };
   let first = true;
   const copies = new Copies({
     data, store, here: () => origin, fibers,

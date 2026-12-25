@@ -68,3 +68,12 @@ test "drain_left: what a stop waited its whole grace for is said by route and to
 test "drain_left: a stop whose requests were answered in time says nothing" (w : World) {
   debug_assert(dl_run(w, ["/mcp"], false).length() == 0, "said")
 }
+
+test "drain_left: a request is never said by the name another's handler gave" {
+  let c = held_client(5)
+  c.routed("POST /mcp", 1000L)
+  c.named = Some(Mutex::new("station_task"))
+  debug_assert(drain_kind(c) == "POST /mcp station_task", drain_kind(c))
+  c.routed("GET /shelf", 2000L)
+  debug_assert(drain_kind(c) == "GET /shelf" && c.asked_us == 2000L, drain_kind(c))
+}

@@ -112,7 +112,11 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
   // SQL projects individual listing fields. Neither secret fields nor the
   // full stored item can enter the result, including future item formats.
   let items : Array[base_codec::Json] = []
-  let rows = match db.all(PLAIN_LISTINGS_SQL,[text(caller.workspace),text(owner)]) {
+  // (whose library is not known: none of its items, said why; what the chat holds already is listed all the same)
+  let (library, unknown) = match plain_library_asked(db,caller.workspace,session,owner) {
+    Ok(name) => (name, ""); Err(Refused(_,why)) => ("", why); Err(e) => return Err(e)
+  }
+  let rows = match db.all(PLAIN_LISTINGS_SQL,[text(caller.workspace),text(library)]) {
     Ok(rows) => rows; Err(_) => return Err(Storage)
   }
   for row in rows {
@@ -136,7 +140,9 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
     if field(grant,"mode") == "proxy" { fields.push(("placeholder",text(station_vault::placeholder(id)))) }
     held.push(base_codec::json_obj(fields))
   }
-  let status = vault_status_plain(owner)
+  let (kept_for_nobody, held_why) = if owner == "" { (0, "") } else { held_said(db,caller.workspace,owner) }
+  let status = if unknown != "" { unknown } else { vault_status_plain(owner) } +
+  (if kept_for_nobody > 0 { " " + held_why } else { "" })
   if items.length() == 0 && held.length() == 0 { return Ok(listed_none(person, status)) }
   Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(items)),("grants",base_codec::json_arr(held)),("vault",text(status))])))
 }

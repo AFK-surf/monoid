@@ -271,7 +271,7 @@ fn CaBucket::send(self : CaBucket, bucket_name : String) -> (String, String, Map
   }
 }
 
-fn ca_backup_cfg(s3_on : Bool, include_transcripts : Bool, days : Int, bucket_name : String, prefix : String = "stillfail-backup") -> station_replica::NormalizedBackupConfig {
+fn ca_backup_cfg(s3_on : Bool, include_transcripts : Bool, days : Int, bucket_name : String, prefix : String = "stillfail-backup", owner : String = "ws") -> station_replica::NormalizedBackupConfig {
   let s3_arr : Array[base_codec::Json] = if s3_on {
     [base_codec::json_obj([
       ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")),
@@ -289,7 +289,7 @@ fn ca_backup_cfg(s3_on : Bool, include_transcripts : Bool, days : Int, bucket_na
       ("s3", base_codec::json_arr(s3_arr)),
       ("evictArchivedAfterDays", base_codec::json_num(days.to_double())),
     ])),
-  ]))
+  ]), home=owner)
 }
 
 struct CaRig {
@@ -357,6 +357,7 @@ fn CaRig::cloud(
   on_locate : (Array[locate::Source]) -> Unit = fn(_ : Array[locate::Source]) -> Unit {},
 ) -> CloudArchive {
   CloudArchive::new(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: self.root,
     origin: origin,
     home: fn() -> Option[String] { Some("ws") },

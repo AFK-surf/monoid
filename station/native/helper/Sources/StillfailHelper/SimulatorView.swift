@@ -586,7 +586,7 @@ final class SimulatorView: ScreenView {
       reading.readabilityHandler = nil
       guard process.isRunning else { return }
       process.terminate()
-      DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+      Deadlines.queue.asyncAfter(deadline: .now() + 0.5) {
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
       }
     }
@@ -606,7 +606,7 @@ final class SimulatorView: ScreenView {
       reading.readabilityHandler = nil
       return nil
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+    Deadlines.queue.asyncAfter(deadline: .now() + timeout, execute: timer)
     return await withTaskCancellationHandler {
       await withCheckedContinuation { waited.attach($0) }
     } onCancel: {
@@ -640,7 +640,8 @@ final class SimulatorView: ScreenView {
     let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
     return await withCheckedContinuation { done in
       process.terminationHandler = {
-        // (nor its process and pipe held on to: until the timer's time, or by each other)
+        // (cancelled, the timer does nothing at its time; the queue still keeps it, and the process with it, until then. The
+        // handler is let go of here: it holds the timer, which holds the process)
         timer.cancel()
         $0.terminationHandler = nil
         done.resume(returning: $0.terminationStatus == 0)
@@ -652,7 +653,7 @@ final class SimulatorView: ScreenView {
         done.resume(returning: false)
         return
       }
-      DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: timer)
+      Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: timer)
       // In a thread of its own: more than the pipe holds waits until the program reads it, and here that would keep one of
       // the few threads that every task shares (one a core), in the shared queue one of its own.
       Thread.detachNewThread {

@@ -40,3 +40,16 @@ test "a station's 共享调试 link: its page" {
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(.AdbShare("ws1/st1"))) { panic("assertion failed at login_link_wbtest.mbt:33: expected true") }
 }
+
+///|
+test "a station's 备份 link (the notice of its backup stopped): its backup page" {
+  new_run()
+  settings::reset()
+  let src = sffixture::fixture("settings")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:45:11-45:100@stillfail")
+  t.draw()
+  let link = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("backup")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1"))])))
+  if !sfbase::open_target(src, link, false, Option::None) { panic("the backup link opened nothing") }
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.StationBackup("ws1/st1"))) { panic("the backup link opened another page") }
+}

@@ -102,7 +102,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
         }
         return { ok: true };
       },
-      peers: () => [], roster: () => [], home: () => HOME, restart: async () => null,
+      peers: () => [], roster: () => [], places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "o" }] }), restart: async () => null,
       backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }), changed: () => {},
       fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
     } as any);

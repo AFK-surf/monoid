@@ -117,7 +117,7 @@ fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[
       continue
     }
     let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel" || decl.name == "secret_reask"
-    let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_rescue" || decl.name == "station_version" || decl.name == "station_move" || decl.name == "station_enroll"
+    let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "scheduling_policy" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_rescue" || decl.name == "station_version" || decl.name == "station_move" || decl.name == "station_enroll"
     let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "job_manage" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "folders_organize" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
     if (is_vault && vault.is_some()) || (is_password_tool(decl.name) && passwords.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || (decl.name == "mcp_servers" && managed) || is_core {
       decls.push(decl)
@@ -469,6 +469,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             OwnIndirect::NotOwn => ()
           }
+          if !own_tool && !isolated && !external && is_link_tool(target) {
+            if matches_null(base_codec::json_get(call_args, "arguments").unwrap_or(base_codec::json_null())) {
+              for d in link_tool_decls() {
+                if d.name == target { return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(base_codec::json_stringify(station_tools::declared_json(d, None)), false) }.to_json())) }
+              }
+            }
+            own_tool = true
+          }
           if own_tool {
             call_name = target
             call_args = base_codec::json_get(call_args, "arguments").unwrap_or(base_codec::json_obj([]))
@@ -505,6 +513,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
+        if !isolated && !external && is_link_tool(call_name) { return link_tool(owner, session, id, call_name, call_args, done) }
         let done = match takes { Some(said) => done.takes(said); None => done }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }
@@ -554,6 +563,7 @@ fn mcp_merged_decls(owner : TurnOwner, session : String, isolated : Bool, extern
   for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some(), org_control=has_org_control) {
     if !mcp_tool_hidden_for_session(isolated, d.name, external=external) { visible.push(d) }
   }
+  if !isolated && !external && owner.link.has(session) { for d in link_tool_decls() { visible.push(d) } }
   if !merged { return visible }
   for it__ in owner.cmft.tools(session) {
     let (_, _, _, decl) = it__
@@ -864,6 +874,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       // (no station named: the workspace's scheduler names it, scheduling_task.pion)
       "station_task" if sched_task_auto(coerced) => { remoting.task_auto(w,owner,waits,session,workspace,coerced,base_codec::json_stringify(id),done); return None }
+      "scheduling_policy" => { remoting.sched_policy_tool(w,owner,waits,session,workspace,coerced,base_codec::json_stringify(id),done); return None }
       "station_task" | "station_file" => {
         let rid=base_codec::json_stringify(id)
         remoting.tool(call_name,session,coerced,fn(r : Result[base_codec::Json,String]) -> Unit {

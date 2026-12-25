@@ -1408,6 +1408,8 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
   let port = tcp_local_port(w, lfd)
   let srv_stop = AtomicInt::new(0)
   let default_429_hits = AtomicInt::new(0)
+  let slack_fast_hits = AtomicInt::new(0)
+  let feishu_fast_hits = AtomicInt::new(0)
   let prev_slack2 = env_get(w, "STILLFAIL_SLACK_API")
   let mock_base = "http://127.0.0.1:" + port.to_string()
   let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), mock_base.as_cstr(), 1)
@@ -1419,7 +1421,8 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
         if srv_stop.load() != 0 { tcp_close(w, cfd); break }
         let (first_line, req_body) = rr_read_http_req(w, cfd)
         let resp = if first_line.contains("/slack.429.fast ") {
-          "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 180\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
+          let _ = slack_fast_hits.fetch_add(1)
+          "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
         } else if first_line.contains("/slack.429.default ") {
           if default_429_hits.fetch_add(1) == 0 {
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
@@ -1427,6 +1430,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"ok\":true,\"retried\":true}"
           }
         } else if first_line.contains("/open-apis/feishu.429.fast ") {
+          let _ = feishu_fast_hits.fetch_add(1)
           "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"code\":99991400,\"msg\":\"rl\"}"
         } else if first_line.contains("/chat.postMessage") && req_body.contains("C_500_ARCH") {
           let b = "{\"ok\":false,\"error\":\"is_archived\"}"
@@ -1439,23 +1443,31 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
       }
       tcp_close(w, lfd)
     })
-    // 2a. slack_send with deadline_us = now + 100ms + 429 Retry-After: 180 returns immediately (< 1s).
-    let t0 = clock_monotonic_us()
-    let r_sl_fast = slack_send(w, "slack.429.fast", "xoxb-nots", [], stop=Some(stop), deadline_us=t0 + 100000L)
-    let elapsed_sl_ms = (clock_monotonic_us() - t0) / 1000L
+    // The caller's clock: a minute is left till its answer is on its way, then 100 ms, however long the answer takes. A
+    // wait begun once so little is left is cancelled, so it answers as one.
+    let clock_of = fn(hits : AtomicInt, waits : host_runtime::CancelToken) -> (() -> Int64) {
+      fn() -> Int64 {
+        if hits.load() == 0 { return 1000000L }
+        host_runtime::cancel(waits)
+        60900000L
+      }
+    }
+    let deadline_us = 61000000L
+    // 2a. slack_send with 100 ms left and a 429 Retry-After: 1 gives up at once: no wait, no second request.
+    let sl_waits = host_runtime::CancelToken::new()
+    let r_sl_fast = slack_send(w, "slack.429.fast", "xoxb-nots", [], stop=Some(stop), deadline_us~, cancel=Some(sl_waits), now_us=clock_of(slack_fast_hits, sl_waits))
     debug_assert(match r_sl_fast { Err(e) => e.contains("rate limited past deadline"); Ok(_) => false }, "slack_send 429 past deadline fails fast")
-    debug_assert(elapsed_sl_ms < 1000L, "slack_send 429 did not sleep past deadline")
+    debug_assert(slack_fast_hits.load() == 1, "slack_send 429 not asked again past deadline")
 
     // 2b. slack_send WITHOUT deadline_us retries 429 Retry-After: 1 and succeeds (default behavior preserved).
     let r_sl_def = slack_send(w, "slack.429.default", "xoxb-nots", [], stop=Some(stop))
     debug_assert(match r_sl_def { Ok((200, j)) => prop(j, "retried") is Bool(true); _ => false }, "slack_send default retries 429")
 
-    // 2c. feishu_raw with deadline_us = now + 100ms + 429 returns immediately (< 1s, does not sleep 1000ms).
-    let t1 = clock_monotonic_us()
-    let r_fs_fast = feishu_raw(w, mock_base, "GET", "/open-apis/feishu.429.fast", base_codec::json_null(), "tok", deadline_us=t1 + 100000L, stop=Some(stop))
-    let elapsed_fs_ms = (clock_monotonic_us() - t1) / 1000L
+    // 2c. feishu_raw with 100 ms left and a 429 gives up at once (it would wait 1 s).
+    let fs_waits = host_runtime::CancelToken::new()
+    let r_fs_fast = feishu_raw(w, mock_base, "GET", "/open-apis/feishu.429.fast", base_codec::json_null(), "tok", deadline_us~, stop=Some(stop), cancel=Some(fs_waits), now_us=clock_of(feishu_fast_hits, fs_waits))
     debug_assert(match r_fs_fast { Err(e) => e.contains("rate limited past deadline"); Ok(_) => false }, "feishu_raw 429 past deadline fails fast")
-    debug_assert(elapsed_fs_ms < 1000L, "feishu_raw 429 did not sleep 1s past deadline")
+    debug_assert(feishu_fast_hits.load() == 1, "feishu_raw 429 not asked again past deadline")
 
     // 2d. P1-C: slack_call_post sent_any guard on HTTP 200 {"ok":true} without ts.
     let post_res = slack_call_post(w, data, "sl-nots", "ws_1", "ws_1", "C1", "", "hello", [], None)

@@ -17,9 +17,6 @@ test "station parts covering reads use one index search for each cold projection
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = sci_open(s, "covering")
   sci_station(db, "w/a", "{\"mesh\":{\"origin\":\"one\"},\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true}", 1)
-  let start = s.ran.length()
-  sci_must(store::station_origins(db).contains("w/a"), "origin")
-  covering_check(db, s, start)
   let auto = s.ran.length()
   sci_must(store::station_accepts_auto(db, "w/a"), "auto")
   covering_check(db, s, auto)
@@ -41,16 +38,12 @@ test "station parts covering reads match the single statement with partial and d
   }
   sci_station(db, "w/bad", "{", 20)
   sci_run(db, "UPDATE station_part SET brief_rev=NULL,brief='{' WHERE address='w/1'")
-  sci_run(db, "UPDATE station_part SET origin_rev=NULL WHERE address='w/2'")
   sci_run(db, "UPDATE station_part SET row_rev=NULL,row='{' WHERE address='w/3'")
   sci_run(db, "DELETE FROM station_part WHERE address='w/4'")
   sci_run(db, "INSERT INTO station_overview_field VALUES ('w/2','mesh',1,'{\"origin\":\"two\"}')")
-  let j = store::overview_fields_sql(db)
-  let origin = "CASE WHEN json_type(" + j + ",'$.mesh.origin')='text' AND coalesce(" + j + "->>'$.mesh.state','')<>'removed' THEN " + j + "->'$.mesh.origin' END"
   let cols = "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   let join = " FROM station s LEFT JOIN station_part p ON p.address=s.address"
-  let expected = mt_rows(db, "SELECT s.address,s.confirmed,coalesce(json_remove(p.brief,'$.schedulingEnforced','$.completionReview'),json_object(" + cols + "))," +
-    "json_extract(CASE WHEN p.origin_rev IS NULL THEN CASE WHEN json_valid(s.json) THEN (" + origin + ") END ELSE p.origin END,'$'),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')" +
+  let expected = mt_rows(db, "SELECT s.address,s.confirmed,coalesce(json_remove(p.brief,'$.schedulingEnforced','$.completionReview'),json_object(" + cols + ")),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')" +
     join + " AND p.brief_rev IS NOT NULL WHERE s.kind='overview' AND (p.brief IS NOT NULL OR json_valid(s.json)) ORDER BY s.address,s.confirmed")
   let flags = mt_rows(db, "SELECT s.address,CASE WHEN p.row_rev IS NOT NULL THEN json_type(p.row,'$.autoChats.enabled') WHEN json_valid(s.json) THEN json_type(s.json,'$.autoChats.enabled') END," +
     "CASE WHEN p.brief_rev IS NOT NULL THEN json_type(p.brief,'$.schedulingEnforced') WHEN json_valid(s.json) THEN json_type(s.json,'$.schedulingEnforced') END" + join + " WHERE s.kind='overview'")
@@ -62,16 +55,12 @@ test "station parts covering reads match the single statement with partial and d
   sci_must(actual.length() == 6 && actual.length() == expected.length() && s.ran.length() == at + 2, "only valid briefs")
   for pass in 0..<2 {
     if pass == 1 {
-      db.row_caches.remove("station_origin")
       db.row_caches.remove("station_enforcing")
     }
-    let origins = store::station_origins(db)
-    sci_must(origins.length() == 6 && origins.get("w/2") == Some((None, "two")), "field overlay")
     for i, r in expected {
       let a = sql::col_text(r, 0)
       sci_must(actual[i].kind == "overview" && actual[i].address == a && actual[i].confirmed == sql::col_opt_int64(r, 1) && actual[i].json == sql::col_text(r, 2), a)
-      sci_must(origins.get(a) == Some((None, sql::col_text(r, 3))), "origin " + a)
-      sci_must(store::station_scheduling_enforced(db, a) == (sql::col_text(r, 4) == "true"), "brief flag " + a)
+      sci_must(store::station_scheduling_enforced(db, a) == (sql::col_text(r, 3) == "true"), "brief flag " + a)
     }
     for r in flags {
       let a = sql::col_text(r, 0)

@@ -1288,6 +1288,29 @@ if (-not (${handoff})) { throw 'recovery rejected' }
   });
 });
 
+test("the Windows installer hands over only to a launcher that becomes the release's own; one from before is restarted", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const gate = /^if \((-not \$joining [^\n]*\$said\.handoff[^\n]*)\) \{$/m.exec(script)?.[1];
+    assert.ok(gate);
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+$joining = $false
+$station = 1
+$sameTask = $true
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1}' | ConvertFrom-Json
+if (${gate}) { throw 'handed over to a launcher that stays as it is' }
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1,"renew":1}' | ConvertFrom-Json
+if (-not (${gate})) { throw 'a launcher that renews itself was not handed over to' }
+$sameTask = $false
+if (${gate}) { throw 'another task' }
+$said = $null
+$sameTask = $true
+if (${gate}) { throw 'no launcher' }
+` });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
