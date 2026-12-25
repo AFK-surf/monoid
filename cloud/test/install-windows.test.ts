@@ -1124,6 +1124,27 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   assert.ok(reqs <= 6, `expected bounded attempts, got ${reqs}`);
 });
 
+test("the Windows installer renames what it just filled again when a program there is still open", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const fn = /^function MoveNew[\s\S]*?^\}$/m.exec(script)![0];
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+${fn}
+$script:now = [DateTime]'2026-01-01'; $script:tries = 0; $script:open = 3; $script:there = @('a.part')
+function Get-Date { $script:now }
+function Start-Sleep { param([int]$Milliseconds) $script:now = $script:now.AddMilliseconds($Milliseconds) }
+function Test-Path { param($LiteralPath) $LiteralPath -in $script:there }
+function Move-Item { [CmdletBinding()] param($LiteralPath, $Destination) $script:tries++; if ($script:tries -le $script:open) { throw (New-Object IO.IOException 'in use') } }
+MoveNew 'a.part' 'a'
+"moved at $($script:tries)"
+$script:tries = 0; $script:open = 1000000
+try { MoveNew 'a.part' 'a'; 'moved' } catch { "refused: $($_.Exception.Message), $($script:tries -gt 10), $(($script:now - [DateTime]'2026-01-01').TotalSeconds -lt 20)" }
+foreach ($there in @(), @('a.part', 'a')) { $script:tries = 0; $script:there = $there; try { MoveNew 'a.part' 'a'; 'moved' } catch { "left at $($script:tries)" } }
+` });
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["moved at 4", "refused: in use, True, True", "left at 1", "left at 1"], result.stderr);
+  }
+});
+
 test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node: no download, no node.exe, the old ones' cache taken away", () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const from = script.indexOf("$nodeDir = $null\nif (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {\n");
@@ -1281,7 +1302,7 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   assert.match(script, /\$wantMachine = if \(\$arch -eq 'ARM64'\) \{ 0xAA64 \} else \{ 0x8664 \}/);
   // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
   assert.match(script, /if \(-not \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -or \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -ne \$wantMachine\) \{/);
-  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*Move-Item \$part \$nodeDir/);
+  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*MoveNew \$part \$nodeDir/);
   // The machine's own node.exe on PATH only when it is this machine's build
   assert.match(script, /process\.arch === '\$nodeArch'/);
   assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);

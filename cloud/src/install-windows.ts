@@ -639,6 +639,16 @@ $arch = $null
 try { $arch = (Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch {}
 if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE; if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 } }
 if ($env:STILLFAIL_ARCH) { $arch = $env:STILLFAIL_ARCH }
+# A directory just filled, renamed. Windows refuses while a program in it is open, as one just run or being scanned for
+# viruses is for a moment: tried again for 15 s. Never onto what is there (a copy to another drive cut off half way): it
+# would be put inside.
+function MoveNew([string]$from, [string]$to) {
+  $deadline = (Get-Date).AddSeconds(15)
+  while ($true) {
+    try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
+    catch { if ((Get-Date) -ge $deadline -or -not (Test-Path -LiteralPath $from) -or (Test-Path -LiteralPath $to)) { throw }; Start-Sleep -Milliseconds 250 }
+  }
+}
 # A station updating itself (STILLFAIL_RELEASE_SHA256: the build it chose, by the architecture it runs as) keeps the
 # release it has: its launcher's machine (PE's IMAGE_FILE_MACHINE). An x64 station on ARM64 from before stays x64 until
 # installed again; a new install or one run by hand takes the machine's own.
@@ -820,7 +830,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     }
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
     if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-    Move-Item $part $nodeDir
+    MoveNew $part $nodeDir
   }
   New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
   Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
@@ -1013,7 +1023,7 @@ function Swap {
   & $old
   if (Test-Path $app) { $swap.aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss'); Move-Item $app $swap.aside }
   try {
-    Move-Item $new $app
+    MoveNew $new $app
   } catch {
     if ($swap.aside -and -not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $swap.aside)) {
       Move-Item $swap.aside $app
