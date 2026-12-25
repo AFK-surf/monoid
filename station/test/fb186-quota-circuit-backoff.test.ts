@@ -93,7 +93,7 @@ test("FB-186: terminal signedOut (login) pauses routine background polling for C
   // Both accounts hit terminal signedOut.
   claudeSignedOut = true;
   agySignedOut = true;
-  await time.adjust(5 * MIN);
+  await time.adjust(45 * MIN);
   accounts.refreshQuotas(false);
   await settle();
   assert.equal(accounts.health("cc").check?.state, "login");
@@ -124,8 +124,12 @@ test("FB-186: terminal signedOut (login) pauses routine background polling for C
   await time.adjust(5 * MIN);
   accounts.refreshQuotas(false);
   await settle();
-  assert.ok(calls.includes("cc"), "Claude routine polling resumes after recovery");
   assert.ok(calls.includes("ag"), "Agy routine polling resumes after recovery");
+  assert.ok(!calls.includes("cc"), "Claude respects its 45m pacing cadence after recovery");
+  await time.adjust(40 * MIN);
+  accounts.refreshQuotas(false);
+  await settle();
+  assert.ok(calls.includes("cc"), "Claude routine polling resumes on its 45m cadence after recovery");
 });
 
 test("FB-186: provider blocked (403 suspended and restricted) pauses routine polling until manual refresh or re-enable", async (t) => {
@@ -181,8 +185,11 @@ test("FB-186: provider blocked (403 suspended and restricted) pauses routine pol
   await time.adjust(5 * MIN);
   accounts.refreshQuotas(false);
   await settle();
-  assert.ok(calls.includes("cc"));
   assert.ok(calls.includes("ag"));
+  await time.adjust(40 * MIN);
+  accounts.refreshQuotas(false);
+  await settle();
+  assert.ok(calls.includes("cc"));
 });
 
 test("FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap, preserve 30m standing ok, and reset on answer or manual refresh", async (t) => {
@@ -190,7 +197,7 @@ test("FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap,
   let mode: "ok" | "unanswered" = "ok";
   const base = 1_800_000_000_000;
   const { accounts, time, now } = makeRig(t, {
-    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
+    profiles: [{ id: "cx", name: "Codex", runtime: "codex", home: "homes/cx", access: { kind: "subscription" } }],
     quota: async () => {
       callTimes.push((now() - base) / MIN);
       if (mode === "unanswered") {
@@ -202,8 +209,8 @@ test("FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap,
 
   await time.adjust(base);
   // t = 0m: initial ok reading.
-  await accounts.refreshQuota("cc");
-  assert.equal(accounts.health("cc").quota?.state, "ok");
+  await accounts.refreshQuota("cx");
+  assert.equal(accounts.health("cx").quota?.state, "ok");
   callTimes.length = 0;
 
   // Network goes down; tick every 5 minutes for 180 minutes.
@@ -214,11 +221,11 @@ test("FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap,
     await settle();
     if (m === 25) {
       // At 25m (< 30m QUOTA_STANDS_MS), previous ok reading still stands.
-      assert.equal(accounts.health("cc").quota?.state, "ok", "previous ok still stands at 25m");
+      assert.equal(accounts.health("cx").quota?.state, "ok", "previous ok still stands at 25m");
     }
     if (m === 55) {
       // At 55m (>= 30m QUOTA_STANDS_MS), unanswered reading transitions to unavailable.
-      assert.equal(accounts.health("cc").quota?.state, "unavailable", "transitions to unavailable once standing expires");
+      assert.equal(accounts.health("cx").quota?.state, "unavailable", "transitions to unavailable once standing expires");
     }
   }
   // Exact poll schedule: 5m (streak 1 -> +5m=10m), 10m (streak 2 -> +15m=25m), 25m (streak 3 -> +30m=55m),
@@ -229,8 +236,8 @@ test("FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap,
   mode = "ok";
   callTimes.length = 0;
   await time.adjust(5 * MIN); // t = 185m (well inside the 60m backoff window)
-  await accounts.askedQuota("cc");
-  assert.equal(accounts.health("cc").quota?.state, "ok");
+  await accounts.askedQuota("cx");
+  assert.equal(accounts.health("cx").quota?.state, "ok");
   assert.deepEqual(callTimes, [185]);
 
   await time.adjust(5 * MIN); // t = 190m
