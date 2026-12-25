@@ -78,40 +78,66 @@ export async function playStation(o: {
   })().catch(() => {});
 
   const dialed = new Map<string, Promise<Connection>>();
-  const connected = async (station: string, late: Promise<void>): Promise<Connection> => {
+  /// The connections it made that still stand, held apart from their dials: `close` ends them in one step with what they
+  /// are to say, before the endpoint goes. After a wait of any kind the endpoint may end them first, with no reason.
+  const out = new Set<Connection>();
+  let closedReason: string | null = null;
+  const connected = async (station: string): Promise<Connection> => {
     const had = dialed.get(station);
     if (had !== undefined) {
       const conn = await had;
       if (!conn.isClosed()) return conn;
-      if (dialed.get(station) !== had) return connected(station, late);
+      if (dialed.get(station) !== had) return connected(station);
     }
-    const dial = ep.connect({ id: station, ips: peers.find((p) => p.id === station)?.ips ?? [] }, PEER_BYTES_ALPN, [], late);
+    // Given up by a deadline of its own: the asks that share it each have theirs.
+    const givenUp = new Promise<void>((r) => AbortSignal.timeout(ANSWER_MS).addEventListener("abort", () => r(), { once: true }));
+    const dial = ep.connect({ id: station, ips: peers.find((p) => p.id === station)?.ips ?? [] }, PEER_BYTES_ALPN, [], givenUp);
     dialed.set(station, dial);
-    dial.catch(() => { if (dialed.get(station) === dial) dialed.delete(station); });
+    dial.then((conn) => {
+      if (closedReason !== null) return conn.close(0, closedReason);
+      out.add(conn);
+      const gone = () => { out.delete(conn); };
+      void conn.closed().then(gone, gone);
+    }, () => { if (dialed.get(station) === dial) dialed.delete(station); });
     return dial;
   };
   const ask = async (station: string, request: Record<string, unknown>): Promise<any> => {
-    const deadline = AbortSignal.timeout(ANSWER_MS);
-    const late = new Promise<void>((r) => deadline.addEventListener("abort", () => r(), { once: true }));
     let stream: Stream | null = null;
+    let done = false;
     const asked = async () => {
-      stream = await (await connected(station, late)).openBi();
-      await writeLine(stream, { workspace: o.workspace, request: { workspace: o.workspace, ...request } });
-      await stream.finish();
-      const said = await new Reader(stream, MAX_LINE).line();
+      const conn = await connected(station);
+      if (done) return;
+      const opened = await conn.openBi();
+      // Opened after the deadline: nobody waits for it.
+      if (done) return void opened.reset(STOPPED).catch(() => {});
+      stream = opened;
+      await writeLine(opened, { workspace: o.workspace, request: { workspace: o.workspace, ...request } });
+      await opened.finish();
+      const said = await new Reader(opened, MAX_LINE).line();
       if (said === null) throw new Error("the other station closed the stream without an answer");
       if (said.error !== undefined) throw new Error(said.error);
       if (said.bytes) throw new Error("an answer with bytes is not for a played station");
       return said.result;
     };
-    return Promise.race([asked(), late.then(() => {
-      void stream?.reset(STOPPED).catch(() => {});
-      throw new Error(`no answer to ${String(request.method)} in ${ANSWER_MS / 1000} s`);
-    })]);
+    const deadline = AbortSignal.timeout(ANSWER_MS);
+    let onAbort = () => {};
+    const late = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        void stream?.reset(STOPPED).catch(() => {});
+        reject(new Error(`no answer to ${String(request.method)} in ${ANSWER_MS / 1000} s`));
+      };
+    });
+    deadline.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await Promise.race([asked(), late]);
+    } finally {
+      done = true;
+      deadline.removeEventListener("abort", onAbort);
+    }
   };
   const close = async (reason = "") => {
-    for (const conn of conns) conn.close(0, reason);
-    for (const dial of dialed.values()) void dial.then((conn) => conn.close(0, reason), () => {});
+    closedReason = reason;
+    for (const conn of [...conns, ...out]) conn.close(0, reason);
     await ep.close();
   };
   return { id, name: o.name, ips: ep.sockets().filter((x) => x.startsWith("127.0.0.1:")), peers, conns, ask, close };
