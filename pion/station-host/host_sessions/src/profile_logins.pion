@@ -556,18 +556,9 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
   let os = station_sys::os_name()
   let is_win = os == "win32"
-  for entry in station_sys::env_all() {
-    let eq = entry.index_of("=")
-    if eq <= 0 { continue }
-    let k = entry.slice(0, eq)
-    let v = entry.slice(eq + 1, entry.length())
-    if is_scrubbed_login_var(k) { continue }
-    if login_proxy_local.is_some() {
-      let kl = station_common::ascii_lower(k)
-      if kl == "https_proxy" || kl == "http_proxy" || kl == "all_proxy" || kl == "no_proxy" { continue }
-    }
-    let is_path = if is_win { station_common::ascii_lower(k) == "path" } else { k == "PATH" }
-    if is_path { path = v } else { env.push(entry) }
+  for kv in sign_in_env(self.data, is_scrubbed_login_var, own_proxy=home_proxy_vars(self.data, home), proxied=login_proxy_local.is_none()) {
+    let is_path = if is_win { station_common::ascii_lower(kv.0) == "path" } else { kv.0 == "PATH" }
+    if is_path { path = kv.1 } else { env.push(kv.0 + "=" + kv.1) }
   }
   match login_proxy_local {
     Some(local_url) => {

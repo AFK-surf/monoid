@@ -144,15 +144,13 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
   let opened = logins + "/" + view.id + ".opened"
   let env_map : Map[String, String] = Map::new()
   let mut home = ""
-  for entry in station_sys::env_all() {
-    let eq = entry.index_of("=")
-    if eq <= 0 { continue }
-    let k = entry.slice(0,eq)
-    let v = entry.slice(eq+1,entry.length())
-    if k == "HOME" { home = v }
-    // (what is the station's own, never the command's: an agent's runtime, the mesh, a terminal's size)
-    if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM" || k == "COLUMNS" || k == "LINES" || k.starts_with("SSH_") { continue }
-    env_map.set(k, v)
+  // (what is the station's own, never the command's: an agent's runtime, the mesh, a terminal's size)
+  let own = fn(k : String) -> Bool {
+    k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM" || k == "COLUMNS" || k == "LINES" || k.starts_with("SSH_")
+  }
+  for kv in sign_in_env(self.data, own) {
+    if kv.0 == "HOME" { home = kv.1 }
+    env_map.set(kv.0, kv.1)
   }
   if home == "" { home = station_sys::env_homedir() }
   let (leading_env, cmd_words) = station_devices::split_leading_env(view.command, home)

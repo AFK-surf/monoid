@@ -1,0 +1,119 @@
+// Every program host_sessions, host_upkeep and host_main start, by source: how many starts, how many times it comes by
+// the one environment of an account's programs (host_sessions `account_child_env`, host_upkeep `account_command`, or a
+// driver's launch given `agentEnv`), and whose they are. One started past it goes out without the proxy the station's
+// owners set for its agents, while its account's chats go through it: a new start is added here with whose it is.
+
+let ACCOUNT_STARTS : Array[(String, Int, Int, String)] = [
+  ("host_sessions/acp_catalog.pion", 1, 1, "by its driver"),
+  ("host_sessions/acp_probe.pion", 1, 0, "by its driver"),
+  ("host_sessions/actor_watch.pion", 1, 0, "no account's"),
+  ("host_sessions/agy_catalog.pion", 1, 1, "by its driver"),
+  ("host_sessions/bridge_common.pion", 1, 0, "no account's"),
+  ("host_sessions/claude_oauth.pion", 2, 0, "this machine's user name and Keychain"),
+  ("host_sessions/claude_token.pion", 3, 2, "the probe and `auth status`; `claude --version` asks nobody"),
+  ("host_sessions/codex.pion", 1, 0, "a chat's own launch"),
+  ("host_sessions/codex_accounts.pion", 1, 0, "`codex features list` asks nobody"),
+  ("host_sessions/codex_catalog.pion", 1, 1, "an account's app-server"),
+  ("host_sessions/codex_refresh.pion", 1, 1, "an account's app-server"),
+  ("host_sessions/copilot.pion", 1, 0, "its check gives it `agentEnv` (profile_check.pion)"),
+  ("host_sessions/device_pairing.pion", 1, 0, "no account's"),
+  ("host_sessions/fx_catalog.pion", 2, 2, "by its driver"),
+  ("host_sessions/infer_run.pion", 1, 0, "infer_job.pion makes its environment by its driver"),
+  ("host_sessions/job_fence_probe.pion", 1, 0, "no account's"),
+  ("host_sessions/jobs.pion", 1, 0, "no account's"),
+  ("host_sessions/link_preview.pion", 1, 0, "no account's"),
+  ("host_sessions/login_pty.pion", 2, 0, "the environment logins.pion made"),
+  ("host_sessions/login_relay.pion", 1, 0, "no account's"),
+  ("host_sessions/logins.pion", 1, 1, "a CLI signed in on this machine"),
+  ("host_sessions/member_session_preview.pion", 2, 0, "no account's"),
+  ("host_sessions/preset_clones.pion", 1, 0, "no account's"),
+  ("host_sessions/profile_check.pion", 9, 5, "the runner itself and the checks"),
+  ("host_sessions/profile_logins.pion", 1, 1, "an account signed in"),
+  ("host_sessions/profile_quota.pion", 1, 1, "Grok Build's billing"),
+  ("host_sessions/profile_quota_agy_kiro.pion", 1, 1, "`agy -p /usage`"),
+  ("host_sessions/profile_quota_kiro.pion", 1, 1, "a renewal"),
+  ("host_sessions/profile_reset.pion", 1, 2, "the codex app-server; `claude --version` asks nobody"),
+  ("host_sessions/remote_bring_back.pion", 1, 0, "no account's"),
+  ("host_sessions/runner.pion", 1, 0, "no account's"),
+  ("host_sessions/runner_scope.pion", 3, 0, "no account's"),
+  ("host_sessions/sandbox.pion", 1, 0, "no account's"),
+  ("host_sessions/sandbox_bridge.pion", 2, 0, "no account's"),
+  ("host_sessions/ultra_signin.pion", 1, 1, "a harness's check"),
+  ("host_sessions/video_post.pion", 2, 0, "no account's"),
+  ("host_upkeep/account_child_env.pion", 3, 1, "the way itself"),
+  ("host_upkeep/agent_scope.pion", 1, 0, "no account's"),
+  ("host_upkeep/airplay_env.pion", 4, 0, "no account's"),
+  ("host_upkeep/archive.pion", 2, 0, "no account's"),
+  ("host_upkeep/copies_chat.pion", 1, 0, "no account's"),
+  ("host_upkeep/elevation.pion", 2, 0, "no account's"),
+  ("host_upkeep/gpu_sample.pion", 2, 0, "no account's"),
+  ("host_upkeep/handover_gits.pion", 1, 0, "no account's"),
+  ("host_upkeep/host_gpus.pion", 1, 0, "no account's"),
+  ("host_upkeep/local_search.pion", 1, 0, "no account's"),
+  ("host_upkeep/machine_logins.pion", 4, 2, "who is signed in here; a shell's PATH and the Keychain"),
+  ("host_upkeep/machine_runtimes.pion", 5, 2, "who is signed in here; the keyrings"),
+  ("host_upkeep/mar_probe.pion", 1, 0, "no account's"),
+  ("host_upkeep/mcp_client.pion", 1, 0, "no account's"),
+  ("host_upkeep/memory_pressure_wire.pion", 1, 0, "no account's"),
+  ("host_upkeep/memory_program.pion", 1, 0, "no account's"),
+  ("host_upkeep/move_repo_git.pion", 1, 0, "no account's"),
+  ("host_upkeep/move_repos.pion", 1, 0, "no account's"),
+  ("host_upkeep/process.pion", 7, 0, "no account's"),
+  ("host_upkeep/process_watch_run.pion", 4, 0, "no account's"),
+  ("host_upkeep/process_watch_win.pion", 3, 0, "no account's"),
+  ("host_upkeep/reclaim_repos.pion", 1, 0, "no account's"),
+  ("host_upkeep/releases.pion", 1, 0, "no account's"),
+  ("host_upkeep/repositories.pion", 1, 0, "no account's"),
+  ("host_upkeep/resources.pion", 1, 0, "no account's"),
+  ("host_upkeep/share_agy.pion", 1, 1, "a sign-in's renewal"),
+  ("host_upkeep/terminal_keys.pion", 1, 0, "no account's"),
+  ("host_upkeep/windows_installer.pion", 1, 0, "no account's"),
+  ("host_main/admin_parts.pion", 1, 1, "a Vertex account's check"),
+  ("host_main/claude_tui_run.pion", 1, 0, "no account's"),
+  ("host_main/cli_io.pion", 1, 0, "no account's"),
+  ("host_main/devices_connects.pion", 1, 0, "no account's"),
+  ("host_main/replica.pion", 1, 0, "no account's"),
+  ("host_main/take_back.pion", 1, 0, "no account's"),
+  ("host_main/ui_ask_probes.pion", 1, 0, "no account's"),
+  ("host_main/updates_codex_switch.pion", 1, 0, "no account's"),
+  ("host_main/updates_downloads.pion", 2, 0, "no account's"),
+  ("host_main/updates_own_node.pion", 1, 0, "no account's"),
+  ("host_main/updates_runtimes.pion", 10, 0, "no account's"),
+  ("host_main/updates_station.pion", 2, 0, "no account's"),
+]
+
+let START_CALLS : Array[String] = ["child_spawn(", "proc_spawn(", "with_child(", "with_child_status(", "run_status_cmd(", " command(", " command_with_stdin(", "::command(", "run_lines(", "run_output(", "spawn_login_child(", "account_command("]
+
+let ENV_CALLS : Array[String] = ["account_child_env(", "account_command(", "agent_env: agent_env_of(", "sign_in_env(", "codex_reset_launch("]
+
+fn calls_in(text : String, names : Array[String]) -> Int {
+  let mut n = 0
+  for line in text.split("\n") {
+    if line.trim().starts_with("//") { continue }
+    for name in names { n += line.split(name).length() - 1 }
+  }
+  n
+}
+
+test "every program started on an account's behalf gets its environment the one way, or is listed with whose it is" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let found : Array[String] = []
+  let mut read = 0
+  for package in ["host_sessions", "host_upkeep", "host_main"] {
+    let src = root + "/pion/station-host/" + package + "/src"
+    for name in match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) } {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+      read += 1
+      let mut most = 0
+      let mut ways = 0
+      for x in ACCOUNT_STARTS { if x.0 == package + "/" + name { most = x.1; ways = x.2 } }
+      let starts = calls_in(text, START_CALLS)
+      let made = calls_in(text, ENV_CALLS)
+      if starts > most { found.push(package + "/" + name + ": " + starts.to_string() + " starts, " + most.to_string() + " listed") }
+      if made < ways { found.push(package + "/" + name + ": " + made.to_string() + " by the one way, " + ways.to_string() + " listed") }
+    }
+  }
+  debug_assert(read > 500, "the sources read: " + read.to_string())
+  debug_assert(found.length() == 0, found.join("; "))
+}

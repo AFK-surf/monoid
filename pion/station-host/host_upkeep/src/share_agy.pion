@@ -140,29 +140,35 @@ pub fn agy_renew(
   let file = agy_token_file(home)
   let had = read_json(w,file)?
   if jstr(jget(had,"token"),"refresh_token") == "" { return Err("no refresh token") }
+  // (an account whose way out is its cgroup goes through no proxy, whatever the station's variables name)
+  let mut in_cgroup = false
   let egress_proxy : Option[String] = if data != "" && (profile_id != "" || share_id != "") {
     match pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
       PoolEgressRoute::EgressDefault => None
       PoolEgressRoute::EgressRefused(why) => return Err(why)
       PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
       PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
-      PoolEgressRoute::EgressCgroup(_) => None
+      PoolEgressRoute::EgressCgroup(_) => { in_cgroup = true; None }
     }
   } else { None }
+  let own_proxy = profile_proxy_at(data, profile_id)
   let dir = home + "/agy/renewing"
   let gemini = dir + "/.gemini"
   let marked = gemini + "/antigravity-cli/antigravity-oauth-token"
   let _ = remove_tree_under_root(home,dir)
-  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy)
+  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy,data=data,own_proxy=own_proxy,no_proxy=in_cgroup)
   let _ = remove_tree_under_root(home,dir)
   done
 }
 
-fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String]) -> Result[Unit,String] {
+fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String], data~ : String = "", own_proxy~ : Array[(String, String)] = [], no_proxy~ : Bool = false) -> Result[Unit,String] {
   if !fs_mkdir_p(w,gemini + "/antigravity-cli") { return Err("cannot make " + gemini) }
   write_private(marked,base_codec::json_stringify(agy_marked(had)))?
   let args : Array[String] = ["env"]
   for name in AGY_SCRUBBED { args.push("-u"); args.push(name) }
+  if no_proxy {
+    for name in ["HTTPS_PROXY","https_proxy","HTTP_PROXY","http_proxy","ALL_PROXY","all_proxy"] { args.push("-u"); args.push(name) }
+  }
   match egress_proxy {
     Some(proxy_url) => {
       args.push("-u"); args.push("ALL_PROXY")
@@ -175,7 +181,7 @@ fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json
     None => ()
   }
   for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE,"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
-  let ran = command(w,t,args,AGY_RENEW_MS)
+  let ran = account_command(w,t,data,args,AGY_RENEW_MS,own_proxy=own_proxy)
   let fresh = match ran { Ok(_) => read_json(w,marked)?; Err(_) => base_codec::json_null() }
   if ran.is_err() || agy_expiry(fresh) <= clock_now_ms(w) {
     // (`agy models` says "Please sign in" alike for a refresh token Google refused and for a network it could not

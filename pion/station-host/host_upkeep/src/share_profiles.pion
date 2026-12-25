@@ -304,7 +304,7 @@ fn read_json_disk(path : String) -> Option[base_codec::Json] {
   }
 }
 
-fn config_profiles_disk(data : String) -> Array[base_codec::Json] {
+pub fn config_profiles_disk(data : String) -> Array[base_codec::Json] {
   if data == "" { return [] }
   match read_json_disk(data + "/config.json") {
     Some(cfg) => match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
