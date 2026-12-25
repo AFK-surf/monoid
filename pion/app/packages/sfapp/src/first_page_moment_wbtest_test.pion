@@ -668,6 +668,25 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
     }
   })
   if ok_switch { panic("assertion failed at first_page_moment_wbtest.mbt:712: home_opens for workspace switch must still gate on longJobs") }
+
+  // (with `inbox` on nothing of Home reads it: neither asked nor waited for)
+  let on = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("prefs", Some(.Object(m))) => {
+        let prefs = m.copy()
+        prefs.set("features", settings::obj([("inbox", codec::Json::True)]))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(prefs)) }
+      }
+      _ => got
+    }
+  } }
+  let ok_inbox = home_opens(on, "ws1", fn(name, params) {
+    if name == "longJobs" { panic("home_opens asks longJobs with `inbox` on") }
+    let s = on.topic(name, params).get().snapshot()
+    sfbase::TopicState::{ value: s.value, error: s.error, version: s.version, waiting: false }
+  })
+  if !ok_inbox { panic("home_opens waits with `inbox` on") }
 }
 
 ///|

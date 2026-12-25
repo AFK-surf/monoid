@@ -126,12 +126,15 @@ fn with_recap_seen(v : Option[codec::Json]) -> Option[codec::Json] {
 
 let legacy_opened_summary : signals::Ref[Bool] = signals::ref_new(false)
 
+let legacy_long_jobs : signals::Ref[Bool] = signals::ref_new(false)
+
 ///|
 /// Share subscriptions only for topics this recording asked in full alone.
 pub fn use_recorded_summaries(r : core::Replay) -> Unit {
   legacy_chat_jobs.v = !r.has_jobs_summary()
   legacy_opened_summary.v = !r.has_opened_summary()
   legacy_workspace_marks.v = !r.has_marks_summary()
+  legacy_long_jobs.v = !r.has_long_jobs_summary()
   legacy_chats_arc.v = !r.has_arc_chats()
 }
 
@@ -144,7 +147,7 @@ fn use_recorded_account_pages(r : core::Replay) -> Unit {
 
 ///|
 fn replay_topic_params(name : String, params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
-  if name == "workspaceMarks" && legacy_workspace_marks.v && params.contains("summary") {
+  if ((name == "workspaceMarks" && legacy_workspace_marks.v) || (name == "longJobs" && legacy_long_jobs.v)) && params.contains("summary") {
     let full = params.copy()
     full.remove("summary")
     return full
