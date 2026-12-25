@@ -1,3 +1,4 @@
+import "admit"
 import "base_codec"
 import "crypto"
 import "station_sys"
@@ -47,20 +48,22 @@ let GIB : Double = 1073741824.0
 let CHAT_HOLD_MS : Int64 = 15000L
 let CHAT_HOLDS_MOST : Int = 256
 
-// Of the queue's line (jobs_ports.pion `remote_queue_jobs_json`'s rows): the task CPU slots what runs holds (a small
-// task none) and the tasks waiting for slots (neither a small one, which waits for no slot, nor one waiting for the
-// screen, which no slot would start).
-fn task_slots_held(rows : Array[base_codec::Json]) -> (Int,Int) {
+// Of the queue's line (jobs_ports.pion `remote_queue_jobs_json`'s rows) at `now_ms`: the task CPU slots what runs holds
+// (admit `slots_taken`: a small task none until it is past its slot) and the tasks waiting for slots (neither a small
+// one, which waits for no slot, nor one waiting for the screen, which no slot would start).
+fn task_slots_held(rows : Array[base_codec::Json], now_ms : Int64) -> (Int,Int) {
   let mut busy = 0
   let mut queued = 0
   for row in rows {
-    if prop(row,"small") is Bool(true) { continue }
+    let small = prop(row,"small") is Bool(true)
     // (none for a task that runs elsewhere, a sandbox's)
     let cpus = match prop(row,"cpus") { Num(n,_) if n > 0.0 => n.to_int(); _ => 0 }
     if prop(row,"queued") is Bool(true) {
-      if !(prop(row,"screen") is Bool(true)) && cpus > 0 { queued += 1 }
+      if !small && !(prop(row,"screen") is Bool(true)) && cpus > 0 { queued += 1 }
     } else {
-      busy += cpus
+      // (as the queue times it, sessions_jobs_live `line_k`)
+      let ran_at = match prop(row,"ranAt") { Num(n,_) => n; _ => match prop(row,"startedAt") { Num(n,_) => n; _ => 0.0 } }
+      busy += admit::slots_taken(small,cpus,ran_at,now_ms.to_double())
     }
   }
   (busy,queued)
