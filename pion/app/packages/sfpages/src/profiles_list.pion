@@ -792,6 +792,35 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
       }, loc="src/sfpages/profiles_list.pion@stillfail")
       |> ignore
       if !sample {
+        // (at the line's end, the row as high as any: its chips' age where they are not of now, then its state's dot; one
+        // place for both, so a row that shows neither makes nothing for the age)
+        let at_end = fn() -> Array[Int] {
+          let shown : Array[Int] = []
+          if !sorting_this() {
+            if windows() && sfbase::quota_age(quota()) != "" {
+              shown.push(pl_end_age)
+            }
+            if !doing_or_failed() && (state_tone() >= 1 || (!usable() && state_text() == "")) {
+              shown.push(pl_end_dot)
+            }
+          }
+          shown
+        }
+        head.each(at_once=true, at_end, fn(k) { k }, fn(b, k) {
+          if k.untracked() == pl_end_age {
+            sfbase::quota_age_words_node(b, quota)
+          } else {
+            sf::state_dot_node(b, fn() {
+              if state_tone() == 2 {
+                "error"
+              } else if state_tone() == 1 {
+                "busy"
+              } else {
+                "offline"
+              }
+            }, size=pl_dot_side, loc="src/sfpages/profiles_list.pion@stillfail")
+          }
+        }, loc="src/sfpages/profiles_list.pion@stillfail")
         if is_key_row {
           head.show(at_once=true, sorting_this, fn(btns) {
             btns.row(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/profiles_list.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
@@ -820,17 +849,6 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
             doing_mark_node(t, fn() { settings::is_doing(core, calls, on()) }, fn() { settings::failed_of(core, calls, on()) }, tips=tips)
           }, loc="src/sfpages/profiles_list.pion@stillfail")
         }
-        head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && !doing_or_failed() && (state_tone() >= 1 || (!usable() && state_text() == "")) }, fn(dot) {
-          sf::state_dot_node(dot, fn() {
-            if state_tone() == 2 {
-              "error"
-            } else if state_tone() == 1 {
-              "busy"
-            } else {
-              "offline"
-            }
-          }, size=pl_dot_side, loc="src/sfpages/profiles_list.pion@stillfail")
-        }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore

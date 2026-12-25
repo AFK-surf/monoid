@@ -918,7 +918,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       Some(n) if n > 0.0 => Some(n)
       _ => None
     }
-    if windows.length() == 0 && reauth_at.is_none() {
+    if windows.length() == 0 && reauth_at.is_none() && !present::cj_is_obj(present::cj_at(quota, "last")) {
       let shaped_row = match kept.shaped_rows.get(row_key) {
         Some((was_refills, was_row)) if was_refills.length() == 0 => was_row
         _ => {
@@ -938,6 +938,8 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
       refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
     }
+    let said_quota = present::quota_row_last_said(quota, clock, refill_sig)
+    let has_last = !physical_equal(said_quota, quota)
     let reauth_str = match reauth_at {
       Some(at) => {
         let rt = present::reauth_text(at, clock)
@@ -952,8 +954,8 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       Some((was_refills, was_row)) if pr_same_strings(was_refills, refill_sig) => was_row
       _ => {
         let mut next_profile = profile
-        if windows.length() > 0 {
-          next_profile = present::cj_with(next_profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))
+        if windows.length() > 0 || has_last {
+          next_profile = present::cj_with(next_profile, "quota", present::cj_with(said_quota, "windows", base_codec::json_arr(shown)))
         }
         match reauth_str {
           Some((rt, rs)) => next_profile = present::cj_with(present::cj_with(next_profile, "reauthText", base_codec::json_str(rt)), "reauthShort", base_codec::json_str(rs))
