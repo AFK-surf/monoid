@@ -114,6 +114,19 @@ fn copies_mode_of(backup : Option[core_bus::TypedCopyBackup], picked_manual : Bo
 }
 
 ///|
+/// The other stations to turn accepting on at, where backups are to go to others by themselves and every one said it
+/// takes none; none while one takes them or is not heard from yet (its station says it does).
+fn copies_declined_peers(backup : Option[core_bus::TypedCopyBackup]) -> Array[core_bus::TypedCopyPeerChoice] {
+  match backup {
+    Some(b) if b.mode == "auto" => {
+      let peers = b.peers.to_array()
+      if collections::arr_iter(peers).any(fn(p) { p.accept_others }) { [] } else { peers }
+    }
+    _ => []
+  }
+}
+
+///|
 /// The upload limits offered (Mbps, 0 for none), slowest first and no limit last; the station's own default among them.
 // kept across runs: a value (no element of it changes)
 // moved to 00_init_order.pion: copies_upload_steps
@@ -1279,6 +1292,14 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               }
             }
           }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+          // (nowhere to go to while every other station takes none: each opens its own page, where accepting is turned on)
+          g.each(fn() { copies_declined_peers(backup()) }, fn(p) { p.station }, fn(row, p) {
+            let at = signals::untracked(fn() { p.get().station })
+            if narrow_card {
+              sf::card_rule_node(row, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }
+            sf::link_row_node(row, fn() { p.get().name }, fn() { (core.push)(.StationBackup(station.slice(0, station.index_of("/") + 1) + at)) }, note=fn() { sf::t("web-pages.stations.copies.peerDeclined") }, goes=true, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { ui_mode() == "manual" }, fn(pm) {
             if narrow_card {
               sf::card_rule_node(pm, loc="src/sfpages/station_copies_node.pion@stillfail")

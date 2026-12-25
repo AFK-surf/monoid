@@ -222,7 +222,7 @@ cd cloud && pnpm install --frozen-lockfile && pnpm run types && pnpm test
 
 ## Privacy and telemetry
 
-Chats automatically back up to two other workspace stations. The mesh encrypts the transfer, but those stations store the copies unencrypted so they can resume a chat. Optional backups to your own R2 or S3 bucket use end-to-end encryption.
+Stations can back up chats to other stations in the workspace. This is off by default: turn it on for a station on the **Backup** settings page, and let at least one other station store backups. The mesh encrypts the transfer, but those stations store the copies unencrypted so they can resume a chat. Optional backups to your own R2 or S3 bucket use end-to-end encryption and work with or without station backup.
 
 Official monoid and still.fail builds send the following by default:
 

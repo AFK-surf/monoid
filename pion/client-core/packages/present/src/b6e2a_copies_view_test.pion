@@ -37,7 +37,7 @@ test "B6e-2a copies: backup rows use the last completed backup and report partia
   b6e2a_copies_field(rows[0], "line", "正在第一次备份")
   b6e2a_copies_field(rows[1], "line", "还没备份上：版本太旧")
   b6e2a_copies_field(rows[2], "line", "2 分钟前备份过，正在跟上")
-  b6e2a_copies_field(b6e2a_copies("{}"), "line", "再加一台 station 就会自动备份")
+  b6e2a_copies_field(b6e2a_copies("{}"), "line", "还没有其他 Station 能存备份")
   let stopped = b6e2a_copies("{\"stopped\":{\"error\":\"SQLITE_FULL\",\"tries\":3,\"reason\":\"full\"}," + keepers + "}")
   b6e2a_copies_field(stopped, "line", "备份停了：磁盘满了，会自己再试")
   b6e2a_copies_field(stopped, "level", "red")
@@ -148,7 +148,7 @@ test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
   let failed = b6e2a_copies(settings + target + ",\"error\":\"AccessDenied\",\"reason\":\"error\"}]}}")
   b6e2a_copies_field(cj_arr(cj_at(failed, "backup"), "s3")[0], "statusLine", "同步失败")
   let none = b6e2a_copies(settings + "]}}")
-  b6e2a_copies_field(none, "line", "未配置备份目标")
+  b6e2a_copies_field(none, "line", "没有备份到其他 Station")
   let offer = b6e2a_copies("{\"empty\":true,\"manage\":true,\"restorable\":{\"copies\":[{\"station\":\"old\",\"name\":\"Old Mac\",\"gen\":\"1-abcdef01\",\"chats\":128,\"from\":[{\"s3\":\"r2\",\"name\":\"Cloudflare R2\"}]}]}}")
   let row = cj_arr(offer, "offers")[0]
   b6e2a_copies_field(row, "line", "Old Mac 的 128 个聊天 · 来自 Cloudflare R2")
@@ -230,4 +230,56 @@ test "copies: a station with no name is another station, told from others by the
   b6e2a_copies_field(cj_arr(got, "keepers")[0], "name", "另一台 station (c0ffee)")
   let text = base_codec::json_stringify(cj_at(backup, "settingsSummary"))
   if !text.contains("另一台 station (c0ffee)") || !text.contains("另一台 station (badcaf)") { panic("each told apart: " + text) }
+}
+
+fn b6e2a_backup(settings : String, peers : String, s3 : String) -> base_codec::Json {
+  b6e2a_copies("{\"to\":7,\"backup\":{" + settings + ",\"peers\":[" + peers + "],\"s3\":[" + s3 + "]}}")
+}
+
+// What a station sends of its settings, whichever build it is: what is in force there, so an unset station from before
+// station backup was off by default says `auto` and one from after says `manual` with no station
+// (station_replica_test.pion, replica-s3.test.ts hold each side's bytes).
+test "copies: a station says whether its backups go to others, from builds with either default" {
+  let cedar = "{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":true,\"online\":true}"
+  let r2 = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":7,\"at\":480000}"
+  let off = "\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":false"
+  let auto = "\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true"
+  for row in [
+    ("new station, unset", off, "没有备份到其他 Station", "未开启互备 · 不接收他人备份"),
+    ("old station, unset", auto, "还没备份好", "自动互备（2 台） · 接收互备"),
+    ("auto chosen", "\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":false", "还没备份好", "自动互备（2 台） · 不接收他人备份"),
+    ("stations chosen", "\"mode\":\"manual\",\"stations\":[\"a\"],\"acceptOthers\":false", "还没备份好", "手动互备：Cedar · 不接收他人备份"),
+    ("turned off", "\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":true", "没有备份到其他 Station", "未开启互备 · 接收互备"),
+  ] {
+    let (what, settings, line, summary) = row
+    let shown = b6e2a_backup(settings, cedar, "")
+    if cj_string(shown, "line") != Some(line) || cj_string(cj_at(shown, "backup"), "settingsSummary") != Some(summary) { panic(what + ": " + base_codec::json_stringify(shown)) }
+    b6e2a_copies_field(shown, "level", "amber")
+    // R2 goes on by itself, whatever goes to other stations.
+    let stored = b6e2a_backup(settings, cedar, r2)
+    b6e2a_copies_field(stored, "line", "已备份到 Cloudflare R2 · 2 分钟前")
+    b6e2a_copies_field(stored, "level", "ok")
+  }
+}
+
+test "copies: no station takes backups only where each said so" {
+  let auto = "\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true"
+  let declines = "{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":false,\"online\":true}"
+  let away = "{\"station\":\"b\",\"name\":\"Aspen\",\"acceptOthers\":false,\"online\":false}"
+  // (one not heard from: a station says `true` of it, and one that says nothing is no refusal either)
+  let unheard = "{\"station\":\"c\",\"name\":\"Birch\",\"acceptOthers\":true,\"online\":false}"
+  let unsaid = "{\"station\":\"d\",\"name\":\"Elm\",\"online\":true}"
+  let none_takes = "其他 Station 都没开启接收备份"
+  for row in [
+    (declines, none_takes, "自动互备（没有 Station 接收）"),
+    (declines + "," + away, none_takes, "自动互备（没有 Station 接收）"),
+    (declines + "," + unheard, "还没备份好", "自动互备（2 台）"),
+    (declines + "," + unsaid, "还没备份好", "自动互备（2 台）"),
+    ("", "还没有其他 Station 能存备份", "自动互备（2 台）"),
+  ] {
+    let shown = b6e2a_backup(auto, row.0, "")
+    b6e2a_copies_field(shown, "line", row.1)
+    b6e2a_copies_field(cj_at(shown, "backup"), "settingsSummary", row.2 + " · 接收互备")
+  }
+  b6e2a_copies_field(b6e2a_backup("\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":false", declines, ""), "line", "没有备份到其他 Station")
 }

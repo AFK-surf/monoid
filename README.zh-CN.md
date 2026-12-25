@@ -222,7 +222,7 @@ cd cloud && pnpm install --frozen-lockfile && pnpm run types && pnpm test
 
 ## 隐私与遥测
 
-对话自动备份到工作区内另外两台 station。传输经过加密，接收端以明文保存副本，方便原 station 离线时接手。也可选择端到端加密备份到自己的 R2 或 S3 存储桶。
+station 之间可以互相备份对话，默认关闭：在设置的「备份」页为 station 开启，并让至少一台其他 station 允许存备份。传输经过加密，接收端以明文保存副本，方便原 station 离线时接手。也可选择端到端加密备份到自己的 R2 或 S3 存储桶，不受互备开关影响。
 
 monoid 和 still.fail 的官方版本默认发送以下诊断数据：
 
