@@ -332,7 +332,8 @@ fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles 
 /// it cannot). Light, that station takes no chat handed to it, or refuses this one for want of an account (its
 /// `handoff_admit_local`); a full move is held back too where it would bring no account the chat could go on with.
 fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent : Option[base_codec::Json]) -> (String, String) {
-  let old = match self.choose_overview(to) {
+  let there = self.choose_overview(to)
+  let old = match there {
     Some(o) if !store::station_switches_chats(o) => i18n::tr(self.lang, "core-views.move.why.old")
     _ => ""
   }
@@ -347,7 +348,9 @@ fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent 
     taken = true
   }
   let none = if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.account") }
-  if full_move_lends(self.choose_readable_profiles(st), profiles, a, present::choose_scope_of(st), now_ms) { return ("", if old != "" { old } else { none }) }
+  // (one whose accounts Monoid Console manages borrows none: host_upkeep share_serve.pion)
+  let managed = there is Some(o) && cj_string(o, "profileMode") == Some("console_only")
+  if !managed && full_move_lends(self.choose_readable_profiles(st), profiles, a, present::choose_scope_of(st), now_ms) { return ("", if old != "" { old } else { none }) }
   (none, none)
 }
 

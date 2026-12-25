@@ -308,6 +308,7 @@ test "model change: active app applies the selected account without pinning or c
       ("archived sessions cannot be handed off","station.refused.chat.archivedStays"),
       ("only native client chats can be switched with this action","station.refused.chat.notFromApp"),
       ("session is pinned to a specific local profile","station.refused.chat.pinnedAccount"),
+      ("chat is pinned to a specific account; switch station directly or unpin the account first","station.refused.chat.pinnedNoAuto"),
       ("multi-session or linked native chat cannot use zero-file handoff","station.refused.chat.linkedFull"),
       ("cloud-archived session cannot use zero-file handoff","station.refused.chat.cloudArchived"),
       ("mesh plane unavailable","station.refused.station.starting"),

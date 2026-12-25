@@ -109,6 +109,10 @@ test "a light move holds, sends and lets go in order, and an answer lost is sett
     Err(why) => debug_assert(!why.contains(raw) && !why.contains("。。") && !why.contains(".."), "said in words: " + why)
     Ok(_) => panic("a refused move went")
   }
+  // (one linked with others names the full move once)
+  let linked = "multi-session or linked native chat cannot use zero-file handoff"
+  let tied = host_http::Reply::{ status: 409, body: "{\"error\":\"" + linked + "\"}" }
+  debug_assert(run(Ok(()), Ok(()), Ok(tied), false) == Err(unmoved_words(lang, linked)), "linked with others")
   debug_assert(run(Ok(()), Ok(()), Err("timed out"), true) == Ok(()), "no answer, and it went")
   debug_assert(run(Ok(()), Ok(()), Err("timed out"), false) == failed("timed out"), "no answer, and it stayed")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

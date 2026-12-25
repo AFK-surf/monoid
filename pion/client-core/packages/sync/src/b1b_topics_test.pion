@@ -216,6 +216,13 @@ test "B1b stationMove targetsOnly with a chat: a station that would refuse it li
   ch_must(said(pion, one(away, "another-model", "")) == none, "no account, and none comes")
   held[0] = false
   ch_must(said("", account(model, "")) == old, "too old alone: a full move goes")
+  // (a station whose accounts Monoid Console manages borrows none, whatever the chat's own could do)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"]}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: a full move brings one")
+  held[0] = true
+  ch_must(said(pion, account(model, spent) + ",\"profileMode\":\"console_only\"") == "额度已用完：恢复后可选", "managed: none is lent there")
+  held[0] = false
   // (asked with no size: its station measures nothing)
   let sizes = st1.count("GET", "/move/size")
   n += 1
