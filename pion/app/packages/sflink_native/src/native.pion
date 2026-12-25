@@ -131,7 +131,7 @@ fn finish_auth_cb(req_id : Int, expected_sub : String, res : link_ui::MonoidIden
 /// wait its time out.
 fn ask_again() -> link_ui::MonoidIdentityTokenResult {
   identity_noted("account-left", "")
-  link_ui::MonoidIdentityTokenResult::NetworkError("asked as another account")
+  link_ui::MonoidIdentityTokenResult::Refused
 }
 
 fn let_go_auth_cbs() -> Unit {
@@ -385,15 +385,25 @@ fn back_told(tell : (Option[sfbase::MonoidLinkBack]) -> Unit) -> (Option[link_ui
   }
 }
 
-/// No identity of the account signed in here: never told as nobody signed in, whatever the core's code. It says
-/// `signed_out` too while its accounts are not read yet, or as another sign-in took the token; an account really gone
-/// leaves the app's accounts, which the runtime is told by itself (sflink_account_changed). The log says where it
-/// stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
+/// No identity of the account signed in here, told as what its code is known to be (`identity_why`). The log says where
+/// it stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
 fn identity_failed(step : String, code : String, words : String) -> link_ui::MonoidIdentityTokenResult {
   let code = identity_code(code, words)
   identity_noted(step, code)
   sl_refused.set(if code == "" { step } else { step + "/" + code })
-  link_ui::MonoidIdentityTokenResult::NetworkError(if words == "" { step } else { words })
+  identity_why(code)
+}
+
+/// What a person is told of a code. The network is only what is known to be it: a code not known here (a newer core or
+/// cloud) is a refusal like any other. The core says `signed_out` too while its accounts are not read yet, or as another
+/// sign-in took the token: the page asks once more before it says so, and goes on asking while the app names the account.
+fn identity_why(code : String) -> link_ui::MonoidIdentityTokenResult {
+  match code {
+    "host-network" => link_ui::MonoidIdentityTokenResult::NetworkError(code)
+    "rate_limited" => link_ui::MonoidIdentityTokenResult::TooOften
+    "signed_out" | "session_invalidated" | "invalid_session" => link_ui::MonoidIdentityTokenResult::SignedOut
+    _ => link_ui::MonoidIdentityTokenResult::Refused
+  }
 }
 
 /// `host` told apart as the core's `host_failure` does, which says it in its words alone: the network, or this device.

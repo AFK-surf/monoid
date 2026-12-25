@@ -27,7 +27,9 @@ fn ida_said(res : link_ui::MonoidIdentityTokenResult) -> String {
   match res {
     link_ui::MonoidIdentityTokenResult::Ok(token) => token
     link_ui::MonoidIdentityTokenResult::SignedOut => "sign in first"
-    link_ui::MonoidIdentityTokenResult::NetworkError(_) => "try again"
+    link_ui::MonoidIdentityTokenResult::NetworkError(_) => "no network"
+    link_ui::MonoidIdentityTokenResult::TooOften => "too often"
+    link_ui::MonoidIdentityTokenResult::Refused => "try again"
   }
 }
 
@@ -42,7 +44,7 @@ fn ida_frame() -> sfbase::MonoidLinkFrame {
   sfbase::MonoidLinkFrame::{ is_mobile: false, top: fn() { 0.0 }, on_exit: fn() { () }, back_hook: fn() { fn(_) { () } } }
 }
 
-test "an account signed in is told to try again whatever the core refuses with, and only nobody signed in to sign in" {
+test "each code an identity is refused with is told as what it is, and one not known never as the network" {
   let answer : signals::Ref[Result[codec::Json, codec::Json]] = signals::ref_new(Ok(ida_json("{\"identity_token\":\"id-1\",\"audience\":\"monoid.link\"}")))
   sl_ui_src.v = Some(sfbase::Source::{ ..sffixture::fixture("home"), call: fn(_name, _params, done) { done(answer.v) } })
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.coord = st.coord.enable() })
@@ -54,21 +56,37 @@ test "an account signed in is told to try again whatever the core refuses with, 
   ask()
   taken()
   ida_must(told.join("") == "id-1", "the identity: " + told.join(""))
-  for code in ["signed_out", "unauthenticated", "session_invalidated", "rate_limited", "network"] {
+  let refused = [
+    // the core's own
+    ("signed_out", "sign in first"), ("session_invalidated", "sign in first"),
+    ("cloud_request_dropped", "try again"), ("invalid_params", "try again"),
+    // the cloud's
+    ("invalid_session", "sign in first"), ("rate_limited", "too often"),
+    ("not_beta", "try again"), ("account_blocked", "try again"), ("invalid_request", "try again"), ("invalid_origin", "try again"),
+    ("login_not_configured", "try again"), ("http_500", "try again"), ("http_502", "try again"), ("http_503", "try again"),
+    // one nobody knows here, and none
+    ("made_up_later", "try again"), ("", "try again"),
+  ]
+  for c in refused {
     told.clear()
-    answer.v = Err(ida_json("{\"code\":\"\{code}\",\"message\":\"refused\"}"))
+    answer.v = Err(ida_json("{\"code\":\"\{c.0}\",\"message\":\"refused\"}"))
     ask()
     taken()
-    ida_must(told.join("") == "try again" && sl_refused.untracked() == "core/" + code, code + ": " + told.join("") + ", shown " + sl_refused.untracked())
+    let shown = if c.0 == "" { "core" } else { "core/" + c.0 }
+    ida_must(told.join("") == c.1 && sl_refused.untracked() == shown, c.0 + ": " + told.join("") + ", shown " + sl_refused.untracked())
   }
   sf::set_words(sfbase::fill)
   // the core's one code for the network and for this device told apart, its words never shown
-  for host in [(sf::t("core-misc.host.network"), "core/host-network"), (sf::t("core-misc.host.failed"), "core/host-local"), ("https://lin.example.com refused", "core/host")] {
+  let hosts = [
+    (sf::t("core-misc.host.network"), "core/host-network", "no network"), (sf::t("core-misc.host.failed"), "core/host-local", "try again"),
+    ("https://lin.example.com refused", "core/host", "try again"),
+  ]
+  for host in hosts {
     told.clear()
     answer.v = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("host")), ("message", codec::Json::String(host.0))])))
     ask()
     taken()
-    ida_must(told.join("") == "try again" && sl_refused.untracked() == host.1, host.1 + ": shown " + sl_refused.untracked())
+    ida_must(told.join("") == host.2 && sl_refused.untracked() == host.1, host.1 + ": " + told.join("") + ", shown " + sl_refused.untracked())
   }
   ida_must(sf::t("core-misc.host.network") != sf::t("core-misc.host.failed") && !sf::t("core-misc.host.network").contains("core-misc"), "the app holds both words")
   told.clear()
