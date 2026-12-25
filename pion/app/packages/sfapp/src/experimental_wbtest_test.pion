@@ -97,16 +97,16 @@ test "实验性功能's page: its switches, each off by default and on and off a
     let (t, src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
     let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "experimental"), id) is Some(codec::Json::True) }
-    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "工作区插件", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型", "monoid.link"] {
+    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型", "monoid.link"] {
       if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
     }
-    for label in ["Arc 风格侧栏", "2026 圣诞回顾"] {
+    for label in ["Arc 风格侧栏", "2026 圣诞回顾", "工作区插件"] {
       if t.query(.Switch, label=label) is Some(_) { panic("\{at}: \{label} is everyone's, no switch") }
     }
-    if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+    if !(t.all(.Switch).length() == 8) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
     if !(t.query(.Switch, label="试用新对话页") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:84: \{at}: no 试用新对话页") }
     if !(t.query(.Switch, label="试用新输入框") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:85: \{at}: no 试用新输入框") }
-    if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("agentClickModel")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
+    if !(!kept("board") && !kept("cmdQuote") && !kept("agentClickModel")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
     if signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) { panic("\{at}: 点击 Agent 直接切换模型 off by default") }
     // (but the wide frame's own: the sidebar's edge over what its pane shows by 6, sfdesk/pane_view.mbt's, as
     // station_move_wbtest's move_audit has it)

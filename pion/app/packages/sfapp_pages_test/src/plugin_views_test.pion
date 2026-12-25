@@ -9,7 +9,7 @@ import "ui"
 
 // A workspace plugin's sidebar applet in the app (sfbase's plugin_view_node over the made-up core, the counter's real
 // module through `plugin.module`): a narrow screen's page of it from its plugin's page, the wide frame's sidebar of its
-// rail's place, stopping as its plugin may no longer run, and nothing of it, read or drawn, with 实验性功能's `plugins`
+// rail's place, stopping as its plugin may no longer run, and nothing of it, read or drawn, with the workspace's plugins
 // off.
 
 let pvw_plugin : String = "monoid.example.view-counter"
@@ -207,7 +207,7 @@ test "plugin views: the same module installed again with another manifest is loa
 }
 
 ///|
-test "plugin views: 实验性功能's plugins off (the default), the rail and sidebar read nothing of plugins and show none" {
+test "plugin views: the workspace's plugins off (the default), the rail and sidebar read nothing of plugins and show none" {
   let asked : Array[String] = []
   let calls : Array[String] = []
   let (t, src) = pvw_tester("home", 1440.0, asked, calls)
@@ -223,7 +223,7 @@ test "plugin views: plugins turned off with a view's page open stops it for good
   let (t, src) = pvw_tester("settings-plugin-view:st1#" + pvw_plugin + "/counter", 390.0, asked, calls)
   let v = pvw_view()
   if v.state.untracked() != sfbase::PluginViewState::Live || sfbase::plugin_view_memory(v) == 0L { panic("live before") }
-  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
+  (src.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
   asked.clear()
   calls.clear()
   t.draw()
@@ -292,7 +292,7 @@ test "plugin views: another place of the rail gone to, the applet is gone from t
 
 ///|
 fn pvw_plugins_off(src : sfbase::Source) -> Unit {
-  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
+  (src.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
 }
 
 ///|

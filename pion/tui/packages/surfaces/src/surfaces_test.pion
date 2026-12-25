@@ -528,7 +528,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 59 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 60 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -585,7 +585,7 @@ test "all 59 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 60, "manifest size changed: update the surfaces binding and route list")
   }
   report()
 }

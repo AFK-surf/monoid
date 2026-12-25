@@ -26,6 +26,12 @@ let workspace_org_meta : collections::OrderedMap[String, WorkspaceOrg] = collect
 let workspace_hidden_known : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 
 ///|
+// kept across runs: cleared in reset
+// monoid-process-global: What each workspace's managers turned on or off for everyone in it belongs to workspace IDs
+// across all windows of the account: only workspaces that said any are held.
+let workspace_features_known : collections::OrderedMap[String, Array[(String, Bool)]] = collections::ordered_map_new()
+
+///|
 /// Every feature a workspace's org can hide from its people (`ClientFeatureKey`, cloud `types.ts`).
 // monoid-process-global: a table of constants, never written.
 pub let client_feature_keys : Array[String] = [
@@ -38,8 +44,8 @@ fn org_allows(o : Option[codec::Json], key : String) -> Bool {
 }
 
 ///|
-/// Takes what workspace entry `w` of id `ws` says of its org and hidden features; whether the org and whether the
-/// hidden features changed.
+/// Takes what workspace entry `w` of id `ws` says of its org, hidden features and what is on for everyone in it; whether
+/// the org and whether any of the features changed.
 fn workspace_policy_note(ws : String, w : codec::Json) -> (Bool, Bool) {
   let o = settings::field(Some(w), "org")
   let id = settings::text(o, "id")
@@ -76,6 +82,23 @@ fn workspace_policy_note(ws : String, w : codec::Json) -> (Bool, Bool) {
     if hidden.is_empty() { workspace_hidden_known.remove(ws) } else { workspace_hidden_known.set(ws, hidden) }
     hidden_moved = true
   }
+  let said : Array[(String, Bool)] = []
+  match settings::field(Some(w), "features") {
+    Some(codec::Json::Object(fs)) => {
+      collections::ordered_map_each(fs, fn(k, v) {
+        match v {
+          codec::Json::True => said.push((k, true))
+          codec::Json::False => said.push((k, false))
+          _ => ()
+        }
+      })
+    }
+    _ => ()
+  }
+  if collections::ordered_map_get_mapkey(workspace_features_known, ws).unwrap_or([]) != said {
+    if said.is_empty() { workspace_features_known.remove(ws) } else { workspace_features_known.set(ws, said) }
+    hidden_moved = true
+  }
   (org_moved, hidden_moved)
 }
 
@@ -91,16 +114,58 @@ fn workspace_policy_keep(seen : Map[String, Bool]) -> (Bool, Bool) {
   for id in hid {
     workspace_hidden_known.remove(id)
   }
-  (!orgs.is_empty(), !hid.is_empty())
+  let told = collections::ordered_map_keys_iter(workspace_features_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+  for id in told {
+    workspace_features_known.remove(id)
+  }
+  (!orgs.is_empty(), !hid.is_empty() || !told.is_empty())
 }
 
 ///|
 /// As at the start: nothing held of any workspace's org or hidden features; whether anything was.
 fn workspace_policy_reset() -> Bool {
-  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty()
+  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty() || !workspace_features_known.is_empty()
+  workspace_features_known.clear()
   workspace_org_meta.clear()
   workspace_hidden_known.clear()
   had
+}
+
+///|
+/// What workspace `ws`'s managers said of feature `id` for everyone in it (the core's `workspaceSettings.set`
+/// `features`): on or off, none where they said nothing.
+pub fn workspace_feature_said(ws : String, id : String) -> Option[Bool] {
+  let _ = workspace_ui_config_version.get()
+  guard ws != "" else { return Option::None }
+  for f in collections::ordered_map_get_mapkey(workspace_features_known, ws).unwrap_or([]) {
+    if f.0 == id {
+      return Some(f.1)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether workspace `ws`'s plugins are on for the person: as its managers said for everyone in it, else as this person
+/// turned them on before the managers could (`plugins_feature`, the prefs' `plugins`).
+pub fn plugins_on(ws : String) -> Bool {
+  match workspace_feature_said(ws, "plugins") {
+    Some(on) => on
+    Option::None => plugins_feature.get()
+  }
+}
+
+///|
+/// The workspaces whose managers turned their plugins off for everyone in them.
+pub fn workspaces_off_plugins() -> Array[String] {
+  let _ = workspace_ui_config_version.get()
+  collections::ordered_map_keys_iter(workspace_features_known).filter(fn(id) { workspace_feature_said(id, "plugins") == Some(false) }).collect()
+}
+
+///|
+/// plugins_on of the workspace in view.
+pub fn plugins_on_in_view(src : Source) -> Bool {
+  plugins_on(match workspace_in_view(src).0 { Some(w) => w.id, Option::None => "" })
 }
 
 ///|
@@ -206,7 +271,7 @@ pub fn route_feature(r : settings::Route) -> String {
     .McpServers => "mcp"
     .Jobs => "jobs"
     .Plugin("monoid-link") => ""
-    .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) => "plugins"
+    .Plugins | .WsPlugins | .Plugin(_) | .WorkspacePluginView(_, _) => "plugins"
     .Presets => "presets"
     .Memories | .Memory(_) | .MemoryDoc(_, _, _) => "memory"
     .Tags => "tags"

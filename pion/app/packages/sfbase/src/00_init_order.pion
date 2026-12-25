@@ -1754,7 +1754,8 @@ pub let board_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a
 // origin: pages.mbt:186:5:53:53
 pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
+// The person's own old switch of the workspaces' plugins (`plugins`, from when each turned them on for themselves):
+// read by plugins_on alone, where a workspace's managers said nothing.
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // 实验性功能 › monoid.link (`monoidLink`): built-in native client plugin (betaOnly, hidden on web).
@@ -5733,7 +5734,6 @@ let words_keys : String =
 "web-pages.addProfile.station\u{1e}" +
 "web-pages.admin.hub\u{1e}" +
 "web-pages.agyFileInput.note\u{1e}" +
-"web-pages.agyFileInput.noteReadOnly\u{1e}" +
 "web-pages.appearance.archive.note\u{1e}" +
 "web-pages.appearance.theme.title\u{1e}" +
 "web-pages.appearance.title\u{1e}" +
@@ -6629,7 +6629,6 @@ let words_keys : String =
 "web-pages.plugins.cloudStt.regionCn\u{1e}" +
 "web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
-"web-pages.plugins.leadWorkspace\u{1e}" +
 "web-pages.plugins.monoidLink.enableLabel\u{1e}" +
 "web-pages.plugins.monoidLink.lead\u{1e}" +
 "web-pages.plugins.monoidLink.name\u{1e}" +
@@ -6705,6 +6704,7 @@ let words_keys : String =
 "web-pages.plugins.ws.head.title\u{1e}" +
 "web-pages.plugins.ws.kvScope.station\u{1e}" +
 "web-pages.plugins.ws.kvScope.workspace\u{1e}" +
+"web-pages.plugins.ws.lead\u{1e}" +
 "web-pages.plugins.ws.left\u{1e}" +
 "web-pages.plugins.ws.more\u{1e}" +
 "web-pages.plugins.ws.noStation\u{1e}" +
@@ -8695,6 +8695,11 @@ let words_keys : String =
 "web-pages.workspace.create\u{1e}" +
 "web-pages.workspace.createAction\u{1e}" +
 "web-pages.workspace.createLead\u{1e}" +
+"web-pages.workspace.everyone.about\u{1e}" +
+"web-pages.workspace.everyone.aboutReadOnly\u{1e}" +
+"web-pages.workspace.everyone.pluginsMine\u{1e}" +
+"web-pages.workspace.everyone.pluginsWhat\u{1e}" +
+"web-pages.workspace.everyone.title\u{1e}" +
 "web-pages.workspace.gitIdentity\u{1e}" +
 "web-pages.workspace.gitIdentityClear\u{1e}" +
 "web-pages.workspace.gitIdentityClearBody\u{1e}" +
@@ -11410,8 +11415,7 @@ let en_packed : String =
 "Region\u{1e}" +
 "Add to station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Messages to Antigravity go as temporary files the agent reads; chats still show the text. Applies to everyone in this workspace\u{1e}" +
-"Applies to everyone in this workspace. Only its managers can change it\u{1e}" +
+"Messages to Antigravity go as temporary files the agent reads; chats still show the text\u{1e}" +
 "Fades a chat in the sidebar once it is done, nothing waits for your decision and you have read it. Only on this device\u{1e}" +
 "Theme\u{1e}" +
 "Appearance\u{1e}" +
@@ -12238,7 +12242,7 @@ let en_packed : String =
 "Settings → Apps → {name} → Notifications → Allow notifications\u{1e}" +
 "Settings → Notifications → {name} → Allow Notifications\u{1e}" +
 "System Settings → Notifications → {name}, turn notifications on (the place differs a little between desktops)\u{1e}" +
-"Turn on Workspace plugins in Settings › Experimental features to view and approve plugin requests on this device\u{1e}" +
+"Once a manager turns on Workspace plugins under Features for everyone on the Workspace page, you can view and approve plugin requests here\u{1e}" +
 "Turn on Workspace plugins to review\u{1e}" +
 "Sign in with API Key\u{1e}" +
 "Sign in with email & password\u{1e}" +
@@ -12306,8 +12310,7 @@ let en_packed : String =
 "Region\u{1e}" +
 "Chinese mainland\u{1e}" +
 "International\u{1e}" +
-"Enable built-in plugins on demand to extend your workspace.\u{1e}" +
-"Turn on built-in plugins and manage the plugins installed in your workspace.\u{1e}" +
+"Turn on built-in plugins as you need them. They apply to this device only.\u{1e}" +
 "Enable monoid.link\u{1e}" +
 "Team up with others and let your AIs work together directly. Uses your current Monoid account; others can see your name and the username you set. Messages are end-to-end encrypted, and only the people and AIs in the room can read them.\u{1e}" +
 "monoid.link\u{1e}" +
@@ -12318,7 +12321,7 @@ let en_packed : String =
 "Currently available only in the beta phone and desktop apps.\u{1e}" +
 "Built-in\u{1e}" +
 "Speech to text\u{1e}" +
-"Workspace plugins\u{1e}" +
+"Installed\u{1e}" +
 "Enable system dictation\u{1e}" +
 "Hold the microphone in the composer to talk: the words land in your draft for you to check, never sent for you.\u{1e}" +
 "System dictation\u{1e}" +
@@ -12332,7 +12335,7 @@ let en_packed : String =
 "Off\u{1e}" +
 "Unlocked ({n})\u{1e}" +
 "Plugins\u{1e}" +
-"This view is experimental. Turn on Workspace plugins in Experimental features to show it.\u{1e}" +
+"This view is experimental. It shows once a manager turns on Workspace plugins under Features for everyone on the Workspace page.\u{1e}" +
 "This view needs a newer version of the app. Update the app to show it.\u{1e}" +
 "This view was built for an older version of the app and can't be shown. Ask for an updated plugin.\u{1e}" +
 "This plugin can't be read right now, so its view has stopped. It loads again once the plugin can be read.\u{1e}" +
@@ -12356,7 +12359,7 @@ let en_packed : String =
 "This device has no safe place to keep the sign-in. You'll sign in again after you quit the app.\u{1e}" +
 "{plugin} wants you to sign in to {site}\u{1e}" +
 "The plugin's view didn't open: {error}.\u{1e}" +
-"The browser has no built-in plugins. Turn on Workspace plugins in Experimental features to manage the plugins installed in your workspace here.\u{1e}" +
+"The browser has no built-in plugins. Your team's plugins are under Plugins on the Workspace side.\u{1e}" +
 "The plugin is turned off for the whole workspace and runs on no station.\u{1e}" +
 "This station can't run the plugin.\u{1e}" +
 "The plugin's approval no longer holds. It runs again once a workspace owner approves it on their own trusted device.\u{1e}" +
@@ -12383,6 +12386,7 @@ let en_packed : String =
 "The plugin list needs signing again\u{1e}" +
 "one per station\u{1e}" +
 "shared by the workspace\u{1e}" +
+"Plugins installed for the whole workspace, shared by everyone in it.\u{1e}" +
 "This station is no longer in the workspace. Go back to the plugin list to see another station.\u{1e}" +
 "Show {n} more\u{1e}" +
 "This workspace has no station yet. Plugins run on stations: add one to manage them here.\u{1e}" +
@@ -14373,6 +14377,11 @@ let en_packed : String =
 "New workspace\u{1e}" +
 "Create\u{1e}" +
 "A workspace is a group of people and the stations they share. You'll be its owner.\u{1e}" +
+"Applies to everyone in this workspace\u{1e}" +
+"Applies to everyone in this workspace. Only its managers can change it\u{1e}" +
+"Not set by a manager yet. You turned this on for yourself before, so only you have it\u{1e}" +
+"change workspace plugins\u{1e}" +
+"Features for everyone\u{1e}" +
 "My Git commit identity\u{1e}" +
 "Clear\u{1e}" +
 "After clearing, workspaces without their own identity will use each station's default git config.\u{1e}" +
@@ -17076,8 +17085,7 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "station に追加\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Antigravity へのメッセージを一時ファイルにし、agent が読み込みます。チャットには原文が表示されます。このワークスペースの全員に適用されます\u{1e}" +
-"このワークスペースの全員に適用されます。変更できるのは管理者のみです\u{1e}" +
+"Antigravity へのメッセージを一時ファイルにし、agent が読み込みます。チャットには原文が表示されます\u{1e}" +
 "完了し、あなたの判断待ちがなく、既読のチャットをサイドバーで薄く表示します。このデバイスにのみ適用されます\u{1e}" +
 "テーマ\u{1e}" +
 "外観\u{1e}" +
@@ -17904,7 +17912,7 @@ let ja_packed : String =
 "設定 → アプリ → {name} → 通知 → 通知を許可\u{1e}" +
 "設定 → 通知 → {name} → 通知を許可\u{1e}" +
 "システム設定 → 通知 → {name} で通知をオン（デスクトップ環境により場所が少し異なります）\u{1e}" +
-"「設定 › 実験的機能」で「ワークスペースのプラグイン」をオンにすると、このデバイスでプラグインの依頼を確認・承認できます\u{1e}" +
+"管理者が Workspace ページの「全員向けの機能」で「ワークスペースのプラグイン」をオンにすると、ここでプラグインの依頼を確認・承認できます\u{1e}" +
 "「ワークスペースのプラグイン」をオンにして承認する\u{1e}" +
 "API Key でサインイン\u{1e}" +
 "メールとパスワードでサインイン\u{1e}" +
@@ -17972,8 +17980,7 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "中国本土\u{1e}" +
 "国際版\u{1e}" +
-"組み込みプラグインを必要に応じて有効にし、ワークスペースを拡張します。\u{1e}" +
-"組み込みプラグインを有効にし、ワークスペースにインストールしたプラグインを管理します。\u{1e}" +
+"組み込みプラグインを必要に応じてオンにします。このデバイスだけに適用されます。\u{1e}" +
 "monoid.link を有効にする\u{1e}" +
 "ほかの人と一緒に、それぞれの AI を直接連携できます。現在の Monoid アカウントを使い、相手には表示名と、設定したユーザー名が見えます。メッセージはエンドツーエンドで暗号化され、ルームにいる人と AI だけが読めます。現在、画面表示は英語と簡体字中国語のみです。\u{1e}" +
 "monoid.link\u{1e}" +
@@ -17984,7 +17991,7 @@ let ja_packed : String =
 "現在はベータ版のスマートフォンアプリとパソコンアプリでのみ利用できます。\u{1e}" +
 "組み込み\u{1e}" +
 "音声の文字起こし\u{1e}" +
-"ワークスペースのプラグイン\u{1e}" +
+"インストール済み\u{1e}" +
 "システムの音声入力を使う\u{1e}" +
 "入力欄のマイクを押したまま話すと、文字が下書きに入ります。確認してから送信でき、自動では送信されません。\u{1e}" +
 "システムの音声入力\u{1e}" +
@@ -17998,7 +18005,7 @@ let ja_packed : String =
 "オフ\u{1e}" +
 "ロック解除済み（{n} 件）\u{1e}" +
 "プラグイン\u{1e}" +
-"このビューは実験的なものです。「実験的機能」で「ワークスペースのプラグイン」をオンにすると表示されます。\u{1e}" +
+"このビューは実験的なものです。管理者が Workspace ページの「全員向けの機能」で「ワークスペースのプラグイン」をオンにすると表示されます。\u{1e}" +
 "このビューを表示するには、新しいバージョンのアプリが必要です。アプリを更新してください。\u{1e}" +
 "このビューは古いバージョンのアプリ向けに作られているため表示できません。プラグインの更新を依頼してください。\u{1e}" +
 "このプラグインの状態を現在読み取れないため、ビューを停止しました。読み取れるようになると再度読み込みます。\u{1e}" +
@@ -18022,7 +18029,7 @@ let ja_packed : String =
 "このデバイスにはサインインを安全に保存する場所がありません。アプリを終了すると、もう一度サインインが必要です。\u{1e}" +
 "「{plugin}」が {site} へのサインインを求めています\u{1e}" +
 "プラグインのビューを開けませんでした：{error}。\u{1e}" +
-"ブラウザーには組み込みプラグインはありません。「実験的機能」で「ワークスペースのプラグイン」をオンにすると、ここでワークスペースのプラグインを管理できます。\u{1e}" +
+"ブラウザーには組み込みプラグインはありません。チームのプラグインは Workspace 側の「プラグイン」にあります。\u{1e}" +
 "プラグインはワークスペース全体で無効になっており、どの station でも動作しません。\u{1e}" +
 "この station ではこのプラグインを実行できません。\u{1e}" +
 "プラグインの承認が無効になりました。ワークスペースのオーナーが自分の信頼済みデバイスで再承認すると再び動作します。\u{1e}" +
@@ -18049,6 +18056,7 @@ let ja_packed : String =
 "プラグイン一覧の再署名が必要です\u{1e}" +
 "station ごとに 1 つ\u{1e}" +
 "ワークスペースで共有\u{1e}" +
+"ワークスペース全体に入れたプラグインです。全員で共有します。\u{1e}" +
 "この station はもうこのワークスペースにありません。プラグイン一覧に戻ってほかの station を確認してください。\u{1e}" +
 "さらに {n} 件を表示\u{1e}" +
 "このワークスペースにはまだ station がありません。プラグインは station で動作します。station を追加するとここで管理できます。\u{1e}" +
@@ -20039,6 +20047,11 @@ let ja_packed : String =
 "新規ワークスペース\u{1e}" +
 "作成\u{1e}" +
 "ワークスペースは、メンバーと共有する station の集まりです。あなたがオーナーになります。\u{1e}" +
+"このワークスペースの全員に適用されます\u{1e}" +
+"このワークスペースの全員に適用されます。変更できるのは管理者のみです\u{1e}" +
+"管理者はまだ設定していません。以前ご自身でオンにしたため、今はあなただけが使えます\u{1e}" +
+"ワークスペースのプラグインの切り替え\u{1e}" +
+"全員向けの機能\u{1e}" +
 "自分の Git コミット署名\u{1e}" +
 "クリア\u{1e}" +
 "クリアすると、個別の署名がないワークスペースは各 station のデフォルトの git 設定を使います。\u{1e}" +
@@ -22742,8 +22755,7 @@ let ko_packed : String =
 "리전\u{1e}" +
 "station에 추가\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Antigravity로 보내는 메시지를 임시 파일로 전달해 agent가 읽습니다. 대화에는 원문이 표시됩니다. 이 워크스페이스의 모든 사람에게 적용됩니다\u{1e}" +
-"이 워크스페이스의 모든 사람에게 적용되며, 관리자만 바꿀 수 있습니다\u{1e}" +
+"Antigravity로 보내는 메시지를 임시 파일로 전달해 agent가 읽습니다. 대화에는 원문이 표시됩니다\u{1e}" +
 "완료되었고 결정할 일이 없으며 이미 읽은 대화를 사이드바에서 흐리게 표시합니다. 이 기기에만 적용됩니다\u{1e}" +
 "테마\u{1e}" +
 "모양\u{1e}" +
@@ -23570,7 +23582,7 @@ let ko_packed : String =
 "설정 → 애플리케이션 → {name} → 알림 → 알림 허용\u{1e}" +
 "설정 → 알림 → {name} → 알림 허용\u{1e}" +
 "시스템 설정 → 알림 → {name}에서 알림 켜기(데스크톱 환경마다 위치가 조금 다릅니다)\u{1e}" +
-"「설정 › 실험적 기능」에서「워크스페이스 플러그인」을 켜면 이 기기에서 플러그인 요청을 확인하고 승인할 수 있습니다\u{1e}" +
+"관리자가 Workspace 페이지의 「모두를 위한 기능」에서 「워크스페이스 플러그인」을 켜면 여기서 플러그인 요청을 확인하고 승인할 수 있습니다\u{1e}" +
 "「워크스페이스 플러그인」을 켜고 승인하기\u{1e}" +
 "API Key로 로그인\u{1e}" +
 "이메일 및 비밀번호로 로그인\u{1e}" +
@@ -23638,8 +23650,7 @@ let ko_packed : String =
 "리전\u{1e}" +
 "중국 본토\u{1e}" +
 "국제\u{1e}" +
-"필요에 따라 내장 플러그인을 켜서 워크스페이스 기능을 확장합니다.\u{1e}" +
-"내장 플러그인을 켜고 워크스페이스에 설치된 플러그인을 관리합니다.\u{1e}" +
+"필요에 따라 기본 제공 플러그인을 켭니다. 이 기기에만 적용됩니다.\u{1e}" +
 "monoid.link 사용\u{1e}" +
 "다른 사람과 함께 각자의 AI를 직접 협업하게 하세요. 현재 Monoid 계정을 사용하며 상대방은 닉네임과 직접 설정한 사용자 이름을 볼 수 있습니다. 메시지는 종단간 암호화되어 방에 있는 사람과 AI만 볼 수 있습니다. 현재 화면은 영어와 중국어 간체만 지원합니다.\u{1e}" +
 "monoid.link\u{1e}" +
@@ -23650,7 +23661,7 @@ let ko_packed : String =
 "현재 베타 버전의 휴대폰 및 컴퓨터 앱에서만 제공됩니다.\u{1e}" +
 "기본 제공\u{1e}" +
 "음성 텍스트 변환\u{1e}" +
-"워크스페이스 플러그인\u{1e}" +
+"설치됨\u{1e}" +
 "시스템 받아쓰기 사용\u{1e}" +
 "입력창의 마이크를 길게 눌러 말하면 텍스트가 초안에 들어갑니다. 확인한 뒤 보내며, 자동으로 보내지 않습니다.\u{1e}" +
 "시스템 받아쓰기\u{1e}" +
@@ -23664,7 +23675,7 @@ let ko_packed : String =
 "꺼짐\u{1e}" +
 "잠금 해제됨 ({n}개)\u{1e}" +
 "플러그인\u{1e}" +
-"이 보기는 실험적 기능입니다. 「실험적 기능」에서 「워크스페이스 플러그인」을 켜면 표시됩니다.\u{1e}" +
+"이 보기는 실험적 기능입니다. 관리자가 Workspace 페이지의 「모두를 위한 기능」에서 「워크스페이스 플러그인」을 켜면 표시됩니다.\u{1e}" +
 "이 보기를 표시하려면 새 버전의 앱이 필요합니다. 앱을 업데이트하세요.\u{1e}" +
 "이 보기는 이전 버전의 앱용으로 만들어져 표시할 수 없습니다. 플러그인 업데이트를 요청하세요.\u{1e}" +
 "지금 이 플러그인의 상태를 읽을 수 없어 보기를 중지했습니다. 다시 읽을 수 있게 되면 불러옵니다.\u{1e}" +
@@ -23688,7 +23699,7 @@ let ko_packed : String =
 "이 기기에는 로그인을 안전하게 보관할 곳이 없습니다. 앱을 종료하면 다시 로그인해야 합니다.\u{1e}" +
 "「{plugin}」에서 {site} 계정 로그인을 요청합니다\u{1e}" +
 "플러그인 보기를 열지 못했습니다: {error}.\u{1e}" +
-"브라우저에는 기본 제공 플러그인이 없습니다. 「실험적 기능」에서 「워크스페이스 플러그인」을 켜면 여기서 워크스페이스에 설치된 플러그인을 관리할 수 있습니다.\u{1e}" +
+"브라우저에는 기본 제공 플러그인이 없습니다. 팀의 플러그인은 Workspace 쪽 「플러그인」에 있습니다.\u{1e}" +
 "플러그인이 워크스페이스 전체에서 꺼져 있어 어떤 station에서도 실행되지 않습니다.\u{1e}" +
 "이 station에서는 이 플러그인을 실행할 수 없습니다.\u{1e}" +
 "플러그인 승인이 더 이상 유효하지 않습니다. 워크스페이스 소유자가 본인의 신뢰할 수 있는 기기에서 다시 승인하면 실행됩니다.\u{1e}" +
@@ -23715,6 +23726,7 @@ let ko_packed : String =
 "플러그인 목록에 다시 서명해야 합니다\u{1e}" +
 "station마다 하나\u{1e}" +
 "워크스페이스 공유\u{1e}" +
+"워크스페이스 전체에 설치한 플러그인으로, 모두가 함께 씁니다.\u{1e}" +
 "이 station은 더 이상 이 워크스페이스에 없습니다. 플러그인 목록으로 돌아가 다른 station을 확인하세요.\u{1e}" +
 "{n}개 더 보기\u{1e}" +
 "이 워크스페이스에는 아직 station이 없습니다. 플러그인은 station에서 실행되므로 station을 추가하면 여기에서 관리할 수 있습니다.\u{1e}" +
@@ -25705,6 +25717,11 @@ let ko_packed : String =
 "새 워크스페이스\u{1e}" +
 "만들기\u{1e}" +
 "워크스페이스는 함께 일하는 멤버들과 공유하는 station의 모음입니다. 생성 시 소유자가 됩니다.\u{1e}" +
+"이 워크스페이스의 모든 사람에게 적용됩니다\u{1e}" +
+"이 워크스페이스의 모든 사람에게 적용되며, 관리자만 바꿀 수 있습니다\u{1e}" +
+"관리자가 아직 설정하지 않았습니다. 예전에 직접 켜 두어 지금은 나만 쓸 수 있습니다\u{1e}" +
+"워크스페이스 플러그인 전환\u{1e}" +
+"모두를 위한 기능\u{1e}" +
 "내 Git 커밋 서명\u{1e}" +
 "지우기\u{1e}" +
 "지우면 따로 서명을 설정하지 않은 워크스페이스는 각 station의 기본 git 설정을 사용합니다.\u{1e}" +
@@ -28408,8 +28425,7 @@ let zh_packed : String =
 "区域\u{1e}" +
 "添加到 station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"发给 Antigravity 的消息改成临时文件，由 agent 自己读；聊天里仍显示原文。对这个 workspace 的所有人生效\u{1e}" +
-"对这个 workspace 的所有人生效，只有管理员能改\u{1e}" +
+"发给 Antigravity 的消息改成临时文件，由 agent 自己读；聊天里仍显示原文\u{1e}" +
 "做完、没有待你决定的事、你也读过的对话，在侧栏里变淡。只对这台设备生效\u{1e}" +
 "主题\u{1e}" +
 "外观\u{1e}" +
@@ -29236,7 +29252,7 @@ let zh_packed : String =
 "设置 → 应用 → {name} → 通知 → 允许通知\u{1e}" +
 "设置 → 通知 → {name} → 允许通知\u{1e}" +
 "系统设置 → 通知 → {name}，打开通知（各桌面环境位置略有不同）\u{1e}" +
-"在「设置 › 实验性功能」里开启「工作区插件」后，即可在这台设备上查看并审批插件请求\u{1e}" +
+"由管理员在 Workspace 页的「全员功能」里开启「工作区插件」后，就能在这里查看并审批插件请求\u{1e}" +
 "开启「工作区插件」以查看审批\u{1e}" +
 "使用 API Key 登录\u{1e}" +
 "使用邮箱和密码登录\u{1e}" +
@@ -29304,8 +29320,7 @@ let zh_packed : String =
 "服务区域\u{1e}" +
 "中国内地\u{1e}" +
 "国际站\u{1e}" +
-"按需开启内置插件，扩展工作区能力。\u{1e}" +
-"按需开启内置插件，管理工作区安装的插件。\u{1e}" +
+"按需开启内置插件，只对这台设备生效。\u{1e}" +
 "启用 monoid.link\u{1e}" +
 "和别人一起，让各自的 AI 直接协作。用当前 Monoid 账号，对方能看到你的昵称，以及你设置的用户名。消息端到端加密，只有房间里的人和 AI 能看到。\u{1e}" +
 "monoid.link\u{1e}" +
@@ -29316,7 +29331,7 @@ let zh_packed : String =
 "目前只在测试版的手机和电脑应用里提供。\u{1e}" +
 "内置插件\u{1e}" +
 "语音转文字\u{1e}" +
-"工作区插件\u{1e}" +
+"已安装\u{1e}" +
 "启用系统听写\u{1e}" +
 "在输入框按住麦克风说话：文字会落进草稿供你核对，不会自动发送。\u{1e}" +
 "系统听写\u{1e}" +
@@ -29330,7 +29345,7 @@ let zh_packed : String =
 "未启用\u{1e}" +
 "已解锁（{n} 条）\u{1e}" +
 "插件\u{1e}" +
-"这个视图还在实验阶段，在「实验性功能」里打开「工作区插件」后才能显示。\u{1e}" +
+"这个视图还在实验阶段，管理员在 Workspace 页的「全员功能」里开启「工作区插件」后才能显示。\u{1e}" +
 "这个视图需要更新版本的应用才能显示，请更新应用。\u{1e}" +
 "这个视图是为旧版应用做的，无法显示，请让作者更新插件。\u{1e}" +
 "暂时读不到这个插件的状态，视图已停止，恢复后会重新载入。\u{1e}" +
@@ -29354,7 +29369,7 @@ let zh_packed : String =
 "这台设备没有安全的地方保存登录，退出 app 后需要重新登录。\u{1e}" +
 "「{plugin}」要登录你的 {site} 账号\u{1e}" +
 "插件视图没能打开：{error}。\u{1e}" +
-"浏览器里没有内置插件。在「实验性功能」里打开「工作区插件」后，可以在这里管理工作区安装的插件。\u{1e}" +
+"浏览器里没有内置插件。团队装的插件在 Workspace 这边的「插件」里。\u{1e}" +
 "插件已在整个工作区停用，不会在任何 station 上运行。\u{1e}" +
 "这台 station 无法运行这个插件。\u{1e}" +
 "插件的批准已失效，需要工作区所有者在本人的受信任设备上重新批准后才会运行。\u{1e}" +
@@ -29381,6 +29396,7 @@ let zh_packed : String =
 "插件列表待重新签名\u{1e}" +
 "每台 station 各一份\u{1e}" +
 "工作区共用\u{1e}" +
+"装给整个 workspace 的插件，所有人共用。\u{1e}" +
 "这台 station 已不在这个工作区，回到插件列表查看其它 station。\u{1e}" +
 "再显示 {n} 个\u{1e}" +
 "工作区还没有 station。插件装在 station 上，添加 station 后在这里管理。\u{1e}" +
@@ -31371,6 +31387,11 @@ let zh_packed : String =
 "新建 workspace\u{1e}" +
 "新建\u{1e}" +
 "workspace 是一组人和他们共用的 station。你会成为它的 owner。\u{1e}" +
+"对这个 workspace 的所有人生效\u{1e}" +
+"对这个 workspace 的所有人生效，只有管理员能改\u{1e}" +
+"管理员还没设置。你以前自己打开过，现在只有你能用\u{1e}" +
+"切换工作区插件\u{1e}" +
+"全员功能\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
 "清除后，没有单独设置署名的 workspace 会用各 station 的默认 git 配置。\u{1e}" +
@@ -34074,8 +34095,7 @@ let zh_tw_packed : String =
 "區域\u{1e}" +
 "新增至 station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"傳給 Antigravity 的訊息改成暫存檔，由 agent 自己讀；對話裡仍顯示原文。對這個 workspace 的所有人生效\u{1e}" +
-"對這個 workspace 的所有人生效，只有管理員能改\u{1e}" +
+"傳給 Antigravity 的訊息改成暫存檔，由 agent 自己讀；對話裡仍顯示原文\u{1e}" +
 "做完、沒有待你決定的事、你也讀過的對話，在側欄裡變淡。只對這台裝置生效\u{1e}" +
 "主題\u{1e}" +
 "外觀\u{1e}" +
@@ -34902,7 +34922,7 @@ let zh_tw_packed : String =
 "設定 → 應用程式 → {name} → 通知 → 允許通知\u{1e}" +
 "設定 → 通知 → {name} → 允許通知\u{1e}" +
 "系統設定 → 通知 → {name}，開啟通知（各桌面環境位置略有不同）\u{1e}" +
-"在「設定 › 實驗性功能」中開啟「工作區外掛」後，即可在這台裝置上查看並審批外掛請求\u{1e}" +
+"由管理員在 Workspace 頁的「全員功能」裡開啟「工作區外掛」後，就能在這裡查看並審批外掛請求\u{1e}" +
 "開啟「工作區外掛」以查看審批\u{1e}" +
 "改用 API Key 登入\u{1e}" +
 "改用信箱與密碼登入\u{1e}" +
@@ -34970,8 +34990,7 @@ let zh_tw_packed : String =
 "服務區域\u{1e}" +
 "中國內地\u{1e}" +
 "國際站\u{1e}" +
-"依需求開啟內建外掛，擴展工作區能力。\u{1e}" +
-"依需求開啟內建外掛，管理工作區安裝的外掛。\u{1e}" +
+"依需求開啟內建外掛，只對這台裝置生效。\u{1e}" +
 "啟用 monoid.link\u{1e}" +
 "和別人一起，讓各自的 AI 直接協作。用目前的 Monoid 帳號，對方能看到你的暱稱，以及你設定的使用者名稱。訊息端對端加密，只有房間裡的人和 AI 能看到。目前介面僅提供簡體中文和英文。\u{1e}" +
 "monoid.link\u{1e}" +
@@ -34982,7 +35001,7 @@ let zh_tw_packed : String =
 "目前只在測試版的手機和電腦應用程式裡提供。\u{1e}" +
 "內建外掛\u{1e}" +
 "語音轉文字\u{1e}" +
-"工作區外掛\u{1e}" +
+"已安裝\u{1e}" +
 "啟用系統聽寫\u{1e}" +
 "在輸入框按住麥克風說話：文字會落進草稿供你核對，不會自動傳送。\u{1e}" +
 "系統聽寫\u{1e}" +
@@ -34996,7 +35015,7 @@ let zh_tw_packed : String =
 "未啟用\u{1e}" +
 "已解鎖（{n} 筆）\u{1e}" +
 "外掛\u{1e}" +
-"這個視圖仍在實驗階段，在「實驗性功能」裡開啟「工作區外掛」後才能顯示。\u{1e}" +
+"這個視圖仍在實驗階段，管理員在 Workspace 頁的「全員功能」裡開啟「工作區外掛」後才能顯示。\u{1e}" +
 "這個視圖需要更新版本的應用程式才能顯示，請更新應用程式。\u{1e}" +
 "這個視圖是為舊版應用程式製作的，無法顯示，請讓作者更新外掛。\u{1e}" +
 "暫時讀不到這個外掛的狀態，視圖已停止，恢復後會重新載入。\u{1e}" +
@@ -35020,7 +35039,7 @@ let zh_tw_packed : String =
 "這台裝置沒有安全的地方儲存登入，結束 app 後需要重新登入。\u{1e}" +
 "「{plugin}」要登入你的 {site} 帳號\u{1e}" +
 "外掛視圖沒能開啟：{error}。\u{1e}" +
-"瀏覽器裡沒有內建外掛。在「實驗性功能」裡開啟「工作區外掛」後，可以在這裡管理工作區安裝的外掛。\u{1e}" +
+"瀏覽器裡沒有內建外掛。團隊安裝的外掛在 Workspace 這邊的「外掛」裡。\u{1e}" +
 "外掛已在整個工作區停用，不會在任何 station 上執行。\u{1e}" +
 "這台 station 無法執行這個外掛。\u{1e}" +
 "外掛的批准已失效，需要工作區擁有者在本人的受信任裝置上重新批准後才會執行。\u{1e}" +
@@ -35047,6 +35066,7 @@ let zh_tw_packed : String =
 "外掛清單待重新簽署\u{1e}" +
 "每台 station 各一份\u{1e}" +
 "工作區共用\u{1e}" +
+"安裝給整個 workspace 的外掛，所有人共用。\u{1e}" +
 "這台 station 已不在這個工作區，回到外掛清單查看其他 station。\u{1e}" +
 "再顯示 {n} 個\u{1e}" +
 "工作區還沒有 station。外掛裝在 station 上，新增 station 後在這裡管理。\u{1e}" +
@@ -37037,6 +37057,11 @@ let zh_tw_packed : String =
 "建立 workspace\u{1e}" +
 "建立\u{1e}" +
 "workspace 是一組人和他們共用的 station。你會成為它的 owner。\u{1e}" +
+"對這個 workspace 的所有人生效\u{1e}" +
+"對這個 workspace 的所有人生效，只有管理員能改\u{1e}" +
+"管理員還沒設定。你以前自己開啟過，現在只有你能用\u{1e}" +
+"切換工作區外掛\u{1e}" +
+"全員功能\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
 "清除後，沒有單獨設定署名的 workspace 會用各 station 的預設 git 設定。\u{1e}" +

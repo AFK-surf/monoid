@@ -10,9 +10,9 @@ import "view"
 
 // 设置 › 插件: the built-in plugins (Bitwarden on native apps, off by default, external vault credentials kept here), the
 // ways of hearing speech built in under 语音转文字 (the system's dictation where the device has one; on native apps the
-// cloud speech-to-text providers run on this device, plugin_builtin_speech.pion; each off by default), and under them the
-// workspace's own plugins (plugin_workspace.pion, a speech-to-text one's voice input plugin_workspace_speech.pion), each
-// with its page.
+// cloud speech-to-text providers run on this device, plugin_builtin_speech.pion; each off by default), each with its page.
+// The workspace's own plugins have a page of theirs, under Workspace (plugin_workspace.pion's ws_plugins_node, a
+// speech-to-text one's voice input plugin_workspace_speech.pion).
 
 ///|
 /// Concise status label for the Bitwarden plugin from the `passwords` topic value.
@@ -70,14 +70,11 @@ fn bw_display_host(url : String) -> String {
 }
 
 ///|
-/// The plugins' page (`设置 › 插件`): the built-in ones (Bitwarden on a machine, the system's dictation where the
-/// device has one), and the workspace's own under them while 实验性功能's `plugins` is on (off by default: then this
-/// page is the built-in ones alone and reads nothing of the workspace's plugins).
+/// The plugins' page (`设置 › 插件`): the built-in ones, this device's own (Bitwarden on a machine, the system's dictation
+/// where the device has one); nothing of the workspace's plugins, which are on a page of theirs (ws_plugins_node).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let theirs = workspace_plugins(core, here)
-  let on = fn() { settings::experimental_on(core, "plugins") }
   let bitwarden_row = fn(g : view::View) {
     sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
       r.icon("shield-check")
@@ -141,19 +138,13 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
     }
   }
   let speech_any = dictation || cloud
-  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() {
-    if on() {
-      sf::t("web-pages.plugins.leadWorkspace")
-    } else {
-      sf::t("web-pages.plugins.lead")
-    }
-  }, fn() {
-    // (a browser's: the system's dictation where it has one and the workspace's own, Bitwarden's CLI being a machine's)
-    // (and with workspace plugins off and no dictation, a browser has none: said where they are turned on)
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.lead") }, fn() {
+    // (a browser's: the system's dictation where it has one, Bitwarden's CLI being a machine's; with none, it is said
+    // where the workspace's are)
     let out : Array[String] = []
     if ui::platform() != 4 {
       // (Bitwarden alone: its row with no section of its own over it)
-      if speech_any || on() {
+      if speech_any {
         out.push("builtin")
       } else {
         out.push("builtin-bare")
@@ -162,9 +153,7 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
     if speech_any {
       out.push("speech")
     }
-    if on() {
-      out.push("ws-group")
-    } else if out.is_empty() {
+    if out.is_empty() {
       out.push("web-off")
     }
     out
@@ -174,9 +163,8 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
       "web-off" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.webOff") }, loc="src/sfpages/plugins.pion@stillfail")
       "builtin" =>
       sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, builtin_rows, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
-      "speech" =>
+      _ =>
       sf::section_node(b, fn() { sf::t("web-pages.plugins.section.speech") }, fn(s) { sf::group_node(s, speech_rows, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
-      _ => workspace_plugins_block_node(b, core, here, theirs, key)
     }
   })
 }

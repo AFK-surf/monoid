@@ -453,10 +453,22 @@ test "share_records presets goneKept stars drafts and progress" {
   assert(d_trimmed.get("d1").is_some() && d_trimmed.get("d2").is_some())
   assert(d_trimmed.get("g1").is_none() && d_trimmed.get("g2").is_some())
 
-  let ws_a = WorkspaceSettings::{ agy_file_input: true, rev: 1796223000000L, at: 1796223000000L }
-  let ws_b = WorkspaceSettings::{ agy_file_input: false, rev: 1796223000001L, at: 1796223000001L }
+  let ws_a = WorkspaceSettings::{ agy_file_input: true, rev: 1796223000000L, at: 1796223000000L, features: [] }
+  let ws_b = WorkspaceSettings::{ agy_file_input: false, rev: 1796223000001L, at: 1796223000001L, features: [] }
   let ws_win = newer_workspace_settings(ws_a, ws_b)
   assert(ws_win.rev == 1796223000001L && !ws_win.agy_file_input)
+  // (a feature is settled by its own rev: a record of a core from before, newer but without it, takes none away)
+  let on = WorkspaceFeature::{ id: "plugins", on: true, rev: 5L, at: 5L }
+  let off = WorkspaceFeature::{ id: "plugins", on: false, rev: 6L, at: 6L }
+  let other = WorkspaceFeature::{ id: "board", on: true, rev: 1L, at: 1L }
+  let ws_f = WorkspaceSettings::{ agy_file_input: true, rev: 3L, at: 3L, features: [on] }
+  for w in [newer_workspace_settings(ws_f, ws_b), newer_workspace_settings(ws_b, ws_f)] {
+    assert(!w.agy_file_input && w.features.length() == 1 && w.features[0].on)
+  }
+  let ws_g = WorkspaceSettings::{ agy_file_input: false, rev: 2L, at: 2L, features: [other, off] }
+  for w in [newer_workspace_settings(ws_f, ws_g), newer_workspace_settings(ws_g, ws_f)] {
+    assert(w.agy_file_input && w.features.length() == 2 && w.features[0].id == "board" && w.features[1].rev == 6L && !w.features[1].on)
+  }
 }
 
 // =========================================================================
