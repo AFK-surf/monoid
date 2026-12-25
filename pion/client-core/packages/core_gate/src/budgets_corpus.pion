@@ -99,6 +99,8 @@ fn ba_change_limit(name : String) -> Int {
     "notices/card" => 16
     "longJobs/job" => 16
     "resources/sample" => 8
+    // Normalized to `CoreEvent::Value` + `diff_keyed` on JSON wires (`Slice1Router::wire_view`).
+    "history/step" => 4
     // (made whole each time, as the views `core_bus::is_view_topic` names are)
     "archive/archived" => 24
     "archive/down" => 24

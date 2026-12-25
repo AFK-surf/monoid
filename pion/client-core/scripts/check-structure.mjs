@@ -379,7 +379,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 const R22_UNTYPED_MOST = 91;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 6;
+const R22_BRIDGE_MOST = 5;
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";

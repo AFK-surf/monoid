@@ -192,9 +192,6 @@ pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev :
   if self.try_sub_event_sink_with_gen(topic, ev, gen) {
     return
   }
-  let ev = if topic.name == "history" && ev is protocol::CoreEvent::Value(id, v, b) {
-    protocol::CoreEvent::Value(id, materialize_raw_md_history(v, self.md_store.trees()), b)
-  } else { ev }
   match self.event_sink {
     Some(sink) => if sink(ev, Some(gen)) { return }
     None => ()

@@ -149,7 +149,7 @@ fn es_slack_id(user : String) -> String {
 pub fn ThreadPlaces::elsewhere(self : ThreadPlaces, to : String, lang : String) -> base_codec::Json {
   if to == "" { return base_codec::Json::Null }
   match self.place(to, None, lang) {
-    base_codec::Json::Null => {
+    None => {
       let slash = to.index_of("/")
       let channel = if slash < 0 { to } else { to.slice(0, slash) }
       let named = self.find(channel, None)
@@ -157,7 +157,13 @@ pub fn ThreadPlaces::elsewhere(self : ThreadPlaces, to : String, lang : String) 
       let name = place_name(surface, channel, hw_str(named, "channelName").unwrap_or(""), lang).unwrap_or("#" + channel)
       base_codec::json_obj([("name", base_codec::json_str(name)), ("surface", base_codec::json_str(es_place_kind(surface, channel)))])
     }
-    p => p
+    Some(p) => {
+      let fs : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(p.name)), ("surface", base_codec::json_str(p.surface))]
+      if p.session is Some(s) { fs.push(("session", base_codec::json_str(s))) }
+      if p.url is Some(u) { fs.push(("url", base_codec::json_str(u))) }
+      if p.app is Some(a) { fs.push(("app", base_codec::json_str(a))) }
+      base_codec::json_obj(fs)
+    }
   }
 }
 
