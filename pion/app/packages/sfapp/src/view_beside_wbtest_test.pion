@@ -70,9 +70,20 @@ fn chat_picture(t : ui::Tester) -> (Double, Double) {
       most = p
     }
   }
-  // (the floating composer and its snow ledge reach 12 pt above the composer's top edge: keep the point clear of both)
-  let limit = match sfpages::composer_node_shown(t.time()) {
-    Some((_, cy, _, _)) => cy - 16.0
+  // Derive the composer occlusion ceiling from `t`'s own window semantics (never process-global composer_nodes):
+  // multiline composer_box_node puts `sf::composer_pad` (8 pt) + `words` top padding (8 pt) above `.TextField`,
+  // and the snow ledge grab zone (`ws_grab_up`) reaches 12 pt above the composer's top edge (+ 4 pt margin = 32 pt).
+  let mut composer_field_y : Option[Double] = Option::None
+  for f in t.all(.TextField) {
+    if !f.hidden && f.rect.2 > 0.0 && f.rect.3 > 0.0 && f.rect.0 <= most.0 && most.0 <= f.rect.0 + f.rect.2 {
+      composer_field_y = match composer_field_y {
+        Some(y) if y >= f.rect.1 => Some(y)
+        _ => Some(f.rect.1)
+      }
+    }
+  }
+  let limit = match composer_field_y {
+    Some(fy) => fy - (sf::composer_pad + 24.0)
     Option::None => most.1 + 1.0
   }
   if most.1 >= limit {
