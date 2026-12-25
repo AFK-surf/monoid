@@ -1032,8 +1032,8 @@ function admission(m: Members, device: string): Admit {
       if (m.served === undefined || conn.handed === undefined) return;
       if (gone) return m.served.viewer(conn.handed, null);
       const viewer = { ...current.viewer, home: m.cloud.home() === current.viewer.workspace };
-      // (who asks is remembered by name as the admin API remembers them: Admin.handle, which its requests skip)
-      if (viewer.name !== "") m.admin.readers.names.set(viewer.email, viewer.name);
+      // (who asks is remembered as the admin API remembers them: Admin.handle, which its requests skip)
+      m.admin.saw(viewer);
       // (told again as the state changes, `gone` on every change of the cloud's and the person logs': so the floor
       // rises the moment the root's person goes out, and falls as she is back under `~root`)
       const floor = movedFloor(m.cloud, viewer.workspace);

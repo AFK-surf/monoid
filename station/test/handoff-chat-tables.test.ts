@@ -32,7 +32,7 @@ const CHAT_LEFT = [
 /// The station's own (accounts, jobs, mesh, cloud, connects, people's settings) and what its builders make again of
 /// the rows above (indexes, counts, `_meta`/`_replaced` bookkeeping): never a chat's to carry.
 const STATION_LOCAL = [
-  "_project_index_meta", "active_other_jobs", "active_other_replaced", "active_thread_index", "active_thread_tags",
+  "_project_index_meta", "account_emails", "active_other_jobs", "active_other_replaced", "active_thread_index", "active_thread_tags",
   "active_watch_jobs", "agent_writers", "agent_writers_letters_meta", "agent_writers_said_meta",
   "archive_keep_replaced", "archive_keep_rows", "archive_last_guard", "archive_last_meta", "archive_mark_meta",
   "archive_pin_replaced", "archive_pin_rows", "bindings", "board_drafts", "card_post_changed", "card_post_meta",

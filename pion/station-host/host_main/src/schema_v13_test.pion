@@ -315,6 +315,7 @@ fn v13_legacy_baseline_ddl() -> String {
     "CREATE TABLE IF NOT EXISTS model_stars ( ws TEXT NOT NULL, sub TEXT NOT NULL, stars TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS progress_prefs ( ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS inbox_state ( ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
+    "CREATE TABLE IF NOT EXISTS account_emails ( ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (ws, sub, email)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS workspace_settings ( ws TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS scheduling_policy ( ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS preset_projects ( workspace TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, meta TEXT, PRIMARY KEY (workspace, sub))",
@@ -666,7 +667,7 @@ test "v13 reopen repairs each missing index even when its table exists" (w : Wor
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-v13-reopen-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".sqlite"
   debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create store")
-  let tables = ["thread_mentions", "session_compactions", "signin_asks", "moved_in_sessions", "cut_off_let_be", "cap_admitted", "profile_spent", "inbox_state", "sidebar_orders", "kept_sends", "session_read_back", "session_stations", "station_home_ws", "turn_sync_seq", "turn_sync_seq_meta"]
+  let tables = ["thread_mentions", "session_compactions", "signin_asks", "moved_in_sessions", "cut_off_let_be", "cap_admitted", "profile_spent", "inbox_state", "account_emails", "sidebar_orders", "kept_sends", "session_read_back", "session_stations", "station_home_ws", "turn_sync_seq", "turn_sync_seq_meta"]
   let indexes = ["kept_sends_at", "profile_spent_until", "signin_asks_by_session", "turn_sync_seq_thread", "turn_sync_seq_session", "turn_sync_seq_hist"]
   for missing in ["kept_sends_at", "profile_spent_until", "signin_asks_by_session", ""] {
     if missing != "" {

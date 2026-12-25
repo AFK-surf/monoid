@@ -1,0 +1,64 @@
+import "base_codec"
+import "host_mesh"
+import "host_vault"
+import "jscase"
+import "sql_db"
+
+// The emails each account came with here (`account_emails`, station `store/account-emails.ts`): kept though the
+// account's email changes, so what is kept by an email alone can be told whose it was. Only kept: nothing reads it yet.
+// The vault's `vault_plain_emails` is another record: there an email not seen before is what takes an account's library
+// along, so noting one as a member merely connects would leave the library behind; nor does it say when.
+
+// A pair seen again within this long is not written again.
+let ACCOUNT_EMAIL_AGAIN_MS : Int64 = 3600000L
+// One that could not be written is tried again after this long, with the member's next request.
+let ACCOUNT_EMAIL_RETRY_MS : Int64 = 60000L
+
+struct AccountEmails {
+  // When each (workspace, account, email) is written next.
+  next : Map[String, Int64]
+  // Whether what the mesh saw before (`seen-devices.json`, which lets go of a device after a month) was taken.
+  mut taken : Bool
+}
+
+fn AccountEmails::new() -> AccountEmails { AccountEmails::{ next: Map::new(), taken: false } }
+
+// (a time of 0 is one not known, as the mesh keeps an email an account had before: it takes the place of none)
+fn keep_account_email(db : sql_db::Db, ws : String, sub : String, email : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let n = base_codec::json_int64(at)
+  let _ = db.run(
+    "INSERT INTO account_emails(ws,sub,email,first_at,last_at) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(ws,sub,email) DO UPDATE SET first_at=CASE WHEN first_at=0 OR excluded.first_at=0 THEN first_at ELSE MIN(first_at,excluded.first_at) END,last_at=MAX(last_at,excluded.last_at)",
+    [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(email), n],
+  )?
+  Ok(())
+}
+
+// Whether `sub` in `ws` names an account: the app beside the station signs in to none, and an address is no account's id.
+fn names_account(ws : String, sub : String, email : String) -> Bool {
+  ws != "" && ws != host_mesh::LOCAL_WORKSPACE && sub != "" && !sub.contains("@") && email != ""
+}
+
+// Takes what the mesh saw before, once a process; a file or store that cannot be read or written now is tried again as
+// a member comes with an email not kept yet.
+fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String) -> Unit {
+  if self.taken { return () }
+  let seen = match host_vault::seen_accounts(data) { Ok(s) => s; Err(_) => return () }
+  let kept = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for r in seen.rows {
+      if names_account(r.ws, r.sub, r.email) { keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)? }
+    }
+    Ok(())
+  })
+  self.taken = kept.is_ok()
+}
+
+// Member `viewer` asks something, by a way whose credential was checked (straight or through a hub).
+fn AccountEmails::came(self : AccountEmails, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now : Int64) -> Unit {
+  let email = jscase::lower(viewer.email.trim())
+  if !names_account(viewer.workspace, viewer.sub, email) { return () }
+  let key = viewer.workspace + "\u{0}" + viewer.sub + "\u{0}" + email
+  match self.next.get(key) { Some(at) if now < at => return (); _ => () }
+  self.take_seen(db, data)
+  let kept = keep_account_email(db, viewer.workspace, viewer.sub, email, now).is_ok()
+  self.next.set(key, now + (if kept { ACCOUNT_EMAIL_AGAIN_MS } else { ACCOUNT_EMAIL_RETRY_MS }))
+}

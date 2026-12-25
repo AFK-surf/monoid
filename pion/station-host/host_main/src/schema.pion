@@ -317,7 +317,7 @@ fn open_schema_db_detail(
         ("table", "signin_asks"), ("index", "signin_asks_by_session"),
         ("table", "moved_in_sessions"), ("table", "cut_off_let_be"), ("table", "cap_admitted"),
         ("table", "profile_spent"), ("index", "profile_spent_until"),
-        ("table", "inbox_state"), ("table", "sidebar_orders"),
+        ("table", "inbox_state"), ("table", "account_emails"), ("table", "sidebar_orders"),
         ("table", "kept_sends"), ("index", "kept_sends_at"),
         ("table", "session_read_back"), ("table", "session_stations"),
         ("table", "station_home_ws"), ("table", "turn_sync_seq"),
@@ -415,6 +415,9 @@ fn open_schema_db_detail(
       // (per-person inbox triage state (station_store core_ddl, host_sessions `inbox_state.pion`): on a store from before it)
       if !existing.contains("inbox_state") {
         let _ = db.exec(station_store::INBOX_STATE_DDL)
+      }
+      if !existing.contains("account_emails") {
+        let _ = db.exec(station_store::ACCOUNT_EMAILS_DDL)
       }
       if !existing.contains("sidebar_orders") {
         let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
