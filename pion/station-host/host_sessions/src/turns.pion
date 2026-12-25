@@ -447,8 +447,8 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     Dsh | Cursor | Copilot | Pi => {
       spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_bridge", fn() -> Unit {
         match run_bridge_runtime(w,move spec,prompt,stop,input) {
-          Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
-          Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
+          Ok(_) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,None,TurnFailKind::Other)) }
+          Err((kind,err)) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,Some(err),kind)) }
         }
       }) })
       return Ok(())
@@ -457,8 +457,8 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   }
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
     match run_child_typed(w,move spec,prompt,stop,input,profile_id~) {
-      Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
-      Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
+      Ok(_) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,None,TurnFailKind::Other)) }
+      Err((kind,err)) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,Some(err),kind)) }
     }
   }) })
   Ok(())

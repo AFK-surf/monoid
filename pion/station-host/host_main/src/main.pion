@@ -546,7 +546,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let al_unix_ready : Channel[Bool] = Channel::new(1)
   let failed = AtomicInt::new(0)
   let ready : Channel[Bool] = Channel::new(3)
-  let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
+  let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::with_lines(128, 512)
   let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; if let Some(ub) = mcp_unix_box { ub.release(w) }; if let Some(ab) = al_unix_box { ab.release(w) }; let _ = db.close(); return Err(e) } }
   let mcp_lane = host_sessions::McpLane::new()
   // (the store's changes the cloud archive's thread tells, kept for the sessions actor: never lost to its full mailbox)

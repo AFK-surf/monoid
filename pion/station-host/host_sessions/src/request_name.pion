@@ -136,7 +136,7 @@ fn request_name(req : Request) -> String {
     Request::SharedOfRead(_) => "SharedOfRead"
     Request::TimelineEnd(_, _) => "TimelineEnd"
     Request::SessionsOfRead(_) => "SessionsOfRead"
-    Request::LiveEvent(_, _) => "LiveEvent"
+    Request::LiveEvent(_, _) | Request::LiveText(_, _) => "LiveEvent"
     Request::Told(_, _, _, _) => "Told"
     Request::TellLive(_, _, _) => "TellLive"
     Request::RigsSnapshotDone(_, _) => "RigsSnapshotDone"
