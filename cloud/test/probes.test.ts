@@ -401,3 +401,135 @@ test("no silent relay asks Globalping nothing; a refused one has no lines", asyn
   assert.deepEqual(g.made.map((m) => m.locations), [HTTP_PROBE_LOCATIONS, HTTP_PROBE_LOCATIONS, HTTP_PROBE_LOCATIONS]);
   assert.deepEqual([...found.keys()], ["https://203.0.113.40"]);
 });
+
+test("probeRelays and probeRelaysHttp cancel unread bodies on non-ok Globalping POST and GET responses", async () => {
+  let cancelled = 0;
+  const unreadResponse = (status: number) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("error body"));
+        },
+        cancel() {
+          cancelled++;
+        },
+      }),
+      { status },
+    );
+
+  const scheduledFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { target: string };
+      if (body.target === "rate-limited.example") return unreadResponse(429);
+      return Response.json({ id: "m-ok", probesCount: 1 }, { status: 202 });
+    }
+    assert.equal(input, "https://api.globalping.io/v1/measurements/m-ok");
+    return unreadResponse(502);
+  };
+  const scheduled = await probeRelays(["https://rate-limited.example", "https://get-failed.example"], scheduledFetch, async () => {});
+  assert.equal(scheduled.size, 0);
+  assert.equal(cancelled, 2, "both non-ok POST and GET bodies in probeRelays must be cancelled");
+
+  const httpFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { target: string };
+      if (body.target === "rate-limited.example") return unreadResponse(429);
+      return Response.json({ id: "h-ok", probesCount: 2 }, { status: 202 });
+    }
+    assert.equal(input, "https://api.globalping.io/v1/measurements/h-ok");
+    return unreadResponse(503);
+  };
+  const httpFound = await probeRelaysHttp(["https://rate-limited.example", "https://get-failed.example"], httpFetch, async () => {});
+  assert.equal(httpFound.size, 0);
+  assert.equal(cancelled, 4, "both non-ok POST and GET bodies in probeRelaysHttp must be cancelled");
+});
+
+test("probeRelaysHttp enforces POST probesCount when GET omits it or reports 0, while keeping reachable results", async () => {
+  const probe = (country: string, city: string) => ({ country, state: null, city, asn: 4134, network: "Net" });
+  const failItem = (country: string, city: string) => ({
+    probe: probe(country, city),
+    result: { status: "failed", failureSource: "target", rawOutput: "connect ETIMEDOUT" },
+  });
+
+  const fetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { target: string };
+      return Response.json({ id: `h-${body.target}`, probesCount: 4 }, { status: 202 });
+    }
+    const target = input.split("/h-")[1]!;
+    if (target === "omitted-count.example") {
+      // GET omits probesCount and returns only 2 of 4 allocated probes -> must NOT settle as failed.
+      return Response.json({ id: "h-omitted-count.example", status: "finished", results: [failItem("CN", "Shanghai"), failItem("HK", "Hong Kong")] });
+    }
+    if (target === "zero-count.example") {
+      // GET reports invalid probesCount: 0 with only 1 of 4 allocated probes -> must NOT settle as failed.
+      return Response.json({ id: "h-zero-count.example", status: "finished", probesCount: 0, results: [failItem("CN", "Beijing")] });
+    }
+    // Partial results containing a reachable 200 MUST still settle so recovery works immediately.
+    return Response.json({
+      id: "h-reachable.example",
+      status: "finished",
+      results: [{ probe: probe("JP", "Tokyo"), result: { status: "finished", statusCode: 200, timings: { total: 45 } } }],
+    });
+  };
+
+  const found = await probeRelaysHttp(
+    ["https://omitted-count.example", "https://zero-count.example", "https://reachable.example"],
+    fetch,
+    async () => {},
+  );
+  assert.deepEqual([...found.keys()], ["https://reachable.example"]);
+});
+
+test("probeRelaysHttp rejects finished failure measurements with malformed dropped entries", async () => {
+  const fetch = async (_input: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") {
+      return Response.json({ id: "h-malformed" }, { status: 202 });
+    }
+    return Response.json({
+      id: "h-malformed",
+      status: "finished",
+      results: [
+        { probe: { country: "CN", state: null, city: "Shanghai", asn: 4134, network: "Chinanet" }, result: { status: "failed", failureSource: "target" } },
+        { probe: null, result: null },
+      ],
+    });
+  };
+  const found = await probeRelaysHttp(["https://malformed.example"], fetch, async () => {});
+  assert.equal(found.size, 0, "dropped malformed entries must not allow partial failures to settle");
+});
+
+test("probeRelays and probeRelaysHttp ignore empty or whitespace measurement IDs", async () => {
+  const scheduledPosts: unknown[] = [];
+  const scheduledGets: string[] = [];
+  const scheduledFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { target: string; locations: unknown };
+      scheduledPosts.push(body.locations);
+      if (body.target === "empty-id.example") return Response.json({ id: "" }, { status: 202 });
+      return Response.json({ id: "m-valid", probesCount: 1 }, { status: 202 });
+    }
+    scheduledGets.push(input);
+    return Response.json({
+      id: "m-valid",
+      status: "finished",
+      results: [{ probe: { country: "HK", state: null, city: "Hong Kong", asn: 9269, network: "HKBN" }, result: { status: "finished", statusCode: 200, timings: { total: 50, tcp: 20 } } }],
+    });
+  };
+  const scheduled = await probeRelays(["https://empty-id.example", "https://valid.example"], scheduledFetch, async () => {});
+  assert.deepEqual(scheduledPosts, [LOCATIONS, LOCATIONS], "empty id must not poison locations for subsequent relays");
+  assert.deepEqual(scheduledGets, ["https://api.globalping.io/v1/measurements/m-valid"]);
+  assert.deepEqual([...scheduled.keys()], ["https://valid.example"]);
+
+  let httpWaited = false;
+  const httpGets: string[] = [];
+  const httpFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") return Response.json({ id: "   ", probesCount: 2 }, { status: 202 });
+    httpGets.push(input);
+    return Response.json({ status: "finished", results: [] });
+  };
+  const httpFound = await probeRelaysHttp(["https://blank-id.example"], httpFetch, async () => void (httpWaited = true));
+  assert.equal(httpFound.size, 0);
+  assert.equal(httpWaited, false, "whitespace-only measurement ID must be ignored before waiting");
+  assert.deepEqual(httpGets, []);
+});
