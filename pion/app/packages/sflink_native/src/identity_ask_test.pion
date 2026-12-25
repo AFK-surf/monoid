@@ -1,0 +1,188 @@
+// The person's identity as monoid.link asks it of the app: who counts as signed in, what a refusal is told as, and the
+// app's own signing in going on to monoid.link's.
+
+import "codec"
+import "fs"
+import "link_runtime"
+import "link_ui"
+import "sf"
+import "sf_assets_native"
+import "sfapp"
+import "sfapp_assets_native"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+fn ida_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("monoid.link identity test failed: " + msg) }
+}
+
+fn ida_json(text : String) -> codec::Json {
+  match codec::parse_json(text) { Ok(j) => j, Err(_) => panic("not JSON: " + text) }
+}
+
+fn ida_said(res : link_ui::MonoidIdentityTokenResult) -> String {
+  match res {
+    link_ui::MonoidIdentityTokenResult::Ok(token) => token
+    link_ui::MonoidIdentityTokenResult::SignedOut => "sign in first"
+    link_ui::MonoidIdentityTokenResult::NetworkError(_) => "try again"
+  }
+}
+
+/// How many wait for an answer, and the last one's number.
+fn ida_waiting() -> (Int, Int) {
+  let mut said = (0, 0)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { said = (st.auth_book.entries.to_array().length(), st.auth_book.next_req_id - 1) })
+  said
+}
+
+/// An identity asked of the app once more, and taken by its UI thread.
+fn ida_asked_again(host : link_ui::LinkPluginHost) -> Unit {
+  (host.request_monoid_identity_token)("nonce-2", fn(_) { () })
+  handle_auth_post(identity_ask_body(ida_waiting().1, "nonce-2", false), None)
+}
+
+fn ida_frame() -> sfbase::MonoidLinkFrame {
+  sfbase::MonoidLinkFrame::{ is_mobile: false, top: fn() { 0.0 }, on_exit: fn() { () }, back_hook: fn() { fn(_) { () } } }
+}
+
+test "an account signed in is told to try again whatever the core refuses with, and only nobody signed in to sign in" {
+  let answer : signals::Ref[Result[codec::Json, codec::Json]] = signals::ref_new(Ok(ida_json("{\"identity_token\":\"id-1\",\"audience\":\"monoid.link\"}")))
+  sl_ui_src.v = Some(sfbase::Source::{ ..sffixture::fixture("home"), call: fn(_name, _params, done) { done(answer.v) } })
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.coord = st.coord.enable() })
+  sflink_account_changed("sub-lin", "Lin", "Lin")
+  let told : Array[String] = []
+  let host = make_embedded_host(None)
+  let ask = fn() { (host.request_monoid_identity_token)("nonce-1", fn(res) { told.push(ida_said(res)) }) }
+  let taken = fn() { handle_auth_post("{\"req_id\":\{ida_waiting().1},\"nonce\":\"nonce-1\"}", None) }
+  ask()
+  taken()
+  ida_must(told.join("") == "id-1", "the identity: " + told.join(""))
+  for code in ["signed_out", "unauthenticated", "session_invalidated", "rate_limited", "network"] {
+    told.clear()
+    answer.v = Err(ida_json("{\"code\":\"\{code}\",\"message\":\"refused\"}"))
+    ask()
+    taken()
+    ida_must(told.join("") == "try again" && sl_refused.untracked() == code, code + ": " + told.join("") + ", shown " + sl_refused.untracked())
+  }
+  told.clear()
+  answer.v = Ok(ida_json("{\"identity_token\":\"id-3\"}"))
+  ask()
+  taken()
+  ida_must(told.join("") == "id-3" && sl_refused.untracked() == "", "one that came: no code left shown")
+  // asked under what the core has moved on from: once more by itself, and told only then
+  let again = fn() { handle_auth_post(identity_ask_body(ida_waiting().1, "nonce-1", true), None) }
+  for ends in [("{\"identity_token\":\"id-2\",\"audience\":\"monoid.link\"}", "id-2"), ("", "try again")] {
+    told.clear()
+    answer.v = Err(ida_json("{\"code\":\"auth_stale\",\"message\":\"refused\"}"))
+    ask()
+    taken()
+    ida_must(told.length() == 0 && ida_waiting().0 == 1, "asked again first: " + told.join(""))
+    if ends.0 != "" { answer.v = Ok(ida_json(ends.0)) }
+    again()
+    ida_must(told.join("") == ends.1 && ida_waiting().0 == 0, "told what the second says: " + told.join(""))
+  }
+  // the account left while its answer is awaited: told at once, never left to wait its time out
+  told.clear()
+  ask()
+  ida_must(told.length() == 0 && ida_waiting().0 == 1, "it waits")
+  sflink_account_changed("", "", "")
+  ida_must(told.join("") == "try again" && ida_waiting().0 == 0, "let go of at once: " + told.join(""))
+  told.clear()
+  ask()
+  ida_must(told.join("") == "sign in first" && ida_waiting().0 == 0, "nobody signed in: " + told.join(""))
+  shutdown()
+  sl_ui_src.v = None
+}
+
+test "signing in to the app from monoid.link's page signs in to monoid.link with no other press" (w : World) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  let dir = "/tmp/sflink-identity-" + clock_now_ms(w).to_string()
+  let c_dir = dir + "\u{0}"
+  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  sl_fixture_snap.v = None
+  install(w)
+  // (the launch the page asks for is taken here, as phone_page_test.pion takes it)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = true })
+  let principal = sfbase::account_principal_sig.untracked()
+  // nobody signed in: this device's own space alone
+  let own = "{\"sub\":\"local\",\"email\":\"\",\"name\":\"\",\"picture\":\"\"}"
+  let rows : signals::Signal[codec::Json] = signals::signal(ida_json("[" + own + "]"), same=fn(_, _) { false })
+  sfbase::account_principal_sig.set("local")
+  let begun : signals::Ref[Int] = signals::ref_new(0)
+  let asked : Array[String] = []
+  let refuse : signals::Ref[String] = signals::ref_new("")
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "accounts" { sfbase::Topic::{ value: Some(rows.get()), error: None, version: 1 } } else { (base.topic_read)(name, params) }
+    },
+    sign_in: fn() { begun.v += 1 },
+    call: fn(name, params, done) {
+      if name == "auth.identityToken" {
+        asked.push(params.stringify())
+        if asked.length() > 1 {
+          done(if refuse.v == "" { Ok(ida_json("{\"identity_token\":\"id-1\"}")) } else { Err(ida_json("{\"code\":\"" + refuse.v + "\"}")) })
+        }
+      } else { (base.call)(name, params, done) }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sflink_native/identity_ask_test.pion@stillfail")
+  sfbase::monoid_link_feature.set(true)
+  sfbase::open_page(.Place("monoid-link"))
+  t.run_for(ui::move_most_ms)
+  let mut pending : Option[SflinkPendingLaunch] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    pending = st.pending
+    st.pending = None
+  })
+  let launch = match pending { Some(l) => l, None => panic("opening the page asks for a runtime") }
+  scope(w, fn(s : Scope) -> Unit {
+    let (worker, handle) = link_runtime::start_link_plugin_runtime(w, s, launch.host, launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    sl_state.with_lock(fn(st : SflinkState) -> Unit {
+      let (next, ok) = st.coord.commit_started(launch.gen)
+      st.coord = next
+      ida_must(ok, "the runtime is taken")
+      st.live = Some(SflinkLive::{ gen: launch.gen, worker, handle, stop_ch: Channel::new(1) })
+    })
+    handle_ready_post("{\"gen\":\{launch.gen}}", None)
+    t.run_for(ui::move_most_ms)
+    ida_must(ida_waiting().0 == 0 && handle.current_host_sub() == "", "this device's own space is no account to sign in with")
+    // 去登录 Monoid: the app's own signing in, as the page's host gives it
+    let host = hosted_in(make_embedded_host(None), src, ida_frame())
+    ida_must(begun.v == 0, "not by itself")
+    (host.on_request_monoid_login)()
+    ida_must(begun.v == 1, "the app's own signing in begins")
+    // it comes to its end: the account beside the space
+    rows.set(ida_json("[" + own + ",{\"sub\":\"sub-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"picture\":\"\"}]"))
+    t.run_for(ui::move_most_ms)
+    let (waiting, last) = ida_waiting()
+    ida_must(handle.current_host_sub() == "sub-lin" && waiting == 1, "monoid.link asks who it is by itself: \{waiting}")
+    handle_auth_post("{\"req_id\":\{last},\"nonce\":\"nonce-1\"}", None)
+    ida_must(asked.length() == 1 && asked[0].contains("\"account\":\"sub-lin\""), "as the account signed in: " + asked.join(""))
+    // refused, the page says with what, until one comes
+    let foot = sf::t("web-pages.experimental.monoidLink.refused", args=[("code", "rate_limited")])
+    ida_must(t.find(foot) is None, "no code while none is refused")
+    refuse.v = "rate_limited"
+    ida_asked_again(host)
+    t.run_for(ui::move_most_ms)
+    ida_must(t.find(foot) is Some(_), "the page says the code")
+    refuse.v = ""
+    ida_asked_again(host)
+    t.run_for(ui::move_most_ms)
+    ida_must(t.find(foot) is None, "gone as one comes")
+    shutdown()
+    handle.shutdown()
+  })
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
+  t.dispose()
+  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  let _ = fs::remove_dir(w, dir)
+  sfbase::account_principal_sig.set(principal)
+  sfbase::monoid_link_clear_hooks()
+  sfbase::monoid_link_feature.set(false)
+}
