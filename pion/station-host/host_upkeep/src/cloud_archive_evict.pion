@@ -107,10 +107,11 @@ fn CloudArchive::due_receipt(
   Ok(Some((r, t)))
 }
 
-fn CloudArchive::prepare_evict_if_due(self : CloudArchive, db : sql_db::Db, anchor : String, now : Int64, days : Int) -> Result[Option[PreparedEvict], String] {
+fn CloudArchive::prepare_evict_if_due(self : CloudArchive, db : sql_db::Db, anchor : String, now : Int64, days : Int,
+  round_leaves : Option[CatalogRoundLeaves] = None) -> Result[Option[PreparedEvict], String] {
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
   match self.due_receipt(db, anchor, conv, now, days)? {
-    Some((r, t)) => self.prepare_evict_checked(db, anchor, conv, r, t)
+    Some((r, t)) => self.prepare_evict_checked(db, anchor, conv, r, t, round_leaves=round_leaves)
     None => Ok(None)
   }
 }
@@ -136,11 +137,12 @@ fn CloudArchive::prepare_evict_checked(
   conv : station_store::CloudConversation,
   receipt : station_store::CloudReceipt,
   target : station_replica::NormalizedS3Target,
+  round_leaves : Option[CatalogRoundLeaves] = None,
 ) -> Result[Option[PreparedEvict], String] {
   if cloud_is_deleting(anchor) { return Ok(None) }
   if catalog_sql(station_store::cmft_needs_local_evidence(db, anchor))? { return Ok(None) }
   self.active_anchor = anchor
-  let res = self.prepare_evict_inner(db, anchor, conv, receipt, target)
+  let res = self.prepare_evict_inner(db, anchor, conv, receipt, target, round_leaves)
   self.active_anchor = ""
   res
 }
@@ -152,6 +154,7 @@ fn CloudArchive::prepare_evict_inner(
   conv : station_store::CloudConversation,
   receipt : station_store::CloudReceipt,
   target : station_replica::NormalizedS3Target,
+  round_leaves : Option[CatalogRoundLeaves],
 ) -> Result[Option[PreparedEvict], String] {
   let snap_evicted_threads = match station_store::cloud_evicted_threads(db, conv.threads) { Ok(ts) => ts; Err(e) => return Err(e.message) }
   let snap_evicted_sessions : Array[String] = []
@@ -161,7 +164,7 @@ fn CloudArchive::prepare_evict_inner(
   let pre_mod_seq = catalog_mod_seq(target, receipt.ws, sealer)
   let result = fn() -> Result[CloudSource,String] {
     self.during("verify",fn() {
-      let src = self.read_source(db,target,receipt,eviction=true)?
+      let src = self.read_source(db,target,receipt,eviction=true,round_leaves=round_leaves)?
       src.verify(self.cfg.yield_asks,cancelled=fn() { self.check_over() })?
       Ok(src)
     })
@@ -454,6 +457,7 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
   // (`back_off_evict`); those checked in time before it, and the rest, go on as ever.
   let prepared : Array[PreparedEvict] = []
   let looked : Map[String, Bool] = Map::new()
+  let round_leaves = CatalogRoundLeaves::new()
   let mut over = false
   self.check_until = Some((self.cfg.now)() + CLOUD_EVICT_CHECK_MS)
   for anchor in smallest_first(db, candidates) {
@@ -462,7 +466,7 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
     if prepared.length()>=evict_most { break }
     looked.set(anchor, true)
     if self.evict_backed_off(anchor, now) { continue }
-    let result = self.prepare_evict_if_due(db,anchor,now,days)
+    let result = self.prepare_evict_if_due(db,anchor,now,days,round_leaves=Some(round_leaves))
     match result {
       Ok(Some(_)) => { let _ = self.evict_backoff.remove(anchor) }
       _ if self.is_stopping() => ()
@@ -482,6 +486,7 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
       }
     }
   }
+  round_leaves.blobs.clear()
   if self.check_over() { over = true }
   self.check_until = None
   // (a stop while archives were checked: none let go, no round's time kept)
