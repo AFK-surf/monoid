@@ -575,8 +575,8 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
   match answer {
     Accepted(_, _, _) => state.pending.set(id, answer)
     Let(_) => ()
-    // As for an RPC error, leave the message for the next turn.
-    Steer(_, _, _, _) => ()
+    // As for an RPC error, reject the pending batch so it waits for the next turn.
+    Steer(turn, _, _, seq) => if seq > 0 { let _ = turn.request.input.receipt(seq, BatchReceipt::Rejected) }
     Renew => if state.sessions.send(Request::Renewed(state.profile,"oversized Codex reply")) { wake() }
     RateLimits(reply, _) => { let _ = reply.send(Err("oversized Codex reply")) }
     // A successful resume can include the whole history. We already know which thread we resumed.
