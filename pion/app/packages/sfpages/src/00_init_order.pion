@@ -4654,9 +4654,10 @@ fn job_last_foot() -> ui::Style {
 }
 
 fn job_last_press() -> ui::Style {
-  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8)
+  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8; its
+  // chevron on its words' first line, its last line of output under both)
   style_kept("job_last_press", fn() {
-    ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
+    ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
   })
 }
 
