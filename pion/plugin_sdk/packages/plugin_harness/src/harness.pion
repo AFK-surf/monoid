@@ -726,13 +726,7 @@ fn Harness::dns_check(self : Harness, kind : proto::NetKind, u : proto::ParsedUr
     return Ok(())
   }
   let ips = self.dns.get(u.host).unwrap_or([self.default_ip])
-  if ips.length() == 0 {
-    return Err(proto::policy_err("dns", "no address for " + u.host))
-  }
-  // Every address must pass: one private answer among public ones is a rebinding attempt.
-  for ip in ips {
-    proto::check_resolved(self.manifest, kind, ip)?
-  }
+  let _ = proto::check_resolved_for(self.manifest, kind, u, ips, self.net_opts)?
   Ok(())
 }
 

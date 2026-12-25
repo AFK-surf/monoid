@@ -759,10 +759,10 @@ fn SttHost::inject(self : SttHost, secret_ref : String, u : proto::ParsedUrl) ->
 }
 
 ///|
-// A name's addresses, each checked (one private answer among public ones is a rebinding attempt), then `go` with the
-// first of them, the one to connect to.
+// A name's addresses, all checked (one private answer among public ones is a rebinding attempt), then `go` with the one
+// to connect to.
 fn SttHost::resolved(self : SttHost, kind : proto::NetKind, u : proto::ParsedUrl, go : (Result[String, proto::PolicyError]) -> Unit) -> Unit {
-  stt_net_resolved(self.net, u, fn(ip) { proto::check_resolved_for(self.m, kind, u, ip, self.opts) }, go)
+  stt_net_resolved(self.net, u, fn(ips) { proto::check_resolved_for(self.m, kind, u, ips, self.opts) }, go)
 }
 
 ///|

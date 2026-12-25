@@ -20,7 +20,9 @@ max_bytes=81920
 examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord kv_counter hook_audit view_counter_demo view_main_page_demo view_board_demo view_signin_demo provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok"
 
 mkdir -p "$out"
-export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"
+# (assigned before it is exported: a failure inside `export` would pass, and the modules go unoptimised)
+PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"
+export PION_WASM_OPT
 "$pionc" build --release "$here/packages/plugin_cli" -o "$out/monoid-plugin"
 
 pids=()

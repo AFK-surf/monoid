@@ -421,6 +421,13 @@ test "plugin view net: what is another's stays, and so does a sign-in the plugin
   let newer = pvt_manifest.replace("\"version\": \"0.1.0\"", "\"version\": \"0.2.0\"").replace("Says who is signed in.", "Says it better.")
   for host in [h, w.run()] {
     pvt_must(pvt_status(host, pvt_ask(manifest=newer, epoch=5L)) == "in:device", "an update keeps it")
+    // (one that reaches as far or less keeps it too, one that reaches further asks the person again)
+    let less = newer.replace(", \"https://up.example.com/*\"", "")
+    let more = newer.replace("\"https://up.example.com/*\"", "\"https://up.example.com/*\", \"https://new.example.org/*\"")
+    pvt_must(less != newer && more != newer, "other manifests")
+    pvt_must(pvt_status(host, pvt_ask(manifest=less, epoch=5L)) == "in:device", "one that reaches less keeps it")
+    pvt_must(pvt_status(host, pvt_ask(manifest=more, epoch=5L)) == "out" && pvt_get(host, pvt_ask(manifest=more, epoch=5L)) == ["signin_required"], "one that reaches further has none")
+    pvt_must(pvt_status(host, pvt_ask(manifest=newer, epoch=6L)) == "in:device", "and back, it is there still")
     for moved in [
       pvt_manifest.replace("Iv23.example", "Iv23.another"),
       pvt_manifest.replace("\"hosts\": [\"api.example.com\"]", "\"hosts\": [\"api.example.com\", \"up.example.com\"]"),
@@ -540,6 +547,46 @@ test "plugin view net: a redirect is checked again, and another host is asked wi
     let _ = w.say(302, "", to="/again")
   }
   pvt_must(round == ["redirect_limit"], "no end of them: " + round.join(","))
+}
+
+test "plugin view net: what a sign-in's plugin could reach stays what the person signed in to, a refresh later too" {
+  let w = pvt()
+  let h = w.run()
+  let less = pvt_manifest.replace(", \"https://up.example.com/*\"", "")
+  pvt_signed_in(w, h, pvt_ask(manifest=less))
+  w.wait(28_800_000L)
+  let got = pvt_get(h, pvt_ask(manifest=less))
+  let _ = w.say(200, pvt_tokens(2))
+  let _ = w.say(200, "ok")
+  pvt_must(got == ["200 ok"], "refreshed: " + got.join(","))
+  let h2 = w.run()
+  pvt_must(pvt_status(h2, pvt_ask(manifest=less)) == "in:device" && pvt_status(h2, pvt_ask()) == "out", "still what it was made for")
+  // (signed in again, to the one that reaches further)
+  pvt_signed_in(w, h2, pvt_ask())
+  pvt_must(pvt_status(h2, pvt_ask()) == "in:device" && pvt_status(w.run(), pvt_ask()) == "in:device", "the person's word anew")
+}
+
+test "plugin view net: a proxy that makes up each name's address is gone through, to a request and a sign-in alike" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  w.ips.set("example.com", ["fc00::12", "198.18.0.12"])
+  w.ips.set("api.example.com", ["198.18.0.13", "fc00::13"])
+  pvt_signed_in(w, h, ask)
+  let got = pvt_get(h, ask)
+  let sent = w.say(200, "ok")
+  pvt_must(got == ["200 ok"] && sent.pinned_ip == "198.18.0.13" && sent.url == "https://api.example.com/user", "sent to the made-up address under the name: " + sent.pinned_ip)
+  pvt_must(w.sent[0].pinned_ip == "198.18.0.12", "the sign-in too: " + w.sent[0].pinned_ip)
+  let n = w.sent.length()
+  for ips in [["fc00::13"], ["198.18.0.13", "10.0.0.1"], ["192.168.1.1", "198.18.0.13"], ["198.18.0.13", "127.0.0.1"], ["169.254.169.254", "198.18.0.13"]] {
+    w.ips.set("api.example.com", ips)
+    let no = pvt_get(h, ask)
+    pvt_must(no == ["ssrf_blocked"] && w.sent.length() == n, "refused " + ips.join(",") + ": " + no.join(","))
+  }
+  // (a manifest that names one is refused as it is read)
+  pvt_must(proto::parse_manifest(pvt_manifest.replace("https://files.example.net/*", "https://198.18.0.13/*")) is Err(_), "a literal one in a manifest")
+  let named = pvt_get(h, ask, url="https://198.18.0.13/a")
+  pvt_must(named.length() == 1 && !named[0].starts_with("200") && w.sent.length() == n, "a literal one: " + named.join(","))
 }
 
 test "plugin view net: no private address, whatever a name resolves to, and no address the plugin did not name" {

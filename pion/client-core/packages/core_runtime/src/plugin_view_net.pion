@@ -4,15 +4,17 @@
 //
 // A request is held to the plugin's own manifest cut to its grants by `plugin_proto`'s `check_effect_with`, never to a
 // private address whatever the manifest says (the network here is the person's home or office, not a station's); every
-// address its host resolves to is checked and the request goes to the one checked. A redirect is followed for `GET` and
+// address its host resolves to is checked and the request goes to the one checked (the one the person's own proxy made up
+// for the name among them: `NetOpts::local`). A redirect is followed for `GET` and
 // `HEAD` alone, each hop checked again as a request of its own; one leaving the host the token was for goes on without it.
 //
 // A sign-in's tokens are kept in the device's secure store (secure.pion, never asking the person) under a name hashed
 // of account, workspace, plugin and key, and where the store has nowhere safe to keep them (a Linux desktop without a
 // keyring, whose store is a file) in memory alone till the app ends: never in the clear on disk. Neither the plugin nor
 // the app is ever told one, and an answer echoing one is withheld. A record says what it was made for (`pvn_binding`:
-// the client's id, the addresses, the hosts it goes to), so a plugin updated keeps its sign-in and one that changed
-// where it goes has none. Which records there are is one document of ordinary storage (`pvn_doc_key`: names, whose, no
+// the client's id, the addresses, the hosts it goes to) and which addresses the plugin could reach (`reach`), so a plugin
+// updated keeps its sign-in, and one that changed where the token goes, or reaches further than the person signed in to,
+// has none (`PvnRec.made_for`). Which records there are is one document of ordinary storage (`pvn_doc_key`: names, whose, no
 // token), written before a token is kept and marked before one is deleted, so a deletion a stop cut short is done the
 // next time. Every read and write of the two goes one at a time (`turn`).
 //
@@ -80,6 +82,8 @@ struct PvnRec {
   name : String
   epoch : Int64
   binding : String
+  /// The addresses its plugin could reach as the person signed in (`http.outbound`, cut to its grants).
+  reach : Array[String]
   spec : proto::SigninSpec
   mut access : String
   mut refresh : String
@@ -106,6 +110,7 @@ struct PvnFlow {
   ask : sync::PluginNetAsk
   name : String
   binding : String
+  reach : Array[String]
   spec : proto::SigninSpec
   mut device_code : String
   mut every_s : Int64
@@ -427,9 +432,9 @@ fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest,
     Err(e) => return k(Err(e))
   }
   let name = pvn_name(ask.account, ask.ws, ask.plugin, key)
-  let binding = pvn_binding(m, key, spec)
+  let made = fn(rec : PvnRec) { if rec.made_for(m, key, spec) { Some(rec) } else { None } }
   match self.recs.get(name) {
-    Some(rec) => return k(Ok(if rec.binding == binding { Some(rec) } else { None }))
+    Some(rec) => return k(Ok(made(rec)))
     None => ()
   }
   self.turn(fn(done) {
@@ -438,7 +443,7 @@ fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest,
       done()
     }
     match self.recs.get(name) {
-      Some(rec) => return end(Ok(if rec.binding == binding { Some(rec) } else { None }))
+      Some(rec) => return end(Ok(made(rec)))
       None => ()
     }
     self.entries_k(fn(r) {
@@ -453,7 +458,7 @@ fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest,
       (self.env.store.get_many)([name], fn(got) {
         // (a sign-in, or its account or plugin let go of, while it was read)
         match self.recs.get(name) {
-          Some(rec) => return end(Ok(if rec.binding == binding { Some(rec) } else { None }))
+          Some(rec) => return end(Ok(made(rec)))
           None => ()
         }
         for f in self.forgot {
@@ -470,7 +475,7 @@ fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest,
             match pvn_rec_of(b.to_string(), ask, name, spec) {
               None => end(Err(pvn_unreadable()))
               Some(rec) =>
-              if rec.binding != binding {
+              if made(rec) is None {
                 end(Ok(None))
               } else {
                 self.recs.set(name, rec)
@@ -482,6 +487,11 @@ fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest,
       })
     })
   })
+}
+
+/// Whether it was made for what the plugin asks of `key` now, by a plugin that reached all that this one does.
+fn PvnRec::made_for(self : PvnRec, m : proto::Manifest, key : String, spec : proto::SigninSpec) -> Bool {
+  self.binding == pvn_binding(m, key, spec) && proto::outbound_within(m.capabilities.http.outbound, self.reach)
 }
 
 fn pvn_unreadable() -> (String, String) {
@@ -500,9 +510,13 @@ fn pvn_rec_of(text : String, ask : sync::PluginNetAsk, name : String, spec : pro
   if pvn_int(j, "v") != Some(1L) {
     return None
   }
+  let reach = match pvn_strs(j, "reach") {
+    Some(r) => r
+    None => return None
+  }
   match (pvn_str(j, "for"), pvn_str(j, "access"), pvn_str(j, "refresh"), pvn_int(j, "accessUntil"), pvn_int(j, "refreshUntil")) {
     (Some(binding), Some(access), Some(refresh), Some(access_until), Some(refresh_until)) if access.length() > 0 =>
-    Some(pvn_rec(ask, name, binding, spec, PvnTokens::{ access, refresh, access_until, refresh_until }, "device"))
+    Some(pvn_rec(ask, name, binding, reach, spec, PvnTokens::{ access, refresh, access_until, refresh_until }, "device"))
     _ => None
   }
 }
@@ -515,7 +529,7 @@ struct PvnTokens {
   refresh_until : Int64
 }
 
-fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, spec : proto::SigninSpec, t : PvnTokens, kept : String) -> PvnRec {
+fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, reach : Array[String], spec : proto::SigninSpec, t : PvnTokens, kept : String) -> PvnRec {
   let rec = PvnRec::{
     account: ask.account,
     ws: ask.ws,
@@ -523,6 +537,7 @@ fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, spec : pro
     name,
     epoch: ask.epoch,
     binding,
+    reach,
     spec,
     access: "",
     refresh: "",
@@ -597,9 +612,14 @@ fn PvnHost::save_token_k(self : PvnHost, rec : PvnRec, es : Array[PvnEntry], end
   if rec.gone {
     return end("")
   }
+  let reach : Array[base_codec::Json] = []
+  for t in rec.reach {
+    reach.push(base_codec::json_str(t))
+  }
   let doc = base_codec::json_obj([
     ("v", base_codec::json_int(1)),
     ("for", base_codec::json_str(rec.binding)),
+    ("reach", base_codec::Json::Arr(reach)),
     ("access", base_codec::json_str(rec.access)),
     ("refresh", base_codec::json_str(rec.refresh)),
     ("accessUntil", base_codec::json_int64(rec.access_until)),
@@ -776,6 +796,21 @@ fn pvn_str(j : base_codec::Json, key : String) -> Option[String] {
   }
 }
 
+fn pvn_strs(j : base_codec::Json, key : String) -> Option[Array[String]] {
+  let xs = match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[String] = []
+  for x in xs {
+    match x {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
 fn pvn_int(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {
     Some(base_codec::Json::Num(d, _)) if d >= 0.0 && d < 9.0e15 => Some(d.to_int64())
@@ -785,35 +820,16 @@ fn pvn_int(j : base_codec::Json, key : String) -> Option[Int64] {
 
 // ── requests ──
 
-/// The addresses of `u`'s host, each held to `check`, then `go` with the first, the one to connect to (one refused
-/// among them is a rebinding attempt). A literal address is checked as it is.
-fn stt_net_resolved(net : SttNet, u : proto::ParsedUrl, check : (String) -> Result[Unit, proto::PolicyError], go : (Result[String, proto::PolicyError]) -> Unit) -> Unit {
+/// The addresses of `u`'s host (a literal's own) held to `check`, then `go` with the one it says to connect to.
+fn stt_net_resolved(net : SttNet, u : proto::ParsedUrl, check : (Array[String]) -> Result[String, proto::PolicyError], go : (Result[String, proto::PolicyError]) -> Unit) -> Unit {
   if u.ip is Some(_) {
-    return match check(u.host) {
-      Ok(_) => go(Ok(u.host))
-      Err(pe) => go(Err(pe))
-    }
+    return go(check([u.host]))
   }
   (net.resolve)(u.host, fn(r) {
-    match r {
-      Ok(ips) => {
-        if ips.length() == 0 {
-          go(Err(proto::policy_err("dns", "no address for " + u.host)))
-          return
-        }
-        for ip in ips {
-          match check(ip) {
-            Err(pe) => {
-              go(Err(pe))
-              return
-            }
-            Ok(_) => ()
-          }
-        }
-        go(Ok(ips[0]))
-      }
-      Err(e) => go(Err(proto::policy_err("dns", e)))
-    }
+    go(match r {
+      Ok(ips) => check(ips)
+      Err(e) => Err(proto::policy_err("dns", e))
+    })
   })
 }
 
@@ -832,13 +848,7 @@ fn PvnHost::post_k(self : PvnHost, url : String, form : Array[(String, String)],
     sb.write_string(sync::encode_uri_component(f.0) + "=" + sync::encode_uri_component(f.1))
   }
   let body = sb.to_string()
-  let public_only = fn(ip : String) -> Result[Unit, proto::PolicyError] {
-    match proto::parse_ip(ip) {
-      Some(a) if !proto::ip_blocked(a, false) => Ok(())
-      _ => Err(proto::policy_err("ssrf_blocked", "the service's address is not a public one"))
-    }
-  }
-  stt_net_resolved(self.env.net, u, public_only, fn(ok) {
+  stt_net_resolved(self.env.net, u, fn(ips) { proto::check_public_resolved(u, ips, proto::NetOpts::local([])) }, fn(ok) {
     match ok {
       Err(pe) => k(Err(pe.message))
       Ok(ip) => {
@@ -960,7 +970,7 @@ fn PvnHost::send(self : PvnHost, call : PvnCall, u : proto::ParsedUrl, token : S
       Err(pe) => return (call.k)(Err((pe.code, pe.message)))
     }
   }
-  stt_net_resolved(self.env.net, u, fn(ip) { proto::check_resolved(call.m, proto::NetKind::Http, ip) }, fn(ok) {
+  stt_net_resolved(self.env.net, u, fn(ips) { proto::check_resolved_for(call.m, proto::NetKind::Http, u, ips, proto::NetOpts::local([])) }, fn(ok) {
     let ip = match ok {
       Ok(ip) => ip
       Err(pe) => return (call.k)(Err((if pe.code == "dns" { "network" } else { pe.code }, pe.message)))
@@ -1092,6 +1102,7 @@ fn PvnHost::begin_k(self : PvnHost, ask : sync::PluginNetAsk, key : String, k : 
     ask,
     name,
     binding: pvn_binding(m, key, spec),
+    reach: m.capabilities.http.outbound.copy(),
     spec,
     device_code: "",
     every_s: pvn_poll_least_s,
@@ -1188,7 +1199,7 @@ fn PvnHost::signed_in(self : PvnHost, f : PvnFlow, t : PvnTokens) -> Unit {
     Some(old) => self.let_go(old)
     None => ()
   }
-  let rec = pvn_rec(f.ask, f.name, f.binding, f.spec, t, "run")
+  let rec = pvn_rec(f.ask, f.name, f.binding, f.reach, f.spec, t, "run")
   self.recs.set(f.name, rec)
   self.save_k(rec, fn() { self.end_flow(f, if rec.gone { Err(pvn_cancelled()) } else { Ok(self.state_of(rec)) }) })
 }

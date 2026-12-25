@@ -84,6 +84,9 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - The loopback is out of every plugin's reach on a station (`NetOpts::station()`, whatever a manifest says); only an
   app running a speech-to-text provider for its own person passes `NetOpts::local` with the ports that person named,
   and a name resolving to the loopback stays refused there too (`check_resolved_for`).
+- On the person's own device alone (`NetOpts::local`), a name reached over TLS may resolve into 198.18.0.0/15: a proxy
+  there makes up every name's address, and nothing would reach out otherwise. Never a literal address, never beside
+  another private one, never `fc00::/18` by itself (no different from a real private network's), never on a station.
 - A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
   view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`
   (`event.state`), and may begin its instance again between them.
