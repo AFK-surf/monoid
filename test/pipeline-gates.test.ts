@@ -1013,12 +1013,19 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
 
 test("beta-station: only the Mac job uses the keychain and its handoff gates signing", () => {
   const mac = jobBlock(betaStation, "station-mac");
+  const macPack = jobBlock(betaStation, "station-mac-pack");
   const merge = jobBlock(betaStation, "station");
   assert.match(mac, /runs-on: macos-26/);
   assert.match(mac, /MACOS_DEVELOPER_ID_KEYCHAIN_B64_1/);
   assert.match(mac, /KEYCHAIN_PASSWORD_AFK/);
-  assert.match(mac, /release\.sh station --station-mac/);
-  assert.doesNotMatch(mac, /RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.match(mac, /release\.sh station --station-mac-sign/);
+  assert.doesNotMatch(mac, /RELEASE_SIGNING_KEY|git-history\.sh|actions\/setup|pnpm|--stage|tar\.xz/);
+  assert.match(macPack, /runs-on: ubuntu-24\.04/);
+  assert.match(macPack, /needs: \[plan, wait-natives, station-mac\]/);
+  assert.match(macPack, /release\.sh station --station-mac-pack/);
+  assert.match(macPack, /STILLFAIL_HAND_EXPECT_SHA256="\$\{MAC_SIGN_DIGEST:\?/);
+  assert.ok(macPack.includes("needs.station-mac.outputs.hand_sha256"));
+  assert.doesNotMatch(macPack, /KEYCHAIN|RELEASE_SIGNING_KEY|git-history\.sh/);
   assert.match(merge, /runs-on: ubuntu-24\.04/);
   assert.doesNotMatch(merge, /KEYCHAIN/);
   assert.match(merge, /RELEASE_SIGNING_KEY/);
@@ -1043,7 +1050,10 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
   assert.doesNotMatch(merge, /actions\/(setup|natives)|pnpm/);
   assert.match(merge, /STILLFAIL_HAND_EXPECT_SHA256="\$\{digest:\?/);
   assert.match(merge, /STILLFAIL_UNSTAGE_MATCH="stillfail-station-\$p"/);
-  for (const job of ["station-mac", "station-other"]) {
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evalStationJob("station-mac-pack", { "station-mac": result }, { outputs: { station: "true" } }), false);
+  }
+  for (const job of ["station-mac-pack", "station-other"]) {
     assert.ok(merge.includes("needs." + job + ".outputs.hand_sha256"));
     for (const result of ["failure", "cancelled", "skipped"]) {
       assert.equal(evalStationJob("station", { [job]: result }, { outputs: { station: "true" } }), false);
@@ -3594,7 +3604,7 @@ test("each station shard downloads only delta inputs and shares one worker pool"
   assert.match(deltaScript, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
   assert.equal(deltaScript.match(/release-put\.sh --files/g)?.length, 2);
 
-  assert.deepEqual(needsOf(macBlock), ["plan", "wait-natives", "station-mac"]);
+  assert.deepEqual(needsOf(macBlock), ["plan", "wait-natives", "station-mac-pack"]);
   assert.deepEqual(needsOf(otherBlock), ["plan", "station-other"]);
   assert.match(macBlock, /PART: station-darwin-arm64/);
   assert.match(macBlock, /PLATFORMS: "darwin-arm64"/);
@@ -3611,10 +3621,10 @@ test("each station shard downloads only delta inputs and shares one worker pool"
   }
   const opts = { outputs: { station: "true" } };
   for (const result of ["success", "skipped", "failure", "cancelled"]) {
-    assert.equal(evalStationJob("deltas-station-mac", { "station-mac": result }, opts), result === "success");
+    assert.equal(evalStationJob("deltas-station-mac", { "station-mac-pack": result }, opts), result === "success");
     assert.equal(evalStationJob("deltas-station-mac", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
     assert.equal(evalStationJob("deltas-station-other", { "station-other": result }, opts), result === "success");
-    assert.equal(evalStationJob("deltas-station-other", { "station-mac": result, "wait-natives": result }, opts), true);
+    assert.equal(evalStationJob("deltas-station-other", { "station-mac": result, "station-mac-pack": result, "wait-natives": result }, opts), true);
   }
 });
 
