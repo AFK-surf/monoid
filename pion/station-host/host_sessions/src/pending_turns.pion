@@ -954,7 +954,7 @@ fn deliver_pending_with(
     let batch = match work {
       InputWork(b) => b
       AutoWork(k, intent) => {
-        if let Some(run) = on_auto { drain_auto(db, owner, k, intent, blocked, run) }
+        if let Some(run) = on_auto && !owner.leaving() { drain_auto(db, owner, k, intent, blocked, run) }
         continue
       }
     }
@@ -997,6 +997,8 @@ fn deliver_pending_with(
     if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
     if running.is_some() { held("busy") }
+    // (as the station stops no turn begins: what waits is the next process's to begin on, stop_window.pion)
+    if running.is_none() && owner.leaving() { continue }
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)
     match running { Some(r) if !r.can_send_batch() => continue; _ => () }
@@ -1199,6 +1201,7 @@ fn preturn_prepare_turn(
       if starter_email_waits(owner, db, row, now_ms) { return false }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return wait_for("account") }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return wait_for("login") }
+      owner.failover.spans.sends.lent(key, owner.borrow.lent_waited.get(lend_key(prof_id, text_column(row, "ws"))))
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return wait_for("server") }
     }
     None => ()

@@ -13,6 +13,7 @@ pub struct S3Backup {
   pending : Mutex[Array[String]]
   running : Mutex[Array[host_runtime::CancelToken]]
   status : Mutex[Map[String, station_replica::S3TargetStatus]]
+  rtts : Mutex[Map[String, Double]]
   plane : Option[host_mesh::PlaneInbox]
   wake : Channel[Bool]
   woken : AtomicInt
@@ -39,7 +40,7 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
   let h = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
     retry_gate: RetryGate::load(data, clock_now_ms(w)),
   }
   let real = real_data(data)
@@ -55,16 +56,37 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
   h
 }
 
-/// The connections' round trips (mesh/peer.ts `rtts`), never how long a request took: a busy station answers late with
-/// nothing queued at this machine's uplink.
+fn S3Backup::record_peer_rtt(self : S3Backup, peer : String, rtt_ms : Double) -> Unit {
+  if peer == "" || !(rtt_ms > 0.0) { return }
+  self.rtts.with_lock(fn(m) {
+    m.set(peer, rtt_ms)
+  })
+}
+
+fn S3Backup::forget_peer_rtt(self : S3Backup, peer : String) -> Unit {
+  self.rtts.with_lock(fn(m) {
+    let _ = m.remove(peer)
+  })
+}
+
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
+  // Keep connection-layer (`conn:<peer>`) and app-layer `replica.hello` (`hello:<peer>`)
+  // RTT samples in separate Pace key namespaces so closing a connection never compares an
+  // app-layer RPC duration against a lower connection-layer 10-minute Pace baseline.
   let out : Array[station_replica::RttSample] = []
   match self.plane {
     Some(p) => {
-      for pair in p.live_peer_rtts() { out.push(station_replica::RttSample::{ key: pair.0, ms: pair.1 }) }
+      for pair in p.sample_peer_rtts() {
+        out.push(station_replica::RttSample::{ key: "conn:" + pair.0, ms: pair.1 })
+      }
     }
     None => ()
   }
+  self.rtts.with_lock(fn(m) {
+    for k in m.keys() {
+      out.push(station_replica::RttSample::{ key: "hello:" + k, ms: m[k] })
+    }
+  })
   out
 }
 
@@ -371,7 +393,8 @@ fn left_there(real : String, target : station_replica::NormalizedS3Target, all :
   let held = delete_target_scope(target)
   let takers = takers_at(all, held)
   for ws in station_store::cloud_pinned_ws(db, held).unwrap_or([]) {
-    if takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
+    // (what `ws` does not read there is refused it: never its to let go)
+    if !station_replica::reads_ws(target, ws) || takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
     out.push((ws, station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)))
   }
   db.close()

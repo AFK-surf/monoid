@@ -277,6 +277,7 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
     link_station: calls,
     room_statuses: None,
     ai_sessions: None,
+    window_keys: None,
     language: fn() { "zh" },
   }
 }
@@ -303,7 +304,20 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
       chats: fn() { chats_with_session(sfbase::link_rooms_shown(src)) },
       open: fn(channel) { open_ai_session(signals::untracked(fn() { sfbase::link_rooms_shown(src) }), channel) },
     }),
+    window_keys: Some(fn() { window_keys_over(frame.is_mobile) }),
     language: sf::language,
+  }
+}
+
+/// The room the plugin leaves the window's own buttons where they are the app's: in a wide window its top row ends before
+/// them, as every bar of the app's does; in a narrow one they have a row to themselves.
+fn window_keys_over(is_mobile : Bool) -> link_ui::WindowKeys {
+  if !ui::window_keys_own_now() {
+    link_ui::WindowKeys::{ room: 0.0, band: 0.0 }
+  } else if is_mobile {
+    link_ui::WindowKeys::{ room: 0.0, band: sf::window_keys_band_now() }
+  } else {
+    link_ui::WindowKeys::{ room: sf::window_keys_room(roots=ui::tree_corner_roots_now()) + 12.0, band: 0.0 }
   }
 }
 
@@ -777,6 +791,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         link_station: None,
         room_statuses: None,
         ai_sessions: None,
+        window_keys: None,
         language: fn() { "zh" },
       }
       let snap = mk_snap(is_mobile)

@@ -960,13 +960,12 @@ export async function runArchiveUpkeepIfDue(
   } catch (error) {
     log.warn("hub", "letting go of Antigravity conversations no session names failed", { error: (error as Error).message });
   }
-  // Members' keyed messages a Pion station kept in the store, and their keyed writes either kept, past their ten minutes
-  // (store.ts \`dropKeptSendsPast\`, \`dropKeptWritesPast\`).
+  // Members' keyed writes past their ten minutes (store.ts \`dropKeptWritesPast\`); a message's key stays as long as its
+  // chat.
   try {
-    hub.store.dropKeptSendsPast(now);
     hub.store.dropKeptWritesPast(now);
   } catch (error) {
-    log.warn("hub", "letting go of kept sends and writes past their time failed", { error: (error as Error).message });
+    log.warn("hub", "letting go of kept writes past their time failed", { error: (error as Error).message });
   }
   // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
   // (replica/cloud-archive.ts), each round bounded.

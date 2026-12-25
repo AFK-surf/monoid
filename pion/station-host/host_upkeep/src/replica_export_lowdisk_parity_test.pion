@@ -282,7 +282,7 @@ test "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting
   of_map.set("ws1", roster)
   let c = Copies::{
     data: base, real: base, plane: inbox, handle: h, stop: h.stop, exports: host_runtime::BoundedChan::new(1),
-    here: RW3_ORIGIN, home: "ws1", known_rosters: true, of: of_map, workspaces: ["ws1"],
+    here: RW3_ORIGIN, home: "ws1", known_rosters: true, settled: "", of: of_map, workspaces: ["ws1"],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -319,7 +319,7 @@ test "parity(replica-transcript): exponential backoff under concurrent told() ar
   let inbox = host_mesh::PlaneInbox::new()
   let c = Copies::{
     data: base, real: base, plane: inbox, handle: h, stop: h.stop, exports: host_runtime::BoundedChan::new(1),
-    here: RW3_ORIGIN, home: "ws1", known_rosters: true, of: Map::new(), workspaces: ["ws1"],
+    here: RW3_ORIGIN, home: "ws1", known_rosters: true, settled: "", of: Map::new(), workspaces: ["ws1"],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],

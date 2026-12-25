@@ -740,12 +740,13 @@ fn write_new(dir : String, name : String, bytes : Bytes) -> Result[Unit, Int] {
 // A file waiting in the uploads (`name` in `staged`, as it really is) taken into a chat's uploads (`dest`, as it really
 // is), as hub.ts `moveFile` does, never written over another: linked there; where it cannot be (another disk), copied
 // whole beside it under a name of its own and linked into place; where the disk has no links, written as a new file in
-// its place. Then let go of here, an error where it cannot be (the file there kept for a retry).
-fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, String] {
-  let not_taken = Err("the file was not uploaded")
+// its place. Then let go of here, an error where it cannot be (the file there kept for a retry). Another file of that
+// name there is a refusal (`reject`), a disk that failed an error of its own.
+fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, sql_db::SqlError] {
+  let not_taken = Err(upload_io_err("cannot keep the file in the chat's uploads"))
   match publish_into(staged, name, dest, name) {
     Ok(_) => ()
-    Err(e) if e != "" => return Err(e)
+    Err(e) if e != "" => return Err(reject(e))
     Err(_) => {
       let bytes = match bytes_in(staged, name) { Some(b) => b; None => return not_taken }
       let mut part = ""
@@ -768,12 +769,12 @@ fn take_upload(staged : String, name : String, dest : String) -> Result[Unit, St
       }
       // (only the one made here let go of)
       let _ = station_sys::unlink_under_nofollow(dest, part)
-      match published { Ok(_) => (); Err(e) => return if e == "" { not_taken } else { Err(e) } }
+      match published { Ok(_) => (); Err(e) => return if e == "" { not_taken } else { Err(reject(e)) } }
     }
   }
   match station_sys::unlink_under_nofollow(staged, name) {
     Ok(_) | Err(-2) => Ok(())
-    Err(_) => Err("the file was taken in but could not be let go of in the uploads: send it again")
+    Err(_) => Err(upload_io_err("the file was taken in but could not be let go of in the uploads: send it again"))
   }
 }
 
@@ -957,11 +958,23 @@ fn restore_archived_attachments_async(
   }) })
 }
 
+// A disk that failed under a message's files, apart from a refusal of them (`reject`): the same send may go through.
+fn upload_io_err(message : String) -> sql_db::SqlError { sql_db::sql_error(10, message) }
+
+fn uploads_for_message(data : String, key : String, ws : String) -> Result[String, sql_db::SqlError] {
+  match uploads_of_session_checked(data, key, ws) {
+    Ok(dir) => Ok(dir)
+    Err(UploadDirErr::Policy(_)) => Err(reject(NOT_UPLOADED_WORDS))
+    Err(UploadDirErr::Io(e)) => Err(upload_io_err(e))
+  }
+}
+
 // The files a message names (hub.ts `attachments`; only the request body's size bounds them): one waiting in the uploads moves
 // into the uploads of the chat's first session (one sent again has moved already); any other must be in the uploads of
 // one of its sessions, where they may be (`uploads_of`). Each is kept as a path in its chat's uploads as the chat names
-// them (the path the export looks for), however it was named. None where it names none; refused where one is not there.
-fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json, previews : String = "", paths_only : Bool = false) -> Result[Option[String], String] {
+// them (the path the export looks for), however it was named. None where it names none; refused
+// where one is not there (`reject`), any other error the store's or the disk's.
+fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json, previews : String = "", paths_only : Bool = false) -> Result[Option[String], sql_db::SqlError] {
   let items = match given { Arr(xs) => xs; _ => return Ok(None) }
   if items.length() == 0 { return Ok(None) }
   let prepared : Array[base_codec::Json] = if previews == "" { [] } else {
@@ -977,7 +990,7 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
         }
       }
     }
-    Err(e) => return Err(e.message)
+    Err(e) => return Err(e)
   }
   let staged = staged_dir(data)
   let staged_real = real_dir(staged)
@@ -987,17 +1000,17 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
     let mut path = match base_codec::json_get(o, "path") { Some(Str(p)) => p; _ => "" }
     match rel_in(path, staged, staged_real) {
       Some(name) => {
-        if name.contains("/") || name.starts_with(PART_PREFIX) { return Err("the file was not uploaded") }
+        if name.contains("/") || name.starts_with(PART_PREFIX) { return Err(reject(NOT_UPLOADED_WORDS)) }
         if sess_wss.length() > 0 {
           let (first_key, first_ws) = sess_wss[0]
           let up = session_uploads_dir(data, first_key, first_ws)
           // (sent again after the first try got here: moved already)
           if station_sys::lstat_raw(staged_real + "/" + name) is Some(_) {
-            if !file_in(staged_real, name) { return Err("the file was not uploaded") }
+            if !file_in(staged_real, name) { return Err(reject(NOT_UPLOADED_WORDS)) }
             // (where it may be, before anything is made there)
-            if uploads_of_session(data, first_key, first_ws) is None { return Err("the file was not uploaded") }
-            if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return Err("the file was not uploaded") }
-            let dest = match uploads_of_session(data, first_key, first_ws) { Some(d) => d; None => return Err("the file was not uploaded") }
+            let _ = uploads_for_message(data, first_key, first_ws)?
+            if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return Err(upload_io_err("cannot create the chat's uploads directory")) }
+            let dest = uploads_for_message(data, first_key, first_ws)?
             take_upload(staged_real, name, dest)?
           }
           path = up + "/" + name
@@ -1027,7 +1040,7 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
       }
       if owned.is_some() { break }
     }
-    let (up, real, rel, facts) = match owned { Some(x) => x; None => return Err("the file was not uploaded") }
+    let (up, real, rel, facts) = match owned { Some(x) => x; None => return Err(reject(NOT_UPLOADED_WORDS)) }
     if paths_only {
       // Internal worker input only. The original path still binds the result at commit.
       out.push(base_codec::json_obj([("path", base_codec::json_str(up + "/" + rel)), ("source", base_codec::json_str(real + "/" + rel))]))

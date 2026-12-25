@@ -29,6 +29,8 @@ struct Borrowing {
   lent : Map[String,Result[String,String]]
   // When each came: one not taken within LENT_KEPT_MS is asked again (its chat went another way meanwhile).
   lent_expiry : Map[String,Int64]
+  // How long the host of each waited for the login's renewal before it lent it (none: a host from before).
+  lent_waited : Map[String,Int64]
   // The token last given a process, and when it runs out: what a terminal's process is on (claude_tui_mode.pion).
   lent_given : Map[String,(String,Int64)]
   // The loans asked again under a running app-server and not lent anew (`Ok("")` in `lent`: it goes on with its own).
@@ -74,7 +76,7 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_waited:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -367,6 +369,11 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
           let topping = self.topping.contains(r.token)
           let _ = self.topping.remove(r.token)
           if topping && r.result is Err(_) { self.unlent.set(key,true) } else { let _ = self.unlent.remove(key) }
+          let _ = self.lent_waited.remove(key)
+          match r.result {
+            Ok(a) => match prop(a.json(),"waitedMs") { Num(n,_) if n >= 0.0 => self.lent_waited.set(key,n.to_int64()); _ => () }
+            Err(_) => ()
+          }
           self.lent.set(key,match r.result {
             Ok(a) => { self.lent_expiry.set(key,json_int64_field(a.json(),"expiresAt")); Ok(field(a.json(),"token")) }
             // (it goes on with the one it has, asked again at its next turn)

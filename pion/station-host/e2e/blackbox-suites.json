@@ -4581,7 +4581,8 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-jobs.test.ts",
       "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: /jobs, /sessions/:key/jobs, /jobs/:id/stop & DELETE /sessions/:key/jobs enforce lifecycle, RBAC & workspace scoping"
+        "blackbox HTTP: /jobs, /sessions/:key/jobs, /jobs/:id/stop & DELETE /sessions/:key/jobs enforce lifecycle, RBAC & workspace scoping",
+        "blackbox: a station started after its machine was, its job run again before it is ready, still comes to its CPU weights"
       ],
       "node_internal": [
         {

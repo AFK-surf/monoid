@@ -1,7 +1,9 @@
 // A member's keyed message a Pion station kept in the store with it (`kept_sends`, pion/station-host host_mesh
 // member_once_store.pion) is answered again by a Node station taking the station up, however the Pion one ended (a
-// crash leaves no kept-sends.json): the store's in its time stand over the file's for their keys, those past their ten
-// minutes go with the archive upkeep, and both read by the `at` index. A message's thread written 012 is the key of 12,
+// crash leaves no kept-sends.json): the store's in its time stand over the file's for their keys. A message sent again
+// long after its ten minutes, the station restarted since, is answered from the store too, on the way of an ask and of
+// the reader's; its key goes with its chat to another station and is gone with its thread. Each read is by an index. A
+// message's thread written 012 is the key of 12,
 // as the Pion station keys it.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
@@ -16,7 +18,7 @@ import { Readers } from "../src/read/pool.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Hub, keptSendsFile } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
-import { KEPT_SEND_MS, KEPT_SENDS_DROP, KEPT_SENDS_PAGE, Store } from "../src/store/store.ts";
+import { KEPT_SEND_FIND, KEPT_SEND_MS, KEPT_SENDS_OF, KEPT_SENDS_PAGE, Store } from "../src/store/store.ts";
 import { FakeDriver } from "./hub-fakes.ts";
 
 const viewer = { sub: "u", email: "lin@example.com", name: "Lin", role: "member", workspace: "w", device: "d" };
@@ -39,9 +41,10 @@ const pair = (data: string) => {
     return { hub, jobs, admin, ask };
   };
   const rows = (thread: number) => (store.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread = ? AND kind = 'message'").get(thread) as { n: number }).n;
-  /// A message's answer as the Pion station keeps it, in the message's own transaction there.
+  /// A message's answer as the Pion station keeps it, in the message's own transaction there (over what this station
+  /// kept of its own).
   const keep = (thread: number, key: string, at: number, body: string, workspace = "w") =>
-    store.db.prepare("INSERT INTO kept_sends(viewer, workspace, thread, key, at, status, headers, body) VALUES (?, ?, ?, ?, ?, 200, ?, ?)")
+    store.db.prepare("INSERT OR REPLACE INTO kept_sends(viewer, workspace, thread, key, at, status, headers, body) VALUES (?, ?, ?, ?, ?, 200, ?, ?)")
       .run(viewer.email, workspace, thread, key, at, JSON.stringify({ "content-type": "application/json" }), body);
   return { station, rows, keep, store, close: () => { readers.close(); store.close(); } };
 };
@@ -112,7 +115,7 @@ test("the store's answer in its time stands over an old file's for its key; the 
   }
 });
 
-test("kept sends are read and let go by the at index, a page at a time: those past their ten minutes neither read nor kept", () => {
+test("kept sends are read by an index each: the last ten minutes' a page at a time, a key's own, a thread's; none is let go by time", () => {
   const store = Store.open(":memory:");
   try {
     const db = store.db;
@@ -124,18 +127,113 @@ test("kept sends are read and let go by the at index, a page at a time: those pa
     db.exec("COMMIT");
     const plan = (sql: string, ...args: (number | string)[]) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map((r) => r.detail).join(" | ");
     assert.match(plan(KEPT_SENDS_PAGE, 1, 1, -1, 512), /SEARCH kept_sends USING INDEX kept_sends_at \(at>\?\)/);
-    assert.match(plan(KEPT_SENDS_DROP, 1, 64), /kept_sends_at/);
-    assert.doesNotMatch(plan(KEPT_SENDS_PAGE, 1, 1, -1, 512) + plan(KEPT_SENDS_DROP, 1, 64), /SCAN kept_sends/);
+    assert.match(plan(KEPT_SEND_FIND, "lin@example.com", "w", 7, "live1"), /SEARCH kept_sends .*\(viewer=\? AND workspace=\? AND thread=\? AND key=\?\)/);
+    assert.match(plan(KEPT_SENDS_OF, 7), /SEARCH kept_sends USING INDEX kept_sends_thread \(thread=\?\)$/);
+    assert.match(plan("DELETE FROM kept_sends WHERE thread = ?", 7), /kept_sends_thread \(thread=\?\)/);
     const read = store.keptSendsWithin(now);
     assert.equal(read.length, 600, "all within their time, over two pages");
     assert.ok(read.every((s) => s.key.startsWith("live")), "none past it");
     assert.equal(read.filter((s) => s.workspace === undefined).length, 1, "one kept with no workspace said with none, as Node's file says it");
     assert.equal(Buffer.from(read[0]!.body, "base64").toString("utf8"), "{\"n\":1}", "its body in base64");
-    assert.equal(store.dropKeptSendsPast(now), 4_096, "a round's worth let go");
-    assert.equal(store.dropKeptSendsPast(now), 5_000 - 4_096, "the rest");
-    assert.equal((db.prepare("SELECT COUNT(*) AS c FROM kept_sends").get() as { c: number }).c, 600, "those in their time stay");
+    assert.equal(store.keptSend("lin@example.com", "w", 7, "old4999")?.key, "old4999", "one of long ago by its key");
+    assert.equal(store.keptSend("lin@example.com", "other", 7, "live0")?.key, "live0", "one kept with no workspace, whichever asks");
+    assert.equal(store.keptSend("lin@example.com", "other", 7, "old1"), null, "another workspace's is not it");
+    assert.equal(store.keptSend("ann@example.com", "w", 7, "old1"), null, "another person's is not it");
+    const of = store.keptSendsOf(7);
+    assert.equal(of.length, 4_096, "a thread's, as many as are of use");
+    assert.ok(of.every((s, i) => i === 0 || of[i - 1]!.at >= s.at), "the newest first");
   } finally {
     store.close();
+  }
+});
+
+test("a message sent again days later, the station restarted since, is not written again: asked, or said through the reader", async () => {
+  const data = mkdtempSync(join(tmpdir(), "kept-sends-days-"));
+  const p = pair(data);
+  let station: ReturnType<typeof p.station> | null = null;
+  try {
+    let clockNow = 1_700_000_000_000;
+    const clock = { ...liveClock, currentTimeMillisUnsafe: () => clockNow };
+    const first = p.station(clock);
+    const made = JSON.parse(String((await first.ask("POST", "/sessions", { runtime: "claude" })).body));
+    const thread: number = made.thread.id;
+    const path = `/threads/${thread}/messages`;
+    const sent = await first.ask("POST", path, { text: "only once" }, { "Idempotency-Key": "k-asked" });
+    assert.equal(sent.status, 200, String(sent.body));
+    const claim = await first.admin.claimSay(viewer, path, "k-said", "en");
+    assert.ok("settle" in claim, "a new key is claimed");
+    claim.settle({ status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ n: 77 })) });
+    const refused = await first.ask("POST", path, { text: "" }, { "Idempotency-Key": "k-refused" });
+    assert.equal(refused.status, 400, "a refusal is no message");
+    p.keep(thread, "k-pion", clockNow, JSON.stringify({ n: 5 }));
+    await first.hub.shutdown();
+    await first.jobs.shutdown();
+    clockNow += 3 * 24 * 3_600_000;
+    station = p.station(clock);
+    await station.hub.takeUp();
+    const before = p.rows(thread);
+    const [again, twin] = await Promise.all([1, 2].map(() => station!.ask("POST", path, { text: "only once" }, { "Idempotency-Key": "k-asked" })));
+    assert.equal(String(again!.body), String(sent.body), "the first answer");
+    assert.equal(String(twin!.body), String(sent.body), "its twin's too");
+    assert.equal(String((await station.ask("POST", path, { text: "x" }, { "Idempotency-Key": "k-pion" })).body), JSON.stringify({ n: 5 }), "one the Pion station wrote");
+    const said = await station.admin.claimSay(viewer, path, "k-said", "en");
+    assert.ok("kept" in said && String(said.kept.body) === JSON.stringify({ n: 77 }), "one the reader wrote");
+    assert.equal(p.rows(thread), before, "nothing written again");
+    assert.equal((await station.ask("POST", path, { text: "now with words" }, { "Idempotency-Key": "k-refused" })).status, 200, "a refused one may be sent");
+    assert.equal(p.rows(thread), before + 1);
+    // (its chat handed to another station: the keys go with it, into the store there)
+    const carried = station.admin.keptSends(new Map([[thread, 900]]));
+    assert.deepEqual(carried.map((s) => s.key).sort(), ["k-asked", "k-pion", "k-refused", "k-said"], "each once");
+    assert.ok(carried.every((s) => s.thread === 900));
+    station.admin.keepSends(carried, "there");
+    assert.equal(p.store.keptSend(viewer.email, "there", 900, "k-asked")?.status, 200, "kept for as long as the chat");
+    // (a store that does not read is an error, never a message not sent)
+    const find = p.store.keptSend.bind(p.store);
+    p.store.keptSend = () => { throw new Error("database is locked"); };
+    await assert.rejects(station.ask("POST", path, { text: "x" }, { "Idempotency-Key": "k-new" }), /locked/);
+    p.store.keptSend = find;
+    assert.equal(p.rows(thread), before + 1, "nothing written");
+    p.store.deleteSession(made.key ?? made.session?.key);
+    assert.equal(p.store.keptSendsOf(thread).length, 0, "gone with its thread");
+  } finally {
+    if (station !== null) {
+      await station.hub.shutdown().catch(() => {});
+      await station.jobs.shutdown().catch(() => {});
+    }
+    p.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a chat's kept sends taken from another station: all in the store or none, no refusal, those of long ago not in memory", async () => {
+  const data = mkdtempSync(join(tmpdir(), "kept-sends-taken-"));
+  const p = pair(data);
+  const now = 1_700_000_000_000;
+  const station = p.station({ ...liveClock, currentTimeMillisUnsafe: () => now });
+  try {
+    const made = JSON.parse(String((await station.ask("POST", "/sessions", { runtime: "claude" })).body));
+    const thread: number = made.thread.id;
+    const path = `/threads/${thread}/messages`;
+    const send = (key: string, at: number, status = 200) =>
+      ({ viewer: viewer.email, thread, key, at, status, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ key })).toString("base64") });
+    const old = now - KEPT_SEND_MS;
+    // (refused here before the chat came)
+    assert.equal((await station.ask("POST", path, { text: "" }, { "Idempotency-Key": "k-old" })).status, 400);
+    const sends = [send("k-old", old), send("k-new", now - 1), send("k-no", now - 1, 403)];
+    assert.throws(() => station.admin.keepSends([...sends, { ...send("k-bad", old), body: null as any }], "w"));
+    assert.equal(p.store.keptSendsOf(thread).length, 0, "one the store does not take: none of them");
+    assert.deepEqual(station.admin.keptSendsAll(), [], "nor in memory");
+    station.admin.keepSends(sends, "w");
+    assert.deepEqual(p.store.keptSendsOf(thread).map((s) => s.key), ["k-new", "k-old"], "no refusal kept");
+    assert.deepEqual([...((station.admin as any).slots as Map<string, unknown>).keys()].map((k) => k.split("\0").at(-1)), ["k-new"], "long ago: the store's alone, its refusal here gone");
+    const before = p.rows(thread);
+    for (const key of ["k-old", "k-new"]) assert.equal(String((await station.ask("POST", path, { text: "x" }, { "Idempotency-Key": key })).body), JSON.stringify({ key }));
+    assert.equal(p.rows(thread), before, "nothing written again");
+  } finally {
+    await station.hub.shutdown().catch(() => {});
+    await station.jobs.shutdown().catch(() => {});
+    p.close();
+    rmSync(data, { recursive: true, force: true });
   }
 });
 

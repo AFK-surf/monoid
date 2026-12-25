@@ -5,7 +5,7 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -124,6 +124,25 @@ test("blackbox HTTP: /jobs, /sessions/:key/jobs, /jobs/:id/stop & DELETE /sessio
     assert.equal(afterList.some((j: any) => j.id === "j-run-1"), true, `running job should remain: ${sAfter.text}`);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
+    await station.stop();
+  }
+});
+
+// (the job's start resolves the jobs' fence before the prewarm's thread would; `0`: no weight of this machine's is set)
+test("blackbox: a station started after its machine was, its job run again before it is ready, still comes to its CPU weights", { skip: skip || (process.platform === "linux" ? false : "CPU weights are Linux's"), timeout: 60000 }, async () => {
+  const a = stationDir({ language: "en", profiles: [] });
+  const ran = join(a.data, "ran");
+  mkdirSync(join(a.data, "jobs", "state"), { recursive: true });
+  writeFileSync(join(a.data, "jobs", "state", "j-left.json"), JSON.stringify({
+    id: "j-left", session: "chat:c-left", name: "left", command: `echo ran >>'${ran}'`, cwd: a.data, port: null, token: "tok-left",
+    state: "running", pgid: null, exitCode: null, startedAt: Date.now() - 1000, endedAt: null, restarts: 0, log: join(a.data, "jobs", "j-left.log"), watch: false,
+  }));
+  const station = await launch(a.data, a.app, { PATH: binOf("weights"), STILLFAIL_STATION_CPU_WEIGHT: "0", STILLFAIL_BACKGROUND_CPU_WEIGHT: "0" });
+  try {
+    await given("the job run again", () => existsSync(ran), station.err);
+    await given("the station's weight come to", () => station.said().includes("the station's CPU weight not set: STILLFAIL_STATION_CPU_WEIGHT=0"), station.err);
+    assert.equal(readFileSync(ran, "utf8"), "ran\n", "run again once");
+  } finally {
     await station.stop();
   }
 });

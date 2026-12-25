@@ -1,0 +1,241 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "nodepath"
+import "proc"
+import "station_common"
+import "station_jobs"
+import "station_sessions_host"
+import "station_sys"
+
+// The patch of what a remote task changed in its synced directory (`station/src/jobs/dirsync.ts` `patchOf`), made and
+// written off the sessions actor: `git` and the disk answer when they can, and an actor that waited for them once stood
+// still for 75 s.
+
+let SYNC_MODE_EXEC : String = "100755"
+
+struct SyncPatchItem {
+  path : String
+  old : String
+  mode : String
+  after : Option[ImmBytes]
+  after_mode : Option[String]
+}
+
+fn git_blob_sha1(data : Bytes) -> String {
+  let hdr = ("blob " + data.length().to_string()).to_bytes()
+  let nul = Bytes::new(1)
+  nul[0] = 0 as Byte
+  let full = station_common::bytes_concat_all([hdr, nul, data])
+  crypto::bytes_to_hex(crypto::sha1(full))
+}
+
+fn run_git_capture(w : World, args : Array[String], stop : host_runtime::CancelToken) -> Option[Bytes] {
+  let argv : Array[String] = ["git"]
+  for a in args { argv.push(a) }
+  let opts = proc::spawn_options()
+  let chunks : Array[Bytes] = []
+  match host_runtime::with_child(w, argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
+    while true {
+      if host_runtime::cancelled(stop) { return Err("station stopping") }
+      let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
+      match proc::child_read_stdout_timeout(w, child, 65536, 100)? {
+        Data(chunk) => chunks.push(chunk)
+        Timeout => ()
+        Eof => break
+      }
+    }
+    match proc::child_wait(w, child)? {
+      Exited(0) => Ok(())
+      _ => Err("git failed")
+    }
+  }) {
+    Ok(_) => Some(station_common::bytes_concat_all(chunks))
+    Err(_) => None
+  }
+}
+
+// A file of the scratch tree as `patchOf`'s `put` writes it: what was there (a link too) taken away, then the link
+// or the file with its mode. What cannot be written fails the patch, never leaves a change out unsaid.
+fn write_patch_entry(scratch : String, rel : String, data : Bytes, mode : String) -> Result[Unit, String] {
+  let abs = transfer_path_at(scratch, rel, true, true)?
+  let _ = station_sys::unlink(abs)
+  let ok = if mode == SYNC_MODE_LINK {
+    station_sys::symlink(data.to_string(), abs)
+  } else {
+    let fmode = if mode == SYNC_MODE_EXEC { 493 } else { 420 }
+    station_sys::write_file_atomic(abs, data, mode=fmode)
+  }
+  if ok { Ok(()) } else { Err(rel + ": cannot be written to the patch's scratch tree") }
+}
+
+// Builds a binary git diff from the mirrored `old` blobs to the remote `after` contents
+// (matching `station/src/jobs/dirsync.ts` `patchOf`).
+fn build_sync_changes_patch(
+  w : World,
+  dir : String,
+  prefix : String,
+  scratch : String,
+  items : ImmArray[SyncPatchItem],
+  stop : host_runtime::CancelToken,
+) -> Result[Option[(String, Array[String])], String] {
+  if run_git_capture(w, ["--version"], stop).is_none() { return Ok(None) }
+  let missing : Array[String] = []
+  let _ = station_sys::mkdir_p(scratch)
+  let g_init = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "init", "-q"], stop)
+  if g_init.is_none() {
+    let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
+    return Err("git init failed in the patch's scratch tree")
+  }
+  let kept : Array[SyncPatchItem] = []
+  for item in items {
+    if host_runtime::cancelled(stop) { break }
+    let mut before : Option[Bytes] = None
+    // (the synced directory's own link read as a link: no step before it one)
+    match transfer_path_at(dir, item.path, false, true) {
+      Ok(abs) => {
+        match station_sys::lstat_raw(abs) {
+          Some(raw) => match station_jobs::parse_lstat_str(raw) {
+            Some(st) if st.kind == "link" || st.kind == "dir_link" => {
+              match station_sys::readlink(abs) {
+                Some(target) => {
+                  let b = target.to_bytes()
+                  if git_blob_sha1(b) == item.old { before = Some(b) }
+                }
+                None => ()
+              }
+            }
+            Some(st) if st.is_file() => {
+              match station_sys::read_file_strict(abs) {
+                Ok(b) => if git_blob_sha1(b) == item.old { before = Some(b) }
+                Err(_) => ()
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      Err(_) => ()
+    }
+    if before.is_none() && item.old != "" {
+      before = run_git_capture(w, ["-C", dir, "cat-file", "blob", item.old], stop)
+    }
+    match before {
+      None => missing.push(item.path)
+      Some(b) => match write_patch_entry(scratch, item.path, b, item.mode) {
+        Ok(_) => kept.push(item)
+        Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(scratch); return Err(e) }
+      }
+    }
+  }
+  let _ = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "add", "-A"], stop)
+  for item in kept {
+    match item.after {
+      None => {
+        match transfer_path_at(scratch, item.path, false, true) {
+          Ok(abs) => { let _ = station_sys::unlink(abs) }
+          Err(_) => ()
+        }
+      }
+      Some(after_bytes) => {
+        let m = item.after_mode.unwrap_or(item.mode)
+        match write_patch_entry(scratch, item.path, after_bytes.to_bytes(), m) {
+          Ok(_) => ()
+          Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(scratch); return Err(e) }
+        }
+      }
+    }
+  }
+  let diff_out = run_git_capture(w, [
+    "-C", scratch,
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "diff", "--binary",
+    "--src-prefix=a/" + prefix,
+    "--dst-prefix=b/" + prefix,
+  ], stop)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
+  match diff_out {
+    Some(b) => Ok(Some((b.to_string(), missing)))
+    None => Err("git diff failed in the patch's scratch tree")
+  }
+}
+
+struct SyncPatchJob {
+  work : String
+  key : String
+  dir : String
+  prefix : String
+  scratch : String
+  items : ImmArray[SyncPatchItem]
+  stop : host_runtime::CancelToken
+  reply : host_mesh::Reply
+}
+
+fn SyncPatchJob::refuse(self : SyncPatchJob) -> Unit { self.reply.tell(Err("station stopping")) }
+
+// Answers `{left, patch?}` (`left`: what is not in the patch), `{}` with no git here, or `{error}`. An `Err` is no
+// result: a stop cut it short, and the task's changes are brought back by the station that runs next.
+fn SyncPatchJob::run(self : SyncPatchJob, w : World, pool_stop : host_runtime::CancelToken) -> Unit {
+  let stop = host_runtime::CancelToken::any(self.stop, pool_stop)
+  if host_runtime::cancelled(stop) { self.refuse(); return }
+  let made = build_sync_changes_patch(w, self.dir, self.prefix, self.scratch, self.items, stop)
+  if host_runtime::cancelled(stop) { self.refuse(); return }
+  let said = match made {
+    Err(e) => base_codec::json_obj([("error", base_codec::json_str(e))])
+    Ok(None) => base_codec::json_obj([])
+    Ok(Some((text, left))) => {
+      let fields : Array[(String, base_codec::Json)] = []
+      if text != "" {
+        match bring_back_target_path(self.work, self.key, "changes.patch") {
+          Ok(target) => {
+            let _ = station_sys::mkdir_p(nodepath::dirname("/", target))
+            if station_sys::write_file_atomic(target, text.to_bytes()) {
+              fields.push(("patch", base_codec::json_str(target)))
+            } else {
+              left.push("changes.patch: write failed")
+            }
+          }
+          Err(e) => left.push("changes.patch: " + e)
+        }
+      }
+      let left_j : Array[base_codec::Json] = []
+      for l in left { left_j.push(base_codec::json_str(l)) }
+      fields.push(("left", base_codec::json_arr(left_j)))
+      base_codec::json_obj(fields)
+    }
+  }
+  self.reply.tell(Ok(host_mesh::PeerAnswer::of(said, None)))
+}
+
+// Has the patch made on the trees' pool, whose slow disk holds up no tool call, and tells `done` on this actor what
+// `SyncPatchJob::run` answered. One not made (the pool full, the station stopping) is `failed` as unreached, which the
+// remote program asks again with its backoff: never kept as the task's result.
+fn Remoting::make_sync_patch(
+  self : Remoting,
+  work : String,
+  key : String,
+  dir : String,
+  prefix : String,
+  items : Array[SyncPatchItem],
+  done : (base_codec::Json) -> Unit,
+  failed : (station_sessions_host::RpcError) -> Unit,
+) -> Unit {
+  let not_made = fn(why : String) -> Unit { failed(station_sessions_host::RpcError::unreached(why)) }
+  if host_runtime::cancelled(self.stop_tok) { not_made("station stopping"); return }
+  let reply = self.pending(fn(r : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    match r {
+      Ok(ans) => done(ans.json())
+      Err(e) => not_made(e)
+    }
+  })
+  let scratch = self.root + "/patch-" + station_sys::random_hex(6).unwrap_or("tmp")
+  let job = SyncPatchJob::{ work, key, dir, prefix, scratch, items: items.to_imm(), stop: self.stop_tok, reply }
+  if !self.trees.pool.submit(Job::SyncPatch(job)) {
+    let _ = self.asks.remove(reply.token)
+    not_made("station worker pool busy")
+  }
+}

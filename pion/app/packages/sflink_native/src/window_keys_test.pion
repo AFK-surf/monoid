@@ -1,0 +1,41 @@
+// The real plugin on the app's page in a window whose own buttons are the app's (Windows', Linux's): nothing of the
+// plugin's is under them, whatever it shows and however wide the window is.
+
+import "link_ui"
+import "sf_assets_native"
+import "sfapp"
+import "sfapp_assets_native"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+test "monoid.link: nothing of the page is under the window's own buttons" {
+  let wrong : Array[String] = []
+  let snaps : Array[(String, () -> link_ui::UiSnapshot)] = [
+    ("a chat", fn() { link_ui::demo_snapshot() }),
+    ("the code not saved", fn() {
+      let x = link_ui::demo_snapshot()
+      link_ui::UiSnapshot::{ ..x, onboarding: link_ui::OnboardingState::{ ..x.onboarding, recovery_code_unconfirmed: true } }
+    }),
+  ]
+  for platform in [3, 5] {
+    for w in [1920.0, 1280.0, 1000.0, 800.0, 390.0] {
+      for snap in snaps {
+        sf_assets_native::install_native_assets()
+        sfapp_assets_native::register_all()
+        sfapp::new_run()
+        install_fixture(fn(_) { (snap.1)() })
+        let src = sffixture::fixture("home")
+        let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=820.0, platform=platform, window_corner=8.0, window_inset=true, loc="src/sflink_native/window_keys_test.pion:29:17@stillfail")
+        sfbase::monoid_link_feature.set(true)
+        sfbase::open_page(.Place("monoid-link"))
+        t.run_for(ui::move_most_ms)
+        if t.all(.TextField, label="跟两边说一句").length() == 0 { wrong.push("\{snap.0}, platform \{platform}, \{w} wide: the page does not show") }
+        for f in t.window_keys_faults() { wrong.push("\{snap.0}, platform \{platform}, \{w} wide: \{f}") }
+        spp_done()
+        t.dispose()
+      }
+    }
+  }
+  spp_must(wrong.length() == 0, wrong.join("\n"))
+}
