@@ -3,8 +3,10 @@ import "sql_db"
 import "station_drivers"
 import "station_sessions"
 
-// One enumeration owns the rows it parsed. What is kept across picks is the table's text alone, by connection
-// (`profile_status_load_rows`): never what was parsed of it, nor the live circuit state.
+// One enumeration owns the rows it parsed. `profile_status_kept.pion` keeps the table's text by connection and file
+// across the process; on a single thread, `PassStatus` (within one pass) and `KeptProfileStatus` (across ticks) reuse
+// parsed rows while `conn_token` and the table's write marks stay unchanged. Neither keeps Codex `auth.json` nor live
+// circuit state.
 struct ProfileStatusSnapshot {
   rows : Map[String, ProfileStatusRow]
   // The account each Codex login's `auth.json` says, by its home, read once for this enumeration and never kept past
@@ -69,29 +71,63 @@ fn ProfileStatusSnapshot::given_or_load(given : Option[ProfileStatusSnapshot], d
 // the pass (`on`).
 struct PassStatus {
   mut on : Bool
-  mut kept : Option[(Map[String, ProfileStatusRow], (Int, Int, String, Int))]
+  kept : KeptProfileStatus
+}
+
+fn PassStatus::new() -> PassStatus {
+  PassStatus::{ on: false, kept: KeptProfileStatus::new() }
 }
 
 fn PassStatus::load(self : PassStatus, db : sql_db::Db) -> ProfileStatusSnapshot {
   if !self.on { return ProfileStatusSnapshot::load(db) }
-  match self.kept { Some((rows, marks)) if profile_status_shared_still(db, marks) => return ProfileStatusSnapshot::of_rows(rows); _ => () }
-  self.kept = None
-  let before = profile_status_shared_before(db)
-  match ProfileStatusSnapshot::read(db) {
-    Ok(snap) => {
-      match before { Some(marks) if profile_status_shared_still(db, marks) => self.kept = Some((snap.rows, marks)); _ => () }
-      snap
-    }
-    Err(_) => ProfileStatusSnapshot::of_rows(Map::new())
-  }
+  self.kept.load(db)
 }
 
 fn PassStatus::within(self : PassStatus, pass : () -> Result[Unit, String]) -> Result[Unit, String] {
   let outer = self.on
   self.on = true
   let done = pass()
-  if !outer { self.on = false; self.kept = None }
+  if !outer { self.on = false; self.kept.clear() }
   done
+}
+
+// Cross-call cache for a single-thread loop (`Remoting::account_summary_tick`). `kept` holds `(conn_token, rows, marks)`
+// and hits only for the same `Db` handle while no write anywhere touched `profile_status`. Each hit calls
+// `ProfileStatusSnapshot::of_rows(rows)`, creating a fresh `login_accounts` map so Codex `auth.json` is still read on
+// every call, and live circuit state is still computed per call. Stores without an external write token (`:memory:`,
+// URI DBs), open transactions, and failed reads are never kept.
+struct KeptProfileStatus {
+  mut kept : Option[(Int64, Map[String, ProfileStatusRow], (Int, Int, String, Int))]
+}
+
+fn KeptProfileStatus::new() -> KeptProfileStatus {
+  KeptProfileStatus::{ kept: None }
+}
+
+fn KeptProfileStatus::clear(self : KeptProfileStatus) -> Unit {
+  self.kept = None
+}
+
+fn KeptProfileStatus::load(self : KeptProfileStatus, db : sql_db::Db) -> ProfileStatusSnapshot {
+  let token = db.conn_token()
+  match self.kept {
+    Some((kept_token, rows, marks)) if kept_token == token && profile_status_shared_still(db, marks) => {
+      return ProfileStatusSnapshot::of_rows(rows)
+    }
+    _ => ()
+  }
+  self.kept = None
+  let before = profile_status_shared_before(db)
+  match ProfileStatusSnapshot::read(db) {
+    Ok(snap) => {
+      match before {
+        Some(marks) if profile_status_shared_still(db, marks) => self.kept = Some((token, snap.rows, marks))
+        _ => ()
+      }
+      snap
+    }
+    Err(_) => ProfileStatusSnapshot::of_rows(Map::new())
+  }
 }
 
 fn ProfileStatusSnapshot::status(self : ProfileStatusSnapshot, id : String) -> ParsedProfileStatus {
@@ -155,12 +191,17 @@ fn ProfileStatusSnapshot::restricted_blocked(self : ProfileStatusSnapshot, id : 
 
 fn ProfileStatusSnapshot::live_catalog(self : ProfileStatusSnapshot, prof : station_drivers::Profile) -> station_drivers::Profile {
   let st = self.status(prof.id)
-  let from = [station_drivers::access_kind_to_str(prof.access_kind), prof.model.unwrap_or("\u{1}"), (match prof.allowed_models { Some(xs) => xs.join("\u{1}"); None => "\u{2}" }), prof.models.join("\u{1}"), prof.disabled_models.join("\u{1}")]
+  let from = [station_drivers::access_kind_to_str(prof.access_kind), prof.model.unwrap_or("\u{1}"), (match prof.allowed_models { Some(xs) => xs.join("\u{1}"); None => "\u{2}" }), prof.models_off_here.join("\u{1}"), prof.models.join("\u{1}"), prof.disabled_models.join("\u{1}")]
   for rt in station_drivers::profile_runtimes(prof) { from.push(station_drivers::runtime_kind_to_str(rt)) }
   let key = from.join("\u{0}")
   let live = match st.catalogs.get(key) {
     Some(known) => known
-    None => { let made = live_catalog_of(prof, st.json); st.catalogs.set(key, made); made }
+    None => {
+      if st.catalogs.length() >= 32 { st.catalogs.clear() }
+      let made = live_catalog_of(prof, st.json)
+      st.catalogs.set(key, made)
+      made
+    }
   }
   station_drivers::Profile::{ ..prof, models: live.models, disabled_models: live.disabled_models, model: live.model }
 }
