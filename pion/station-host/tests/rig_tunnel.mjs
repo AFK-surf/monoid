@@ -1394,46 +1394,62 @@ while True:
       assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
 
       // R8: Start SIGTERM-ignoring task concurrently with shortStream and k-exp-1 expiry.
-      const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: "trap '' TERM; sleep 30", small: true } });
-      assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
-      const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
-      assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
+      // Wait for its one-shot TCP signal after `trap '' TERM` is installed before calling `task.stop`,
+      // so the test exercises SIGTERM->SIGKILL escalation deterministically instead of sleeping 150 ms.
+      const sigReadySrv = createNetServer();
+      await new Promise((resolve) => sigReadySrv.listen(0, "127.0.0.1", resolve));
+      const sigReadyPort = sigReadySrv.address().port;
+      const sigAbort = new AbortController();
+      const sigReady = once(sigReadySrv, "connection", { signal: AbortSignal.any([sigAbort.signal, AbortSignal.timeout(10000)]) })
+        .then(([sock]) => { sock.destroy(); });
+      sigReady.catch(() => {});
+      try {
+        // Use `;` (not `&&`) because Node may reset SIGTERM during startup/teardown; `sh` keeps `trap '' TERM` and enters `sleep 30`.
+        const sigSignalCmd = `${JSON.stringify(process.execPath)} -e "process.on('SIGTERM',()=>{});require('node:net').connect(${sigReadyPort},'127.0.0.1',function(){this.end()})"`;
+        const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: `trap '' TERM; ${sigSignalCmd}; sleep 30`, small: true } });
+        assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
+        const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
+        assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
 
-      await Promise.all([
-        (async () => {
-          let shortCut = false;
-          let shortErr = null;
-          try {
-            const afterExp = await Promise.race([shortStream.read(), delay(5000, undefined, { ref: false }).then(() => "TIMEOUT")]);
-            if (afterExp === null) shortCut = true;
-            else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
-          } catch {
-            shortCut = true;
-          }
-          assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
-          assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
-        })(),
-        (async () => {
-          await delay(150);
-          const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
-          assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
-          await until(async () => {
-            const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
-            assert.equal(g.error, undefined);
-            assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
-          }, 10000);
-        })(),
-        (async () => {
-          await until(async () => {
-            const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
-            assert.equal(g.error, undefined);
-            assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
-          }, 12000);
-          const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
-          assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
-          assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
-        })(),
-      ]);
+        await Promise.all([
+          (async () => {
+            let shortCut = false;
+            let shortErr = null;
+            try {
+              const afterExp = await Promise.race([shortStream.read(), delay(5000, undefined, { ref: false }).then(() => "TIMEOUT")]);
+              if (afterExp === null) shortCut = true;
+              else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
+            } catch {
+              shortCut = true;
+            }
+            assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
+            assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
+          })(),
+          (async () => {
+            await sigReady;
+            const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
+            assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
+            await until(async () => {
+              const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
+              assert.equal(g.error, undefined);
+              assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
+            }, 10000);
+          })(),
+          (async () => {
+            await until(async () => {
+              const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
+              assert.equal(g.error, undefined);
+              assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
+            }, 12000);
+            const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
+            assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
+            assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
+          })(),
+        ]);
+      } finally {
+        sigAbort.abort();
+        sigReadySrv.close();
+      }
 
       // Longer-grant stream `devStream` MUST still be alive after `shortStream` expired!
       await devStream.write(Buffer.from("STILL-ALIVE"));

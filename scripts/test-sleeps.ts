@@ -6,7 +6,9 @@
 // range's start for a push or a full check), each file the change touched is counted as the base had it, by this very
 // counter, and may not wait more now: raising a file's waits and its allowance together fails, and so does a change to
 // the counter (or scripts/lex.ts) beside a wait it adds. With no base (`check.sh all`) the counts are held to the list.
-// A call counted: setTimeout, setInterval, usleep, nanosleep, waitFor, until (a method of those names too), and a
+// A call counted: setTimeout, setInterval, usleep, nanosleep, waitFor, until (a method of those names too), aliases
+// imported or required from node:timers/promises, timers/promises, node:timers or timers for setTimeout/setInterval
+// (including default/namespace bindings and dynamic import()), and a
 // sleep, sleep_ms or sleep_us that is not a method (Rust's thread::sleep and tokio's time::sleep among them; Effect's
 // sleep is its clock's). The code is read as code: TypeScript and JavaScript by TypeScript's parser, Rust, Pion and C
 // by their tokens (scripts/lex.ts), so a call in a string or a comment is none and `f (x)` is a call. A line that only
@@ -26,10 +28,14 @@ export const PION_UNIT = /^pion\/.+_test\.pion$/;
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us"]);
+const TIMER_MODULES = new Set(["node:timers/promises", "timers/promises", "node:timers", "timers"]);
+const TIMER_FNS = new Set(["setTimeout", "setInterval"]);
 
 // An identifier can precede the arguments, type arguments, an optional chain or a comment.
 // Let the parser handle Unicode escapes, non-ASCII trivia and merge conflict markers.
 const callStart = new RegExp(String.raw`(?:${[...WAITS, ...SLEEPS].join("|")})\s*[(<?/\u0085\u200b]|\\u|=======|>>>>>>>|\|{7}`);
+// Importing or requiring a timer module can alias setTimeout/setInterval to any local name.
+const timerModuleStart = /["'`](?:node:)?timers(?:\/promises)?["'`]/;
 
 type Ts = typeof import("typescript");
 let tsLoaded: Ts | undefined;
@@ -39,9 +45,10 @@ const langOf = (file: string): Lang | "ts" => (file.endsWith(".rs") ? "rust" : f
 
 /// How many real waits a source holds (`file` says its language), a line saying `test-clock:` aside.
 export function waits(text: string, file = "x.ts"): number {
-  if (!/setTimeout|setInterval|usleep|nanosleep|waitFor|until|sleep/.test(text)) return 0;
   const lang = langOf(file);
-  if (lang === "ts" && !callStart.test(text)) return 0;
+  const maybeTimerModule = lang === "ts" && timerModuleStart.test(text);
+  if (!/setTimeout|setInterval|usleep|nanosleep|waitFor|until|sleep/.test(text) && !maybeTimerModule) return 0;
+  if (lang === "ts" && !callStart.test(text) && !maybeTimerModule) return 0;
   const lines = text.split("\n");
   const clocked = (line: number) => (lines[line - 1] ?? "").includes("test-clock:");
   let n = 0;
@@ -49,12 +56,185 @@ export function waits(text: string, file = "x.ts"): number {
     const ts = typescript();
     const kind = /\.(js|mjs|cjs)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, kind);
+    type TimerBinding = "alias" | "namespace" | "shadow";
+    type ScopeFrame = { map: Map<string, TimerBinding>; isFunction: boolean };
+    const scopes: ScopeFrame[] = [{ map: new Map(), isFunction: true }];
+    const lookup = (name: string): TimerBinding | undefined => {
+      for (let i = scopes.length - 1; i >= 0; i--) {
+        const v = scopes[i]!.map.get(name);
+        if (v !== undefined) return v;
+      }
+      return undefined;
+    };
+    const varTarget = (): Map<string, TimerBinding> => {
+      for (let i = scopes.length - 1; i >= 0; i--) {
+        if (scopes[i]!.isFunction) return scopes[i]!.map;
+      }
+      return scopes[0]!.map;
+    };
+    const isTimerModuleExpr = (expr: Node | undefined): boolean => {
+      if (!expr) return false;
+      if (
+        ts.isParenthesizedExpression(expr) ||
+        ts.isAsExpression(expr) ||
+        ts.isTypeAssertionExpression(expr) ||
+        ts.isNonNullExpression(expr) ||
+        ts.isSatisfiesExpression(expr) ||
+        ts.isAwaitExpression(expr)
+      ) {
+        return isTimerModuleExpr(expr.expression);
+      }
+      if (ts.isCallExpression(expr)) {
+        const callee = expr.expression;
+        const isRequire = ts.isIdentifier(callee) && callee.text === "require";
+        const isDynImport = callee.kind === ts.SyntaxKind.ImportKeyword;
+        if ((isRequire || isDynImport) && expr.arguments.length >= 1) {
+          const arg = expr.arguments[0]!;
+          return ts.isStringLiteralLike(arg) && TIMER_MODULES.has(arg.text);
+        }
+      }
+      if (ts.isIdentifier(expr)) return lookup(expr.text) === "namespace";
+      if (ts.isPropertyAccessExpression(expr) && expr.name.text === "promises") {
+        return isTimerModuleExpr(expr.expression);
+      }
+      return false;
+    };
+    const isTimerFnExpr = (expr: Node | undefined): boolean => {
+      if (!expr) return false;
+      if (
+        ts.isParenthesizedExpression(expr) ||
+        ts.isAsExpression(expr) ||
+        ts.isTypeAssertionExpression(expr) ||
+        ts.isNonNullExpression(expr) ||
+        ts.isSatisfiesExpression(expr)
+      ) {
+        return isTimerFnExpr(expr.expression);
+      }
+      if (ts.isPropertyAccessExpression(expr)) {
+        return TIMER_FNS.has(expr.name.text) && isTimerModuleExpr(expr.expression);
+      }
+      if (ts.isElementAccessExpression(expr) && expr.argumentExpression && ts.isStringLiteralLike(expr.argumentExpression)) {
+        return TIMER_FNS.has(expr.argumentExpression.text) && isTimerModuleExpr(expr.expression);
+      }
+      return false;
+    };
+    const shadowBindingName = (name: Node, target: Map<string, TimerBinding>): void => {
+      if (ts.isIdentifier(name)) {
+        target.set(name.text, "shadow");
+      } else if (ts.isObjectBindingPattern(name)) {
+        for (const el of name.elements) shadowBindingName(el.name, target);
+      } else if (ts.isArrayBindingPattern(name)) {
+        for (const el of name.elements) {
+          if (ts.isBindingElement(el)) shadowBindingName(el.name, target);
+        }
+      }
+    };
+    const bindTimerPattern = (name: Node, target: Map<string, TimerBinding>): void => {
+      if (ts.isIdentifier(name)) {
+        target.set(name.text, "namespace");
+      } else if (ts.isObjectBindingPattern(name)) {
+        for (const el of name.elements) {
+          if (el.dotDotDotToken) {
+            shadowBindingName(el.name, target);
+            continue;
+          }
+          const propNode = el.propertyName ?? el.name;
+          const exported = ts.isIdentifier(propNode) || ts.isStringLiteralLike(propNode) ? propNode.text : undefined;
+          if (exported !== undefined && TIMER_FNS.has(exported) && ts.isIdentifier(el.name)) {
+            target.set(el.name.text, "alias");
+          } else if (exported === "promises" && ts.isObjectBindingPattern(el.name)) {
+            bindTimerPattern(el.name, target);
+          } else if (exported === "promises" && ts.isIdentifier(el.name)) {
+            target.set(el.name.text, "namespace");
+          } else {
+            shadowBindingName(el.name, target);
+          }
+        }
+      } else if (ts.isArrayBindingPattern(name)) {
+        shadowBindingName(name, target);
+      }
+    };
+    // Collect top-level module imports before walking calls so aliases used above their import line still count.
+    const rootScope = scopes[0]!.map;
+    for (const stmt of sf.statements) {
+      if (ts.isImportDeclaration(stmt) && stmt.importClause && !stmt.importClause.isTypeOnly) {
+        if (!ts.isStringLiteralLike(stmt.moduleSpecifier) || !TIMER_MODULES.has(stmt.moduleSpecifier.text)) continue;
+        const clause = stmt.importClause;
+        if (clause.name) rootScope.set(clause.name.text, "namespace");
+        const nb = clause.namedBindings;
+        if (nb && ts.isNamespaceImport(nb)) {
+          rootScope.set(nb.name.text, "namespace");
+        } else if (nb && ts.isNamedImports(nb)) {
+          for (const spec of nb.elements) {
+            if (spec.isTypeOnly) continue;
+            const prop = spec.propertyName ?? spec.name;
+            const exported = ts.isIdentifier(prop) || ts.isStringLiteralLike(prop) ? prop.text : undefined;
+            if (exported !== undefined && TIMER_FNS.has(exported)) rootScope.set(spec.name.text, "alias");
+          }
+        }
+      } else if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly && ts.isExternalModuleReference(stmt.moduleReference)) {
+        const expr = stmt.moduleReference.expression;
+        if (ts.isStringLiteralLike(expr) && TIMER_MODULES.has(expr.text)) {
+          rootScope.set(stmt.name.text, "namespace");
+        }
+      }
+    }
     const visit = (node: Node): void => {
       if (ts.isCallExpression(node)) {
         const e = node.expression;
         const name = ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : undefined;
-        const counted = name !== undefined && (WAITS.has(name) || (ts.isIdentifier(e) && SLEEPS.has(name)));
+        const counted =
+          (name !== undefined && (WAITS.has(name) || (ts.isIdentifier(e) && SLEEPS.has(name)))) ||
+          (ts.isIdentifier(e) && lookup(e.text) === "alias") ||
+          (ts.isElementAccessExpression(e) &&
+            e.argumentExpression !== undefined &&
+            ts.isStringLiteralLike(e.argumentExpression) &&
+            TIMER_FNS.has(e.argumentExpression.text) &&
+            isTimerModuleExpr(e.expression));
         if (counted && !clocked(sf.getLineAndCharacterOfPosition(e.getEnd()).line + 1)) n++;
+      }
+      if (ts.isVariableDeclarationList(node)) {
+        const isVar = (node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0;
+        for (const decl of node.declarations) {
+          if (decl.initializer) visit(decl.initializer);
+          const target = isVar ? varTarget() : scopes[scopes.length - 1]!.map;
+          if (isTimerModuleExpr(decl.initializer)) {
+            bindTimerPattern(decl.name, target);
+          } else if (isTimerFnExpr(decl.initializer) && ts.isIdentifier(decl.name)) {
+            target.set(decl.name.text, "alias");
+          } else {
+            shadowBindingName(decl.name, target);
+          }
+        }
+        return;
+      }
+      if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+        scopes[scopes.length - 1]!.map.set(node.name.text, "shadow");
+      }
+      const isFn = ts.isFunctionLike(node);
+      const isNewScope =
+        isFn ||
+        ts.isBlock(node) ||
+        ts.isForStatement(node) ||
+        ts.isForInStatement(node) ||
+        ts.isForOfStatement(node) ||
+        ts.isCatchClause(node) ||
+        ts.isCaseBlock(node) ||
+        ts.isModuleBlock(node);
+      if (isNewScope) {
+        const map = new Map<string, TimerBinding>();
+        scopes.push({ map, isFunction: isFn });
+        if (isFn) {
+          if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
+            map.set(node.name.text, "shadow");
+          }
+          for (const param of node.parameters) shadowBindingName(param.name, map);
+        } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+          shadowBindingName(node.variableDeclaration.name, map);
+        }
+        ts.forEachChild(node, visit);
+        scopes.pop();
+        return;
       }
       ts.forEachChild(node, visit);
     };
