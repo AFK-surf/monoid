@@ -268,7 +268,7 @@ fn sched_eval_refused(policy : base_codec::Json, body : base_codec::Json, simula
 }
 
 // Every decision this host makes goes through one of two ways (`sched_static_gate_test`): off the sessions actor,
-// `sched_decide_with_plugins`, with the workspace's schedule plugins where they were loaded on that thread and, for a
+// `sched_decide_with_plugins` (`sched_decide_read` for many over one world), with the workspace's schedule plugins where they were loaded on that thread and, for a
 // live world alone, their live schedule signals; on the sessions actor, `sched_decide_actor_soft`, which runs no Wasm
 // and only adds the live signals it was handed (read from memory). A world a member gave is decided with no signal,
 // so the same input gives the same bytes on every end.
@@ -276,6 +276,20 @@ fn sched_eval_refused(policy : base_codec::Json, body : base_codec::Json, simula
 // One decision off the actor; the policy, the world, the time and the seed as sched_core takes them.
 fn sched_decide_with_plugins(plugins : Option[host_plugins::SchedPlugins], live : Bool, given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {
   sched_decide_core(plugins,match plugins { Some(p) if live => p.soft; _ => [] },given,request)
+}
+
+// A world as `sched_decide_read` takes it for a live decision: read once, the plugins' live signals added.
+fn sched_read_world(plugins : Option[host_plugins::SchedPlugins], world : base_codec::Json) -> sched_core::ReadWorld {
+  let given = station_rules_bridge::base_to_form(world)
+  sched_core::read_world(match plugins { Some(p) if p.soft.length() > 0 => sched_soft_world(given,p.soft); _ => given })
+}
+
+// `sched_decide_with_plugins` over a policy and a world read already, for one job that asks many requests of the same
+// ones: its answer as sched_core says it.
+fn sched_decide_read(plugins : Option[host_plugins::SchedPlugins], under : sched_core::ReadPolicy, over : sched_core::ReadWorld, request : base_codec::Json, now_ms : Int64) -> form::Json {
+  let asked = station_rules_bridge::base_to_form(request)
+  let now = now_ms.to_double()
+  match plugins { Some(p) => p.decide_read(under,over,asked,now); None => sched_core::decide_read(under,over,asked,now,"",sched_core::no_hooks()) }
 }
 
 // One decision on the sessions actor: pion/sched alone, the live signals `soft` added to its world.

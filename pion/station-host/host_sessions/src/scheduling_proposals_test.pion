@@ -201,3 +201,20 @@ test "scheduling policy: what an agent gives is held to the hash it read, the co
   sched_must(sched_proposed(stood, args(base_codec::json_stringify(base_codec::json_str(SCHED_T_SHADOW)), read)) is Ok((_, _)), "as text")
   sched_must(sched_proposed(SchedPolicy::none(), args(SCHED_T_OFF, "\"\"")) is Err(_), "none kept: nothing to turn off")
 }
+
+test "scheduling policy: a proposal is waiting only while its card can still be pressed" (w : World) {
+  let (db, owner) = spt_station(w)
+  let now = clock_now_ms(w)
+  let waits = fn(at : Int64) -> Bool { sched_proposal_waiting(db, SPT_SESSION, spt_stood(db), at) is Some(_) }
+  let (_, n) = spt_propose(db, owner, SCHED_T_POLICY, now)
+  sched_must(waits(now) && !waits(now + SCHED_PROPOSAL_TTL_MS), "its day over")
+  // (a person's next message closes any card a chat is asked with)
+  let msg = station_store::NewMessage::{ thread: 20L, ts: None, author_kind: "person", author: "lin@example.com", agent_identity: None, text: Some("wait"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: now + 1L }
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }).is_ok(), "said")
+  sched_must(!waits(now + 2L) && spt_press(w, db, owner, spt_viewer("owner"), n, "confirm").status == 409, "closed by the message")
+  let _ = spt_propose(db, owner, SCHED_T_POLICY, now + 3L)
+  sched_must(waits(now + 4L), "proposed again")
+  sched_must(sched_policy_merge(db, "ws-1", SchedPolicy::{ ..sched_kept(SCHED_T_SHADOW), epoch: 5L }) is Ok((_, true)), "another policy")
+  sched_must(!waits(now + 5L), "over a policy that stands no more")
+  db.close()
+}

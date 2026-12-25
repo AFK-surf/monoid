@@ -25,17 +25,41 @@ fn fail(why : String, errors : Array[form::Json]) -> form::Json {
 }
 
 pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::Json {
-  let checked = validate_policy_json(jfield(input, "policy"))
-  let policy = match jget(checked, "policy") {
-    Some(p) => policy_of(p)
-    None => return fail("the policy is invalid", jarr(checked, "errors"))
+  let seed = match jget(input, "seed") {
+    Some(form::Json::Str(s)) => s
+    Some(form::Json::Num(n)) => form::json_stringify(form::Json::Num(n))
+    _ => ""
   }
-  let req_json = jfield(input, "request")
-  let req = request_of(req_json)
-  if !has_choice(workloads, req.kind) {
-    return fail("unknown request kind '" + req.kind + "' (chat_placement, turn_account_route, compute_task, session_handoff)", [])
+  decide_read(read_policy(jfield(input, "policy")), read_world(jfield(input, "world")), jfield(input, "request"), jnum(input, "nowMs", 0.0), seed, hooks)
+}
+
+///| A policy checked and read, for many decisions under it (`decide_read`).
+pub struct ReadPolicy {
+  policy : Option[Policy]
+  errors : Array[form::Json]
+  pools_by_name : Map[String, PoolIndex]
+}
+
+pub fn read_policy(v : form::Json) -> ReadPolicy {
+  let checked = validate_policy_json(v)
+  match jget(checked, "policy") {
+    Some(p) => {
+      let policy = policy_of(p)
+      ReadPolicy::{ policy: Some(policy), errors: [], pools_by_name: build_pools_index(policy.pools) }
+    }
+    None => ReadPolicy::{ policy: None, errors: jarr(checked, "errors"), pools_by_name: Map::new() }
   }
-  let world = jfield(input, "world")
+}
+
+///| A world read, for many decisions over it (`decide_read`); its accounts as they are said, before any policy.
+pub struct ReadWorld {
+  targets : Array[Target]
+  accounts : Array[Account]
+  swarm : form::Json
+  fair_usage : form::Json
+}
+
+pub fn read_world(world : form::Json) -> ReadWorld {
   let targets : Array[Target] = []
   let ts = jarr(world, "targets")
   let mut i = 0
@@ -52,25 +76,40 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   while i < xs.length() {
     let a = account_of(xs[i])
     if a.id != "" {
-      accounts.push(apply_account_policy(Account::{ ..a, slot: i }, policy.account_policies))
+      accounts.push(Account::{ ..a, slot: i })
     }
     i = i + 1
   }
-  let seed = match jget(input, "seed") {
-    Some(form::Json::Str(s)) => s
-    Some(form::Json::Num(n)) => form::json_stringify(form::Json::Num(n))
-    _ => ""
+  ReadWorld::{ targets, accounts, swarm: jfield(world, "swarmAssignments"), fair_usage: jfield(world, "fairShareUsage") }
+}
+
+///| One decision over a policy and a world read already: `decide_json_with_hooks`' bytes for the same input. A decision
+///| changes neither, so a host that asks many requests of the same ones reads them once.
+pub fn decide_read(under : ReadPolicy, over : ReadWorld, req_json : form::Json, now_ms : Double, seed : String, hooks : PluginHooks) -> form::Json {
+  let policy = match under.policy {
+    Some(p) => p
+    None => return fail("the policy is invalid", under.errors)
+  }
+  let req = request_of(req_json)
+  if !has_choice(workloads, req.kind) {
+    return fail("unknown request kind '" + req.kind + "' (chat_placement, turn_account_route, compute_task, session_handoff)", [])
+  }
+  let accounts : Array[Account] = []
+  let mut i = 0
+  while i < over.accounts.length() {
+    accounts.push(apply_account_policy(over.accounts[i], policy.account_policies))
+    i = i + 1
   }
   let ctx = Ctx::{
     policy: policy,
-    pools_by_name: build_pools_index(policy.pools),
+    pools_by_name: under.pools_by_name,
     req: req,
     station_ranks: None,
-    now: jnum(input, "nowMs", 0.0),
+    now: now_ms,
     seed: seed,
-    targets: targets,
+    targets: over.targets,
     accounts: accounts,
-    swarm: jfield(world, "swarmAssignments"),
+    swarm: over.swarm,
     hooks: hooks,
     allowed_plugins: None,
     filtered: [],
@@ -98,7 +137,7 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
     matched
   }
   let ctx = Ctx::{ ..ctx, allowed_plugins: matched.plugins }
-  let fair = ctx.fair_share(jfield(world, "fairShareUsage"))
+  let fair = ctx.fair_share(over.fair_usage)
   if req.kind == "turn_account_route" {
     ctx.route(rule, fair)
   } else if req.kind == "compute_task" {

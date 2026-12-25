@@ -1,7 +1,7 @@
 # host_sessions
 
-- Every decision of pion/sched here goes through `sched_decide_with_plugins` or `sched_decide_actor_soft`
-  (scheduling_door.pion); `scheduling_signals_test.pion` refuses any other. Off the sessions actor (a wait pool's or
+- Every decision of pion/sched goes through `sched_decide_with_plugins`, `sched_decide_read` or `sched_decide_actor_soft`
+  (scheduling_door.pion; `host_static_guards` refuses others). Off the sessions actor (a wait pool's or
   `connect_pool`'s thread) the workspace's schedule plugins are loaded on it for the decision alone
   (`sched_plugins_load`, once a placement) and let go after (`sched_plugins_done`). On the sessions actor
   (`account_route_sched.pion`, `session_admit_sched.pion`) no plugin runs (its fuel would stall the actor): only the

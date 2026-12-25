@@ -88,7 +88,7 @@ fn Remoting::sched_policy_said(self : Remoting, w : World, owner : TurnOwner, se
       Ok(Some(p)) => base_codec::json_obj([("epoch",base_codec::json_int64(p.epoch)),("mode",base_codec::json_str(if p.epoch > 0L { field(p.policy(),"mode") } else { "none" }))])
       _ => base_codec::json_null()
     }))
-    match sched_proposal_pending(self.db,session) { Some(p) => out.push(("waiting",base_codec::json_str(p.id))); None => () }
+    match sched_proposal_waiting(self.db,session,stood,owner.wall_ms(w)) { Some(p) => out.push(("waiting",base_codec::json_str(p.id))); None => () }
     out.push(("stations",base_codec::json_arr(sched_stations_said(sched_live_input(w,self.db,owner,ws,rs)))))
     answer(rid,Ok(base_codec::json_stringify(base_codec::json_obj(out))),done)
   })

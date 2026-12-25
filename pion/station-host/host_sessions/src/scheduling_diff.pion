@@ -105,6 +105,12 @@ fn sched_changes(was : base_codec::Json, now : base_codec::Json) -> Array[SchedC
   out
 }
 
+// A minute of the day as a clock says it.
+fn sched_clock(minute : Int) -> String {
+  let two = fn(n : Int) -> String { (if n < 10 { "0" } else { "" }) + n.to_string() }
+  two(minute / 60) + ":" + two(minute % 60)
+}
+
 // The pools a rule's tiers send to.
 fn sched_rule_pools(rule : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
@@ -125,6 +131,8 @@ fn SchedChange::shown(self : SchedChange, policies : Array[base_codec::Json], de
       false
     }
     "setting" => self.name == "mode"
+    // (every request two rules take between them was asked of both orders)
+    "order" => true
     _ => false
   }
 }
@@ -214,6 +222,7 @@ fn sched_rule_said(w : host_upkeep::Words, rule : base_codec::Json) -> String {
     Obj(fs) => { for kv in fs {
       let given = match kv.1 { Str(v) if v != "" => [v]; v => string_items(v) }
       if kv.0 == "kind" { for k in given { kinds.push(sched_kind_said(w,k)) }; continue }
+      if kv.0 == "timeWindow" { conds.push(w.tr("station.scheduling.card.condTime",[("v",sched_clock(sched_minute(kv.1,"fromMinute",0)) + "\u{2013}" + sched_clock(sched_minute(kv.1,"toMinute",1440)))])); continue }
       if given.length() == 0 { match sched_brief(kv.1) { Null | Bool(false) | Str("") | Arr(_) => (); v => conds.push(sched_cond_said(w,kv.0,sched_said_flat(v))) }; continue }
       let each : Array[String] = []
       for g in given { each.push(sched_code(g)) }

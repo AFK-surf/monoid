@@ -30,8 +30,8 @@ fn sct_made(w : World, stood : SchedPolicy, policy : String, note~ : String = ""
   sct_job(w, stood, policy, note=note, old=old).made(None)
 }
 
-fn sct_policy(mode : String, rules : String) -> String {
-  "{\"version\":1,\"mode\":\"" + mode + "\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"nowhere\",\"members\":[\"nowhere-1\"]}],\"rules\":[" + rules + "]}"
+fn sct_policy(mode : String, rules : String, spare~ : String = "\"members\":[\"nowhere-1\"]", more~ : String = "") -> String {
+  "{\"version\":1,\"mode\":\"" + mode + "\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"nowhere\"," + spare + "}],\"rules\":[" + rules + "]" + more + "}"
 }
 
 fn sct_rule(id : String, kind : String, pool : String, more~ : String = "") -> String {
@@ -87,6 +87,92 @@ test "turning the policy off compares with the default and is never held back" (
   let off = base_codec::json_stringify(stood.policy()).replace("\"mode\":\"enforce\"", "\"mode\":\"off\"")
   match sct_made(w, stood, off) {
     Ok(card) => sched_must(card.contains(spt_words().tr("station.scheduling.card.titleOff", [])), "titled so: " + card)
+    Err(e) => panic(e)
+  }
+}
+
+fn sct_any() -> String { sct_rule("chats", "chat_placement", "") + "," + sct_rule("turns", "turn_account_route", "") + "," + sct_rule("tasks", "compute_task", "") }
+
+fn sct_stood(policy : String) -> SchedPolicy { SchedPolicy::{ ..sched_kept(policy), epoch: 4L } }
+
+// Refused, naming what it is that lost its place.
+fn sct_refused(made : Result[String, String], naming : String, what : String) -> Unit {
+  match made { Err(e) => sched_must(e.contains("nowhere to go") && e.contains(naming), what + ": " + e); Ok(card) => panic(what + ", yet proposed: " + card) }
+}
+
+fn sct_atlas(pool : String) -> String { sct_rule("atlas", "chat_placement", pool, more=",\"project\":\"atlas\"") + "," + sct_any() }
+
+test "a policy that empties a pool one project's rule sends to is not proposed, the rule standing as it was" (w : World) {
+  let was = sct_stood(sct_policy("enforce", sct_atlas("nowhere"), spare="\"members\":[\"station-main\"]"))
+  sct_refused(sct_made(w, was, sct_policy("enforce", sct_atlas("nowhere"), spare="\"members\":[]")), "atlas", "its pool emptied")
+}
+
+test "a policy that only puts its rules in another order is not proposed where a chat of both loses its place" (w : World) {
+  // (the one both take is neither's first)
+  let open = sct_rule("open", "chat_placement", "main", more=",\"project\":[\"cobalt\",\"borealis\"]")
+  let shut = sct_rule("shut", "chat_placement", "nowhere", more=",\"project\":[\"atlas\",\"borealis\"]")
+  sct_refused(sct_made(w, sct_stood(sct_policy("enforce", open + "," + shut + "," + sct_any())), sct_policy("enforce", shut + "," + open + "," + sct_any())), "borealis", "their order")
+  // (two rules on fields of their own: a chat of both)
+  let team = sct_rule("team", "chat_placement", "main", more=",\"channel\":\"C-TEAM\"")
+  let hush = sct_rule("hush", "chat_placement", "nowhere", more=",\"project\":\"atlas\"")
+  sct_refused(sct_made(w, sct_stood(sct_policy("enforce", team + "," + hush + "," + sct_any())), sct_policy("enforce", hush + "," + team + "," + sct_any())), "C-TEAM", "a chat of two rules")
+}
+
+test "a policy with more rules changed than a card lists has the last tried too" (w : World) {
+  let rules : Array[String] = []
+  for i in 0..<40 { rules.push(sct_rule("r" + i.to_string(), "chat_placement", if i == 39 { "nowhere" } else { "main" }, more=",\"project\":\"project-" + i.to_string() + "\"")) }
+  sct_refused(sct_made(w, SchedPolicy::none(), sct_policy("enforce", rules.join(",") + "," + sct_any())), "project-39", "the fortieth rule")
+}
+
+test "a policy tried out in shadow is not turned on where its own rule locks a chat out" (w : World) {
+  sct_refused(sct_made(w, sct_stood(sct_policy("shadow", sct_atlas("nowhere"))), sct_policy("enforce", sct_atlas("nowhere"))), "atlas", "its mode")
+}
+
+test "a policy's rule that names no runtime is tried with each" (w : World) {
+  let was = sct_stood(sct_policy("enforce", sct_atlas("nowhere"), spare="\"members\":[\"station-main\",\"station-office\"]"))
+  sct_refused(sct_made(w, was, sct_policy("enforce", sct_atlas("nowhere"), spare="\"members\":[\"station-main\"]")), "Codex", "one runtime of a rule")
+}
+
+test "a policy that takes the account of the chats already begun, by their model, is not proposed" (w : World) {
+  let turn = sct_rule("model", "turn_account_route", "nowhere", more=",\"model\":\"claude-opus-5-6\"") + "," + sct_any()
+  sct_refused(sct_made(w, sct_stood(sct_policy("enforce", sct_any())), sct_policy("enforce", turn)), "claude-opus-5-6", "the account of a chat's turns")
+}
+
+test "a policy's rule of other hours than now is tried in them" (w : World) {
+  let night = "{\"id\":\"night\",\"match\":{\"kind\":\"chat_placement\",\"timeWindow\":{\"fromMinute\":60,\"toMinute\":61}},\"tiers\":[{\"name\":\"t\",\"pool\":\"nowhere\"}]}"
+  sct_refused(sct_made(w, sct_stood(sct_policy("enforce", sct_any())), sct_policy("enforce", night + "," + sct_any())), "01:00", "an hour of the day")
+}
+
+test "a policy only tried out says which chats would lose their account" (w : World) {
+  let turns = sct_rule("shut", "turn_account_route", "nowhere") + "," + sct_any()
+  match sct_made(w, SchedPolicy::none(), sct_policy("shadow", turns)) {
+    Ok(card) => {
+      let watch = card.index_of(spt_words().tr("station.scheduling.card.watch", []))
+      sched_must(watch >= 0 && card.slice(watch, card.length()).contains("station-main") && !card.contains(spt_words().tr("station.scheduling.card.routesSame", [])), "said to look out for: " + card)
+    }
+    Err(e) => panic(e)
+  }
+}
+
+// Rules that each split a chat of a model of their own, more than can be tried for every runtime and station.
+fn sct_vast(mode : String) -> String {
+  let models : Array[String] = []
+  for i in 0..<6000 { models.push("\"m" + i.to_string() + "\"") }
+  sct_policy(mode, sct_rule("vast", "chat_placement", "main", more=",\"model\":[" + models.join(",") + "]") + "," + sct_any())
+}
+
+test "a policy that reaches more than can be tried is not proposed; one tried out, or turned off, says only part was" (w : World) {
+  match sct_made(w, SchedPolicy::none(), sct_vast("enforce")) { Err(e) => sched_must(e.contains("several smaller steps"), e); Ok(_) => panic("proposed though not all of it was tried") }
+  let cut = spt_words().tr("station.scheduling.card.cut", [])
+  for made in [sct_made(w, SchedPolicy::none(), sct_vast("shadow")), sct_made(w, sct_stood(sct_vast("enforce")), sct_vast("off"))] {
+    match made { Ok(card) => sched_must(card.contains(cut) && !card.contains(spt_words().tr("station.scheduling.card.routesSame", [])), "said so"); Err(e) => panic(e) }
+  }
+}
+
+test "a policy's rule that takes several runtimes alike is one line, and one of set hours is said as a clock says it" (w : World) {
+  let atlas = sct_rule("atlas", "chat_placement", "main", more=",\"project\":\"atlas\",\"timeWindow\":{\"fromMinute\":540,\"toMinute\":1080}") + "," + sct_any()
+  match sct_made(w, sct_stood(sct_policy("enforce", sct_any())), sct_policy("shadow", atlas)) {
+    Ok(card) => sched_must(card.contains(spt_words().tr("station.scheduling.card.condTime", [("v", "09:00\u{2013}18:00")])) && !card.contains("fromMinute") && card.contains("`atlas`, " + spt_words().tr("station.scheduling.card.condTime", [("v", "09:00")])), card)
     Err(e) => panic(e)
   }
 }
