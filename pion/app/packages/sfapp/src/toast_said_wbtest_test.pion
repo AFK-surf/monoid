@@ -586,11 +586,15 @@ test "a wide desktop chat's toast it would lie on stands over its failed-move ca
 
 ///|
 test "modal preview whole_offer_node lifts toast by its rendered button rect instead of magic 52.0" {
-  let check = fn(w : Double, h : Double, platform : Int) {
+  let check = fn(w : Double, h : Double, platform : Int, on_settings : Bool) {
     let calls : Array[Made] = []
     let t = wide_tester(calls, mode="chat", w=w, h=h, platform=platform)
     t.draw()
     t.run_for(ui::move_most_ms)
+    if on_settings {
+      sfbase::stack_open(sfbase::Page::Settings)
+      t.run_for(ui::move_most_ms)
+    }
     sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "big.png", path: "uploads/fx/big.png", size: 3000000.0, width: 1200.0, height: 800.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
     t.run_for(ui::move_most_ms)
     let vw = collections::opt_unwrap(sfbase::viewer.get())
@@ -609,20 +613,146 @@ test "modal preview whole_offer_node lifts toast by its rendered button rect ins
     t.run_for(motion::presence_in_ms)
     let tr = collections::opt_unwrap(t.query(.Status, label=words)).rect
     let gap = btn.rect.1 - (tr.1 + tr.3)
-    if platform == 0 {
-      // Wide screen: toast sits exactly S2 (8pt) above the real rendered button top (not magic S6+52).
+    if platform == 0 || on_settings {
+      // Where toast baseline is sf::toast_bottom (24pt): without toast_keeps_off(offer) the toast overlaps btn.rect;
+      // with it, toast sits exactly S2 (8pt) above the real rendered button top.
+      let plain_foot = h - sf::toast_bottom
+      if !(plain_foot > btn.rect.1 && plain_foot - tr.3 < btn.rect.1 + btn.rect.3) {
+        panic("expected baseline toast to overlap whole_offer_node button: w=\{w}, on_settings=\{on_settings}, plain_foot=\{plain_foot}, toast_h=\{tr.3}, btn_top=\{btn.rect.1}, btn_h=\{btn.rect.3}")
+      }
       let want_gap = ui::Space::px(.S2)
       if (gap - want_gap).abs() > 1.5 {
-        panic("whole_offer_node toast gap=\{gap}, expected ~\{want_gap} (btn_top=\{btn.rect.1}, btn_h=\{btn.rect.3}, toast_foot=\{tr.1 + tr.3})")
+        panic("whole_offer_node toast gap=\{gap}, expected ~\{want_gap} (w=\{w}, on_settings=\{on_settings}, btn_top=\{btn.rect.1}, btn_h=\{btn.rect.3}, toast_foot=\{tr.1 + tr.3})")
       }
     } else {
-      // Narrow screen: toast never overlaps the pill/button.
-      if tr.1 + tr.3 > btn.rect.1 - ui::Space::px(.S2) + 1.0 && tr.1 < btn.rect.1 + btn.rect.3 {
+      // Narrow chat: toast baseline bar_room_for(390) already clears the button at foot + S6.
+      let plain_foot = h - bar_room_for(w)
+      if !(plain_foot <= btn.rect.1 - ui::Space::px(.S2) + 1.0) {
+        panic("unexpected narrow chat geometry: plain_foot=\{plain_foot}, btn_top=\{btn.rect.1}")
+      }
+      if tr.1 + tr.3 > btn.rect.1 - ui::Space::px(.S2) + 1.0 {
         panic("narrow whole_offer_node toast overlapped pill: btn_top=\{btn.rect.1}, toast_foot=\{tr.1 + tr.3}")
       }
     }
     sfbase::viewer.set(Option::None)
   }
-  check(1280.0, 800.0, 0)
-  check(390.0, 844.0, 2)
+  check(1280.0, 800.0, 0, false)
+  // Narrow pushed Settings (foot_free=true -> base=sf::toast_bottom=24pt) genuinely overlaps without toast_keeps_off(offer).
+  check(390.0, 844.0, 2, true)
+  check(390.0, 844.0, 2, false)
+}
+
+///|
+test "an open AsPopover menu on a chat page does not suppress toast clearance above bottom cards" {
+  let check = fn(w : Double, h : Double, platform : Int, long : String) {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode="chat-move-failed", w=w, h=h, platform=platform)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let base = if platform == 0 { sf::toast_bottom } else { bar_room_for(w) }
+    let plain_foot = h - base
+    let (_, card_title_y) = collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFailedTitle", args=[("station", "Cedar")])))
+    let (_, card_press_y) = collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFull")))
+    // Open an anchored AsPopover menu in the upper half (stays AsPopover on both desktop and Small 390x844).
+    sf::menu([Some(sf::menu_item_of("悬浮菜单项", fn() { }))], from=sf::Beside::At(100.0, 40.0, 40.0, 32.0))
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting() && !sf::presenting_modal() && t.find("悬浮菜单项") is Some(_)) {
+      panic("setup: expected open AsPopover menu (w=\{w}, platform=\{platform}, presenting=\{sf::presenting()}, modal=\{sf::presenting_modal()})")
+    }
+    sfbase::toast_later(long)
+    t.frame()
+    t.run_for(motion::presence_in_ms)
+    let over_r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+    if !(plain_foot - over_r.3 < card_press_y + 18.0) {
+      panic("setup: expected baseline toast to overlap card (w=\{w}, plain_foot=\{plain_foot}, toast_h=\{over_r.3}, card_press_y=\{card_press_y})")
+    }
+    if over_r.1 + over_r.3 > card_title_y || over_r.1 + over_r.3 >= plain_foot - 1.0 {
+      panic("AsPopover menu suppressed toast clearance over chat card: w=\{w}, platform=\{platform}, toast_foot=\{over_r.1 + over_r.3}, card_title_y=\{card_title_y}, plain_foot=\{plain_foot}")
+    }
+    sf::close_all_presented()
+    t.run_for(ui::move_most_ms)
+  }
+  check(390.0, 844.0, 2, "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛")
+  check(1280.0, 800.0, 0, "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛\n壬\n癸\n子\n丑")
+}
+
+///|
+test "a detached chat window toast still lifts above bottom cards when main window opens tab_full" {
+  let dc = detached_chat("chat-move-failed", width=1280.0, height=800.0)
+  let t = dc.t
+  let wid = dc.wid
+  let other = sfbase::chat_ref("ws1/st1", "s-c2")
+  // Open tab_full in the main shell window (window 0); detached chat window shares navigation state.
+  t.in_window(0, fn() {
+    sfbase::tab_full_open(other, "service:j-web", lone=true)
+  })
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Some(_)) {
+    panic("setup: expected tab_full open in main window")
+  }
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛\n壬\n癸\n子\n丑"
+  let plain_foot = 800.0 - sf::toast_bottom
+  t.in_window(wid, fn() {
+    if !(sfbase::window_here_page(wid) is Some(.Chat(_))) {
+      panic("setup: expected detached chat window")
+    }
+    if !(sfbase::tab_full.get() is Some(_)) {
+      panic("setup: expected shared navigation tab_full visible from detached chat window")
+    }
+    let (_, card_title_y) = collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFailedTitle", args=[("station", "Cedar")])))
+    let (_, card_press_y) = collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFull")))
+    sfbase::toast_later(long)
+    t.frame()
+    t.run_for(motion::presence_in_ms)
+    let over_r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+    if !(plain_foot - over_r.3 < card_press_y + 18.0) {
+      panic("setup: expected baseline toast to overlap detached card: plain_foot=\{plain_foot}, toast_h=\{over_r.3}, card_press_y=\{card_press_y}")
+    }
+    if over_r.1 + over_r.3 > card_title_y || over_r.1 + over_r.3 >= plain_foot - 1.0 {
+      panic("main window tab_full suppressed toast clearance in detached chat window: toast_foot=\{over_r.1 + over_r.3}, card_title_y=\{card_title_y}, plain_foot=\{plain_foot}")
+    }
+  })
+  t.in_window(0, fn() {
+    sfbase::tab_full_close()
+  })
+}
+
+///|
+test "a modal AsSheet covering a narrow chat keeps toast at the foot instead of lifting for the hidden card" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-move-failed", w=390.0, h=844.0, platform=2)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let plain_foot = 844.0 - bar_room_for(390.0)
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛"
+  // Confirm without sheet the card lifts the toast.
+  sfbase::toast_later(long)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let uncovered_r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+  if !(uncovered_r.1 + uncovered_r.3 < plain_foot - 10.0) {
+    panic("setup: expected uncovered card to lift toast: foot=\{uncovered_r.1 + uncovered_r.3}, plain_foot=\{plain_foot}")
+  }
+  // Open a modal AsSheet (lower-half anchored menu on Small 390x844 opens as AsSheet).
+  sf::menu([Some(sf::menu_item_of("抽屉选项", fn() { }))], from=sf::Beside::At(100.0, 700.0, 40.0, 32.0))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sf::presenting() && sf::presenting_modal() && t.find("抽屉选项") is Some(_)) {
+    panic("setup: expected open AsSheet (presenting=\{sf::presenting()}, modal=\{sf::presenting_modal()})")
+  }
+  sfbase::toast_later(long)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let covered_r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+  if ((covered_r.1 + covered_r.3) - plain_foot).abs() > 1.0 {
+    panic("AsSheet covered chat card still lifted toast: foot=\{covered_r.1 + covered_r.3}, plain_foot=\{plain_foot}")
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  // After closing the modal sheet, the toast lifts above the card again.
+  let after_r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+  if !(after_r.1 + after_r.3 < plain_foot - 10.0) {
+    panic("toast did not lift back above card after AsSheet closed: foot=\{after_r.1 + after_r.3}, plain_foot=\{plain_foot}")
+  }
 }

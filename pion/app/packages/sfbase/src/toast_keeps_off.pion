@@ -61,11 +61,20 @@ pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option
 pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Double) -> Double {
   toast_cards_told.get() |> ignore
   let wid = ui::reactive_window_id()
-  let top_page = match window_here_page(wid) {
+  let here_page = window_here_page(wid)
+  let top_page = match here_page {
     Some(p) => Some(p)
     Option::None => Some(app.nav.top())
   }
-  let chat_covered = preview_open() || viz_full.get() is Some(_) || tab_full.get() is Some(_) || sf::opaque_layer_open() || sf::presenting()
+  // Only count overlays actually mounted in this window: `full_layers_node` mounts in shell windows and detached chat
+  // windows (`app_tree` / `lone_window_tree`), while `tab_full_layer_node` mounts in wide shell windows alone
+  // (`taped_shell` / `paned_shell`) even though `tab_full` lives in shared `navigation`.
+  let full_layers_here = match here_page {
+    Option::None | Some(Page::Chat(_)) => true
+    _ => false
+  }
+  let tab_full_here = here_page is Option::None && tab_full.get() is Some(_)
+  let chat_covered = (full_layers_here && (preview_open() || viz_full.get() is Some(_))) || tab_full_here || sf::opaque_layer_open() || sf::presenting_modal()
   let gap = ui::Space::px(.S2)
   let mut at = line
   for _ in toast_cards {

@@ -4535,7 +4535,7 @@ let closing_held : signals::Ref[Option[Array[() -> Unit]]] = signals::ref_new(Op
 let pushed_gap : Double = 8.0
 
 // origin: presenters.mbt:1770:1:36:48
-let presented_sheets : signals::Ref[Bool] = signals::ref_new(false)
+let presented_sheets : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:1775:1:37:49
 let presented_win_h : signals::Ref[Double] = signals::ref_new(0.0)
@@ -8744,7 +8744,6 @@ let init_presented_windows : Unit = {
   ui::window_kept_ref(presented_drawn_said, fn() { signals::keyed() })
   ui::window_kept_ref(presented_alone, fn() { false })
   ui::window_kept_array(presented_how)
-  ui::window_kept_ref(presented_sheets, fn() { false })
   ui::window_kept_ref(presented_win_h, fn() { 0.0 })
   ui::window_kept_ref(presented_held, fn() { false })
   ui::window_kept_set(tree_presented)
