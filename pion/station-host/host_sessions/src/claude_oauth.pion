@@ -230,7 +230,7 @@ pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : 
 
 // As `claude_oauth_token_at`, preserving whether renewal was refused (missing refresh token or 400/401)
 // vs. failed transiently (5xx, network, lock, or I/O), matching `station/src/accounts/oauth.ts` `RenewRefused`.
-fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "") -> Result[String, ClaudeRenewErr] {
+fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "", leaving~ : RenewalStop = STATION_RENEWALS) -> Result[String, ClaudeRenewErr] {
   let initial = match claude_creds_read(w, stop, dir, machine) { Ok(c) => c; Err(e) => return Err(RenewFailed(e)) }
   match claude_usable(initial, rejected, clock_now_ms(w), margin) { Some(t) => return Ok(t); None => () }
   let _ = station_sys::mkdir_p(dir)
@@ -250,19 +250,20 @@ fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url 
   let hb_done = AtomicInt::new(0)
   let mut got : Result[String, ClaudeRenewErr] = Err(RenewFailed("cancelled"))
   scope(w, fn(s) {
-    spawn(s, fn(w2 : World) -> Unit {
-      let mut last_hb = clock_now_ms(w2)
-      while hb_done.load() == 0 && !host_runtime::cancelled(stop) {
-        let now = clock_now_ms(w2)
+    spawn(s, fn() -> Unit {
+      let mut last_hb = clock_now_ms(w)
+      // (for as long as the locks are held: a renewal under way outlasts `stop`, renewal_stop.pion)
+      while hb_done.load() == 0 {
+        let now = clock_now_ms(w)
         if now - last_hb >= CLAUDE_LOCK_HEARTBEAT_MS {
           let _ = current.touch()
           let _ = legacy.touch()
           last_hb = now
         }
-        sleep_ms(w2, 50)
+        sleep_ms(w, 50)
       }
     })
-    got = claude_renew(w, stop, url, dir, machine, rejected, version, data=data, margin=margin, profile_id=profile_id)
+    got = claude_renew(w, stop, url, dir, machine, rejected, version, data=data, margin=margin, profile_id=profile_id, leaving~)
     hb_done.store(1)
   })
   legacy.release()
@@ -291,29 +292,30 @@ fn sane_seconds(v : base_codec::Json) -> Option[Int64] {
 }
 
 // oauth.ts `renew`, its locks held.
-fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "") -> Result[String, ClaudeRenewErr] {
-  claude_renew_with(
+fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "", margin : Int64 = CLAUDE_MARGIN_MS, profile_id~ : String = "", leaving~ : RenewalStop = STATION_RENEWALS) -> Result[String, ClaudeRenewErr] {
+  renewal_through(w, "claude", stop, fn(r : Renewal) -> Result[String, ClaudeRenewErr] { claude_renew_with(
     fn() -> Int64 { clock_now_ms(w) },
     rejected,
     version,
     margin,
-    fn() -> Result[ClaudeCreds, String] { claude_creds_read(w, stop, dir, machine) },
+    fn() -> Result[ClaudeCreds, String] { claude_creds_read(w, r.token(), dir, machine) },
     fn(keychain : Bool, text : String) -> Result[Unit, String] {
       let mut last : Result[Unit, String] = Err(CLAUDE_UNSAVED)
       for attempt in 0..<3 {
         if attempt > 0 { sleep_ms(w, 100) }
-        last = claude_creds_save(w, stop, dir, keychain, text)
+        last = claude_creds_save(w, r.token(), dir, keychain, text)
         if last.is_ok() { return last }
       }
       last
     },
     fn(hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-      match profile_http_request(w, stop, data, "POST", url, hdrs, body, 30000, profile_id=profile_id) {
+      if !r.goes_out() { return Err("stopped") }
+      match profile_http_request(w, r.token(), data, "POST", url, hdrs, body, 30000, profile_id=profile_id) {
         Ok((st, text, _)) => Ok((st, text))
         Err(e) => Err(e)
       }
     },
-  )
+  ) }, leaving~)
 }
 
 fn claude_renew_with(
@@ -397,7 +399,7 @@ fn claude_creds_save(w : World, stop : host_runtime::CancelToken, dir : String, 
   proc::child_close_stdin(w, child)
   let deadline = clock_monotonic_us() / 1000L + 10000L
   let mut ended = false
-  while !ended && clock_monotonic_us() / 1000L < deadline {
+  while !ended && !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
     match proc::child_read_stdout_timeout(w, child, 4096, 100) { Ok(Eof) | Err(_) => ended = true; _ => () }
   }
   if !ended { let _ = proc::child_kill_tree(w, child) }

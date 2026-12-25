@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_sessions"
 import "host_upkeep"
 import "json"
 import "proc"
@@ -454,6 +455,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
     // (marked here, not once the watch looks: a thread ending before that is counted from the stop's beginning too)
     host_mesh::owner_threads().mark_shutdown(began)
+    host_sessions::renewals_leave(began)
     match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
     let handover = control.handover.load() == 1
     let (drain, grace_ms) = copies_stop_plan(handover)
