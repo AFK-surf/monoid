@@ -587,27 +587,28 @@ static void ctw_look(ctw_watch_t *w, uint64_t seq, int64_t start, int64_t due, i
     ctw_publish(w);
 }
 
-// The answer of a thread still stopped in turn `seq`, waited for asleep, `CTW_ANSWER_NS` at most, and only while that
-// turn is the core's: a thread that ended never answers, and another may be in a slow turn already.
-static void ctw_await(ctw_watch_t *w, uint64_t seq) {
+// The answer of a thread still stopped in the turn it was asked in, waited for asleep, `CTW_ANSWER_NS` at most, and only
+// while that turn is the core's: one that ended says nothing of it any more, and another may be slow already. What was
+// answered by then is taken all the same.
+static void ctw_await(ctw_watch_t *w) {
     int64_t end = ctw_now_ns() + CTW_ANSWER_NS;
-    while (w->waiting) {
-        if (__atomic_load_n(&g_ctw.tid, __ATOMIC_ACQUIRE) != w->sent_tid) {
-            w->waiting = 0;
-            return;
-        }
-        if (__atomic_load_n(&g_ctw.seq, __ATOMIC_ACQUIRE) != seq) return;
+    for (;;) {
         int64_t now = ctw_now_ns();
-        if (now >= end) {
+        int over = now >= end || __atomic_load_n(&g_ctw.tid, __ATOMIC_ACQUIRE) != w->sent_tid ||
+                   __atomic_load_n(&g_ctw.seq, __ATOMIC_ACQUIRE) != w->seq;
+#if defined(PION_CORE_TURN_WATCH_TEST)
+        if (!over) (void)__atomic_add_fetch(&g_ctw.slices, 1, __ATOMIC_RELEASE);
+#endif
+        ctw_collect(w, over ? 0 : end - now > CTW_NAP_NS ? now + CTW_NAP_NS : end);
+        if (!w->waiting) {
+            ctw_publish(w);
+            return;
+        }
+        if (over) {
             w->waiting = 0;
             return;
         }
-#if defined(PION_CORE_TURN_WATCH_TEST)
-        (void)__atomic_add_fetch(&g_ctw.slices, 1, __ATOMIC_RELEASE);
-#endif
-        ctw_collect(w, end - now > CTW_NAP_NS ? now + CTW_NAP_NS : end);
     }
-    ctw_publish(w);
 }
 
 static void *ctw_main(void *arg) {
@@ -640,7 +641,7 @@ static void *ctw_main(void *arg) {
         case CTW_PARK:
             // A thread still stopped answers as it runs again, however late.
             if (g_ctw_w.waiting) {
-                ctw_await(&g_ctw_w, seq);
+                ctw_await(&g_ctw_w);
                 break;
             }
             // `parked` is said before `seq` is read again, and a turn's beginning writes `seq` before it reads

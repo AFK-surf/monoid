@@ -153,6 +153,7 @@ static void test_plan(void) {
 typedef struct {
     pthread_mutex_t gate;
     sem_t go;
+    int ends;
 } held_t;
 
 // The turn's work: waits in the kernel for a lock this test holds until the watcher has said what it saw.
@@ -241,7 +242,8 @@ static void test_asked(void) {
     free(w);
 }
 
-// The core's thread ends with the watcher's signal undelivered, its turn never ended.
+// The core's thread ends with the watcher's signal undelivered: its turn never ended, or (`ends`) ended first, and then
+// the watcher parks at once, waiting for no answer.
 static void *ends_asked(void *arg) {
     held_t *h = (held_t *)arg;
     ctw_begin();
@@ -250,11 +252,15 @@ static void *ends_asked(void *arg) {
     assert(pthread_sigmask(SIG_SETMASK, &all, NULL) == 0);
     (void)sem_post(&h->go);
     turn_waits(h);
+    if (h->ends) {
+        ctw_end();
+        while (!__atomic_load_n(&g_ctw.parked, __ATOMIC_SEQ_CST)) (void)sched_yield();
+    }
     return NULL;
 }
 
-static void test_ended(void) {
-    held_t h;
+static void test_ended(int ends) {
+    held_t h = {.ends = ends};
     pthread_t t;
     assert(pthread_mutex_init(&h.gate, NULL) == 0 && sem_init(&h.go, 0, 0) == 0);
     pthread_mutex_lock(&h.gate);
@@ -302,7 +308,9 @@ int main(void) {
     // A core stopped and started again: another thread, watched as the first was.
     test_watcher();
     // And after one that never answers: its slow turn is seen with its frames, though the answer is waited for still.
-    test_ended();
+    test_ended(0);
+    test_watcher();
+    test_ended(1);
     test_watcher();
 #endif
     printf("core_turn_watch_test: ALL OK\n");
