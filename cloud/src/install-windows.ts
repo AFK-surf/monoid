@@ -109,9 +109,14 @@ function Extract-ZipMember([string]$ZipPath, [string]$EntryPath, [string]$DestFi
   $want = $EntryPath.Replace('\\', '/').TrimStart('/')
   $arc = [IO.Compression.ZipFile]::OpenRead($ZipPath)
   try {
-    foreach ($entry in $arc.Entries) {
-      $name = $entry.FullName.Replace('\\', '/')
-      if (-not $entry.Name -or $name.EndsWith('/')) { continue }
+    # Use explicit CLR getters so PowerShell 5.1 does not swallow getter exceptions into $null.
+    $entries = $arc.get_Entries()
+    if ($null -eq $entries) { throw 'failed to read zip entries' }
+    foreach ($entry in $entries) {
+      $rawName = $entry.get_FullName()
+      if ($null -eq $rawName) { throw 'failed to read zip entry name' }
+      $name = $rawName.Replace('\\', '/')
+      if (-not $name -or $name.EndsWith('/')) { continue }
       if ([string]::Equals($name, $want, [StringComparison]::OrdinalIgnoreCase)) {
         $parent = Split-Path -Parent $DestFile
         if ($parent -and -not (Test-Path -LiteralPath $parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
@@ -143,13 +148,17 @@ function Expand-ZipFast([string]$ZipPath, [string]$DestDir) {
   $buf = New-Object byte[] 131072
   $arc = [IO.Compression.ZipFile]::OpenRead($ZipPath)
   try {
-    foreach ($entry in $arc.Entries) {
-      $raw = $entry.FullName
+    # Use explicit CLR getters so PowerShell 5.1 does not swallow getter exceptions into $null.
+    $entries = $arc.get_Entries()
+    if ($null -eq $entries) { throw 'failed to read zip entries' }
+    foreach ($entry in $entries) {
+      $raw = $entry.get_FullName()
+      if ($null -eq $raw) { throw 'failed to read zip entry name' }
       if ($raw.IndexOf([char]0) -ge 0) { throw ('refusing zip entry with NUL byte: ' + $raw) }
       $norm = $raw.Replace('\\', '/')
       if ($norm.StartsWith('/')) { throw ('refusing absolute zip entry: ' + $raw) }
       if ($norm.Contains(':')) { throw ('refusing zip entry with drive or stream separator: ' + $raw) }
-      $isDir = $norm.EndsWith('/') -or -not $entry.Name
+      $isDir = (-not $norm) -or $norm.EndsWith('/')
       $cleanParts = New-Object 'System.Collections.Generic.List[string]'
       foreach ($part in $norm.Split('/')) {
         if ($part -eq '..') { throw ('refusing zip entry with parent traversal: ' + $raw) }

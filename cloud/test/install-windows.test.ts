@@ -1525,6 +1525,12 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
       "stillfail/null\0byte.txt",
     ];
     const badZips = badEntries.map((entry, idx) => ({ entry, path: writeZip(`bad-${idx}.zip`, [{ name: entry, data: "evil" }]) }));
+    const corruptCdBuf = makeStoredZip([{ name: "stillfail/ok.txt", data: "ok" }]);
+    const cdOffset = corruptCdBuf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    assert.ok(cdOffset > 0, "central directory signature present");
+    corruptCdBuf.fill(0x58, cdOffset, cdOffset + 4);
+    const corruptCdZip = join(dir, "corrupt-cd.zip");
+    writeFileSync(corruptCdZip, corruptCdBuf);
     const dest = join(dir, "dest");
     const single = join(dir, "single.ps1");
     const single2 = join(dir, "single2.ps1");
@@ -1544,6 +1550,8 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
             ({ entry, path }, idx) =>
               `$bad${idx} = $false; try { Expand-ZipFast '${q(path)}' '${q(join(dir, "bad-dest"))}' } catch { $bad${idx} = $true }; if (-not $bad${idx}) { throw 'accepted ZipSlip: ${q(entry.replaceAll("\0", "\\0"))}' }`,
           ),
+          `$corruptCd = $false; try { Expand-ZipFast '${q(corruptCdZip)}' '${q(join(dir, "corrupt-dest"))}' } catch { $corruptCd = $true }; if (-not $corruptCd) { throw 'accepted corrupt central directory' }`,
+          `$corruptCdMember = $false; try { [void](Extract-ZipMember '${q(corruptCdZip)}' 'stillfail/ok.txt' '${q(join(dir, "corrupt-single.txt"))}') } catch { $corruptCdMember = $true }; if (-not $corruptCdMember) { throw 'Extract-ZipMember accepted corrupt central directory' }`,
           "Write-Output 'ZIP_OK'",
         ].join("\n") +
         "\n",

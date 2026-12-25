@@ -365,6 +365,17 @@ test("Windows installer replaces Expand-Archive with ZipFile helpers, guards Zip
     assert.doesNotMatch(code, /\bExpand-Archive\b/, "no Expand-Archive calls remain");
     assert.match(code, /^function Extract-ZipMember\(\[string\]\$ZipPath, \[string\]\$EntryPath, \[string\]\$DestFile\) \{/m);
     assert.match(code, /^function Expand-ZipFast\(\[string\]\$ZipPath, \[string\]\$DestDir\) \{/m);
+    const extractFn = /^function Extract-ZipMember\(.*?^\}$/ms.exec(code)?.[0] ?? "";
+    const expandFn = /^function Expand-ZipFast\(.*?^\}$/ms.exec(code)?.[0] ?? "";
+    for (const [name, fn] of [["Extract-ZipMember", extractFn], ["Expand-ZipFast", expandFn]] as const) {
+      assert.match(fn, /\$arc\.get_Entries\(\)/, `${name} must use explicit get_Entries()`);
+      assert.match(fn, /\$null -eq \$entries/, `${name} must guard null entries`);
+      assert.match(fn, /\$entry\.get_FullName\(\)/, `${name} must use explicit get_FullName()`);
+      assert.doesNotMatch(fn, /\$arc\.Entries\b/, `${name} must not use bare $arc.Entries`);
+      assert.doesNotMatch(fn, /\$entry\.(?:FullName|Name)\b/, `${name} must not use bare $entry.FullName or $entry.Name`);
+    }
+    assert.match(extractFn, /\$null -eq \$rawName/);
+    assert.match(expandFn, /\$null -eq \$raw\b/);
     assert.match(code, /Add-Type -AssemblyName System\.IO\.Compression\.FileSystem/);
     assert.match(code, /\[IO\.Compression\.ZipFile\]::OpenRead\(\$ZipPath\)/);
     assert.doesNotMatch(code, /ExtractToDirectory\([^)]*,[^)]*,/, "no .NET Core-only 3-arg ExtractToDirectory");
