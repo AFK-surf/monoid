@@ -7,7 +7,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { Clock, Effect, Fiber, Stream } from "effect";
+import { Clock, Effect, Fiber, Queue, Stream } from "effect";
 import { Net } from "../src/jobs/load.ts";
 import { RELAY_PING_MS, RELAY_RANK_MS, fileRecoverStore, keepRelays, type RecoverState, type RecoverStore } from "../src/mesh/relays.ts";
 import { addRelay, removeRelay, setWay, waysOf } from "../src/mesh/ways.ts";
@@ -1341,4 +1341,349 @@ test("preferred relay absent from relayStatus (dynamically inserted) and /ping-b
     await settle(10);
   }
   assert.equal(pingedUrls.length, afterBlocked, "connected relays with blocked HTTP /ping must back off to RELAY_PING_MS");
+});
+
+test("insertRelay rejecting once retries only the failed relay, then runs keep and setRelayEntries", async (t) => {
+  const EXTRA = "https://relay-extra.still.example";
+  const ENTRY_THEIRS = "https://entry-theirs.still.example";
+  const bare = (u: string) => u.replace(/\/+$/, "");
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-retry-insert-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  const asked: string[] = [];
+  const appliedEntries: { entry: string; relay: string }[][] = [];
+  let failTheirs = 1;
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async (url: string) => {
+      asked.push(`insert ${url}`);
+      if (bare(url) === bare(THEIRS) && failTheirs > 0) {
+        failTheirs--;
+        throw new Error("transient insert failure");
+      }
+    },
+    removeRelay: async (url: string) => void asked.push(`remove ${url}`),
+    publicRelays: async () => {},
+    keep: (urls: string[]) => void asked.push(`keep ${urls.join(" ")}`),
+    setRelayEntries: async (entries: { entry: string; relay: string }[]) => {
+      asked.push(`entries ${entries.length}`);
+      appliedEntries.push(entries);
+    },
+  } as unknown as Endpoint;
+
+  let relays = [OURS];
+  const cloud = {
+    data,
+    state: null,
+    relays: () => relays,
+    relayEntries: (active: readonly string[]) =>
+      active.some((u) => bare(u) === bare(THEIRS)) ? [{ entry: ENTRY_THEIRS, relay: bare(THEIRS) }] : [],
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("pong")) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+
+  const changes = Effect.runSync(Queue.unbounded<void>());
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.fromQueue(changes) } as never;
+  const fiber = Effect.runFork(
+    keepRelays(endpoint).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)),
+  );
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  assert.deepEqual(asked, [`keep ${OURS}`]);
+  asked.length = 0;
+
+  // Add EXTRA (succeeds) and THEIRS (rejects once): keep and setRelayEntries must wait until THEIRS succeeds.
+  relays = [OURS, EXTRA, THEIRS];
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${EXTRA}`, `insert ${THEIRS}`]);
+  assert.deepEqual(appliedEntries, []);
+
+  // Next update retries only THEIRS (not EXTRA), then runs keep and setRelayEntries.
+  asked.length = 0;
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${THEIRS}`, `keep ${OURS} ${EXTRA} ${THEIRS}`, "entries 1"]);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_THEIRS, relay: bare(THEIRS) }]]);
+
+  // Further updates with identical state are no-ops.
+  asked.length = 0;
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, []);
+});
+
+test("insertRelay rejecting once keeps existing relays intact and retries on the next 30s check tick", async (t) => {
+  const bare = (u: string) => u.replace(/\/+$/, "");
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-retry-tick-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  const asked: string[] = [];
+  let failTheirs = 1;
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async (url: string) => {
+      asked.push(`insert ${url}`);
+      if (bare(url) === bare(THEIRS) && failTheirs > 0) {
+        failTheirs--;
+        throw new Error("transient insert failure");
+      }
+    },
+    removeRelay: async (url: string) => void asked.push(`remove ${url}`),
+    publicRelays: async () => {},
+    keep: (urls: string[]) => void asked.push(`keep ${urls.join(" ")}`),
+  } as unknown as Endpoint;
+
+  let relays = [OURS];
+  const cloud = {
+    data,
+    state: null,
+    relays: () => relays,
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("pong")) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+
+  const changes = Effect.runSync(Queue.unbounded<void>());
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.fromQueue(changes) } as never;
+  const fiber = Effect.runFork(
+    keepRelays(endpoint).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)),
+  );
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  asked.length = 0;
+
+  // Replace OURS with THEIRS; THEIRS rejects once -> OURS must NOT be removed yet.
+  relays = [THEIRS];
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${THEIRS}`]);
+
+  // Without another cloud/ways event, the next 30s check tick retries insert, removes OURS, and keeps THEIRS.
+  asked.length = 0;
+  await clock.adjust(30_000);
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${THEIRS}`, `remove ${OURS}`, `keep ${THEIRS}`]);
+
+  // Subsequent ticks do not repeat already-synced operations.
+  asked.length = 0;
+  await clock.adjust(30_000);
+  await settle(10);
+  assert.deepEqual(asked, []);
+});
+
+test("removeRelay rejecting once retries removal on next update and calls keep once it succeeds", async (t) => {
+  const bare = (u: string) => u.replace(/\/+$/, "");
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-retry-remove-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  const asked: string[] = [];
+  let failRemoveOurs = 1;
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async (url: string) => void asked.push(`insert ${url}`),
+    removeRelay: async (url: string) => {
+      asked.push(`remove ${url}`);
+      if (bare(url) === bare(OURS) && failRemoveOurs > 0) {
+        failRemoveOurs--;
+        throw new Error("transient remove failure");
+      }
+    },
+    publicRelays: async () => {},
+    keep: (urls: string[]) => void asked.push(`keep ${urls.join(" ")}`),
+  } as unknown as Endpoint;
+
+  const cloud = {
+    data,
+    state: null,
+    relays: () => [OURS],
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [THEIRS], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("pong")) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+
+  const changes = Effect.runSync(Queue.unbounded<void>());
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.fromQueue(changes) } as never;
+  const fiber = Effect.runFork(
+    keepRelays(endpoint).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)),
+  );
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${THEIRS}`, `keep ${OURS} ${THEIRS}`]);
+  asked.length = 0;
+
+  // Turning still.fail's relays off fails removeRelay(OURS) once -> keep must not commit yet.
+  const ways = waysOf(cloud as never);
+  setWay(ways, "w", "ours", false);
+  await settle(10);
+  assert.deepEqual(asked, [`remove ${OURS}`]);
+
+  // Next update retries removeRelay(OURS) and then calls keep([THEIRS]).
+  asked.length = 0;
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, [`remove ${OURS}`, `keep ${THEIRS}`]);
+
+  // Further updates are no-ops.
+  asked.length = 0;
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, []);
+});
+
+test("setRelayEntries rejecting once leaves entries uncommitted and retries without re-running relay ops", async (t) => {
+  const ENTRY_1 = "https://entry-1.still.example";
+  const ENTRY_2 = "https://entry-2.still.example";
+  const bare = (u: string) => u.replace(/\/+$/, "");
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-retry-entries-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  const asked: string[] = [];
+  const appliedEntries: { entry: string; relay: string }[][] = [];
+  let failEntries = 0;
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async (url: string) => void asked.push(`insert ${url}`),
+    removeRelay: async (url: string) => void asked.push(`remove ${url}`),
+    publicRelays: async () => {},
+    keep: (urls: string[]) => void asked.push(`keep ${urls.join(" ")}`),
+    setRelayEntries: async (entries: { entry: string; relay: string }[]) => {
+      asked.push(`entries ${entries.map((e) => e.entry).join(",")}`);
+      if (failEntries > 0) {
+        failEntries--;
+        throw new Error("transient entries failure");
+      }
+      appliedEntries.push(entries);
+    },
+  } as unknown as Endpoint;
+
+  let extraEntry: { entry: string; relay: string }[] = [];
+  const cloud = {
+    data,
+    state: null,
+    relays: () => [OURS],
+    relayEntries: (active: readonly string[]) => {
+      const hasOurs = active.some((u) => bare(u) === bare(OURS));
+      return hasOurs ? [{ entry: ENTRY_1, relay: bare(OURS) }] : extraEntry;
+    },
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [THEIRS], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("pong")) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+
+  const changes = Effect.runSync(Queue.unbounded<void>());
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.fromQueue(changes) } as never;
+  const fiber = Effect.runFork(
+    keepRelays(endpoint).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)),
+  );
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_1, relay: bare(OURS) }]]);
+  asked.length = 0;
+
+  // Turn ours off while setRelayEntries rejects once: removeRelay and keep succeed, entries stay uncommitted.
+  failEntries = 1;
+  const ways = waysOf(cloud as never);
+  setWay(ways, "w", "ours", false);
+  await settle(10);
+  assert.deepEqual(asked, [`remove ${OURS}`, `keep ${THEIRS}`, "entries "]);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_1, relay: bare(OURS) }]]);
+
+  // Next update retries only setRelayEntries([]), without repeating removeRelay or keep.
+  asked.length = 0;
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, ["entries "]);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_1, relay: bare(OURS) }], []]);
+
+  // Entries-only update rejecting once retries cleanly on the next 30s check tick.
+  asked.length = 0;
+  extraEntry = [{ entry: ENTRY_2, relay: bare(THEIRS) }];
+  failEntries = 1;
+  Effect.runSync(Queue.offer(changes, undefined));
+  await settle(10);
+  assert.deepEqual(asked, [`entries ${ENTRY_2}`]);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_1, relay: bare(OURS) }], []]);
+
+  asked.length = 0;
+  await clock.adjust(30_000);
+  await settle(10);
+  assert.deepEqual(asked, [`entries ${ENTRY_2}`]);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_1, relay: bare(OURS) }], [], [{ entry: ENTRY_2, relay: bare(THEIRS) }]]);
+});
+
+test("startup insertRelay failure retries on the next 30s check tick and then runs keep and setRelayEntries", async (t) => {
+  const ENTRY_THEIRS = "https://entry-startup.still.example";
+  const bare = (u: string) => u.replace(/\/+$/, "");
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-retry-startup-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+
+  const asked: string[] = [];
+  const appliedEntries: { entry: string; relay: string }[][] = [];
+  let failTheirs = 1;
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async (url: string) => {
+      asked.push(`insert ${url}`);
+      if (bare(url) === bare(THEIRS) && failTheirs > 0) {
+        failTheirs--;
+        throw new Error("transient startup insert failure");
+      }
+    },
+    removeRelay: async (url: string) => void asked.push(`remove ${url}`),
+    publicRelays: async () => {},
+    keep: (urls: string[]) => void asked.push(`keep ${urls.join(" ")}`),
+    setRelayEntries: async (entries: { entry: string; relay: string }[]) => {
+      asked.push(`entries ${entries.length}`);
+      appliedEntries.push(entries);
+    },
+  } as unknown as Endpoint;
+
+  const cloud = {
+    data,
+    state: null,
+    relays: () => [OURS],
+    relayEntries: (active: readonly string[]) =>
+      active.some((u) => bare(u) === bare(THEIRS)) ? [{ entry: ENTRY_THEIRS, relay: bare(THEIRS) }] : [],
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [THEIRS], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("pong")) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.never } as never;
+  const fiber = Effect.runFork(
+    keepRelays(endpoint).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)),
+  );
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${THEIRS}`]);
+  assert.deepEqual(appliedEntries, []);
+
+  // Next 30s check tick retries insertRelay(THEIRS), then calls keep and setRelayEntries.
+  asked.length = 0;
+  await clock.adjust(30_000);
+  await settle(10);
+  assert.deepEqual(asked, [`insert ${THEIRS}`, `keep ${OURS} ${THEIRS}`, "entries 1"]);
+  assert.deepEqual(appliedEntries, [[{ entry: ENTRY_THEIRS, relay: bare(THEIRS) }]]);
 });

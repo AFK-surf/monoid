@@ -275,8 +275,12 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     const wantedEntries = (relays: string[]) => cloud.state.relayEntries?.(relays) ?? [];
     const entriesKey = (entries: { entry: string; relay: string }[]) =>
       entries.map((e) => `${sameUrl(e.entry)}->${sameUrl(e.relay)}`).sort().join("\n");
+    const sameRelays = (a: readonly string[], b: readonly string[]) =>
+      a.length === b.length && a.every((u, i) => sameUrl(u) === sameUrl(b[i]!));
     let ours = wanted();
     const was = bound ?? cloud.state.relays();
+    let boundRelays = [...was];
+    let keptRelays: string[] = [];
     // The station's relay token (relay-token.ts), on each relay put in; a new one given to every relay it is on.
     const tokens = relayTokensOf(cloud.state);
     yield* Effect.promise(() => tokens.load());
@@ -284,8 +288,23 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     const token = () => tokens.current(timeNow.currentTimeMillisUnsafe())?.token;
     // (the token the relays were given as it started; one come meanwhile is given them once its listener is on, below)
     const startToken = token();
+    let startupAddFailed = false;
+    let startupRelaysFailed = false;
+    let startupFailed = false;
     for (const url of ours.filter((u) => !among(was, u))) {
-      yield* Effect.promise(() => endpoint.insertRelay(url, startToken).catch((e) => log.warn("mesh", "a workspace's relay was not added", { relay: url, error: (e as Error).message })));
+      yield* Effect.promise(() =>
+        endpoint.insertRelay(url, startToken).then(
+          () => {
+            if (!among(boundRelays, url)) boundRelays.push(url);
+          },
+          (e) => {
+            startupAddFailed = true;
+            startupRelaysFailed = true;
+            startupFailed = true;
+            log.warn("mesh", "a workspace's relay was not added", { relay: url, error: (e as Error).message });
+          },
+        ),
+      );
     }
     // (an endpoint the front kept across a handover may hold the relays it was bound with without the token: given it)
     const given = startToken;
@@ -294,11 +313,24 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
         yield* Effect.promise(() => endpoint.insertRelay(url, given).catch((e) => log.warn("mesh", "the relay token was not given a relay", { relay: url, error: (e as Error).message })));
       }
     }
-    for (const url of was.filter((u) => !among(ours, u))) {
-      yield* Effect.promise(() => endpoint.removeRelay(url).catch((e) => log.warn("mesh", "a relay turned off was not removed", { relay: url, error: (e as Error).message })));
+    if (!startupAddFailed) {
+      for (const url of was.filter((u) => !among(ours, u))) {
+        yield* Effect.promise(() =>
+          endpoint.removeRelay(url).then(
+            () => {
+              boundRelays = boundRelays.filter((u) => sameUrl(u) !== sameUrl(url));
+            },
+            (e) => {
+              startupRelaysFailed = true;
+              startupFailed = true;
+              log.warn("mesh", "a relay turned off was not removed", { relay: url, error: (e as Error).message });
+            },
+          ),
+        );
+      }
     }
-    let curEntries = wantedEntries(ours);
-    let curEntriesKey = entriesKey(curEntries);
+    let curEntries: { entry: string; relay: string }[] = [];
+    let curEntriesKey = "";
     const entriesFor = (relay: string): string[] => {
       const key = sameUrl(relay);
       const seen = new Set<string>([key]);
@@ -312,41 +344,110 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
       }
       return out;
     };
-    if (curEntries.length > 0 && endpoint.setRelayEntries !== undefined) {
-      yield* Effect.promise(() => endpoint.setRelayEntries!(curEntries).catch((e) => log.warn("mesh", "relay entries were not set", { error: (e as Error).message })));
+    const initialEntries = wantedEntries(ours);
+    if (!startupRelaysFailed) {
+      if (endpoint.setRelayEntries === undefined) {
+        curEntries = initialEntries;
+        curEntriesKey = entriesKey(initialEntries);
+      } else if (initialEntries.length > 0) {
+        yield* Effect.promise(() =>
+          endpoint.setRelayEntries!(initialEntries).then(
+            () => {
+              curEntries = initialEntries;
+              curEntriesKey = entriesKey(initialEntries);
+            },
+            (e) => {
+              startupFailed = true;
+              log.warn("mesh", "relay entries were not set", { error: (e as Error).message });
+            },
+          ),
+        );
+      }
+      endpoint.keep(ours);
+      keptRelays = [...ours];
+    } else if (boundRelays.length > 0) {
+      ours = [...boundRelays];
     }
-    endpoint.keep(ours);
     // Whether iroh's public relays are on: not known at first, since an endpoint kept across a handover (the front's)
     // may have them on from the process before; the first check that finds ours answering takes them off.
     let added: boolean | null = null;
 
     // As the cloud pushes still.fail's, and as a workspace's own are added or taken away. One change at a time.
+    // Confirmed endpoint state (`boundRelays`, `keptRelays`, `curEntries`/`curEntriesKey`) advances only after each
+    // endpoint call succeeds so a transient IPC error leaves failed steps pending for the next update or check tick.
+    let retryPending = startupFailed;
     let changing: Promise<void> = Promise.resolve();
     const changed = () => (changing = changing.then(async () => {
       const now = wanted();
       // (none: not in a workspace now, cloud.json gone; the relays stay as they are)
       if (now.length === 0) return;
-      const relaysChanged = now.length !== ours.length || !now.every((u, i) => sameUrl(u) === sameUrl(ours[i]!));
+      const toAdd = now.filter((u) => !among(boundRelays, u));
+      const toRemove = boundRelays.filter((u) => !among(now, u));
+      const keepChanged = !sameRelays(keptRelays, now);
+      const relaysChanged = toAdd.length > 0 || toRemove.length > 0 || keepChanged;
       const nextEntries = wantedEntries(now);
       const nextKey = entriesKey(nextEntries);
       const entriesChanged = nextKey !== curEntriesKey;
-      if (!relaysChanged && !entriesChanged) return;
+      if (!relaysChanged && !entriesChanged) {
+        retryPending = false;
+        return;
+      }
+      let failed = false;
       if (relaysChanged) {
         log.info("mesh", "the relays kept changed", { relays: now });
-        const prev = ours;
-        ours = now;
-        for (const url of now.filter((u) => !among(prev, u))) await endpoint.insertRelay(url, token());
-        for (const url of prev.filter((u) => !among(now, u))) await endpoint.removeRelay(url);
-        endpoint.keep(now);
-      }
-      if (entriesChanged) {
-        curEntries = nextEntries;
-        curEntriesKey = nextKey;
-        if (endpoint.setRelayEntries !== undefined) {
-          await endpoint.setRelayEntries(nextEntries);
+        let addFailed = false;
+        let relaysOk = true;
+        for (const url of toAdd) {
+          try {
+            await endpoint.insertRelay(url, token());
+            if (!among(boundRelays, url)) boundRelays.push(url);
+          } catch (e) {
+            addFailed = true;
+            relaysOk = false;
+            failed = true;
+            log.warn("mesh", "the relays kept were not changed", { relay: url, error: (e as Error).message });
+          }
+        }
+        if (!addFailed) {
+          for (const url of toRemove) {
+            try {
+              await endpoint.removeRelay(url);
+              boundRelays = boundRelays.filter((u) => sameUrl(u) !== sameUrl(url));
+            } catch (e) {
+              relaysOk = false;
+              failed = true;
+              log.warn("mesh", "the relays kept were not changed", { relay: url, error: (e as Error).message });
+            }
+          }
+        }
+        if (relaysOk) {
+          endpoint.keep(now);
+          keptRelays = [...now];
+          ours = now;
+        } else if (boundRelays.length > 0) {
+          ours = [...boundRelays];
         }
       }
-    }).catch((e) => log.warn("mesh", "the relays kept were not changed", { error: (e as Error).message })));
+      if (entriesChanged && !failed) {
+        if (endpoint.setRelayEntries !== undefined) {
+          try {
+            await endpoint.setRelayEntries(nextEntries);
+            curEntries = nextEntries;
+            curEntriesKey = nextKey;
+          } catch (e) {
+            failed = true;
+            log.warn("mesh", "relay entries were not set", { error: (e as Error).message });
+          }
+        } else {
+          curEntries = nextEntries;
+          curEntriesKey = nextKey;
+        }
+      }
+      retryPending = failed;
+    }).catch((e) => {
+      retryPending = true;
+      log.warn("mesh", "the relays kept were not changed", { error: (e as Error).message });
+    }));
     const follow = cloud.changes.pipe(Stream.runForEach(() => Effect.promise(changed)));
     const stopWays = ways.listen(() => void changed());
     // A new relay token: every relay the endpoint is on put in again with it, in turn with the changes above.
@@ -709,7 +810,10 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
         return { up, reachable, rest };
       });
     });
+    let firstCheck = true;
     const check = Effect.gen(function* () {
+      if (firstCheck) firstCheck = false;
+      else if (retryPending) yield* Effect.promise(changed);
       const { up, reachable, rest } = yield* ping;
       yield* probeTick(up, reachable, rest);
     });
