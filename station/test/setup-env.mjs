@@ -7,6 +7,10 @@ import { pathToFileURL } from "node:url";
 import { finishLeft, leftRunning, markTestFile, unix } from "./left-running.ts";
 import { UNPINNED_PION } from "./pion-pinned.ts";
 
+// Keep test-created files independent of the host's umask: a 077 machine writes new memory/skill files as 0600,
+// which memory sync intentionally treats as private and refuses to sync.
+if (process.platform !== "win32") process.umask(0o022);
+
 // A test that needs a custom CA sets it itself. Host trust overrides must not leak into the fake agents' environments.
 for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]) delete process.env[key];
 // Nor a station's front: a test station that found the launcher's socket would bind its own key on the host's endpoint.

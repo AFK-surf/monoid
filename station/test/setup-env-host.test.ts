@@ -2,7 +2,7 @@
 // STILLFAIL_MESH_DSCP, its site instructions, its data directory) reaches no test.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -33,4 +33,17 @@ test("a host station's own variables are gone before any test reads them", () =>
     rmSync(dir, { recursive: true, force: true });
   }
   for (const key of Object.keys(host)) assert.equal(seen[key], null, `${key} reached the test`);
+});
+
+test("a restrictive host umask (077) is reset to 022 before tests create files", { skip: process.platform === "win32" ? "no POSIX umask" : false }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "setup-env-umask-"));
+  const out = join(dir, "probe.txt");
+  try {
+    execFileSync("sh", ["-c", `umask 077 && exec "$1" --import "$2" -e 'require("node:fs").writeFileSync(process.argv[1], "ok")' "$3"`, "sh", process.execPath, setup, out], {
+      stdio: "ignore",
+    });
+    assert.equal(statSync(out).mode & 0o777, 0o644, "file created under setup-env.mjs must not inherit host umask 077");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
