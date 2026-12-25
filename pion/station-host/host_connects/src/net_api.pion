@@ -899,12 +899,13 @@ fn slack_download_private_bounded(
   want_ws : String,
   home_ws : String,
   raw_url : String,
+  api_base : String,
   max_bytes : Int,
   timeout_ms : Int,
 ) -> Result[String, String] {
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
-  let safe_url = validate_slack_download_url(raw_url, slack_base_url(w))?
+  let safe_url = validate_slack_download_url(raw_url, api_base)?
   let (status, body, _) = match http_request_head_most_err(
     "GET",
     safe_url,
@@ -937,6 +938,7 @@ pub fn slack_download_private(
     want_ws,
     home_ws,
     raw_url,
+    slack_base_url(w),
     CONNECT_DOWNLOAD_MAX_BYTES,
     CONNECT_DOWNLOAD_TIMEOUT_MS,
   )

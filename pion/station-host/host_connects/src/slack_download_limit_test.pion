@@ -39,13 +39,6 @@ fn sdl_setup_data(w : World, tag : String) -> String {
   dir
 }
 
-fn sdl_restore_env(prev : Option[String]) -> Unit {
-  match prev {
-    Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
-    None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
-  }
-}
-
 test "slack_download_limit: format_http_error formats size limits, timeouts, and fallbacks" {
   debug_assert(
     format_http_error("the answer is too large", CONNECT_DOWNLOAD_MAX_BYTES, CONNECT_DOWNLOAD_TIMEOUT_MS) == "file exceeds 50 MiB limit",
@@ -84,8 +77,25 @@ test "slack_download_limit: downloads >16 MiB binary file, reports size limit & 
   debug_assert(listener >= 0, "tcp_listen")
   let port = tcp_local_port(w, listener)
   let base_url = "http://127.0.0.1:" + port.to_string()
-  let prev = env_get(w, "STILLFAIL_SLACK_API")
-  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), base_url.as_cstr(), 1)
+
+  // Verify URL allowlist rejects loopback download when api_base is Slack production origin (without touching env).
+  match slack_download_private_bounded(
+    w,
+    data,
+    "slk",
+    "ws",
+    "ws",
+    base_url + "/large.pptx",
+    "https://slack.com/api",
+    CONNECT_DOWNLOAD_MAX_BYTES,
+    CONNECT_DOWNLOAD_TIMEOUT_MS,
+  ) {
+    Ok(_) => panic("expected untrusted origin to be rejected by allowlist")
+    Err(e) => debug_assert(
+      e.contains("refusing Slack Bearer on untrusted download origin"),
+      "expected allowlist error, got: " + e,
+    )
+  }
 
   // 18 MiB binary payload (288 x 64 KiB chunks) with distinct first/last bytes.
   let chunk_size = 65536
@@ -176,21 +186,61 @@ test "slack_download_limit: downloads >16 MiB binary file, reports size limit & 
       }
     })
 
-    // 1. >16 MiB (18 MiB) download succeeds via public slack_download_private.
-    let r1 = slack_download_private(w, data, "slk", "ws", "ws", base_url + "/large.pptx")
+    // 1. >16 MiB (18 MiB) download succeeds with default 50 MiB / 120s bounds.
+    let r1 = slack_download_private_bounded(
+      w,
+      data,
+      "slk",
+      "ws",
+      "ws",
+      base_url + "/large.pptx",
+      base_url,
+      CONNECT_DOWNLOAD_MAX_BYTES,
+      CONNECT_DOWNLOAD_TIMEOUT_MS,
+    )
     let _ = res_large.send(r1)
 
     // 2. Exceeding max_bytes returns explicit size limit error.
-    let r2 = slack_download_private_bounded(w, data, "slk", "ws", "ws", base_url + "/over-limit", 1048576, 30000)
+    let r2 = slack_download_private_bounded(
+      w,
+      data,
+      "slk",
+      "ws",
+      "ws",
+      base_url + "/over-limit",
+      base_url,
+      1048576,
+      30000,
+    )
     let _ = res_over.send(r2)
 
     // 3. Stalled server returns explicit timeout error.
-    let r3 = slack_download_private_bounded(w, data, "slk", "ws", "ws", base_url + "/stall", 1048576, 200)
+    let r3 = slack_download_private_bounded(
+      w,
+      data,
+      "slk",
+      "ws",
+      "ws",
+      base_url + "/stall",
+      base_url,
+      1048576,
+      200,
+    )
     let _ = release_stall.send(true)
     let _ = res_timeout.send(r3)
 
     // 4. 302 redirect is never followed.
-    let r4 = slack_download_private(w, data, "slk", "ws", "ws", base_url + "/redirect")
+    let r4 = slack_download_private_bounded(
+      w,
+      data,
+      "slk",
+      "ws",
+      "ws",
+      base_url + "/redirect",
+      base_url,
+      CONNECT_DOWNLOAD_MAX_BYTES,
+      CONNECT_DOWNLOAD_TIMEOUT_MS,
+    )
     let _ = res_redir.send(r4)
 
     srv_stop.store(1)
@@ -199,7 +249,6 @@ test "slack_download_limit: downloads >16 MiB binary file, reports size limit & 
   })
 
   tcp_close(w, listener)
-  sdl_restore_env(prev)
 
   match res_large.recv().unwrap_or(Err("missing large result")) {
     Ok(body) => {
