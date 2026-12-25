@@ -175,6 +175,10 @@ fn finder_default_count_scope() -> FinderCountScope {
 
 struct Finder {
   tab_counts : FinderTabCounts
+  /// Each tab's most figures since the field was last empty (finder_keep_room).
+  tab_rooms : FinderTabCounts
+  /// The tab whose results, or whose reading, the list shows.
+  tab_shown : signals::Signal[String]
   mut tab_counts_scope : FinderCountScope
   recent_local : signals::Signal[collections::OrderedMap[String, Array[String]]]
   mut focus_generation : Int
@@ -262,6 +266,7 @@ pub fn finder_cleared() -> Unit {
   finder_release()
   finder.tab_counts_scope = finder_default_count_scope()
   finder.tab_counts.clear()
+  finder.tab_rooms.clear()
   finder.released.set(false)
   finder.archived.set(true)
   finder.only_here.set(false)
@@ -1170,6 +1175,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
     finder.lines.set(ls)
     finder.picks.set(picks)
+    finder.tab_shown.set(key.kind)
     // (the one chosen kept among them)
     let n = picks.length()
     if finder.chosen.untracked() >= n {
@@ -2395,7 +2401,18 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           let chips : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
           sf::chip_tabs_node(row, fn() { sf::t("web-main.switcher.search") }, finder_tabs(), fn() { finder.kind.get() }, fn(k) { finder_reset_page(); finder.kind.set(k); refocus() }, finder_tab_name, fn(c, k, item) {
             let pill_h = fn() { finder_band_height(true) - 12.0 }
+            let words_w = fn(badge : String) {
+              c.words_redone() |> ignore
+              let name = finder_tab_name(k)
+              2.0 * ui::Space::S2_5.px() + sf::node_words_w(if badge == "" { name } else { name + " " + badge }, sf::node_sp(c, sf::theme().t.meta), weight=500)
+            }
+            // (a count's room is kept after the pill, which stands at the tab's start as wide as its own words: neither
+            // the name nor a tab beside it moves as the count comes)
             sf::style_node(c, fn() { ui::style(h=.Fixed(finder_band_height(true)), min_w=if touch() { .S11 } else { .S0 }, justify=.JCenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+            c.width(.By(fn() {
+              let room = finder_tab_room(k)
+              if room == "" { None } else { Some(words_w(room)) }
+            }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
             c.box(fn(face) {
               sf::style_node(face, fn() { ui::style(h=.Fixed(pill_h()), px=.S2_5, justify=.JCenter) }, loc="src/sfpages/switcher.pion@stillfail")
               face.radius(.By(finder_corner), loc="src/sfpages/switcher.pion@stillfail")
@@ -2404,13 +2421,8 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
                 else if item.lit() || c.press_shown() { sf::theme().p.hover }
                 else { 0L }
               }), loc="src/sfpages/switcher.pion@stillfail").edge(.By(fn() { if item.picked() { finder_edge() } else { (0.0, 0L) } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-              let template = signals::computed_by(fn(_) { badge_width_template(finder_tab_badge(k)) }, same=fn(a, b) { a == b }, loc="src/sfpages/switcher.pion@stillfail")
-              face.lays_out_alone().width(.By(fn() {
-                c.words_redone() |> ignore
-                let name = finder_tab_name(k)
-                let badge = if k == "" { "" } else { template.get() }
-                Some(2.0 * ui::Space::S2_5.px() + sf::node_words_w(if badge == "" { name } else { name + " " + badge }, sf::node_sp(c, sf::theme().t.meta), weight=500))
-              }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+              let template = signals::computed_by(fn(_) { badge_zeros(finder_tab_badge(k)) }, same=fn(a, b) { a == b }, loc="src/sfpages/switcher.pion@stillfail")
+              face.lays_out_alone().width(.By(fn() { Some(words_w(if k == "" { "" } else { template.get() })) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
               sf::runs_node(face, fn() {
                 let name = finder_tab_name(k)
                 let badge = finder_tab_badge(k)
@@ -2426,7 +2438,8 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           let reveal = fn(k : String) {
             if collections::ordered_map_get_mapkey(chips, k) is Some(c) && c.alive() { c.tree.show_in_sight(c.id()) }
           }
-          row.reacts(fn() { finder.kind.get() }, reveal, at_start=false)
+          // (a tab pressed at the edge brought whole into sight as the list goes over to it, in the one change)
+          row.reacts(fn() { finder.tab_shown.get() }, reveal, at_start=false)
           row.at_moment(row.cause_at(), fn() { reveal(finder.kind.untracked()) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
         }, loc="src/sfpages/switcher.pion@stillfail")
       }) |> ignore
@@ -2605,22 +2618,50 @@ fn FinderTabCounts::clear(self : FinderTabCounts) -> Unit {
   self.station.set("")
 }
 
-fn finder_tab_badge(k : String) -> String {
+fn FinderTabCounts::of(self : FinderTabCounts, k : String) -> Option[signals::Signal[String]] {
   match k {
-    "chat" => finder.tab_counts.chat.get()
-    "message" => finder.tab_counts.message.get()
-    "file" => finder.tab_counts.file.get()
-    "job" => finder.tab_counts.job.get()
-    "command" => finder.tab_counts.command.get()
-    "member" => finder.tab_counts.member.get()
-    "station" => finder.tab_counts.station.get()
-    _ => ""
+    "chat" => Some(self.chat)
+    "message" => Some(self.message)
+    "file" => Some(self.file)
+    "job" => Some(self.job)
+    "command" => Some(self.command)
+    "member" => Some(self.member)
+    "station" => Some(self.station)
+    _ => None
   }
 }
 
-// Reserve room for a trailing plus while grouped results settle.
-fn badge_width_template(badge : String) -> String {
-  if badge == "" { "" } else if badge.length() <= 2 { "0+" } else if badge.length() == 3 { "00+" } else { "000+" }
+fn finder_tab_badge(k : String) -> String {
+  match finder.tab_counts.of(k) { Some(badge) => badge.get(), None => "" }
+}
+
+/// The figures tab `k` keeps room for beside its name, "" for none: two from the start, with nothing typed or found yet (a
+/// first answer finds 50 at most of a kind; the `+` after them stands in the space before the next tab), three once more
+/// was read. So a count that comes, goes or changes moves no tab beside it. The last tab has none beside it to move: it
+/// keeps room only once it has a count, for the `+` that may come after it.
+fn finder_tab_room(k : String) -> String {
+  let tabs = finder_tabs()
+  if k == "" { return "" }
+  if k == tabs[tabs.length() - 1] {
+    let own = badge_zeros(finder_tab_badge(k), plus=false)
+    return if own == "" { "" } else { own + "+" }
+  }
+  if finder.tab_rooms.of(k) is Some(room) && room.get().length() > 2 { "000" } else { "00" }
+}
+
+/// Keeps each tab's most figures since the field was last empty (finder_tab_room): more letters typed take no room away.
+fn finder_keep_room() -> Unit {
+  for k in finder_tabs() {
+    guard finder.tab_counts.of(k) is Some(badge) && finder.tab_rooms.of(k) is Some(room) else { continue }
+    let need = badge_zeros(badge.untracked(), plus=false)
+    if need.length() > room.untracked().length() { room.set(need) }
+  }
+}
+
+/// A count with a 0 for each of its figures, which are all as wide: its width stays while its figures change.
+fn badge_zeros(badge : String, plus~ : Bool = true) -> String {
+  let more = badge.ends_with("+")
+  "000000000".slice(0, badge.length() - (if more { 1 } else { 0 })) + (if more && plus { "+" } else { "" })
 }
 
 fn finder_badge(n : Int, more : Bool) -> String {
@@ -2640,8 +2681,12 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
     counts.clear()
     finder.tab_counts_scope = scope_key
   }
-  if key.query.trim() == "" { return }
+  if key.query.trim() == "" {
+    finder.tab_rooms.clear()
+    return
+  }
   counts.command.set(finder_badge(commands, false))
+  finder_keep_room()
   if finder.kept_of.1 != key { return }
   let v = match finder.kept.untracked() { Some(result) => result; None => return }
   let all = key.kind == ""
@@ -2673,6 +2718,7 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
   group("job", counts.job)
   group("member", counts.member)
   group("station", counts.station)
+  finder_keep_room()
 }
 
 fn finder_clear_filters() -> Unit {

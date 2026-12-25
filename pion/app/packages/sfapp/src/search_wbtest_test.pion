@@ -478,3 +478,72 @@ test "a chat opened from a found message, 小屏: ⌘F's bar open in its bar wit
   if search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width) { panic("assertion failed at search_wbtest: a stroke left under the words once the bar was closed") }
   if !(t.find("帮我把聊天页的列表做成虚拟列表") is Some(_)) { panic("abort: fail at search_wbtest: the message not drawn") }
 }
+
+///|
+/// Where each tab of the search that is in sight says its name, by its left edge.
+fn search_tabs_at(t : ui::Tester) -> Array[(String, Double)] {
+  let names = [sf::t("web-main.filter.all"), sf::t("web-main.switcher.chats"), sf::t("web-main.switcher.messages"), sf::t("web-main.things.files"), sf::t("web-main.switcher.jobs")]
+  let runs = t.text_runs()
+  let at : Array[(String, Double)] = []
+  let mut band = -1.0
+  for name in names {
+    // (the tabs stand above everything found, whose headings say the same names)
+    let mut top : Option[(Double, Double)] = Option::None
+    for r in runs {
+      if (r.text == name || r.text.starts_with(name + " ")) && (band < 0.0 || sf::dmax(r.base - band, band - r.base) < 0.5) && (top is None || r.base < collections::opt_unwrap(top).1) { top = Some((r.x0, r.base)) }
+    }
+    if top is Some((x, base)) {
+      band = base
+      at.push((name, x))
+    }
+  }
+  at
+}
+
+///|
+/// The search open on a phone `w` wide, its words `scale` large, and words typed: every frame until 600 ms after their
+/// answer (400 ms late) is drawn has each tab's name where it was with the field empty, the counts and the filter button
+/// that come with the answer included.
+fn search_tabs_still(w : Double, scale : Double, language : String) -> Unit {
+  new_run()
+  sf::set_language(Some(language))
+  let late = signals::ref_new(0.0)
+  let src = sffixture::round_trip_by(sffixture::fixture("home"), fn() { late.v })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, loc="src/sfapp/search_wbtest.mbt:480:11-480:100@stillfail")
+  t.set_font_scale(scale)
+  sfpages::search_pressed()
+  t.run_for(ui::move_most_ms)
+  let at = "\{language}, \{w} wide, words \{scale}"
+  let first = search_tabs_at(t)
+  if first.length() < 3 { panic("only \{first.length()} tabs in sight before the first letter (\{at})") }
+  late.v = 400.0
+  t.type_text("签名")
+  if t.find("签名证书续期") is Some(_) { panic("the answer came with the first letter: nothing is measured (\{at})") }
+  let mut n = 0
+  while n < 60 {
+    t.run_for(1000.0 / 60.0)
+    t.draw()
+    n = n + 1
+    let now = search_tabs_at(t)
+    for tab in first {
+      let mut there = false
+      for other in now {
+        if other.0 == tab.0 {
+          there = true
+          if other.1 != tab.1 { panic("\{tab.0} went from \{tab.1} to \{other.1}, \{n} frames after the first letter (\{at})") }
+        }
+      }
+      // (one at the edge may go under the filter button as it comes: the tabs roll there)
+      if !there && tab.1 < w - 110.0 { panic("\{tab.0} went, \{n} frames after the first letter (\{at})") }
+    }
+  }
+  if !(t.find("签名证书续期") is Some(_)) { panic("the answer never came (\{at})") }
+  sf::set_language(Option::None)
+}
+
+///|
+test "the search's tabs stand still from the empty field to the answer drawn, on every frame" {
+  search_tabs_still(390.0, 1.0, "zh")
+  search_tabs_still(320.0, 1.3, "en")
+  search_tabs_still(320.0, 1.3, "ja")
+}
