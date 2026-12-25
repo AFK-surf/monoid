@@ -73,7 +73,7 @@ test "receipts recovered wake the deletion workers once, a pass finding none wak
   }
   live_ok(cat.commit([],100L))
   let (meter,_) = old_meter(rig)
-  let cloud = CloudArchive::new(meter.cfg,recover_most=3)
+  let cloud = ca_archive(meter.cfg,recover_most=3)
   let wakes = dw_wakes(cloud)
   ca_round_must(live_ok(cloud.recover_receipts(rig.db))==0 && live_ok(cloud.recover_receipts(rig.db))==0 && wakes.length()==0, "pages read, none recovered")
   ca_round_must(live_ok(cloud.recover_receipts(rig.db))==9 && cloud.verified_recovery_scopes.length()==1 && wakes==[0], "recovered: woken once")

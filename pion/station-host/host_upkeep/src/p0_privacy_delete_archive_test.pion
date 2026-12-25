@@ -188,7 +188,7 @@ test "P0: an unreadable archive root protects data and a retry reclaims the dele
   let zst_bytes = match ca_zstd_all("{\"type\":\"user\",\"text\":\"hello\"}\n".to_bytes()) { Ok(b) => b; Err(e) => panic(e) }
   debug_assert(station_sys::write_file_atomic(zst_path, zst_bytes), "write zst transcript")
 
-  let archive = CloudArchive::new(CloudArchiveConfig::{
+  let archive = ca_archive(CloudArchiveConfig::{
     ..base_archive.cfg,
     locate_fn: fn(sources : Array[locate::Source], _places : Array[String]) -> Result[Array[(String, String)], String] {
       let out : Array[(String, String)] = []
@@ -365,7 +365,7 @@ test "CMFT retention skips remote eviction checks and protects chats that qualif
   let cfg = rig.cloud().cfg
   let mut requests = 0
   let mut restore_inbound = false
-  let archive = CloudArchive::new(CloudArchiveConfig::{
+  let archive = ca_archive(CloudArchiveConfig::{
     ..cfg,
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       requests += 1
@@ -452,7 +452,7 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
   let mut delete_batches = 0
   let mut cancelled = false
   let mut lost_fence = false
-  let archive = CloudArchive::new(CloudArchiveConfig::{
+  let archive = ca_archive(CloudArchiveConfig::{
     ..cfg,
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if mode != "" && mode != "fence" && method == "POST" && ca_query_param(url, "delete").is_some() {

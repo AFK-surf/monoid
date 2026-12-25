@@ -67,7 +67,7 @@ struct OldReads {
 fn old_meter(rig : CaRig) -> (CloudArchive,OldReads) {
   let cfg = rig.cloud().cfg
   let count = OldReads::{commits:0,lists:0,gets:0,chats:0,sweeps:0}
-  let archive = CloudArchive::new(CloudArchiveConfig::{..cfg,
+  let archive = ca_archive(CloudArchiveConfig::{..cfg,
     send: fn(method : String,url : String,h : Map[String,String],body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
       if method=="PUT" && url.ends_with("/fence.enc") { count.commits+=1 }
       if method=="GET" && url.ends_with("/manifest.json.enc") { count.gets+=1 }
@@ -208,7 +208,7 @@ test "legacy cleanup advances past 128 unreadable manifests without treating a s
   debug_assert(live_ok(cloud.drain_delete_queue(rig.db))==1 && count.gets==17,"one named plus at most sixteen")
   let cfg = (cloud.cfg.backup)()
   let alias = station_replica::NormalizedS3Target::{..cfg.s3[0],id:"alias"}
-  let two = CloudArchive::new(CloudArchiveConfig::{..cloud.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }})
+  let two = ca_archive(CloudArchiveConfig::{..cloud.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }})
   live_ok(two.compact(rig.db,1L,true,"ws"))
   debug_assert(count.gets==145,"128 attempts across two names for one domain")
   live_ok(two.compact(rig.db,2L,true,"ws"))
@@ -280,7 +280,7 @@ test "legacy cleanup retains the queue on lost publication and never lets an old
   let bad = old_fixture(rig,cat,"damaged",[])
   rig.bucket.objects.set(bad.manifest_key,"invalid".to_bytes())
   let cfg = rig.cloud().cfg
-  let archive = CloudArchive::new(CloudArchiveConfig::{..cfg,
+  let archive = ca_archive(CloudArchiveConfig::{..cfg,
     send: fn(method,url,h,body) {
       let res = (cfg.send)(method,url,h,body)?
       if method=="PUT" && url.ends_with("/fence.enc") && res.status==200 { return Err("lost fence PUT response") }
