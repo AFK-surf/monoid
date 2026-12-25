@@ -1,6 +1,9 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
 
 extern "C" fn pipe(fds : Ptr) -> Int
 extern "C" fn close(fd : Int) -> Int
@@ -88,21 +91,6 @@ test "preview host_tcp_connect_cancellable aborts immediately on CancelToken and
   ptr_free(ca_fds)
 }
 
-test "search_cache_key isolates workspace and home flag across rapid switches" {
-  let v_home = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
-  let v_other = host_upkeep::UpkeepViewer::{ workspace: "ws-b", home: false, scopes: ["read"], email: "", lang: "", manage: false }
-  let v_same_ws_nonhome = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: false, scopes: ["read"], email: "", lang: "", manage: false }
-  let k1 = search_cache_key("alice", "report", v_home, 10)
-  let k2 = search_cache_key("alice", "report", v_other, 10)
-  let k3 = search_cache_key("alice", "report", v_same_ws_nonhome, 10)
-  debug_assert(k1 != k2, "different workspace produces distinct cache key")
-  debug_assert(k1 != k3, "different home flag produces distinct cache key")
-  let cache : Map[String, (Int64, String)] = Map::new()
-  cache.set(k1, (1000L, "{\"ws\":\"ws-a\"}"))
-  debug_assert(cache.get(k2).is_none(), "switching to ws-b within 5s must not hit ws-a cache")
-  debug_assert(cache.get(k3).is_none(), "switching home=false within 5s must not hit home=true cache")
-}
-
 test "search_http_query_json forwards typist and again only when set" {
   let viewer = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
   let both = search_http_query_json(AdminSearchReq::{
@@ -159,4 +147,125 @@ test "search_http_query_json forwards typist and again only when set" {
     typing_seq: 0,
   })
   debug_assert(!again_only.contains("\"typist\"") && again_only.contains("\"again\":true"), "again only: " + again_only)
+}
+
+test "execute_search_http delegates file again=true through run_local_search without outer cache bypass" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/admin-search-delegate-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir test dir")
+  let seed = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("open seed db: " + e.message)
+  }
+  seed.close()
+  let stop = host_runtime::CancelToken::new()
+  let read_conn = host_upkeep::SearchReadConn::new()
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
+
+  let calls : Array[(String, String)] = []
+  let next_body = ["{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"path\":\"/old/report.txt\"}]}],\"building\":false}"]
+  let fake_run = fn(_db : sql_db::Db, raw : String, source : String) -> Result[String, String] {
+    calls.push((raw, source))
+    Ok(next_body[0])
+  }
+
+  // 1) Initial file search (again=false) reaches run_local_search with typist and source=admin_typing.
+  let r1 = execute_search_http(
+    w,
+    dir,
+    stop,
+    read_conn,
+    AdminSearchReq::{
+      query: "report",
+      viewer: viewer,
+      kinds: ["file"],
+      has_kinds: true,
+      limit: 5,
+      offset: 0,
+      archived: None,
+      typist: "alice",
+      again: false,
+      typing_seq: 0,
+    },
+    run_search=Some(fake_run),
+  )
+  debug_assert(r1.status == 200 && r1.body.contains("/old/report.txt"), "initial file search returned body")
+
+  // 2) Immediate again=true must still reach run_local_search (never short-circuited by an outer raw-body cache),
+  //    so config changes, protected dirs, and complete-vs-incomplete rules in host_upkeep always apply.
+  next_body[0] = "{\"groups\":[],\"building\":false}"
+  let r2 = execute_search_http(
+    w,
+    dir,
+    stop,
+    read_conn,
+    AdminSearchReq::{
+      query: "report",
+      viewer: viewer,
+      kinds: ["file"],
+      has_kinds: true,
+      limit: 5,
+      offset: 0,
+      archived: None,
+      typist: "alice",
+      again: true,
+      typing_seq: 0,
+    },
+    run_search=Some(fake_run),
+  )
+  debug_assert(r2.status == 200 && !r2.body.contains("/old/report.txt"), "again=true must not return stale outer cache: " + r2.body)
+  debug_assert(calls.length() == 2, "both searches delegated to run_local_search, got " + calls.length().to_string())
+  debug_assert(calls[0].1 == "admin_typing" && calls[0].0.contains("\"typist\":\"alice\"") && !calls[0].0.contains("\"again\""), "first call args: " + calls[0].0)
+  debug_assert(calls[1].1 == "admin_again" && calls[1].0.contains("\"typist\":\"alice\"") && calls[1].0.contains("\"again\":true"), "second call args: " + calls[1].0)
+
+  // 3) offset > 0 is forwarded cleanly and never collides with offset == 0.
+  next_body[0] = "{\"groups\":[],\"building\":false}"
+  let r3 = execute_search_http(
+    w,
+    dir,
+    stop,
+    read_conn,
+    AdminSearchReq::{
+      query: "report",
+      viewer: viewer,
+      kinds: ["file"],
+      has_kinds: true,
+      limit: 5,
+      offset: 5,
+      archived: None,
+      typist: "alice",
+      again: true,
+      typing_seq: 0,
+    },
+    run_search=Some(fake_run),
+  )
+  debug_assert(r3.status == 200 && calls.length() == 3 && calls[2].0.contains("\"offset\":5"), "offset forwarded: " + calls[2].0)
+
+  // 4) Real run_local_search path succeeds across workspace/home switches and again=true.
+  let v_other = host_upkeep::UpkeepViewer::{ workspace: "ws-b", home: false, scopes: ["read"], email: "", lang: "", manage: false }
+  let v_nonhome = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: false, scopes: ["read"], email: "", lang: "", manage: false }
+  for v in [viewer, v_other, v_nonhome] {
+    let real_r = execute_search_http(
+      w,
+      dir,
+      stop,
+      read_conn,
+      AdminSearchReq::{
+        query: "report",
+        viewer: v,
+        kinds: ["file"],
+        has_kinds: true,
+        limit: 5,
+        offset: 0,
+        archived: None,
+        typist: "alice",
+        again: true,
+        typing_seq: 0,
+      },
+    )
+    debug_assert(real_r.status == 200 && real_r.body == "{\"groups\":[],\"building\":false}", "real run_local_search ok: " + real_r.body)
+  }
+
+  read_conn.close()
+  let _ = wt_live_remove_tree(dir)
 }
