@@ -462,7 +462,7 @@ test("bin/stillfail.ps1 admin under Windows PowerShell 5.1 and PowerShell 7", { 
       try {
         const missing = await byFile(["whoami"]);
         assert.equal(missing.code, 1);
-        assert.match(missing.stderr.trim(), /^stillfail admin: no Node with admin-cli in .*; update \(stillfail update\) or reinstall still\.fail$/);
+        assert.match(missing.stderr.trim(), /^stillfail admin: neither .*\\station\\stillfail-station-pion\.exe nor Node with admin-cli in .*\\station or .*\\bin is available; update \(stillfail update\) or reinstall still\.fail$/);
       } finally {
         writeFileSync(adminJs, reportJs("admin-cli.js"));
       }
