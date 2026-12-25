@@ -49,17 +49,21 @@ fn suggest_garden(data : String, workspace : String) -> Option[station_cloud::Cl
   }
 }
 
-// The chat as Garden takes it: its title and its last messages of people and agents, whole.
-fn suggest_chat_payload(title : String, said : Array[base_codec::Json]) -> String {
+// The chat as Garden takes it: its title, its last messages of people and agents, whole, and the asking member's email
+// when present so Garden can honor their personal opt-out.
+fn suggest_chat_payload(title : String, said : Array[base_codec::Json], email : String = "") -> String {
   let messages : Array[base_codec::Json] = []
   for m in said {
     let kind = field(m, "authorKind")
     if (kind != "person" && kind != "agent") || field(m, "text").trim() == "" { continue }
     messages.push(base_codec::json_obj([("role", base_codec::json_str(kind)), ("text", base_codec::json_str(field(m, "text")))]))
   }
-  base_codec::json_stringify(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("title", base_codec::json_str(title)), ("messages", base_codec::json_arr(messages)),
-  ]))
+  ]
+  let who = email.trim()
+  if who != "" { fields.push(("email", base_codec::json_str(who))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 fn SuggestJob::chat(self : SuggestJob, w : World, reads : Option[IndexStop]) -> Result[String, String] {
@@ -74,7 +78,7 @@ fn SuggestJob::chat(self : SuggestJob, w : World, reads : Option[IndexStop]) -> 
   if index_stop_said(reads) { return Err(READ_STOPPED) }
   if r.status != 200 { return Err("cannot read the chat") }
   match base_codec::json_parse(r.body) {
-    Ok(Arr(xs)) => Ok(suggest_chat_payload(title, xs))
+    Ok(Arr(xs)) => Ok(suggest_chat_payload(title, xs, email=self.ask.viewer.email))
     _ => Err("cannot read the chat")
   }
 }
