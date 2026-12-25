@@ -11,7 +11,7 @@ import { installLegacyEdits } from "./reference/backfill/legacy-edits-build.ts";
 import { readersOf } from "./reference.ts";
 
 const file = (name: string) => JSON.stringify([{ name, path: `/files/${name}`, size: 1 }]);
-const quote = (text: string) => JSON.stringify([{ author: "Pat", text }]);
+const quote = (text: string) => JSON.stringify([{ author: "Pat", text, comment: "" }]);
 
 function opened(t: TestContext) {
   const data = mkdtempSync(join(tmpdir(), "entry-merged-"));
@@ -46,10 +46,11 @@ test("one message asked merged reads as its latest edit left it, in the shape th
     assert.deepEqual(now, plain, "its words alone moved: still a message, its number, author and time kept");
   }
   const plain = JSON.parse(await one(3)), now = JSON.parse(await one(3, merged));
-  assert.equal(plain.entries[0].attachments[0].name, "old.txt");
+  const has = (e: { attachments: { name: string }[]; quotes: { text: string }[] }) => [e.attachments.map((f) => f.name), e.quotes.map((q) => q.text)];
+  assert.deepEqual(has(plain.entries[0]), [["old.txt"], ["old"]]);
   // The edit as the log says it is what a client folds in: the same files and quotes.
   const said = JSON.parse(await one(6)).entries[0];
-  assert.equal(said.attachments[0].name, "new.txt");
+  assert.deepEqual(has(said), [["new.txt"], ["new"]]);
   assert.deepEqual(now, { ...plain, entries: [{ ...plain.entries[0], attachments: said.attachments, quotes: said.quotes }] });
 
   assert.deepEqual(JSON.parse(await one(500, merged)), { last: 89, entries: [] }, "no such message");

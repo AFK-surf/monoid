@@ -916,7 +916,9 @@ fn revised_page(
 
 /// Message row `r` with what its latest edit says in place of its words, files and quotes, before its view is made; one
 /// never edited is left as it is. An old store whose edits are not looked up yet leaves it as first said: a link's card
-/// must not fail, or wait, for that.
+/// must not fail, or wait, for that. It is no whole message as a client folds one: an edit's row is taken as the
+/// `merged` view has it, so one that carries only `text` and `card` (a card's outcome) leaves no files here and the card
+/// as it was asked.
 fn put_latest_edit(db : sql_db::Db, thread : base_codec::Json, r : Map[String, base_codec::Json]) -> Result[Unit, readops_core::ReadError] {
   let m = match readops_core::merged(db, thread, readops_core::field(r, "n")) {
     Ok(Some(m)) => m
