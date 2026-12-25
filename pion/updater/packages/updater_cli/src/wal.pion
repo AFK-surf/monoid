@@ -348,6 +348,30 @@ fn begin_rollback(s : UpdaterState, reason : String, now_unix : Int64) -> Update
   from_machine(updater::begin_rollback(to_machine(s), reason, now_unix))
 }
 
+/// A trial whose build never ran, taken back to the swap that placed it: `recover` finds it as it finds a swap cut
+/// short, and puts the replaced build back without calling the new one bad.
+fn swap_undone(s : UpdaterState) -> UpdaterState {
+  UpdaterState::{
+    schema_version: s.schema_version,
+    phase: updater::UpdatePhase::Swapping,
+    current_build: s.current_build,
+    previous_build: s.previous_build,
+    pending_build: s.pending_build,
+    trial_build: s.trial_build,
+    trial_nonce: "",
+    trial_pid: 0L,
+    trial_attempts: s.trial_attempts,
+    max_trial_attempts: s.max_trial_attempts,
+    staged_path: s.staged_path,
+    staged_sha256: s.staged_sha256,
+    backup_path: s.backup_path,
+    target_path: s.target_path,
+    bad_builds: s.bad_builds,
+    last_error: s.last_error,
+    updated_at: s.updated_at,
+  }
+}
+
 fn finish_rollback(s : UpdaterState, reason : String, now_unix : Int64) -> UpdaterState {
   from_machine(updater::finish_rollback(to_machine(s), reason, now_unix))
 }

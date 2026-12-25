@@ -51,6 +51,9 @@ let told_dark : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
+/// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
+pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
