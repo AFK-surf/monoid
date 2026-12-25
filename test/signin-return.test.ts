@@ -39,6 +39,35 @@ test("an invitation opened signed out comes back with its token after signing in
   assert.equal(returnTo(chat.slice(chat.indexOf("?"))), "/o/ws1/st1/s-c1?message=7#x");
 });
 
+test("a monoid.link chat's key never leaves the page for the sign-in page's address", () => {
+  for (const pathname of ["/join", "/join/", "/JOIN"]) {
+    const login = signInFrom({ pathname, search: "?from=chat", hash: "#k3y_S-1" });
+    assert.ok(!login.includes("k3y_S-1"), login);
+    assert.equal(returnTo(login.slice(login.indexOf("?"))), `${pathname}?from=chat`);
+  }
+});
+
+test("the app is told where to come back to without a monoid.link chat's key", async () => {
+  const file = new URL("../pion/app/web/pion_mbcore_bridge.mjs", import.meta.url).href;
+  const { attachMbcoreBridge } = await import(file) as {
+    attachMbcoreBridge: (rt: unknown) => { mb_core_web_auth_return_to: () => string };
+  };
+  const { mb_core_web_auth_return_to: back } = attachMbcoreBridge({ imports: { pion_rt: {} }, mkCStr: (s: string) => s });
+  const kept = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const at = (pathname: string, hash: string) => {
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { pathname, search: "", hash } });
+    return back();
+  };
+  try {
+    assert.equal(at("/join", "#k3y_S-1"), "/join");
+    assert.equal(at("/join/", "#k3y_S-1"), "/join/");
+    assert.equal(at("/invite", "#tok1"), "/invite#tok1");
+  } finally {
+    if (kept) Object.defineProperty(globalThis, "location", kept);
+    else delete (globalThis as { location?: unknown }).location;
+  }
+});
+
 test("a sign-in that failed is tried again from where it began", () => {
   assert.equal(begunAt(JSON.stringify({ verifier: "v", state: "s", returnTo: "/invite#tok1", redirectUri: "https://app.example/auth/callback" })), "/invite#tok1");
   // (none kept, not a record, or one that would leave the origin or loop through the sign-in pages: the root)
