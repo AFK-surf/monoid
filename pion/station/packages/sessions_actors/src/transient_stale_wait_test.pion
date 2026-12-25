@@ -66,3 +66,37 @@ test "transient: a startup failing for another reason after one that did not rea
   assert_run(a.open_retry_at == 0.0, "not tried again by itself")
   sim.times_out_alone("s2")
 }
+
+test "transient: a wait or a refill over while its session was held does not start it before its startup's own retry" {
+  for how in ["takeWait", "takeRefill", "release"] {
+    let sim = TransientSim::new()
+    sim.hold_open = true
+    sim.recover("s1", "agy")
+    let a = get_actor(sim.s.actors, "s1")
+    sim.say("s1", "anyone there?")
+    let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+    sim.fire(deadline, sim.s.now + OPEN_TIMEOUT_MS)
+    assert_run(a.open_retry_at > 0.0 && sim.opens_of("s1") == 1, how + ": its retry armed")
+    // (over while it was held: their timers are spent)
+    if how != "takeRefill" {
+      a.waiting = Some(a.waits)
+      a.waiting_until = sim.s.now - 1.0
+    }
+    if how != "takeWait" {
+      a.refill = Some(a.refills)
+      a.refill_at = sim.s.now - 1.0
+    }
+    let t0 = sim.s.timers.length()
+    sim.call("s1", how)
+    assert_run(sim.s.timers.length() == t0 && sim.opens_of("s1") == 1, how + ": started again before its wait")
+    let wait = match sim.timer_for(0, retry_after(0) * 1000.0) {
+      Some(t) => t
+      None => panic("no wait")
+    }
+    sim.hold_open = false
+    sim.fire(wait, sim.s.now + retry_after(0) * 1000.0)
+    let ps = sim.prompts_of("s1")
+    assert_run(sim.opens_of("s1") == 2 && ps.length() == 1 && ps[0].contains("anyone there?"), how + ": its message given with the retry")
+    assert_run(!is_some(a.waiting), how + ": its wait is over with that turn")
+  }
+}
