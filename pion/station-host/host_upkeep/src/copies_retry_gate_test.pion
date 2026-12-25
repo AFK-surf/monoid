@@ -213,7 +213,7 @@ fn rg_copies(data : String, ws : String, peers : Array[String]) -> Copies {
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(), not_lan_probing: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(), not_lan_probing: Map::new(), extras: ExtraCopies::new(),
   }
 }
 

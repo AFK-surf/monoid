@@ -33,7 +33,7 @@ fn rsc_make_copies(data : String, here : String, ws : String, roster : Array[Str
     want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L,
-    hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(), not_lan_probing: Map::new(),
+    hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(), not_lan_probing: Map::new(), extras: ExtraCopies::new(),
   }
 }
 
@@ -276,7 +276,7 @@ test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies:
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and displaced keeper drops" (w : World) {
+test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and the station the copy is of lets the displaced keeper go a day later" (w : World) {
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-227")
   let ws = RW3_HOME
@@ -343,7 +343,7 @@ test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders wh
   let was = rsc_holders(roots, all_peers, ws, st_a)
   debug_assert(was.length() == 2, "initially exactly 2 keepers hold A's copy")
 
-  // Newcomer joins roster while still OFFLINE: displaced keeper retains copy and arms hand_at retry backoff.
+  // Newcomer joins roster while still OFFLINE: displaced keeper retains copy.
   let next_roster = [st_a, first[0], first[1], first[2], newcomer]
   copies_a.of.set(ws, next_roster)
   for p in all_peers {
@@ -352,21 +352,14 @@ test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders wh
   for target in copies_a.targets(ws) {
     rsc_level(copies_a, ws, target, false, false, ask, fn() -> Int64 { fake_now })
   }
-  let mut armed_backoff = false
+  copies_a.track_extra_peers(fake_now)
   for p in first {
-    match peer_copies.get(p) {
-      Some(cp) => {
-        let left = cp.run_hand_over_on(ask, fn() -> Int64 { fake_now })
-        if left && cp.hand_at > fake_now && cp.hand_tries == 1 { armed_backoff = true }
-      }
-      None => ()
-    }
+    match peer_copies.get(p) { Some(cp) => { let _ = cp.run_hand_over_on(ask, fn() -> Int64 { fake_now }) }; None => () }
   }
-  debug_assert(armed_backoff, "displaced keeper arms #retryHand backoff while newcomer is offline")
   let while_offline = rsc_holders(roots, all_peers, ws, st_a)
   debug_assert(while_offline.length() >= 2 && rsc_same_set(while_offline, was), "displaced keeper retains copy while newcomer is offline")
 
-  // Newcomer comes ONLINE: A levels newcomer via heard_on, displaced keeper's heard_on hands over & drops!
+  // Newcomer comes ONLINE: A levels newcomer via heard_on; the displaced keeper keeps its copy till A lets it go.
   online.set(newcomer, true)
   fake_now += HANDOVER_QUIET_MS + 5000L
   rsc_heard(copies_a, newcomer, ws, true, ask, fn() -> Int64 { fake_now })
@@ -377,6 +370,16 @@ test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders wh
     }
   }
   let expected_final = keepers_for_origin(ws, st_a, next_roster)
+  debug_assert(rsc_holders(roots, all_peers, ws, st_a).length() == 3, "the displaced keeper's copy kept for a day")
+  for p in all_peers { copies_a.online.set(p, true) }
+  copies_a.track_extra_peers(fake_now)
+  copies_a.release_extra_on(rls_mesh(st_a, roots, peer_copies, online, fn() -> Int64 { fake_now }), fn() -> Int64 { fake_now })
+  debug_assert(rsc_holders(roots, all_peers, ws, st_a).length() == 3, "still kept")
+  fake_now += EXTRA_KEEP_MS
+  for _ in 0..<4 {
+    copies_a.track_extra_peers(fake_now)
+    copies_a.release_extra_on(rls_mesh(st_a, roots, peer_copies, online, fn() -> Int64 { fake_now }), fn() -> Int64 { fake_now })
+  }
   let after_online = rsc_holders(roots, all_peers, ws, st_a)
   debug_assert(after_online.length() == 2 && rsc_same_set(after_online, expected_final), "converged to 2 target keepers after displaced keeper drops")
 
@@ -386,7 +389,7 @@ test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders wh
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq and HANDOVER_QUIET_MS, then completes cleanly" (w : World) {
+test "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq, then completes cleanly" (w : World) {
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-816")
   let ws = RW3_HOME
@@ -463,6 +466,7 @@ test "parity(replica-stations:816): concurrent replica.put during handover abort
   }
 
   let third_cp = match copies_map.get(third) { Some(c) => c; None => panic("third") }
+  hrt_no_accept_others(third_cp)
   let left1 = third_cp.run_hand_over_on(intercept_ask, fn() -> Int64 { fake_now })
   debug_assert(injected, "concurrent write was injected mid-handover")
   debug_assert(left1, "handover aborted deletion because writeSeq changed mid-handover")
@@ -473,16 +477,12 @@ test "parity(replica-stations:816): concurrent replica.put during handover abort
     _ => panic("fresh file missing on third")
   }
 
-  // Still within HANDOVER_QUIET_MS (+5s): handover keeps directory intact.
+  // (a station taking no copies waits for no quiet time: nothing more comes. One that does, whose copy's station left,
+  // waits it: copies_origin_away_test.) The next handover copies `fresh_hash` to `first` & `second` and removes `third`'s copy cleanly!
   fake_now += 5000L
-  let left2 = third_cp.run_hand_over_on(base_ask, fn() -> Int64 { fake_now })
-  debug_assert(left2 && station_sys::stat_raw(third_origin_dir).is_some(), "handover respects HANDOVER_QUIET_MS")
-
-  // Past HANDOVER_QUIET_MS (+25s): handover copies `fresh_hash` to `first` & `second` and removes `third`'s copy cleanly!
-  fake_now += HANDOVER_QUIET_MS + 10000L
   let left3 = third_cp.run_hand_over_on(base_ask, fn() -> Int64 { fake_now })
-  debug_assert(!left3, "handover completed after quiet window")
-  debug_assert(station_sys::stat_raw(third_origin_dir) is None, "third origin dir removed after quiet window")
+  debug_assert(!left3, "handover completed")
+  debug_assert(station_sys::stat_raw(third_origin_dir) is None, "third origin dir removed")
   debug_assert(rsc_same_set(rsc_holders(roots, others, ws, st_a), [first, second]), "holders converged to [first, second]")
   match kept_read(roots.get(first).unwrap_or(""), ws, st_a, "", fresh_hash) {
     Ok(Some(b)) => debug_assert(b.to_string() == "written-during-handover", "first received fresh_hash")
@@ -523,6 +523,7 @@ test "parity(replica-stations): handover fails closed on corrupt/missing head, n
   debug_assert(kept_put(disp_root, ws, st_a, gen, "batch", bname, "batch-bytes".to_bytes()).is_ok(), "put batch")
   // Missing head.json with batch present: holds_all_kept fails closed!
   let disp_cp = rsc_make_copies(d_disp, displaced, ws, roster)
+  hrt_no_accept_others(disp_cp)
   let roots : Map[String, String] = Map::new()
   roots.set(ks[0], kept_root(d_k0))
   roots.set(ks[1], kept_root(d_k1))
@@ -669,6 +670,7 @@ test "replica handover parity: unfinished_gen_covered approves folded same-gen h
   }
 
   let disp_cp = rsc_make_copies(d_disp, displaced, ws, roster)
+  hrt_no_accept_others(disp_cp)
   let roots : Map[String, String] = Map::new()
   roots.set(ks[0], k0_root)
   roots.set(ks[1], k1_root)

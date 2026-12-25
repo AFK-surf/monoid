@@ -1,0 +1,231 @@
+// Copies kept here for a station that is away or left (copies_origin_away.pion): one that is only off is looked after
+// once after a week; those of one that left come to the same two stations from every keeper, never fewer than two whole.
+
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+fn oaw_look(g : RlsRig, i : Int) -> Bool {
+  let left = g.copies[g.ids[i]].run_hand_over_on(g.ask(g.ids[i]), fn() -> Int64 { g.now[0] })
+  debug_assert(g.holders().length() >= 2, "two whole copies at any time: " + g.asked.join(","))
+  left
+}
+
+// The copy at `i` gone (a keeper that never had one).
+fn oaw_none(g : RlsRig, i : Int) -> Unit { let _ = remove_tree_under_root(g.base, g.roots[g.ids[i]] + "/" + RLS_WS + "/" + g.a) }
+
+// The stations `i` sees in the workspace.
+fn oaw_sees(g : RlsRig, i : Int, others : Array[Int], origin : Bool) -> Unit {
+  let roster : Array[String] = if origin { [g.a] } else { [] }
+  for o in others { roster.push(g.ids[o]) }
+  g.copies[g.ids[i]].of.set(RLS_WS, roster)
+}
+
+test "origin away: a copy stays while its station is of the workspace, whoever this one reaches, and nobody is asked" (w : World) {
+  station_sys::set_world(w)
+  let g = rls_rig("oaw-here", 3)
+  let c = g.copies[g.ids[2]]
+  debug_assert(!oaw_look(g, 2) && g.asked.length() == 0 && g.holds(2), "ranked last, kept, no ask: " + g.asked.join(","))
+  debug_assert(c.extras.quiet_at == RLS_T0 + AWAY_MS, "looked at again in a week")
+  // (heard from meanwhile: a week from then)
+  g.now[0] = RLS_T0 + 5L * 86400000L
+  c.handle.note_peer(RLS_WS, g.a, g.now[0])
+  g.now[0] = RLS_T0 + AWAY_MS
+  debug_assert(!oaw_look(g, 2) && g.asked.length() == 0, "not a week yet")
+  debug_assert(c.extras.quiet_at == RLS_T0 + 5L * 86400000L + AWAY_MS, "a week after it was heard")
+  g.end()
+}
+
+test "origin away: a station silent a week and not reached has a second copy made once, and again only after it was back" (w : World) {
+  station_sys::set_world(w)
+  let g = rls_rig("oaw-week", 4)
+  // (the first two hold it; the second is lost with its disk)
+  for i in [2, 3] { oaw_none(g, i) }
+  let c = g.copies[g.ids[0]]
+  for i in 1..<4 { c.online.set(g.ids[i], true) }
+  let sent = [0]
+  let look = fn() -> Unit {
+    let mesh = g.ask(g.ids[0])
+    let _ = c.run_hand_over_on(fn(ws : String, to : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      if jstr(r, "method") == "replica.put" { sent[0] = sent[0] + 1 }
+      mesh(ws, to, r, b)
+    }, fn() -> Int64 { g.now[0] })
+  }
+  look()
+  oaw_none(g, 1)
+  g.now[0] = RLS_T0 + AWAY_MS - 1L
+  look()
+  debug_assert(g.asked.length() == 0, "nobody asked before a week: " + g.asked.join(","))
+  g.now[0] = RLS_T0 + AWAY_MS
+  look()
+  debug_assert(g.asked.join(",") == "hello -1" && sent[0] == 0, "asked whether it is up first: " + g.asked.join(","))
+  look()
+  debug_assert(g.asked.length() == 1, "not again at once")
+  g.now[0] = g.now[0] + AWAY_ASK_MS
+  look()
+  debug_assert(sent[0] == 2 && g.holds(0) && g.holds(1) && !g.holds(2) && !g.holds(3), "brought to one more: " + sent[0].to_string() + " " + g.asked.join(","))
+  g.asked.clear()
+  for _ in 0..<40 { g.now[0] = g.now[0] + 86400000L; look() }
+  debug_assert(g.asked.length() == 0 && sent[0] == 2, "once: " + g.asked.join(","))
+  // (back, and away again: looked at anew, and found held)
+  c.handle.note_peer(RLS_WS, g.a, g.now[0])
+  look()
+  g.now[0] = g.now[0] + AWAY_MS
+  look()
+  g.now[0] = g.now[0] + AWAY_ASK_MS
+  look()
+  debug_assert(g.asked.join(",") == "hello -1,hello -1,held 1" && sent[0] == 2, "found, nothing sent: " + g.asked.join(","))
+  g.end()
+}
+
+test "origin away: one that answers after a week, or refuses, is there" (w : World) {
+  station_sys::set_world(w)
+  let g = rls_rig("oaw-up", 2)
+  let c = g.copies[g.ids[0]]
+  let _ = oaw_look(g, 0)
+  for refused in [false, true] {
+    g.now[0] = g.now[0] + AWAY_MS
+    let asks = [0]
+    let _ = c.run_hand_over_on(fn(_ws : String, to : String, r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      asks[0] = asks[0] + 1
+      debug_assert(to == g.a && jstr(r, "method") == "replica.hello" && jtrue(r, "probe"), "asked whether it is up")
+      if refused { Err(Failed::{ refused: true, why: "no such replica request", unreached: false }) } else { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)) }
+    }, fn() -> Int64 { g.now[0] })
+    debug_assert(asks[0] == 1 && c.extras.quiet_at == g.now[0] + AWAY_MS, "a week from now")
+  }
+  g.end()
+}
+
+test "origin away: of a station that left, the first two in rank keep the copy, reached or not, and the others let go a day after" (w : World) {
+  station_sys::set_world(w)
+  let g = rls_rig("oaw-left", 4)
+  oaw_none(g, 1)
+  for i in 0..<4 { let others : Array[Int] = []; for o in 0..<4 { if o != i { others.push(o) } }; oaw_sees(g, i, others, false) }
+  // (the first out of the third's reach: it stays whom the copy goes to, nobody standing in)
+  let third = g.copies[g.ids[2]]
+  g.online.set(g.ids[0], false)
+  debug_assert(oaw_look(g, 2) && g.holds(2) && g.holds(1), "brought to the second; the first not reached: tried again")
+  debug_assert(third.extras.away[RLS_WS + "\n" + g.a].top == "", "nothing found yet")
+  g.online.set(g.ids[0], true)
+  // (what it brought the second is looked at there once quiet)
+  g.now[0] = g.now[0] + HANDOVER_QUIET_MS * 2L
+  for i in 0..<4 { let _ = oaw_look(g, i) }
+  let found = g.now[0]
+  debug_assert(g.holders().length() == 4, "every one stays for a day")
+  g.now[0] = found + AWAY_DROP_MS - 1L
+  g.asked.clear()
+  for i in 0..<4 { let _ = oaw_look(g, i) }
+  debug_assert(g.asked.length() == 0 && g.holders().length() == 4, "nobody asked before: " + g.asked.join(","))
+  // (one it counts on lost its copy meanwhile: found so, brought it, and a day begins anew)
+  g.now[0] = found + AWAY_DROP_MS
+  g.before.push(fn(said : String) -> Unit { if said == "held 1" { oaw_none(g, 1); g.before.clear() } })
+  let _ = oaw_look(g, 2)
+  debug_assert(g.holds(2) && g.holds(1), "it stays, the second has it again: " + g.asked.join(","))
+  for _ in 0..<60 { g.now[0] = g.now[0] + 3600000L; for i in 0..<4 { let _ = oaw_look(g, i) } }
+  debug_assert(g.holders().length() == 2 && g.holds(0) && g.holds(1), "the first two alone: " + g.holders().length().to_string())
+  g.end()
+}
+
+test "origin away: a changed conclusion, a station back in the workspace, or what was found lost, begins the day anew" (w : World) {
+  station_sys::set_world(w)
+  let g = rls_rig("oaw-anew", 4)
+  let key = RLS_WS + "\n" + g.a
+  let c = g.copies[g.ids[3]]
+  oaw_sees(g, 3, [1, 2], false)
+  let _ = oaw_look(g, 3)
+  let e = c.extras.away[key]
+  debug_assert(e.top == g.ids[1] + "," + g.ids[2] && e.top_since == RLS_T0, "found")
+  g.now[0] = RLS_T0 + AWAY_DROP_MS
+  oaw_sees(g, 3, [0, 1, 2], false)
+  let _ = oaw_look(g, 3)
+  debug_assert(g.holds(3) && e.top == g.ids[0] + "," + g.ids[1] && e.top_since == g.now[0], "another two: a day from now")
+  oaw_sees(g, 3, [0, 1, 2], true)
+  let _ = oaw_look(g, 3)
+  debug_assert(g.holds(3) && e.top == "", "back: forgotten")
+  oaw_sees(g, 3, [0, 1, 2], false)
+  let _ = oaw_look(g, 3)
+  // (the station started again with its file damaged, or gone)
+  g.now[0] = g.now[0] + AWAY_DROP_MS
+  for text in ["{", "{\"" + RLS_WS + "\\n" + g.a + "\":{\"top\":\"" + e.top + "\"}}"] {
+    debug_assert(station_sys::write_file_atomic(c.data + "/replica/copies-away.json", text.to_bytes()), "damaged")
+    let again = rsc_make_copies(c.data, c.here, RLS_WS, c.of[RLS_WS])
+    again.load_origins_away(g.now[0])
+    let _ = again.run_hand_over_on(g.ask(c.here), fn() -> Int64 { g.now[0] })
+    debug_assert(g.holds(3) && again.extras.away[key].top_since == g.now[0], "a day from now")
+  }
+  // (kept whole, it goes on from where it was)
+  let again = rsc_make_copies(c.data, c.here, RLS_WS, c.of[RLS_WS])
+  again.load_origins_away(g.now[0] + AWAY_DROP_MS)
+  g.now[0] = g.now[0] + AWAY_DROP_MS
+  let _ = again.run_hand_over_on(g.ask(c.here), fn() -> Int64 { g.now[0] })
+  debug_assert(!g.holds(3) && g.holders().length() == 3, "gone a day after")
+  g.end()
+}
+
+test "origin away: a copy written while its keepers are asked, or within 15 s, is not let go" (w : World) {
+  station_sys::set_world(w)
+  let g = rls_rig("oaw-quiet", 3)
+  oaw_sees(g, 2, [0, 1], false)
+  let _ = oaw_look(g, 2)
+  g.now[0] = RLS_T0 + AWAY_DROP_MS
+  let h = g.copies[g.ids[2]].handle
+  let key = RLS_WS + "\n" + g.a
+  let wrote = [false]
+  g.before.push(fn(said : String) -> Unit {
+    if said == "held 1" && !wrote[0] { wrote[0] = true; kept_write_begin(h.writes, key, g.now[0]); kept_write_end(h.writes, key, g.now[0]) }
+  })
+  debug_assert(oaw_look(g, 2) && wrote[0] && g.holds(2), "written meanwhile")
+  g.now[0] = g.now[0] + HANDOVER_QUIET_MS - 1L
+  debug_assert(oaw_look(g, 2) && g.holds(2), "not quiet yet")
+  g.now[0] = g.now[0] + HANDOVER_QUIET_MS
+  debug_assert(!oaw_look(g, 2) && !g.holds(2), "goes once quiet")
+  g.end()
+}
+
+// Two stations looking at the same copy at once: the second's whole look falls in the first's, at each ask it makes in
+// turn, and then the first goes on. Never fewer than two whole copies.
+fn oaw_at_once(name : String, set_up : (RlsRig) -> Unit, first : Int, second : Int, days : Array[Int64]) -> Unit {
+  for at in 1..<7 {
+    let g = rls_rig(name + at.to_string(), 4)
+    set_up(g)
+    for d in days {
+      g.now[0] = RLS_T0 + d
+      let n = [0]
+      g.before.clear()
+      g.before.push(fn(_said : String) -> Unit {
+        n[0] = n[0] + 1
+        if n[0] == at { let _ = oaw_look(g, second) }
+      })
+      let _ = oaw_look(g, first)
+      g.before.clear()
+      let _ = oaw_look(g, second)
+      let _ = oaw_look(g, first)
+    }
+    // (and once more a while later, each alone)
+    for _ in 0..<30 { g.now[0] = g.now[0] + 3600000L; let _ = oaw_look(g, first); let _ = oaw_look(g, second) }
+    debug_assert(g.holders().length() >= 2, "two whole copies in the end")
+    g.end()
+  }
+}
+
+test "origin away: two stations whose rosters differ, letting the copy go at the same time, leave two whole copies" (w : World) {
+  station_sys::set_world(w)
+  // (the last takes the first and the third for its keepers, the third the first two: each counts on another that goes)
+  oaw_at_once("oaw-rosters", fn(g : RlsRig) -> Unit {
+    oaw_sees(g, 3, [0, 2], false)
+    oaw_sees(g, 2, [0, 1, 3], false)
+  }, 3, 2, [0L, AWAY_DROP_MS])
+}
+
+test "origin away: two stations that take no copies any more, each not knowing of the other, do not let both copies go" (w : World) {
+  station_sys::set_world(w)
+  oaw_at_once("oaw-shut", fn(g : RlsRig) -> Unit {
+    for i in [2, 3] { oaw_none(g, i) }
+    // (each sees the other and the third, which holds none yet, alone)
+    oaw_sees(g, 0, [1, 2], true)
+    oaw_sees(g, 1, [0, 2], true)
+    for i in [0, 1] { hrt_no_accept_others(g.copies[g.ids[i]]) }
+  }, 0, 1, [0L])
+}

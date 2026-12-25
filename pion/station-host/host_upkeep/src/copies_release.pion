@@ -1,0 +1,379 @@
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+// The copies of this station's own that stations no longer among its keepers still hold, let go by this station: it
+// alone knows which stations it brings level (`Copies::targets`, by whom it reaches), so a keeper that worked that out
+// by whom *it* reaches would hand the copy on, drop it and be sent all of it again. A station that ceased to be a
+// target is told to let the whole copy go (`replica.drop` with `whole`) once it was none for EXTRA_KEEP_MS without a
+// break, so a network that comes and goes sends nothing again; sooner where more than EXTRA_MOST are kept so, or where
+// it takes no copies any more (its disk low), once an EXTRA_KEEP_MS for each station. Just before, the stations this
+// one keeps its copies at are asked what they hold: `release_need` of them hold all of it that is still live, or it
+// stays. One that does not know `whole` refuses (it is given no generation), and its copy stays.
+
+// How long a station is no target before its copy may go: longer than a night's or a day's change of network, so the
+// daily round of a laptop between two of them costs no copy; the extra copy costs disk for that long and nothing else.
+let EXTRA_KEEP_MS : Int64 = 86400000L
+// How many stations beside the targets keep a copy that long.
+let EXTRA_MOST : Int = 2
+// A try that failed is made again after this, twice as long each time up to EXTRA_KEEP_MS.
+let RELEASE_RETRY_MS : Int64 = 600000L
+// A station that held none is asked again only once it says it is up, and this long after it was asked.
+let RELEASE_LOOK_MS : Int64 = 21600000L
+// What a copy said not to be held yet by enough keepers is looked at again after (nothing is asked of anyone then).
+let RELEASE_WAIT_MS : Int64 = 600000L
+
+// Whether a station holds a copy of this one's: not known, it does, it does not.
+enum ExtraHeld {
+  Unseen
+  Holds
+  Nothing
+}
+
+// One other station of a workspace, as far as this station's copy there goes.
+struct ExtraPeer {
+  mut held : ExtraHeld
+  // Since when it is no target (-1: it is one).
+  mut since : Int64
+  // When its copy was last let go before EXTRA_KEEP_MS (-1: never).
+  mut freed : Int64
+  // When it was last asked what it holds (-1: never).
+  mut asked : Int64
+  mut next_at : Int64
+  mut tries : Int
+}
+
+// What the copies' thread keeps of copies out of their place: this station's own elsewhere (`peers`, by
+// `ws\npeer`), and others' kept here whose station is away (`away`, by `ws\norigin`: copies_origin_away.pion).
+struct ExtraCopies {
+  peers : Map[String, ExtraPeer]
+  away : Map[String, OriginAway]
+  // When a copy kept here for a station away is to be looked at again (-1: none).
+  mut quiet_at : Int64
+  // What the two files hold, as last written.
+  mut peers_saved : String
+  mut away_saved : String
+}
+
+fn ExtraCopies::new() -> ExtraCopies {
+  ExtraCopies::{ peers: Map::new(), away: Map::new(), quiet_at: -1L, peers_saved: "", away_saved: "" }
+}
+
+fn ExtraPeer::new(held : ExtraHeld, since : Int64) -> ExtraPeer {
+  ExtraPeer::{ held: held, since: since, freed: -1L, asked: -1L, next_at: -1L, tries: 0 }
+}
+
+fn json_ms(j : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(Num(d, _)) if d >= 0.0 && d < 9.0e15 => d.to_int64()
+    _ => -1L
+  }
+}
+
+// ── kept across restarts (`<data>/replica/copies-out.json`): a station starting again every half hour still counts a day.
+// Lost or unreadable, every station is not known to hold one: each is asked once, and its day begins anew. ──
+
+fn Copies::save_extra_peers(self : Copies) -> Unit {
+  if self.data == "" { return }
+  let fields : Array[(String, base_codec::Json)] = []
+  for key in station_replica::sort_strings(self.extras.peers.keys()) {
+    let e = self.extras.peers[key]
+    if e.held is Unseen || e.since < 0L { continue }
+    fields.push((key, base_codec::json_obj([
+      ("holds", base_codec::json_bool(e.held is Holds)),
+      ("since", base_codec::json_int64(e.since)),
+      ("freed", base_codec::json_int64(e.freed)),
+      ("asked", base_codec::json_int64(e.asked)),
+    ])))
+  }
+  let text = base_codec::json_stringify(base_codec::json_obj(fields))
+  if text == self.extras.peers_saved || (fields.length() == 0 && self.extras.peers_saved == "") { return }
+  let _ = station_sys::mkdir_p(self.data + "/replica")
+  if station_sys::write_file_atomic(self.data + "/replica/copies-out.json", text.to_bytes()) { self.extras.peers_saved = text }
+}
+
+fn Copies::load_extra_peers(self : Copies, now : Int64) -> Unit {
+  if self.data == "" { return }
+  let text = match station_sys::read_file_strict(self.data + "/replica/copies-out.json") { Ok(b) => b.to_string(); Err(_) => return }
+  let fields = match base_codec::json_parse(text) { Ok(Obj(fs)) => fs; _ => return }
+  for kv in fields {
+    let (key, j) = kv
+    let parts = key.split("\n")
+    if parts.length() != 2 || !station_replica::is_workspace(parts[0]) || !station_replica::is_station(parts[1]) { continue }
+    let holds = match base_codec::json_get(j, "holds") { Some(Bool(b)) => b; _ => continue }
+    let since = json_ms(j, "since")
+    if since < 0L { continue }
+    let e = ExtraPeer::new(if holds { Holds } else { Nothing }, if since > now { now } else { since })
+    let freed = json_ms(j, "freed")
+    e.freed = if freed > now { now } else { freed }
+    let asked = json_ms(j, "asked")
+    e.asked = if asked > now { now } else { asked }
+    self.extras.peers.set(key, e)
+  }
+  self.extras.peers_saved = text
+}
+
+// How many keepers must hold a copy whole before another is let go: `replica_copies`, or as many as a person named
+// where that is fewer; 0 (none named: this station's copies go to no station) lets none go.
+fn Copies::release_need(self : Copies) -> Int {
+  if self.backup.mode != "manual" { return station_replica::replica_copies }
+  let named : Map[String, Bool] = Map::new()
+  for s in self.backup.stations { if s != self.here && s != "" { named.set(s, true) } }
+  if named.length() < station_replica::replica_copies { named.length() } else { station_replica::replica_copies }
+}
+
+// Which stations are targets and which no more, looked at after anything that may change them. One counts as a target
+// again only once it is brought level in this run: at the start, before any path is known, every station is taken for
+// one reached.
+fn Copies::track_extra_peers(self : Copies, now : Int64) -> Unit {
+  if !self.known_rosters || self.here == "" { return }
+  let there : Map[String, Bool] = Map::new()
+  for ws in self.workspaces {
+    let targets = self.targets(ws)
+    for peer in self.of.get(ws).unwrap_or([]) {
+      if peer == self.here { continue }
+      let key = ws + "\n" + peer
+      there.set(key, true)
+      if station_common::str_array_contains(targets, peer) {
+        let level = match self.keeping.get(key) { Some(k) => k.at >= 0L && k.error is None; None => false }
+        if !level { continue }
+        match self.extras.peers.get(key) {
+          Some(e) => { e.held = Holds; e.since = -1L; e.next_at = -1L; e.tries = 0 }
+          None => self.extras.peers.set(key, ExtraPeer::new(Holds, -1L))
+        }
+        continue
+      }
+      match self.extras.peers.get(key) {
+        Some(e) => if e.since < 0L || e.since > now { e.since = now }
+        None => self.extras.peers.set(key, ExtraPeer::new(Unseen, now))
+      }
+    }
+  }
+  let gone : Array[String] = []
+  for key in self.extras.peers.keys() { if !there.contains(key) { gone.push(key) } }
+  for key in gone { let _ = self.extras.peers.remove(key) }
+  self.save_extra_peers()
+}
+
+// `peer` says it is up: one that held none may have been handed one meanwhile by another station (one from before this,
+// or one that takes no copies any more).
+fn Copies::extra_heard(self : Copies, ws : String, peer : String) -> Unit {
+  match self.extras.peers.get(ws + "\n" + peer) { Some(e) => e.look_again(e.asked + RELEASE_LOOK_MS); None => () }
+}
+
+fn ExtraPeer::look_again(self : ExtraPeer, at : Int64) -> Unit {
+  if self.held is Nothing { self.held = Unseen; self.next_at = at; self.tries = 0 }
+}
+
+// A station of `ws` takes no copies any more: it hands on those it keeps, this station's too, to stations it picks.
+fn Copies::extra_handed_on(self : Copies, ws : String, now : Int64) -> Unit {
+  for key in self.extras.peers.keys() { if key.starts_with(ws + "\n") { self.extras.peers[key].look_again(now + RELEASE_WAIT_MS) } }
+}
+
+// The next station to ask or to let go of its copy: its workspace, itself, and when. Only ones that are up.
+fn Copies::release_next(self : Copies) -> Option[(String, String, Int64)] {
+  if !self.known_rosters || self.here == "" || self.release_need() == 0 { return None }
+  let mut first : Option[(String, String, Int64)] = None
+  for ws in self.workspaces {
+    if !self.has_publishable_head(ws) { continue }
+    let targets = self.targets(ws)
+    for peer in self.of.get(ws).unwrap_or([]) {
+      if !self.online.contains(peer) || station_common::str_array_contains(targets, peer) { continue }
+      let e = match self.extras.peers.get(ws + "\n" + peer) { Some(e) if e.since >= 0L => e; _ => continue }
+      let due = match e.held { Nothing => continue; Unseen => e.since; Holds => self.release_due(ws, peer, e, targets) }
+      let at = if e.next_at > due { e.next_at } else { due }
+      match first { Some((_, _, a)) if a <= at => (); _ => first = Some((ws, peer, at)) }
+    }
+  }
+  first
+}
+
+// When `peer`'s copy may go.
+fn Copies::release_due(self : Copies, ws : String, peer : String, e : ExtraPeer, targets : Array[String]) -> Int64 {
+  let mut later = 0
+  for other in self.of.get(ws).unwrap_or([]) {
+    if other == peer || station_common::str_array_contains(targets, other) { continue }
+    match self.extras.peers.get(ws + "\n" + other) {
+      Some(o) if o.held is Holds && (o.since > e.since || (o.since == e.since && station_replica::str_cmp(other, peer) > 0)) => later += 1
+      _ => ()
+    }
+  }
+  let kept = e.since + EXTRA_KEEP_MS
+  if later < EXTRA_MOST && self.accepts.get(peer) != Some(false) { return kept }
+  let soon = if e.freed < 0L || e.freed + EXTRA_KEEP_MS < e.since { e.since } else { e.freed + EXTRA_KEEP_MS }
+  if soon < kept { soon } else { kept }
+}
+
+fn ExtraPeer::failed(self : ExtraPeer, now : Int64) -> Unit {
+  let wait = RELEASE_RETRY_MS * (1L << (if self.tries > 8 { 8 } else { self.tries }))
+  self.tries += 1
+  self.next_at = now + (if wait > EXTRA_KEEP_MS { EXTRA_KEEP_MS } else { wait })
+}
+
+// The one due now asked or let go, if one is: one at a time, whatever else waits on this thread going between.
+fn Copies::release_extra_on(
+  self : Copies,
+  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  now_ms : () -> Int64,
+) -> Unit {
+  let (ws, peer) = match self.release_next() { Some((ws, peer, at)) if at <= now_ms() => (ws, peer); _ => return }
+  let e = self.extras.peers[ws + "\n" + peer]
+  let holds = e.held is Holds
+  if holds && self.level_keepers(ws).length() < self.release_need() {
+    e.next_at = now_ms() + RELEASE_WAIT_MS
+    return
+  }
+  let own = match self.heads.get(ws) { Some(h) => h; None => return }
+  let ask_of = fn(p : String) -> (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, p, r, b) }
+  }
+  let held = match place_held_with(ask_of(peer), ws, own.origin, in_step=fn(f) { copies_step("parse", f) }) {
+    Ok(h) => h
+    Err(_) => { if self.stop.load() == 0 { e.failed(now_ms()) }; return }
+  }
+  e.asked = now_ms()
+  if held.gens.length() == 0 && held.files.length() == 0 {
+    e.held = Nothing
+    e.next_at = -1L
+    e.tries = 0
+    self.save_extra_peers()
+    return
+  }
+  if !holds {
+    e.held = Holds
+    e.next_at = -1L
+    e.tries = 0
+    self.save_extra_peers()
+    return
+  }
+  let verified = self.release_verified(ws, own, held, ask_of, peer)
+  if self.stop.load() != 0 { return }
+  // (what was asked took a while: who the keepers are is looked at again, at the last)
+  let targets = self.targets(ws)
+  let mut still = 0
+  for p in verified { if station_common::str_array_contains(targets, p) { still += 1 } }
+  if self.release_need() == 0 || still < self.release_need() || station_common::str_array_contains(targets, peer) {
+    e.failed(now_ms())
+    return
+  }
+  match ask(ws, peer, req("replica.drop", ws, own.origin, [("whole", base_codec::json_bool(true))]), None) {
+    Ok(_) => {
+      let now = now_ms()
+      if now < e.since + EXTRA_KEEP_MS { e.freed = now }
+      e.held = Nothing
+      e.next_at = -1L
+      e.tries = 0
+      // (what was known of it there is no more)
+      match self.keeping.get(ws + "\n" + peer) { Some(k) if k.busy => k.known = None; _ => { let _ = self.keeping.remove(ws + "\n" + peer) } }
+      self.save_extra_peers()
+    }
+    Err(f) => {
+      e.failed(now_ms())
+      // (one from before `whole`: asked again once a day, it hands its copies on by its own rule meanwhile)
+      if f.why.contains("not a copy's name") { e.next_at = now_ms() + EXTRA_KEEP_MS }
+    }
+  }
+}
+
+fn Copies::release_extra(self : Copies, w : World) -> Unit {
+  self.release_extra_on(
+    fn(ws : String, peer : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      self.ask_counted(w, "release", ws, peer, r, b)
+    },
+    fn() -> Int64 { self.now_ms(w) },
+  )
+}
+
+// The targets this station last left level: worth asking whether they hold it all.
+fn Copies::level_keepers(self : Copies, ws : String) -> Array[String] {
+  let out : Array[String] = []
+  for p in self.targets(ws) {
+    match self.keeping.get(ws + "\n" + p) { Some(k) if k.at >= 0L && k.error is None && !k.partial && !k.busy => out.push(p); _ => () }
+  }
+  out
+}
+
+// The files this station's head has its keepers hold now, as `level_place_with` picks them; None where the head's
+// transcripts cannot be read.
+fn Copies::release_live(self : Copies, own : station_replica::Head) -> Option[Map[String, Bool]] {
+  let live : Map[String, Bool] = Map::new()
+  add_all(live, own.attachments(self.backup.include_attachments))
+  if !self.backup.include_attachments { for h in own.files.keys() { if own.files[h] <= 262144L { live.set(h, true) } } }
+  if self.backup.include_transcripts {
+    match copies_step("manifest", fn() { own_transcripts(self.data, own, stopped=fn() -> Bool { self.stop.load() != 0 }) }) {
+      Ok(Some(tf)) => add_all(live, tf)
+      Ok(None) => ()
+      Err(_) => return None
+    }
+  }
+  Some(live)
+}
+
+// The keepers (as many as `release_need` at most) asked now and found to hold all of `held` (what `peer` holds of this
+// station's copy) that is still live: of the generation under way, a head at least as far with every batch it names, as
+// whole, and the files `release_live` names; of an earlier one, everything. A fold lets batches of the same generation
+// go, so what it folded is judged by this station's head, not by the batches there. None where `held` goes past this
+// station's own copy (its data went back) or is not told whole.
+fn Copies::release_verified(
+  self : Copies,
+  ws : String,
+  own : station_replica::Head,
+  held : station_replica::Held,
+  ask_of : (String) -> (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  peer : String,
+) -> Array[String] {
+  let none : Array[String] = []
+  let stopped = fn() -> Bool { self.stop.load() != 0 }
+  if held.has_unverified_head || held.unverified_gens.length() > 0 || behind(own, held) { return none }
+  let live = match self.release_live(own) { Some(m) => m; None => return none }
+  let by = Comparing::new(stopped=stopped)
+  let own_batches = by.names(own.batches)
+  let mut head : Option[station_replica::Head] = None
+  let earlier : Array[station_replica::Holding] = []
+  let earlier_files : Map[String, Bool] = Map::new()
+  for g in held.gens {
+    if g.gen == own.gen {
+      match g.head {
+        Some(h) => { if h.to > own.to { return none }; head = Some(h) }
+        None => if !by.all_in(g.batches, own_batches) { return none }
+      }
+      continue
+    }
+    earlier.push(g)
+    let h = match g.head { Some(h) => h; None => continue }
+    add_all(earlier_files, h.files)
+    add_all(earlier_files, h.light())
+    match h.transcript_files { Some(tf) => add_all(earlier_files, tf); None => () }
+    match h.transcript_manifest {
+      Some(m) => match place_manifest_with(ask_of(peer), ws, own.origin, m) {
+        Ok((chunks, parts)) => { add_all(earlier_files, chunks); for p in parts { earlier_files.set(p, true) } }
+        Err(_) => return none
+      }
+      None => ()
+    }
+  }
+  let live_there : Array[String] = []
+  let before_there : Array[String] = []
+  for f in held.files {
+    if live.contains(f) { live_there.push(f) }
+    if earlier_files.contains(f) { before_there.push(f) }
+  }
+  let before = station_replica::Held::{ gens: earlier, files: before_there, has_unverified_head: false, unverified_gens: [] }
+  let out : Array[String] = []
+  for p in self.level_keepers(ws) {
+    if out.length() >= self.release_need() || stopped() { break }
+    if p == peer { continue }
+    let theirs = match place_held_with(ask_of(p), ws, own.origin, in_step=fn(f) { copies_step("parse", f) }) { Ok(h) => h; Err(_) => continue }
+    if behind(own, theirs) { continue }
+    let names = copies_step("compare", fn() { by.held(theirs) })
+    let (tg, there) = match names.gens.get(own.gen) { Some(x) => x; None => continue }
+    let th = match tg.head { Some(h) => h; None => continue }
+    if !by.all_in(th.batches, there) || !by.all_in(live_there, names.files) { continue }
+    match head { Some(h) => if th.to < h.to || (th.partial && !h.partial) { continue }; None => () }
+    if earlier.length() > 0 && !holds_all_kept_with(before, names, place_transcripts(ask_of(peer), ws, own.origin), place_transcripts(ask_of(p), ws, own.origin), by=by) { continue }
+    out.push(p)
+  }
+  if by.over() { none } else { out }
+}

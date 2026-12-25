@@ -88,7 +88,7 @@ fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : Copies
     sent: SentMinutes::new(),
     not_lan: Map::new(),
     not_lan_tries: Map::new(),
-    not_lan_probing: Map::new(),
+    not_lan_probing: Map::new(), extras: ExtraCopies::new(),
   }
 }
 

@@ -1,0 +1,206 @@
+// What a station sends of its own copy while its keepers reach other stations than it does: the same content goes to
+// the same keeper once. The station picks its keepers by whom it reaches; a keeper that worked that out by whom *it*
+// reaches would hand the copy on and drop it, and be sent the whole of it again, for as long as both are up.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_mesh"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+// What went to each station of the origin's copy, by who sent it: `<from>><to>:<name>` -> how often, and the bytes.
+struct CrtSent {
+  times : Map[String, Int]
+  bytes : Map[String, Int64]
+}
+
+fn CrtSent::add(self : CrtSent, from : String, to : String, name : String, n : Int) -> Unit {
+  let k = from + ">" + to
+  self.times.set(k + ":" + name, self.times.get(k + ":" + name).unwrap_or(0) + 1)
+  self.bytes.set(k, self.bytes.get(k).unwrap_or(0L) + n.to_int64())
+}
+
+// The most often one batch or file went from `from` to `to`.
+fn CrtSent::most(self : CrtSent, from : String, to : String) -> Int {
+  let mut most = 0
+  for k in self.times.keys() {
+    if k.starts_with(from + ">" + to + ":") && self.times[k] > most { most = self.times[k] }
+  }
+  most
+}
+
+// The batches and files kept at `root` of `origin`, in bytes: one whole copy.
+fn crt_copy_bytes(root : String, ws : String, origin : String) -> Int64 {
+  let mut n = 0L
+  let held = kept_held(root, ws, origin)
+  for g in held.gens {
+    for b in g.batches { match kept_read(root, ws, origin, g.gen, b) { Ok(Some(x)) => n += x.length().to_int64(); _ => () } }
+  }
+  for f in held.files { match kept_read(root, ws, origin, "", f) { Ok(Some(x)) => n += x.length().to_int64(); _ => () } }
+  n
+}
+
+// `from`'s asks of the others, counted; `off`: the stations it reaches through a relay alone; `shut`: those that take no
+// copies any more. A head put onto the one
+// held (`head-on`, `head-patch`) is taken as `serve_replica` takes it.
+fn crt_ask(
+  from : String,
+  off : Array[String],
+  shut : Array[String],
+  base : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  roots : Map[String, String],
+  sent : CrtSent,
+) -> (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  fn(ws : String, to : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if station_common::str_array_contains(off, to) { return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true }) }
+    let kind = jstr(r, "kind")
+    if jstr(r, "method") == "replica.put" {
+      if station_common::str_array_contains(shut, to) { return Err(Failed::{ refused: true, why: "not accepting copies", unreached: false }) }
+      let body = b.unwrap_or("".to_bytes())
+      if kind == "batch" || kind == "file" { sent.add(from, to, jstr(r, "name"), body.length()) }
+      if kind == "head" || kind == "head-on" {
+        let root = roots.get(to).unwrap_or("")
+        return match kept_put_whole_head(root, ws, jstr(r, "origin"), jstr(r, "gen"), jstr(r, "base"), body) {
+          Ok(d) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("digest", base_codec::json_str(d))]), None))
+          Err(e) => Err(Failed::{ refused: false, why: e, unreached: false })
+        }
+      }
+    }
+    base(ws, to, r, b)
+  }
+}
+
+// How ten rounds go. `a_off_r`: whether A reaches R through a relay alone in a round; `release`: whether A lets go of
+// copies it no more brings level (one from before does not); `shut_at`: the round K takes no more copies from (-1:
+// never).
+struct CrtCase {
+  a_off_r : (Int) -> Bool
+  release : Bool
+  shut_at : Int
+}
+
+// Ten rounds, two minutes and one message apart, of a station A whose keepers rank R, P, K: A brings its targets level,
+// then K looks at what it keeps. K reaches every station.
+fn crt_rounds(w : World, name : String, how : CrtCase, check : (CrtSent, String, String, Array[String], Int64) -> Unit) -> Unit {
+  host_shim::set_world(w)
+  let ws = RW3_HOME
+  let a = hlt_id(0)
+  let k = hlt_id(1)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { keepers_for_origin(ws, a, [a, k, xs[0], xs[1]]).join(",") == xs[0] + "," + xs[1] })
+  let r = ids[0]
+  let p = ids[1]
+  let roster = [a, k, r, p]
+  let (parent, base) = hlt_dir(name)
+  let data_a = base + "/a"
+  debug_assert(station_sys::mkdir_p(data_a), "mkdir a")
+  debug_assert(host_native::acquire_shell(data_a), "acquire_shell")
+  let db_path = data_a + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let thread_id = rw3_insert_chat(db, data_a, "chat:a", None, 40)
+  let shell = builders_core::ShellClient::new(None)
+  let mut now = 1700000000000L
+  let exp = match builders_replica::Exporter::new(shell, "/", db_path, data_a + "/replica", data_a, a, fn() -> Double { now.to_double() }) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(ws, "a")]))
+
+  let roots : Map[String, String] = Map::new()
+  let online : Map[String, Bool] = Map::new()
+  let copies : Map[String, Copies] = Map::new()
+  for s in [k, r, p] {
+    let d = base + "/" + s.slice(0, 8)
+    debug_assert(station_sys::mkdir_p(d), "mkdir")
+    let c = rsc_make_copies(d, s, ws, roster)
+    roots.set(s, kept_root(d))
+    online.set(s, true)
+    copies.set(s, c)
+  }
+  let sent = CrtSent::{ times: Map::new(), bytes: Map::new() }
+  let clock = fn() -> Int64 { now }
+  let off : Array[String] = []
+  let shut : Array[String] = []
+  let ask_a = crt_ask(a, off, shut, rls_mesh(a, roots, copies, online, clock), roots, sent)
+  let ask_k = crt_ask(k, [], shut, rls_mesh(k, roots, copies, online, clock), roots, sent)
+  let copies_a = rsc_make_copies(data_a, a, ws, roster)
+  let copies_k = copies[k]
+  for s in [k, r, p] { copies_a.online.set(s, true) }
+  for i in 0..<10 {
+    off.clear()
+    if (how.a_off_r)(i) {
+      off.push(r)
+    } else if copies_a.not_lan.contains(r) {
+      copies_a.lan_went(r)
+      let _ = copies_a.keeping.remove(ws + "\n" + r)
+    }
+    if i == how.shut_at { shut.push(k); hrt_no_accept_others(copies_k) }
+    debug_assert(db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(?1,?2,?3,'message','person','p@x',?4,'[]',?5)",
+      [sql_db::int64_to_json(thread_id), base_codec::json_int(100 + i), base_codec::json_str("r." + i.to_string()), base_codec::json_str("round " + i.to_string()), sql_db::int64_to_json(now)],
+    ).is_ok(), "insert")
+    let passed = match exp.pass(rw3_nothing_told()) { Ok(v) => v; Err(e) => panic(e) }
+    copies_a.heads.set(ws, rsc_head_from_jv(match rw3_jget(match rw3_jget(passed, "heads") { Some(h) => h; None => panic("heads") }, ws) { Some(h) => h; None => panic("head") }))
+    copies_a.level_all_on(ws, fn(to : String) -> Unit { rsc_level(copies_a, ws, to, true, false, ask_a, clock) })
+    // (one whose put failed is tried again with what it holds asked anew, as `fire_due_keeping` does)
+    for to in copies_a.targets(ws) {
+      match copies_a.keeping.get(ws + "\n" + to) { Some(x) if x.error is Some(_) => rsc_level(copies_a, ws, to, true, true, ask_a, clock); _ => () }
+    }
+    let levelled = rsc_holders(roots, [k, r, p], ws, a)
+    debug_assert(levelled.length() >= 2, "two whole copies after round " + i.to_string())
+    if how.release { copies_a.track_extra_peers(now); copies_a.release_extra_on(ask_a, clock) }
+    debug_assert(rsc_holders(roots, [k, r, p], ws, a).length() >= 2, "two whole copies after A looked, round " + i.to_string())
+    now += 60000L
+    let _ = copies_k.run_hand_over_on(ask_k, clock)
+    debug_assert(rsc_holders(roots, [k, r, p], ws, a).length() >= 2, "two whole copies after K looked, round " + i.to_string())
+    now += 60000L
+  }
+  check(sent, a, k, [r, p], crt_copy_bytes(roots[p], ws, a))
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(parent, base)
+}
+
+fn crt_case(a_off_r : (Int) -> Bool, release~ : Bool = true, shut_at~ : Int = -1) -> CrtCase { CrtCase::{ a_off_r: a_off_r, release: release, shut_at: shut_at } }
+
+fn crt_once(w : World) -> (CrtSent, String, String, Array[String], Int64) -> Unit {
+  fn(sent : CrtSent, a : String, k : String, others : Array[String], whole : Int64) -> Unit {
+    let to_k = sent.bytes.get(a + ">" + k).unwrap_or(0L)
+    let on = sent.bytes.get(k + ">" + others[0]).unwrap_or(0L) + sent.bytes.get(k + ">" + others[1]).unwrap_or(0L)
+    let said = "one batch went to K " + sent.most(a, k).to_string() + " times in 10 rounds: " + to_k.to_string() + " bytes for a copy of " + whole.to_string() + ", " + on.to_string() + " handed on by K"
+    io_eprintln(w, said)
+    debug_assert(sent.most(a, k) == 1 && on == 0L, said)
+    for to in others { debug_assert(sent.most(a, to) <= 1, "each once to every other") }
+  }
+}
+
+test "resend: a keeper reaching a station its origin does not is sent each batch and file once" (w : World) {
+  crt_rounds(w, "resend-apart", crt_case(fn(_i : Int) -> Bool { true }), crt_once(w))
+}
+
+test "resend: the same with a station from before, which never says what copy goes" (w : World) {
+  crt_rounds(w, "resend-before", crt_case(fn(_i : Int) -> Bool { true }, release=false), crt_once(w))
+}
+
+test "resend: a keeper that comes and goes with the network every round is sent each batch and file once" (w : World) {
+  crt_rounds(w, "resend-flap", crt_case(fn(i : Int) -> Bool { i % 2 == 0 }), crt_once(w))
+}
+
+test "resend: a keeper that takes no more copies hands on what it has once and is sent nothing again" (w : World) {
+  crt_rounds(w, "resend-shut", crt_case(fn(_i : Int) -> Bool { true }, shut_at=4), fn(sent : CrtSent, a : String, k : String, others : Array[String], _whole : Int64) -> Unit {
+    debug_assert(sent.most(a, k) == 1, "each once to K")
+    for to in others { debug_assert(sent.most(a, to) <= 1 && sent.most(k, to) <= 1, "each once to every other") }
+  })
+}
+
+test "resend: with every station reached alike each batch and file goes to a keeper once" (w : World) {
+  crt_rounds(w, "resend-alike", crt_case(fn(_i : Int) -> Bool { false }), fn(sent : CrtSent, a : String, k : String, others : Array[String], _whole : Int64) -> Unit {
+    debug_assert(sent.bytes.get(a + ">" + k) is None, "K is no keeper: sent nothing")
+    for to in others { debug_assert(sent.most(a, to) == 1, "each once") }
+  })
+}

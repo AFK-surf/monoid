@@ -6,7 +6,7 @@ import "station_common"
 // What this station's backup sent to each keeper station and heard back, said once a minute per place
 // (`replica sent minute`; station/src/replica/sent.ts, field for field). Each request is counted by its RPC kind
 // (`put:batch`, `put:file`, `put:head`, `put:head-patch`, `put:head-on`, `held`, `list`, `drop`, `get`), its purpose (`sync`:
-// a level; `handover`: copies handed to another keeper) and the path of the connection it went on
+// a level; `handover`: copies handed to another keeper; `release`: a copy of this station's own let go elsewhere) and the path of the connection it went on
 // (`direct`, `relay`, `unknown`), with the bytes its stream took (its head and the bytes after it, compressed where
 // they were; a failed one's so far) and those that came back (its answer's head and bytes, one cut short's so far),
 // as the plane counted them (host_mesh `AskMeter`). A write cut off part-way counts as not sent (Pion by whole write,
@@ -148,7 +148,7 @@ pub fn SentMinutes::due(self : SentMinutes, now : Int64, all~ : Bool = false) ->
   out
 }
 
-// A request to `peer` (`purpose`: "sync" or "handover"), counted once `ask` ends by what its meter says, its place's
+// A request to `peer` (`purpose`: "sync", "handover" or "release"), counted once `ask` ends by what its meter says, its place's
 // minute said where it is over.
 fn sent_ask(
   minutes : SentMinutes,
@@ -170,6 +170,7 @@ fn sent_ask(
 }
 
 fn backup_limit(purpose : String, path : String, probe_lan~ : Bool = false) -> String {
+  if purpose == "release" { return "direct" }
   if purpose == "handover" || (probe_lan && purpose == "sync") { "lan" } else if path == "relay" { "any" } else if path == "direct" { "direct" } else { "lan" }
 }
 

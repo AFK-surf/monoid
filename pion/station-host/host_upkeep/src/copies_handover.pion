@@ -1,4 +1,6 @@
-// Displaced-keeper handover & drop (`station/src/replica/copies.ts:1451-1555` `#handOver` + `places.ts:1173-1270` `handOver`):
+// Handover & drop of a kept copy (`station/src/replica/copies.ts:1451-1555` `#handOver` + `places.ts:1173-1270` `handOver`),
+// by a station that takes no copies for others any more. One that does keeps a copy while its station is of the
+// workspace, which alone lets it go (copies_release.pion); of one that left, see copies_origin_away.pion:
 // - Shares `KeptWriteGate` with `serve_replica` (the writer of `<data>/replicas`): tracks active writes,
 //   `HANDOVER_QUIET_MS` (15 s), monotonic `write_seq`, and `taking` origins; serializes the atomic
 //   `.dropping-*` rename under the gate after re-checking `active == 0 && seq == seq_before && !taking`.
@@ -19,8 +21,10 @@ let HANDOVER_QUIET_MS : Int64 = 15000L
 let HAND_BACKOFF_SETS_CAP : Int = 16
 
 // Keys in `writes` (`Mutex[Map[String, (Int, Int64, Int64)]]` on `CopiesHandle`):
-// - `"w:" + ws + "/" + origin` -> `(active_count, last_at_ms, write_seq)`
+// - `"w:" + ws + "\n" + origin` -> `(active_count, last_at_ms, write_seq)`
 // - `"t:" + origin` -> `(1, 0L, 0L)` while taking (wired once `RETIRE_STARTS` is enabled)
+// - `"h:" + ws + "\n" + peer` -> `(0, when a request of that station was last taken, 0L)`
+// - `"c:" + ws + "\n" + origin` -> `(0, when another station than its own last asked what is held of the copy, 0L)`
 fn kept_write_gate_new() -> Mutex[Map[String, (Int, Int64, Int64)]] {
   Mutex::new(Map::new())
 }
@@ -60,11 +64,12 @@ fn kept_write_snapshot_wait(gate : Mutex[Map[String, (Int, Int64, Int64)]], key 
 
 // Atomically renames `<ws_dir>/<origin>` to `<ws_dir>/.dropping-<origin>-<mono>` under the write gate
 // ONLY if `active == 0 && !taking && seq == seq_before`, so no concurrent `replica.put`/`replica.drop`
-// can race the rename; recursive removal then runs outside the gate.
-fn kept_write_try_claim_drop(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, seq_before : Int64, ws_dir : String) -> Option[String] {
+// can race the rename, and no other station counts on the copy (`counted_left` at `now_ms`); recursive removal then
+// runs outside the gate.
+fn kept_write_try_claim_drop(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, seq_before : Int64, ws_dir : String, now_ms~ : Int64) -> Option[String] {
   gate.with_lock(fn(st) {
     let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-    if st.get("t:" + origin) is Some(_) || active > 0 || seq != seq_before {
+    if st.get("t:" + origin) is Some(_) || active > 0 || seq != seq_before || counted_left(st, key, now_ms) > 0L {
       None
     } else {
       let src = ws_dir + "/" + origin
@@ -499,8 +504,8 @@ fn Copies::hand_defer_quiet(self : Copies, key : String, prev_tries : Int, shoul
   w
 }
 
-// `origin`'s copy kept here handed to the stations that should keep it now and let go once each holds as much (copies.ts
-// `#handOver`, one origin). A keeper found off the local network or refusing copies as it is handed the copy is out of
+// `origin`'s copy kept here, by a station that takes no copies of others, handed to the stations that should keep it now
+// and let go once each holds as much (copies.ts `#handOver`, one origin; one that takes copies: `keep_for_origin`). A keeper found off the local network or refusing copies as it is handed the copy is out of
 // the stations it may go to at once: who keeps it is worked out again without it (this station among them again, or
 // the next one), a round for each such keeper, rather than a failed try's backoff. Returns how long until it is due
 // again, if it is.
@@ -521,6 +526,8 @@ fn Copies::hand_over_origin(
   // (each peer found holding it all, at which ask; and the last ask that sent something: one found before that is asked
   // again, as a later one had to be sent something)
   let verified_at : Map[String, Int] = Map::new()
+  // (and when: what was found longer than FOUND_HELD_MS ago is asked again before the copy goes)
+  let found_at : Map[String, Int64] = Map::new()
   let mut step = 0
   let mut last_upload = -1
   let mut should_key = ""
@@ -567,6 +574,9 @@ fn Copies::hand_over_origin(
       Some(s) => s
       None => return Some(self.hand_defer_quiet(key, prev_tries, should_key, quiet_wait, now_ms()))
     }
+    // (another station counts on this copy: put off before anyone is asked, or each would count on the other's)
+    let counted = self.counted_wait(key, now_ms())
+    if counted > 0L { return Some(self.hand_defer_quiet(key, prev_tries, should_key, counted, now_ms())) }
     let mine = match mine_opt {
       Some(m) => m
       None => {
@@ -605,6 +615,7 @@ fn Copies::hand_over_origin(
       if uploaded { last_upload = step }
       if ok {
         verified_at.set(peer, step)
+        found_at.set(peer, now_ms())
       } else {
         all = false
         let out = match failed { Some(f) => self.hand_out_of(roster, peer, f); None => false }
@@ -626,7 +637,8 @@ fn Copies::hand_over_origin(
       let mut recheck_left = false
       for peer in should {
         let at = match verified_at.get(peer) { Some(x) => x; None => continue }
-        if at >= last_upload { continue }
+        if at >= last_upload && now_ms() - found_at.get(peer).unwrap_or(0L) < FOUND_HELD_MS { continue }
+        let asked_at = now_ms()
         if stopped() { return None }
         match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
           self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
@@ -640,6 +652,7 @@ fn Copies::hand_over_origin(
               still_all = false
               let _ = verified_at.remove(peer)
             }
+            found_at.set(peer, asked_at)
           }
           Err(f) => {
             still_all = false
@@ -650,7 +663,8 @@ fn Copies::hand_over_origin(
       }
       if recheck_left { continue }
       if still_all {
-        match kept_write_try_claim_drop(self.handle.writes, key, origin, seq_before, ws_dir) {
+        for peer in should { if now_ms() - found_at.get(peer).unwrap_or(0L) >= FOUND_HELD_MS { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) } }
+        match kept_write_try_claim_drop(self.handle.writes, key, origin, seq_before, ws_dir, now_ms=now_ms()) {
           Some(dropping) => {
             // (what a stop leaves of it is no copy by its name, and is taken up again below)
             let _ = copies_step("drop", fn() { remove_tree_under_root_until(self.handle.stop_token, ws_dir, dropping) })
@@ -671,8 +685,9 @@ fn Copies::hand_over_origin(
   Some(self.hand_defer_fail(key, prev_tries, should_key, now_ms()))
 }
 
-// Hands over any kept copies this station is no longer designated to hold (`hand_over_origin`). Returns the earliest
-// wait until any is due again, or None when none is.
+// Looks at every copy kept here: while this station takes copies, each by whether the station it is of is still there
+// (`keep_for_origin`), else handed over (`hand_over_origin`). Returns the earliest wait until any is due again, or None
+// when none is.
 fn Copies::hand_over_kept_wait_on(
   self : Copies,
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
@@ -680,6 +695,7 @@ fn Copies::hand_over_kept_wait_on(
 ) -> Option[Int64] {
   if self.here == "" { return None }
   let root = kept_root(self.real)
+  self.extras.quiet_at = -1L
   let mut min_wait : Option[Int64] = None
   let seen : Map[String, Bool] = Map::new()
   // (the copies kept here, whoever should keep them: their retries by set of keepers kept while they are)
@@ -696,7 +712,12 @@ fn Copies::hand_over_kept_wait_on(
       }
       if !station_replica::is_hex64(origin) || origin == self.here { continue }
       kept.set(ws + "\n" + origin, true)
-      match self.hand_over_origin(ask, now_ms, root, ws, roster, origin, seen) {
+      let next = if self.backup.accept_others {
+        self.keep_for_origin(ask, now_ms, root, ws, roster, origin)
+      } else {
+        self.hand_over_origin(ask, now_ms, root, ws, roster, origin, seen)
+      }
+      match next {
         Some(w) => {
           let w1 = if w > 0L { w } else { 1L }
           min_wait = match min_wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) }
@@ -711,6 +732,8 @@ fn Copies::hand_over_kept_wait_on(
   let gone : Array[String] = []
   for k in self.hand_backoff_sets.keys() { if !kept.contains(k) { gone.push(k) } }
   for k in gone { let _ = self.hand_backoff_sets.remove(k) }
+  for k in self.extras.away.keys() { if !kept.contains(k) { let _ = self.extras.away.remove(k) } }
+  self.save_origins_away()
   min_wait
 }
 
@@ -743,8 +766,15 @@ fn Copies::run_hand_over_on(
 fn Copies::run_hand_over(self : Copies, w : World) -> Unit {
   let _ = self.run_hand_over_on(
     fn(ws : String, peer : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      self.ask_counted(w, "handover", ws, peer, r, b)
+      self.hand_ask(w, ws, peer, r, b)
     },
     fn() -> Int64 { self.now_ms(w) },
   )
+}
+
+// What looking after the copies kept here asks: over the local network and counted as a handover, but whether a station
+// is up (`replica.hello`), on whatever way there is.
+fn Copies::hand_ask(self : Copies, w : World, ws : String, peer : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  if jstr(r, "method") == "replica.hello" { return copies_step("probe", fn() { ask_place(self.plane, self.stop, ws, peer, r, b) }) }
+  self.ask_counted(w, "handover", ws, peer, r, b)
 }

@@ -1,0 +1,372 @@
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+// What a station that takes copies does with one kept here (`keep_for_origin`). While the station the copy is of is in
+// the workspace, that station says who keeps it (copies_release.pion): it stays here, whoever this station reaches.
+// Only one that said nothing for AWAY_MS and cannot be reached has this station see, once until it is heard from
+// again, that a second station holds the copy too. One that left the workspace says nothing more: its copy is kept by
+// the first two in rank of every station left, reached or not, so all who keep it come to the same two, and one that
+// is neither of them lets its own go once they were found to hold it all, still the same two AWAY_DROP_MS later.
+//
+// Stations see a roster change at different times, and may each let a copy go for a different two. The rank is one order
+// for all, and a station lets its copy go only for two ranked above it that held it just then: the highest that does
+// leaves two behind. One that takes no copies any more (`hand_over_origin`), or the station the copy is of, picks by
+// another rule, and two could count on each other. So asking what a station holds of a copy (`replica.held`) marks it
+// there as counted on (`"c:"`), noted before the copy is read, and one counted on within KEPT_COUNTED_MS is not let go,
+// looked at under the same gate as the rename: of two that count on each other neither goes, and one that went before
+// it was asked is found gone.
+
+// How long a station may say nothing before the copy of it is looked after without it: longer than a weekend or a
+// holiday's few days, since a station that is only off comes back to its own keepers, and a copy sent on for it is one
+// too many.
+let AWAY_MS : Int64 = 604800000L
+// Between two tries to reach such a station before it is taken for away.
+let AWAY_ASK_MS : Int64 = 3600000L
+// How long the same two must have been found to hold it all before the copy here goes: longer than rosters take to
+// settle after any outage of a day.
+let AWAY_DROP_MS : Int64 = 86400000L
+// A copy counted on by another station within this long stays; what this one found the others to hold is good for half
+// as long, so the later of two that count on each other is told of it.
+let KEPT_COUNTED_MS : Int64 = 600000L
+let FOUND_HELD_MS : Int64 = 300000L
+// A copy with nowhere to go after this many tries is tried this seldom.
+let AWAY_TRIES : Int = 8
+let AWAY_RETRY_MS : Int64 = 21600000L
+
+// One copy kept here, as far as the station it is of goes.
+struct OriginAway {
+  // When that station was last heard from.
+  mut heard : Int64
+  mut heard_saved : Int64
+  // Asks in a row that did not reach it since.
+  mut missed : Int
+  // The stations found to hold the copy as well, this one among them, once two do.
+  holders : Array[String]
+  // The two found to hold it all in this one's place, and since when.
+  mut top : String
+  mut top_since : Int64
+  mut next_at : Int64
+  mut tries : Int
+}
+
+// ── what others said (`CopiesHandle.writes`, written by the thread that answers them) ──
+
+fn CopiesHandle::note_peer(self : CopiesHandle, ws : String, peer : String, now_ms : Int64) -> Unit {
+  self.writes.with_lock(fn(st) { st.set("h:" + ws + "\n" + peer, (0, now_ms, 0L)) })
+}
+
+fn CopiesHandle::peer_noted(self : CopiesHandle, ws : String, peer : String) -> Int64 {
+  self.writes.with_lock(fn(st) { let (_, at, _) = st.get("h:" + ws + "\n" + peer).unwrap_or((0, -1L, 0L)); at })
+}
+
+fn kept_counted(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
+  gate.with_lock(fn(st) { st.set("c:" + key, (0, now_ms, 0L)) })
+}
+
+// How much longer the copy is counted on (0: not).
+fn counted_left(st : Map[String, (Int, Int64, Int64)], key : String, now_ms : Int64) -> Int64 {
+  let (_, at, _) = st.get("c:" + key).unwrap_or((0, -1L, 0L))
+  if at < 0L { return 0L }
+  // (the clock went back: from now)
+  if at > now_ms { st.set("c:" + key, (0, now_ms, 0L)); return KEPT_COUNTED_MS }
+  if now_ms - at < KEPT_COUNTED_MS { KEPT_COUNTED_MS - (now_ms - at) } else { 0L }
+}
+
+// The same for one about to ask the others: put off by a length of its own, so two that count on each other do not come
+// back at the same time for ever.
+fn Copies::counted_wait(self : Copies, key : String, now : Int64) -> Int64 {
+  let left = self.handle.writes.with_lock(fn(st) { counted_left(st, key, now) })
+  if left <= 0L { return 0L }
+  let mut own = 0L
+  for i in 0..<(if self.here.length() < 8 { self.here.length() } else { 8 }) { own = own * 31L + self.here.code_unit_at(i).to_int64() }
+  left + own % KEPT_COUNTED_MS
+}
+
+// ── kept across restarts (`<data>/replica/copies-away.json`). Lost or unreadable, each station was heard from just now
+// and nothing was found: the copy only stays longer. ──
+
+fn Copies::save_origins_away(self : Copies) -> Unit {
+  if self.data == "" { return }
+  let fields : Array[(String, base_codec::Json)] = []
+  for key in station_replica::sort_strings(self.extras.away.keys()) {
+    let e = self.extras.away[key]
+    fields.push((key, base_codec::json_obj([
+      ("heard", base_codec::json_int64(e.heard_saved)),
+      ("holders", strs_json(e.holders)),
+      ("top", base_codec::json_str(e.top)),
+      ("topSince", base_codec::json_int64(e.top_since)),
+    ])))
+  }
+  let text = base_codec::json_stringify(base_codec::json_obj(fields))
+  if text == self.extras.away_saved || (fields.length() == 0 && self.extras.away_saved == "") { return }
+  let _ = station_sys::mkdir_p(self.data + "/replica")
+  if station_sys::write_file_atomic(self.data + "/replica/copies-away.json", text.to_bytes()) { self.extras.away_saved = text }
+}
+
+fn Copies::load_origins_away(self : Copies, now : Int64) -> Unit {
+  if self.data == "" { return }
+  let text = match station_sys::read_file_strict(self.data + "/replica/copies-away.json") { Ok(b) => b.to_string(); Err(_) => return }
+  let fields = match base_codec::json_parse(text) { Ok(Obj(fs)) => fs; _ => return }
+  for kv in fields {
+    let (key, j) = kv
+    let heard = json_ms(j, "heard")
+    if heard < 0L { continue }
+    let e = self.origin_away(key, if heard > now { now } else { heard })
+    for s in json_strings(jget(j, "holders")) { if station_replica::is_station(s) { e.holders.push(s) } }
+    let since = json_ms(j, "topSince")
+    if since >= 0L && since <= now { e.top = jstr(j, "top"); e.top_since = since }
+  }
+  self.extras.away_saved = text
+}
+
+fn Copies::origin_away(self : Copies, key : String, now : Int64) -> OriginAway {
+  match self.extras.away.get(key) {
+    Some(e) => e
+    None => {
+      let e = OriginAway::{ heard: now, heard_saved: now, missed: 0, holders: [], top: "", top_since: -1L, next_at: -1L, tries: 0 }
+      self.extras.away.set(key, e)
+      e
+    }
+  }
+}
+
+fn OriginAway::heard_at(self : OriginAway, at : Int64) -> Unit {
+  if at <= self.heard { return }
+  self.heard = at
+  self.missed = 0
+  self.holders.clear()
+  self.next_at = -1L
+  self.tries = 0
+  // (kept to the hour: one heard from all day is not written all day)
+  if at - self.heard_saved >= AWAY_ASK_MS { self.heard_saved = at }
+}
+
+fn OriginAway::found_none(self : OriginAway) -> Unit { self.top = ""; self.top_since = -1L }
+
+// Looked at again at `at`, a day or a week away: apart from `hand_at`, which is a copy waiting to go now.
+fn Copies::away_later(self : Copies, at : Int64) -> Unit { self.extras.quiet_at = earliest(self.extras.quiet_at, at) }
+
+// `peer` is up, or takes copies again: what was put off for want of a station is tried at once.
+fn Copies::away_peer_up(self : Copies, ws : String) -> Unit {
+  for key in self.extras.away.keys() {
+    let e = self.extras.away[key]
+    if key.starts_with(ws + "\n") && e.tries > 0 { e.tries = 0; e.next_at = -1L }
+  }
+}
+
+fn Copies::away_failed(self : Copies, e : OriginAway, now : Int64) -> Option[Int64] {
+  let far = e.tries >= AWAY_TRIES
+  let raw = RETRY_MS * (1L << (if far { 7 } else { e.tries }))
+  let wait = if far { AWAY_RETRY_MS } else if raw > RETRY_MOST_MS { RETRY_MOST_MS } else { raw }
+  e.tries += 1
+  e.next_at = now + wait
+  if far { self.away_later(e.next_at); None } else { Some(wait) }
+}
+
+// The copy of `origin` kept here looked at (`hand_over_kept_wait_on`, while this station takes copies of others).
+// Returns how long until it is due again where that is soon.
+fn Copies::keep_for_origin(
+  self : Copies,
+  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  now_ms : () -> Int64,
+  root : String,
+  ws : String,
+  roster : Array[String],
+  origin : String,
+) -> Option[Int64] {
+  let key = ws + "\n" + origin
+  let now = now_ms()
+  let e = self.origin_away(key, now)
+  if e.heard > now { e.heard = now; e.heard_saved = now }
+  e.heard_at(self.handle.peer_noted(ws, origin))
+  let there = station_common::str_array_contains(roster, origin)
+  if there {
+    e.found_none()
+    if now < e.heard + AWAY_MS { self.away_later(e.heard + AWAY_MS); return None }
+  }
+  let all : Array[String] = [self.here]
+  for s in roster { if s != self.here { all.push(s) } }
+  let top = keepers_for_origin(ws, origin, all)
+  let displaced = !there && !station_common::str_array_contains(top, self.here)
+  if displaced {
+    if e.top != top.join(",") { e.found_none() }
+    if e.top != "" && now < e.top_since + AWAY_DROP_MS { self.away_later(e.top_since + AWAY_DROP_MS); return None }
+  } else {
+    if !there { e.found_none() }
+    if still_held(e.holders, all) { return None }
+  }
+  if e.next_at > now {
+    if e.next_at - now > RETRY_MOST_MS { self.away_later(e.next_at); return None }
+    return Some(e.next_at - now)
+  }
+  if there && e.missed < 2 {
+    match ask(ws, origin, self.hello_probe(ws), None) {
+      Err(f) if !f.refused => {
+        if self.stop.load() != 0 { return None }
+        e.missed += 1
+        if e.missed < 2 { e.next_at = now_ms() + AWAY_ASK_MS; self.away_later(e.next_at); return None }
+      }
+      _ => { e.heard_at(now_ms()); self.away_later(e.heard + AWAY_MS); return None }
+    }
+  }
+  let (snap, quiet) = kept_write_snapshot_wait(self.handle.writes, key, origin, now_ms(), true)
+  let seq = match snap { Some(s) => s; None => return Some(quiet) }
+  if displaced {
+    let wait = self.counted_wait(key, now_ms())
+    if wait > 0L { e.next_at = now_ms() + wait; self.away_later(e.next_at); return None }
+  }
+  let stopped = fn() -> Bool { self.stop.load() != 0 }
+  let mine = match copies_step("kept", fn() { kept_held_strict(root, ws, origin, stopped=stopped) }) {
+    Ok(h) if !h.has_unverified_head => h
+    _ => return if stopped() { None } else { self.away_failed(e, now_ms()) }
+  }
+  if mine.gens.length() == 0 { return None }
+  if displaced {
+    self.hand_to_top(ask, now_ms, root, ws, origin, mine, seq, roster, top, e)
+  } else {
+    self.fill_for_origin(ask, now_ms, root, ws, origin, mine, all, e)
+  }
+}
+
+// Whether two stations, this one and another still of the workspace, were found to hold the copy.
+fn still_held(holders : Array[String], all : Array[String]) -> Bool {
+  let mut n = 0
+  for s in holders { if station_common::str_array_contains(all, s) { n += 1 } }
+  n >= station_replica::replica_copies
+}
+
+fn Copies::asker_of(
+  self : Copies,
+  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  now_ms : () -> Int64,
+  ws : String,
+  peer : String,
+) -> (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { self.lan_noted(peer, ask(ws, peer, r, b), now_ms()) }
+}
+
+// Whether `peer` holds all of `mine` now, asked and nothing sent.
+fn Copies::holds_mine(
+  self : Copies,
+  ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  root : String,
+  ws : String,
+  origin : String,
+  mine : station_replica::Held,
+) -> Bool {
+  let stopped = fn() -> Bool { self.stop.load() != 0 }
+  let theirs = match place_held_with(ask, ws, origin, in_step=fn(f) { copies_step("parse", f) }) { Ok(h) => h; Err(_) => return false }
+  if theirs.gens.length() == 0 { return false }
+  let by = Comparing::new(stopped=stopped)
+  let names = copies_step("compare", fn() { by.held(theirs) })
+  holds_all_kept_with(mine, names, mine_transcripts(root, ws, origin, stopped), place_transcripts(ask, ws, origin), by=by)
+}
+
+// A second station seen to hold the copy: found among those up, else brought it, the first in rank that takes copies.
+fn Copies::fill_for_origin(
+  self : Copies,
+  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  now_ms : () -> Int64,
+  root : String,
+  ws : String,
+  origin : String,
+  mine : station_replica::Held,
+  all : Array[String],
+  e : OriginAway,
+) -> Option[Int64] {
+  let stopped = fn() -> Bool { self.stop.load() != 0 }
+  let order : Array[String] = []
+  for s in station_replica::ranked(ws, origin, all) { if s != self.here && !self.old.contains(s) { order.push(s) } }
+  // (nobody else in the workspace: looked at again as its stations change)
+  if order.length() == 0 { return None }
+  for i in 0..<order.length() {
+    let p = order[i]
+    if i >= station_replica::replica_copies && !self.online.contains(p) { continue }
+    if stopped() { return None }
+    if self.holds_mine(self.asker_of(ask, now_ms, ws, p), root, ws, origin, mine) { e.held_by([self.here, p]); return None }
+  }
+  let eligible = self.hand_eligible(all)
+  for p in order {
+    if !station_common::str_array_contains(eligible, p) { continue }
+    if stopped() { return None }
+    let (ok, uploaded, failed) = hand_over_one_kept_track(root, ws, origin, mine, self.asker_of(ask, now_ms, ws, p), stopped=stopped)
+    if ok { e.held_by([self.here, p]); return None }
+    match failed { Some(f) => { let _ = self.hand_out_of(all, p, f) }; None => () }
+    // (one that took some of it is gone on with, no other is begun)
+    if uploaded { break }
+  }
+  if stopped() { None } else { self.away_failed(e, now_ms()) }
+}
+
+fn OriginAway::held_by(self : OriginAway, holders : Array[String]) -> Unit {
+  self.holders.clear()
+  for s in holders { self.holders.push(s) }
+  self.next_at = -1L
+  self.tries = 0
+}
+
+// The copy of a station that left, kept here in nobody's place: brought to the two that keep it, and let go once both
+// were found to hold it all AWAY_DROP_MS ago and are now.
+fn Copies::hand_to_top(
+  self : Copies,
+  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  now_ms : () -> Int64,
+  root : String,
+  ws : String,
+  origin : String,
+  mine : station_replica::Held,
+  seq : Int64,
+  roster : Array[String],
+  top : Array[String],
+  e : OriginAway,
+) -> Option[Int64] {
+  let stopped = fn() -> Bool { self.stop.load() != 0 }
+  let key = ws + "\n" + origin
+  let mut all_hold = top.length() >= station_replica::replica_copies
+  let mut sent = false
+  let mut found_at = -1L
+  for p in top {
+    if stopped() { return None }
+    let asked = self.asker_of(ask, now_ms, ws, p)
+    let at = now_ms()
+    let ok = if station_common::str_array_contains(self.hand_eligible(roster), p) && !self.old.contains(p) {
+      let (ok, uploaded, failed) = hand_over_one_kept_track(root, ws, origin, mine, asked, stopped=stopped)
+      if uploaded { sent = true }
+      match failed { Some(f) => { let _ = self.hand_out_of(roster, p, f) }; None => () }
+      ok
+    } else {
+      self.holds_mine(asked, root, ws, origin, mine)
+    }
+    if !ok { all_hold = false } else if found_at < 0L { found_at = at }
+  }
+  if stopped() { return None }
+  let now = now_ms()
+  if !all_hold {
+    e.found_none()
+    return self.away_failed(e, now)
+  }
+  e.next_at = -1L
+  e.tries = 0
+  if e.top == "" {
+    e.top = top.join(",")
+    e.top_since = now
+    self.away_later(now + AWAY_DROP_MS)
+    return None
+  }
+  // (found too long ago by now, or brought something just now: asked again)
+  if sent || now - found_at >= FOUND_HELD_MS { return Some(RETRY_MS) }
+  match kept_write_try_claim_drop(self.handle.writes, key, origin, seq, root + "/" + ws, now_ms=now) {
+    Some(dropping) => {
+      let _ = copies_step("drop", fn() { remove_tree_under_root_until(self.handle.stop_token, root + "/" + ws, dropping) })
+      let _ = self.extras.away.remove(key)
+      None
+    }
+    None => {
+      let wait = self.counted_wait(key, now)
+      if wait > 0L { e.next_at = now + wait; self.away_later(e.next_at); None } else { Some(HANDOVER_QUIET_MS) }
+    }
+  }
+}
