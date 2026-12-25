@@ -50,9 +50,9 @@ fn overview_copies_round_trip(w : World) -> Unit {
         debug_assert(field(targets[0], "name") == "A" && version != "" && version != empty, "new version")
         debug_assert(prop(backup, "canCompact") is Bool(true), "can compact")
       }
-      if !(prop(backup, "canEditS3") is Bool(true)) { panic("the home workspace edits the targets") }
+      if !(prop(backup, "canEditS3") is Bool(true)) { panic("its managers edit its targets") }
       let joined = prop(read(host_mesh::Viewer::{ ..admin, home: false }), "copies")
-      if !(prop(joined, "manage") is Bool(true) && prop(prop(joined, "backup"), "canEditS3") is Bool(false)) { panic("a joined workspace manages all but the targets") }
+      if !(prop(joined, "manage") is Bool(true) && prop(prop(joined, "backup"), "canEditS3") is Bool(true)) { panic("so do a joined workspace's") }
       let member_copies = prop(read(host_mesh::Viewer::{ ..admin, role: "member" }), "copies")
       debug_assert(prop(member_copies, "manage") is Bool(false), "member sees copies with manage=false")
       debug_assert(base_codec::json_get(prop(member_copies, "backup"), "canCompact").is_none(), "member cannot compact")
@@ -63,7 +63,7 @@ fn overview_copies_round_trip(w : World) -> Unit {
         ("expectedS3Version", base_codec::json_str(version)),
         ("s3", base_codec::json_arr(if count == 0 { [target] } else { [] })),
       ])
-      debug_assert(copies.put_settings(w, data, admin.workspace, body, home=true).is_ok(), "save with overview version")
+      debug_assert(copies.put_settings(w, data, admin.workspace, body, stop=host_runtime::CancelToken::new()).is_ok(), "save with overview version")
     }
     copies.stop()
     exports.close()

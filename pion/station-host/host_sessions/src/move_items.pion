@@ -53,9 +53,6 @@ fn repo_made_notify(url : String, err : String) -> Unit {
   }
 }
 
-// How long a clone may take there (repos.ts CLONE_WAIT_MS), as long as the station cloning gives it.
-let CLONE_WAIT_MS : Int64 = 3600000L
-
 // Every clone waited for let go of: this move, or this station, stops.
 fn repo_made_stopped() -> Unit {
   let waiting = REPO_MADE_WAITERS.with_lock(fn(m) {
@@ -66,14 +63,9 @@ fn repo_made_stopped() -> Unit {
   for ch in waiting { ch.close() }
 }
 
-// How the clone of `url` on `station` ended, waited for `ms` at most.
-fn repo_made_wait(waiter : Channel[Result[Unit, String]], url : String, station : String, lang : host_upkeep::Words, ms : Int64) -> Result[Unit, String] {
-  // timer: a deadline for the clone there
-  match waiter.recv_timeout(ms) {
-    Ok(Some(r)) => r
-    Ok(None) => Err(move_words(lang, "station.move.why.stopping", []))
-    Err(_) => Err(host_upkeep::why_in(lang, "cloneLate", [("url", url), ("station", station), ("minutes", (ms / 60000L).to_string())]))
-  }
+// What a clone of `url` on `station` not ended in `ms` is told as.
+fn clone_late(lang : host_upkeep::Words, url : String, station : String, ms : Int64) -> String {
+  host_upkeep::why_in(lang, "cloneLate", [("url", url), ("station", station), ("minutes", (ms / 60000L).to_string())])
 }
 
 pub struct MoveItems {
@@ -100,6 +92,8 @@ pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::
         if req.is_cancelled() { req.discard_spool(); continue }
         match m.answer(w, s, data, plane, box, req) {
           Some(Ok(v)) => req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
+          // (cut short by a stop: not answered, as one never taken; the asker asks the next process)
+          Some(Err(_)) if host_runtime::cancelled(m.stop_token) => req.discard_spool()
           Some(Err(e)) => req.answer(Err(e))
           None => ()
         }
@@ -128,15 +122,16 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
   let told = field(request, "told")
   if told.length() > 300 { return Some(Err("a step's key is too long")) }
   match req.method() {
-    "move.repo.have" => Some(Ok(host_upkeep::move_repo_have(w, data, request)))
+    "move.repo.have" => Some(host_upkeep::move_repo_have(w, data, request, stop=self.stop_token))
     "move.repo.make" => {
       if url == "" { return Some(Err("no remote named")) }
-      let (cloning, exists) = self.clones.with_lock(fn(c) {
+      let (cloning, looked) = self.clones.with_lock(fn(c) {
         let cloning = c.get(url) == Some(true)
-        let exists = !cloning && host_upkeep::repo_clone_of(w, data, url).is_some()
-        if !cloning && !exists { c.set(url, true) }
-        (cloning, exists)
+        let looked = if cloning { Ok(false) } else { match host_upkeep::repo_clone_of(w, data, url, stop=self.stop_token) { Ok(d) => Ok(d.is_some()); Err(e) => Err(e) } }
+        if !cloning && looked is Ok(false) { c.set(url, true) }
+        (cloning, looked)
       })
+      let exists = match looked { Ok(x) => x; Err(e) => return Some(Err(e)) }
       if exists {
         return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("made", base_codec::json_bool(host_upkeep::repo_made_here(w, data, url)))])))
       }
@@ -147,8 +142,10 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
       let name = field(request, "name")
       spawn(s, fn() -> Unit { host_mesh::owner_thread("move_repo_clone", fn() -> Unit {
         let made : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.repo.made")), ("url", base_codec::json_str(url))]
-        match host_upkeep::move_repo_clone(w, data, url, name) {
+        match host_upkeep::move_repo_clone(w, data, url, name, stop=self.stop_token) {
           Ok(_) => ()
+          // (told nothing: it did not fail, and asked again the next process makes it)
+          Err(_) if host_runtime::cancelled(self.stop_token) => return
           Err(e) => {
             let (error, said) = host_upkeep::clone_failed(e, url, here_name(w, data), lang)
             made.push(("error", base_codec::json_str(error)))
@@ -163,7 +160,7 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
       Some(Ok(base_codec::json_obj([("cloning", base_codec::json_bool(true))])))
     }
     "move.repo.bundle" => {
-      let dir = host_upkeep::repo_clone_of(w, data, url)
+      let dir = match host_upkeep::repo_clone_of(w, data, url, stop=self.stop_token) { Ok(d) => d; Err(e) => return Some(Err(e)) }
       let spooled = match req.spool { Some(sp) if sp.path != "" && sp.error == "" => Some(sp.path); _ => None }
       if dir.is_none() || spooled.is_none() { return Some(Err("no clone of that remote here: move.repo.make first")) }
       // (taken out of the spool before it is answered: the mesh removes what is left there)
@@ -171,7 +168,7 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
       let bundle = data + "/move/in/repos/" + host_upkeep::random_hex(8)
       if !station_sys::rename(spooled.unwrap_or(""), bundle) { return Some(Err("the bundle could not be kept here")) }
       let repo = dir.unwrap_or("")
-      if told == "" { return Some(host_upkeep::move_repo_fetch(w, repo, bundle)) }
+      if told == "" { return Some(host_upkeep::move_repo_fetch(w, repo, bundle, stop=self.stop_token)) }
       // (fetched by itself, told back as it ends: one under way, or ended, asked again with its bytes again, is not
       // fetched twice)
       let (answer, started) = self.run_step(w, s, data, lang, plane, req.peer, req.workspace, told, StepWork::Fetch(repo, bundle))
@@ -179,7 +176,7 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
       Some(answer)
     }
     "move.repo.drop" => {
-      if told == "" { return Some(host_upkeep::move_repo_drop(w, data, url)) }
+      if told == "" { return Some(host_upkeep::move_repo_drop(w, data, url, stop=self.stop_token)) }
       Some(self.run_step(w, s, data, lang, plane, req.peer, req.workspace, told, StepWork::Drop(url)).0)
     }
     "move.repo.made" => { repo_made_notify(url, field(request, "error")); Some(Ok(items_ok())) }
@@ -258,8 +255,10 @@ fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, la
     }
   }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("move_step", fn() -> Unit {
-    let r = match work { Fetch(repo, bundle) => host_upkeep::move_repo_fetch(w, repo, bundle); Drop(url) => host_upkeep::move_repo_drop(w, data, url) }
+    let r = match work { Fetch(repo, bundle) => host_upkeep::move_repo_fetch(w, repo, bundle, stop=self.stop_token); Drop(url) => host_upkeep::move_repo_drop(w, data, url, stop=self.stop_token) }
     let _ = done.send(true)
+    // (cut short by a stop: no end of it, here or there; asked again, the next process does it from its start)
+    if r.is_err() && host_runtime::cancelled(self.stop_token) { return }
     let end : Array[(String, base_codec::Json)] = [("state", base_codec::json_str("ended"))]
     let said : Array[(String, base_codec::Json)] = [("ended", base_codec::json_bool(true))]
     match r {

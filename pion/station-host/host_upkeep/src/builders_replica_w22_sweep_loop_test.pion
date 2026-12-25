@@ -22,7 +22,7 @@ fn rw22_with_transcripts(c : Copies) -> Unit {
     Ok(j) => j
     Err(_) => panic("backup json")
   }
-  c.backup = station_replica::read_backup_config(raw)
+  c.backup = station_replica::read_backup_config(raw, home="ws1")
   debug_assert(c.wants_transcripts(), "an S3 target with the transcripts")
 }
 

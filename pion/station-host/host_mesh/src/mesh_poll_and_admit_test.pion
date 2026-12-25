@@ -94,6 +94,33 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
   })
 }
 
+test "a plane that starts after more asks than its inbox holds answers every one" (w : World) {
+  station_sys::set_world(w)
+  let inbox = PlaneInbox::new_unopened()
+  let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-1" }
+  let asks = 600
+  let answers = ReplyQueue::new(asks)
+  let asked : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for i in 0..<asks { let _ = inbox.rosters_to(Reply::{ queue: answers, token: i.to_int64(), wake: 0L }) }
+      let _ = asked.send(true)
+    })
+    // (as host_main does: the plane is started only by the thread that asked first)
+    let before = asked.recv_timeout(5000L) is Ok(Some(true))
+    spawn(s, fn() -> Unit {
+      run_presence(w, "/d", "0.1.0", FaultFs::new().as_fs(), move key, inbox)
+    })
+    let mut answered = 0
+    for _ in 0..<asks { if answers.recv_timeout(5000L) is Ok(Some(_)) { answered += 1 } else { break } }
+    let (held, open) = (inbox.input.queued_extra(), inbox.input.is_open())
+    inbox.stop(5000L)
+    debug_assert(before, "every ask is queued before the plane runs")
+    debug_assert(answered == asks, "answered: " + answered.to_string())
+    debug_assert(open && held == 0, "bounded again: " + held.to_string())
+  })
+}
+
 test "host_mesh multi-peer admission checks waiting_for_lock once per workspace instead of once per peer" {
   let peer_count = 30
   let peers_arr : Array[base_codec::Json] = []

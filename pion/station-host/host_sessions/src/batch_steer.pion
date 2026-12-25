@@ -48,6 +48,7 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
   for b in q.written {
     if b.seq > upto { break }
     let p = b.pending
+    link_took(owner, key, r.turn, p, false)
     let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact) {
       Ok(v) => v
       Err(e) => { failure = Some(e); break }

@@ -433,9 +433,11 @@ fn InputBatch::newest_said(self : InputBatch) -> String {
 }
 
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  let first = run.opening
   run.opening = false
   match run.pending {
     Some(pending) => {
+      link_took(owner, key, run.turn, pending, first)
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
@@ -1198,7 +1200,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     cached_preturn[0]
   }
-  deliver_pending_with(
+  owner.failover.pass_status.within(fn() -> Result[Unit, String] { deliver_pending_with(
     db,
     owner,
     only_keys,
@@ -1293,5 +1295,5 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
-  )
+  ) })
 }

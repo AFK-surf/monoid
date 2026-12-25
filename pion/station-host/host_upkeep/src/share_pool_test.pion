@@ -227,14 +227,16 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   while true { match renew_q.try_recv() { Ok(Some(id)) => asked.push(id); _ => break } }
   debug_assert(asked == ["claude-sub-1", "codex-sub"], "claude and enabled codex near their end; codex-off skipped")
   match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => debug_assert(id == "agy-sub", "agy renewed"); _ => panic("the agy sign-in near its end renewed") }
-  debug_assert(sharing.pool_keep_delay(later) == POOL_KEEP_MS, "then every POOL_KEEP_MS")
+  let keep_d = sharing.pool_keep_delay(later)
+  debug_assert(keep_d >= POOL_KEEP_MS && keep_d <= POOL_KEEP_MS + POOL_KEEP_JITTER_MS, "then every POOL_KEEP_MS (+0..10% jitter)")
   sharing.pool_keep_due(None, later + 1000L)
   debug_assert(renew_q.try_recv().is_err(), "not before its time")
   // Still renewing when looked at again: the one renewal there is, never a second.
-  sharing.pool_keep_due(None, later + POOL_KEEP_MS)
+  let pass2 = later + keep_d
+  sharing.pool_keep_due(None, pass2)
   debug_assert(renew_q.try_recv().is_err() && sharing.agy.asks.try_recv().is_err(), "no second renewal while one goes on")
   sharing.renewed(None, "codex-sub", "")
-  sharing.pool_keep_due(None, later + 2L * POOL_KEEP_MS)
+  sharing.pool_keep_due(None, pass2 + POOL_KEEP_MS + POOL_KEEP_JITTER_MS)
   debug_assert(renew_q.try_recv() == Ok(Some("codex-sub")) && renew_q.try_recv().is_err(), "asked again once its renewal ended and it is still near its end")
   // No longer a pool: no keep.
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"none\"}"))
@@ -304,7 +306,7 @@ test "a pool station skips disabled and terminal profile_status accounts in pool
   }
   db2.close()
 
-  let next = now + POOL_KEEP_MS
+  let next = now + POOL_KEEP_MS + POOL_KEEP_JITTER_MS
   sharing.pool_keep_due(None, next)
   let asked2 : Array[String] = []
   while true { match renew_q.try_recv() { Ok(Some(id)) => asked2.push(id); _ => break } }
@@ -321,7 +323,7 @@ test "a pool station skips disabled and terminal profile_status accounts in pool
   }
   sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
   debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "permanent refusal recorded in keep_refused")
-  let next2 = next + POOL_KEEP_MS
+  let next2 = next + POOL_KEEP_MS + POOL_KEEP_JITTER_MS
   sharing.pool_keep_due(None, next2)
   let asked3 : Array[String] = []
   while true { match renew_q.try_recv() { Ok(Some(id)) => asked3.push(id); _ => break } }
@@ -332,7 +334,7 @@ test "a pool station skips disabled and terminal profile_status accounts in pool
   // Recovery via `status_updated` clears `keep_refused` and resumes keepalive on the next pass.
   sharing.status_updated(None, "claude-ok")
   debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "status_updated clears keep_refused")
-  let next3 = next2 + POOL_KEEP_MS
+  let next3 = next2 + POOL_KEEP_MS + POOL_KEEP_JITTER_MS
   sharing.pool_keep_due(None, next3)
   let asked4 : Array[String] = []
   while true { match renew_q.try_recv() { Ok(Some(id)) => asked4.push(id); _ => break } }
@@ -344,7 +346,7 @@ test "a pool station skips disabled and terminal profile_status accounts in pool
   debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set again")
   for id in asked4 { if id != "claude-ok" { sharing.renewed(None, id, "") } }
   while true { match sharing.agy.asks.try_recv() { Ok(Some(_)) => (); _ => break } }
-  let next4 = next3 + POOL_KEEP_MS
+  let next4 = next3 + POOL_KEEP_MS + POOL_KEEP_JITTER_MS
   debug_assert(station_sys::write_file_atomic(root + "/homes/claude-ok/.credentials.json", sp_claude_creds(next4 + 12L * 60000L).to_bytes()), "write replaced creds with new expiresAt")
   sharing.pool_keep_due(None, next4)
   let asked5 : Array[String] = []

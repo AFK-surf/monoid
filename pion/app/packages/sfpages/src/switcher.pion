@@ -1722,14 +1722,14 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
   }, loc="src/sfpages/switcher.pion@stillfail")
   // (where the line is narrow, who, where and when under its words, its first line all theirs)
   let under_meta = fn() { stacked() && parts.get().length() > 0 }
-  let has_under = fn() {
+  let has_under = signals::computed(fn(_) {
     match now() {
       .Message(_) => true
       FindLine::Item(it) => it.text != ""
       FindLine::Chat(ch) => ch.found is Some(_)
       _ => false
     }
-  }
+  }, loc="src/sfpages/switcher.pion@stillfail")
   let ago = signals::computed(fn(_) {
     match now() {
       FindLine::Chat(ch) => ch.item.ago
@@ -1738,9 +1738,10 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       _ => ""
     }
   }, loc="src/sfpages/switcher.pion@stillfail")
-  // Without a subtitle, the station takes the left column and time alone stays at the trailing edge.
-  let split_time = signals::computed(fn(_) { under_meta() && ago.get() != "" && !has_under() }, loc="src/sfpages/switcher.pion@stillfail")
-  let two = signals::computed(fn(_) { under_meta() || has_under() }, loc="src/sfpages/switcher.pion@stillfail")
+  // Under the words, the time stands alone at the trailing edge and never gives way: a long title or name beside it
+  // is cut, and who and where go first. Without a subtitle, the station takes the left column.
+  let split_time = signals::computed(fn(_) { under_meta() && ago.get() != "" }, loc="src/sfpages/switcher.pion@stillfail")
+  let two = signals::computed(fn(_) { under_meta() || has_under.get() }, loc="src/sfpages/switcher.pion@stillfail")
   let label = fn() {
     match now() {
       .Broaden(_, title) | .Recent(title) => title
@@ -2053,8 +2054,8 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
           }, loc="src/sfpages/switcher.pion@stillfail")
           _ => ()
         }
-        second.show(at_once=true, under_meta, fn(meta) {
-          meta.grow(.By(fn() { if split_time.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        second.show(at_once=true, fn() { under_meta() && (!has_under.get() || parts.get().length() > (if split_time.get() { 1 } else { 0 })) }, fn(meta) {
+          meta.grow(.By(fn() { if split_time.get() && !has_under.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
           said(meta)
         }, loc="src/sfpages/switcher.pion@stillfail")
         second.show(at_once=true, fn() { split_time.get() }, fn(time) {

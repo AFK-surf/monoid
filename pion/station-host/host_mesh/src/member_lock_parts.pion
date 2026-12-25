@@ -29,6 +29,24 @@ struct SeenDevice {
   label : Option[String]
   first_seen : Int64
   last_seen : Int64
+  // The emails the account came with on it before, lately first (whose a library saved under one is, host_vault
+  // `plain_accounts.pion`): in the file alone.
+  emails_before : Array[String]
+}
+
+let SEEN_EMAILS_MOST : Int = 8
+
+fn emails_before_of(newer : SeenDevice, older : SeenDevice) -> Array[String] {
+  let out : Array[String] = []
+  let now = newer.email.trim()
+  let add = fn(raw : String) -> Unit {
+    let e = raw.trim()
+    if e != "" && e != now && !out.contains(e) && out.length() < SEEN_EMAILS_MOST { out.push(e) }
+  }
+  add(older.email)
+  for e in newer.emails_before { add(e) }
+  for e in older.emails_before { add(e) }
+  out
 }
 
 fn seen_key(workspace : String, sub : String, device : String, base : Option[String]) -> String {
@@ -52,10 +70,11 @@ fn seen_together(a : SeenDevice, b : SeenDevice) -> SeenDevice {
     label: match newer.label { Some(x) => Some(x); None => older.label },
     first_seen: if a.first_seen < b.first_seen { a.first_seen } else { b.first_seen },
     last_seen: if a.last_seen > b.last_seen { a.last_seen } else { b.last_seen },
+    emails_before: emails_before_of(newer, older),
   }
 }
 
-fn seen_to_form(r : SeenDevice) -> form::Json {
+fn seen_to_form(r : SeenDevice, kept : Bool = false) -> form::Json {
   let fields : Array[(String, form::Json)] = [
     ("workspace", form::Json::Str(r.workspace)),
     ("sub", form::Json::Str(r.sub)),
@@ -68,6 +87,11 @@ fn seen_to_form(r : SeenDevice) -> form::Json {
   fields.push(("label", match r.label { Some(l) => form::Json::Str(l); None => form::Json::Null }))
   fields.push(("first_seen", form::Json::Num(r.first_seen.to_double())))
   fields.push(("last_seen", form::Json::Num(r.last_seen.to_double())))
+  if kept && r.emails_before.length() > 0 {
+    let before : Array[form::Json] = []
+    for e in r.emails_before { before.push(form::Json::Str(e)) }
+    fields.push(("emails_before", form::Json::Arr(before)))
+  }
   form::Json::Obj(fields)
 }
 
@@ -82,10 +106,16 @@ fn seen_from_json(v : base_codec::Json) -> Option[SeenDevice] {
   let label = match base_codec::json_get(v, "label") { Some(Str(s)) => Some(s); _ => None }
   let first_seen = match base_codec::json_get(v, "first_seen") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
   let last_seen = match base_codec::json_get(v, "last_seen") { Some(Num(n, _)) => n.to_int64(); _ => first_seen }
-  Some(SeenDevice::{ workspace, sub, email, role, device, base, kind, label, first_seen, last_seen })
+  let emails_before : Array[String] = []
+  match base_codec::json_get(v, "emails_before") {
+    Some(Arr(a)) => { for e in a { match e { Str(s) if s != "" && emails_before.length() < SEEN_EMAILS_MOST => emails_before.push(s); _ => () } } }
+    _ => ()
+  }
+  Some(SeenDevice::{ workspace, sub, email, role, device, base, kind, label, first_seen, last_seen, emails_before })
 }
 
 struct SeenDevices {
+  // The data dir whose file `rows` have in them; none while it could not be read, and the file is not written.
   mut loaded_data : Option[String]
   // By key, least lately seen first (seen-devices.ts' insertion-ordered Map): each set moves its key to the tail. None
   // is dropped but by `saw`'s sweep, as seen-devices.ts keeps a file read whole and trims only as a device is seen.
@@ -115,19 +145,27 @@ fn SeenDevices::persist(self : SeenDevices, data : String) -> Bool {
   if path == "" { return false }
   let _ = station_sys::mkdir_mode(data + "/mesh", mode=448)
   let items : Array[form::Json] = []
-  self.rows.each(fn(_k : String, r : SeenDevice) -> Unit { items.push(seen_to_form(r)) })
+  self.rows.each(fn(_k : String, r : SeenDevice) -> Unit { items.push(seen_to_form(r, kept=true)) })
   let text = base_codec::json_stringify(station_rules_bridge::form_to_base(form::Json::Arr(items)))
   station_sys::write_file_atomic(path, text.to_bytes(), mode=384)
 }
 
-fn SeenDevices::ensure_loaded(self : SeenDevices, data : String) -> Unit {
-  if self.loaded_data == Some(data) { return }
-  self.loaded_data = Some(data)
+// Whether the file's rows are in `rows`. One that cannot be read is read again at the next use and never written over;
+// one read and no list is set aside as `.corrupt` first, which stays: it says accounts may have come that no row names.
+fn SeenDevices::ensure_loaded(self : SeenDevices, data : String) -> Bool {
+  if self.loaded_data == Some(data) { return true }
   let path = SeenDevices::path_of(data)
-  if path == "" { return }
-  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return }
-  let items = match base_codec::json_parse(raw) { Ok(Arr(a)) => a; _ => return }
-  let mut merged = false
+  if path == "" { self.loaded_data = Some(data); return true }
+  let items = match station_sys::read_file_strict(path) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(Arr(a)) => a
+      _ => { if !station_sys::rename(path, path + ".corrupt") { return false }; [] }
+    }
+    Err(NotFound) => []
+    Err(_) => return false
+  }
+  self.loaded_data = Some(data)
+  let mut merged = self.dirty
   for it in items {
     match seen_from_json(it) {
       Some(r) => {
@@ -140,12 +178,14 @@ fn SeenDevices::ensure_loaded(self : SeenDevices, data : String) -> Unit {
       None => ()
     }
   }
-  if merged { let _ = self.persist(data) }
+  if merged && self.persist(data) { self.dirty = false }
+  true
 }
 
 // P2-1: Only clear `dirty` after atomic write succeeds so a transient write failure is retried.
 fn SeenDevices::flush(self : SeenDevices, data : String, at : Int64 = 0L) -> Bool {
   if !self.dirty { return true }
+  if self.loaded_data != Some(data) { return false }
   if self.persist(data) {
     self.dirty = false
     if at > 0L { self.last_flush_at = at }
@@ -164,7 +204,7 @@ fn SeenDevices::saw(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
   sync_persist : Bool = true,
 ) -> Unit {
-  self.ensure_loaded(data)
+  let _ = self.ensure_loaded(data)
   let kind_opt = match said {
     Some(s) => match base_codec::json_get(s, "kind") { Some(Str(k)) if k == "app" || k == "web" => Some(k); _ => None }
     None => None
@@ -220,7 +260,9 @@ fn SeenDevices::saw(
     label: match label_opt { Some(l) => Some(l); None => match was { Some(w) => w.label; None => None } },
     first_seen: match was { Some(w) => w.first_seen; None => at },
     last_seen: at,
+    emails_before: [],
   }
+  let next = match was { Some(w) => SeenDevice::{ ..next, emails_before: emails_before_of(next, w) }; None => next }
   match was {
     Some(w) if !absorbed && at - w.last_seen < SEEN_DEVICES_AGAIN_SECS && w.device == next.device && w.base == next.base && w.kind == next.kind && w.label == next.label && w.email == next.email && w.role == next.role => return
     _ => ()
@@ -252,7 +294,7 @@ fn SeenDevices::saw(
 }
 
 fn SeenDevices::of_json(self : SeenDevices, data : String, ws : String, at : Int64, sub : String, manages : Bool) -> form::Json {
-  self.ensure_loaded(data)
+  let _ = self.ensure_loaded(data)
   let _ = self.flush(data, at=at)
   let cutoff = at - SEEN_DEVICES_TTL_SECS
   let matched : Array[SeenDevice] = []

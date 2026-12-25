@@ -248,12 +248,13 @@ pub fn viz_frame_of(key : String, html : String, state : Option[codec::Json], he
       let page = !viz_is_fragment(html)
       let doc = if page { viz_page_document(html) } else { viz_document(html, state, dark, ground, scroll=fill) }
       let cell : signals::Ref[Option[VizFrame]] = signals::ref_new(Option::None)
+      // nobody asked for this page's sound by opening its chat: it plays after a tap in it
       let view = ui::NativeView::page(doc, said=fn(w) {
         match cell.v {
           Some(f) => viz_said(f, hears, w)
           Option::None => ()
         }
-      })
+      }, media_needs_tap=true)
       // in a list, an upright drag on the page moves the list; a page of its own keeps them
       if !fill {
         view.touch(ui::Touch::VerticalOut)

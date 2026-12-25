@@ -317,9 +317,46 @@ fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total
 }
 
 ///|
-/// Whether the viewer may change this station's R2 / S3 targets: the home workspace's owners and admins alone. A station
-/// from before says nothing of it and decides as it is asked.
+/// Whether the station lets the viewer's workspace set up R2 / S3 targets of its own. One from before let its home
+/// workspace alone do so and says `false` to the others; one older says nothing and decides as it is asked.
 fn copies_s3_editable(backup : core_bus::TypedCopyBackup) -> Bool { backup.can_edit_s3 != Some(false) }
+
+///|
+/// Since when this workspace's chats no longer go to the station's R2 / S3 targets, and what to do of it, or "".
+fn copies_s3_stopped(backup : core_bus::TypedCopyBackup, manager : Bool) -> String {
+  match backup.s3_stopped {
+    Some(when) if when != "" => sf::t(if manager { "web-pages.stations.copies.s3Stopped" } else { "web-pages.stations.copies.s3StoppedMember" }, args=[("when", when)])
+    _ => ""
+  }
+}
+
+///|
+/// How many of this workspace's archived chats are still to come back from another workspace's target, or "".
+fn copies_s3_returning(backup : core_bus::TypedCopyBackup) -> String {
+  match backup.s3_returning {
+    Some(r) if r.left > 0L => {
+      let n = r.left.to_string()
+      match r.short {
+        Some(bytes) if bytes > 0L => sf::t("web-pages.stations.copies.s3ReturningShort", args=[("n", n), ("size", copies_format_bytes(bytes.to_double()))])
+        _ => sf::t("web-pages.stations.copies.s3Returning", args=[("n", n)])
+      }
+    }
+    _ => ""
+  }
+}
+
+///|
+/// Two notes of one row, a line each, one of them none.
+fn copies_said_lines(a : String, b : String) -> String { if a == "" { b } else if b == "" { a } else { a + "\n" + b } }
+
+///|
+/// What a target still keeps for other workspaces, which holds it where it is; none named.
+fn copies_s3_others(sv : core_bus::TypedCopyS3Target) -> String {
+  match sv.others_held {
+    Some(n) if n > 0L => sf::t("web-pages.stations.copies.s3OthersHeld", args=[("n", n.to_string())])
+    _ => ""
+  }
+}
 
 ///|
 /// Stable deduplication key for an R2 / S3 target entry across stations.
@@ -410,6 +447,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
   // (the stations whose R2 / S3 targets the viewer may change)
   let s3_targets = fn() { collections::arr_filter(online_targets(), fn(t) { copies_s3_editable(t.3) }) }
   let s3_editor = fn() { manager() && !s3_targets().is_empty() }
+  // (those whose targets became another workspace's, with chats still to come back or none of this one's set up since)
+  let s3_moved = fn() {
+    collections::arr_filter(online_targets(), fn(t) { t.3.s3_stopped is Some(_) || t.3.s3_returning is Some(_) })
+  }
   let applying : signals::Signal[Bool] = signals::signal(false)
   let s3_add_seq = signals::ref_new(0)
   let any_has_upload = fn() -> Bool {
@@ -755,8 +796,13 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, fn(sec) {
           sf::group_node(sec, fn(g) {
-            g.show(fn() { unified_s3_items().is_empty() }, fn(r) {
+            g.show(fn() { unified_s3_items().is_empty() && s3_moved().is_empty() }, fn(r) {
               said_row_node(r, fn() { sf::t("web-pages.stations.copies.s3Empty") })
+            }, loc="src/sfpages/station_copies_node.pion@stillfail")
+            g.each(s3_moved, fn(t) { t.0 }, fn(row, t) {
+              sf::row_box_node(row, fn() { t.get().2 }, fn(s) {
+                s.note(fn() { copies_said_lines(copies_s3_stopped(t.get().3, manager()), copies_s3_returning(t.get().3)) })
+              }, loc="src/sfpages/station_copies_node.pion@stillfail")
             }, loc="src/sfpages/station_copies_node.pion@stillfail")
             g.each(unified_s3_items, fn(x) { copies_s3_key(x.0) }, fn(row, x) {
               let sv = fn() { x.get().0 }
@@ -766,7 +812,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                 collections::arr_filter(s3_targets(), fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key }) })
               }
               sf::row_box_node(row, fn() { sv().name }, fn(s) {
-                s.note(fn() { copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3) })
+                s.note(fn() { copies_said_lines(copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3), copies_s3_others(sv())) })
                 s.tail(fn(c) {
                   c.show(fn() { manager() && !item_holders().is_empty() }, fn(btns) {
                     sf::style_node(btns, fn() { copies_s3_actions() }, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1346,12 +1392,20 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
       }), fn(s3_sec) {
         sf::group_node(s3_sec, fn(g) {
           g.show(fn() { s3_items().length() == 0 }, fn(r) {
-            said_row_node(r, fn() { sf::t("web-pages.stations.copies.s3Empty") })
+            said_row_node(r, fn() {
+              match backup() {
+                Some(bk) if bk.s3_stopped is Some(_) => sf::t("web-pages.stations.copies.s3StoppedTitle")
+                _ => sf::t("web-pages.stations.copies.s3Empty")
+              }
+            }, note=fn() { match backup() { Some(bk) => copies_s3_stopped(bk, manager()); Option::None => "" } })
+          }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          g.show(fn() { match backup() { Some(bk) => copies_s3_returning(bk) != ""; Option::None => false } }, fn(r) {
+            said_row_node(r, fn() { sf::t("web-pages.stations.copies.s3ReturningTitle") }, note=fn() { match backup() { Some(bk) => copies_s3_returning(bk); Option::None => "" } })
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.each(s3_items, fn(x) { x.id }, fn(row, x) {
             let sv = fn() { x.get() }
             sf::row_box_node(row, fn() { sv().name }, fn(s) {
-              s.note(fn() { copies_s3_note(sv()) })
+              s.note(fn() { copies_said_lines(copies_s3_note(sv()), copies_s3_others(sv())) })
               s.note(fn() { if copies_s3_conditional_err(sv().error.unwrap_or("")) { copies_s3_conditional_help() } else { "" } }, tone=.NoteBad)
               s.tail(fn(c) {
                 c.show(can_edit_s3, fn(btns) {

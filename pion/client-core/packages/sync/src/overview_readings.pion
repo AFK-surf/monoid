@@ -932,7 +932,7 @@ fn disk_tier_same(kept : Option[base_codec::Json], next : base_codec::Json) -> B
 
 /// The readings `edits` leave over `kept` (the overview kept), where they move nothing else: what each reading key says
 /// unlike `kept`. None where they move anything more (another key, a key taken off, a disk across its step, the
-/// stations a copy took the place of): the overview is then written whole.
+/// stations a copy took the place of, its backup to S3 targets stopping): the overview is then written whole.
 fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[String, Option[base_codec::Json]]) -> Option[Array[(String, base_codec::Json)]] {
   let out : Array[(String, base_codec::Json)] = []
   for k in edits.keys() {
@@ -978,6 +978,10 @@ fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[St
         }
       }
       if !protocol::json_equal(formerly(was), formerly(Some(v))) {
+        return None
+      }
+      // (its owners and admins are told of it once: cc_backup_stopped.pion)
+      if copies_stopped_at(was) != copies_stopped_at(Some(v)) {
         return None
       }
     }

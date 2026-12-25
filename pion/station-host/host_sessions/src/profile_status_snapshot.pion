@@ -29,19 +29,20 @@ struct ParsedProfileStatus {
   quota : Option[station_drivers::ProfileQuota]
   raw_quota : Option[base_codec::Json]
   ultrafast : Option[Array[String]]
+  // The models a profile offers by this check (`live_catalog`), by all it says of its own that they come from.
+  catalogs : Map[String, station_drivers::Profile]
 }
 
 fn ProfileStatusSnapshot::load(db : sql_db::Db) -> ProfileStatusSnapshot {
+  ProfileStatusSnapshot::read(db).unwrap_or(ProfileStatusSnapshot::of_rows(Map::new()))
+}
+
+fn ProfileStatusSnapshot::read(db : sql_db::Db) -> Result[ProfileStatusSnapshot, sql_db::SqlError] {
   let rows : Map[String, ProfileStatusRow] = Map::new()
-  match profile_status_load_rows(db) {
-    Ok(all) => {
-      for r in all {
-        rows.set(r.0, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
-      }
-    }
-    Err(_) => ()
+  for r in profile_status_load_rows(db)? {
+    rows.set(r.0, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
   }
-  ProfileStatusSnapshot::of_rows(rows)
+  Ok(ProfileStatusSnapshot::of_rows(rows))
 }
 
 // One profile's row alone, for a judgment of that profile only: as kept of this connection where it still stands (the
@@ -59,6 +60,38 @@ fn ProfileStatusSnapshot::load_one(db : sql_db::Db, id : String) -> ProfileStatu
 // The snapshot a caller already took for this judgment, else one taken now.
 fn ProfileStatusSnapshot::given_or_load(given : Option[ProfileStatusSnapshot], db : sql_db::Db) -> ProfileStatusSnapshot {
   match given { Some(s) => s; None => ProfileStatusSnapshot::load(db) }
+}
+
+// One pass of `deliver_pending` judges every waiting session by the same checks, parsed once: `kept` stands while no
+// write anywhere touched `profile_status` (the marks `profile_status_kept.pion` keeps the text by, looked at on every
+// ask), so one made in the pass, by it or by another thread or process, is seen by the next judgment. A read that failed
+// is not kept, and a Codex login's file, which no mark tells of, is read again for each judgment. Nothing is kept past
+// the pass (`on`).
+struct PassStatus {
+  mut on : Bool
+  mut kept : Option[(Map[String, ProfileStatusRow], (Int, Int, String, Int))]
+}
+
+fn PassStatus::load(self : PassStatus, db : sql_db::Db) -> ProfileStatusSnapshot {
+  if !self.on { return ProfileStatusSnapshot::load(db) }
+  match self.kept { Some((rows, marks)) if profile_status_shared_still(db, marks) => return ProfileStatusSnapshot::of_rows(rows); _ => () }
+  self.kept = None
+  let before = profile_status_shared_before(db)
+  match ProfileStatusSnapshot::read(db) {
+    Ok(snap) => {
+      match before { Some(marks) if profile_status_shared_still(db, marks) => self.kept = Some((snap.rows, marks)); _ => () }
+      snap
+    }
+    Err(_) => ProfileStatusSnapshot::of_rows(Map::new())
+  }
+}
+
+fn PassStatus::within(self : PassStatus, pass : () -> Result[Unit, String]) -> Result[Unit, String] {
+  let outer = self.on
+  self.on = true
+  let done = pass()
+  if !outer { self.on = false; self.kept = None }
+  done
 }
 
 fn ProfileStatusSnapshot::status(self : ProfileStatusSnapshot, id : String) -> ParsedProfileStatus {
@@ -97,6 +130,7 @@ fn parse_profile_status(check_text : String, quota_text : String) -> ParsedProfi
     quota: station_drivers::parse_profile_quota_json(raw),
     raw_quota: if raw is Obj(_) { Some(raw) } else { None },
     ultrafast: reported_ultrafast(json),
+    catalogs: Map::new(),
   }
 }
 
@@ -120,7 +154,15 @@ fn ProfileStatusSnapshot::quota_raw(self : ProfileStatusSnapshot, id : String) -
 fn ProfileStatusSnapshot::restricted_blocked(self : ProfileStatusSnapshot, id : String) -> Bool { stored_is_restricted_blocked(self.quota_raw(id)) }
 
 fn ProfileStatusSnapshot::live_catalog(self : ProfileStatusSnapshot, prof : station_drivers::Profile) -> station_drivers::Profile {
-  live_catalog_of(prof, self.check_json(prof.id))
+  let st = self.status(prof.id)
+  let from = [station_drivers::access_kind_to_str(prof.access_kind), prof.model.unwrap_or("\u{1}"), (match prof.allowed_models { Some(xs) => xs.join("\u{1}"); None => "\u{2}" }), prof.models.join("\u{1}"), prof.disabled_models.join("\u{1}")]
+  for rt in station_drivers::profile_runtimes(prof) { from.push(station_drivers::runtime_kind_to_str(rt)) }
+  let key = from.join("\u{0}")
+  let live = match st.catalogs.get(key) {
+    Some(known) => known
+    None => { let made = live_catalog_of(prof, st.json); st.catalogs.set(key, made); made }
+  }
+  station_drivers::Profile::{ ..prof, models: live.models, disabled_models: live.disabled_models, model: live.model }
 }
 
 fn ProfileStatusSnapshot::resolve_account_key(self : ProfileStatusSnapshot, prof : station_drivers::Profile) -> String {

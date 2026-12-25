@@ -606,7 +606,7 @@ fn WaitPool::run_worker(
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
-      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
+      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got,reads~))
       Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }

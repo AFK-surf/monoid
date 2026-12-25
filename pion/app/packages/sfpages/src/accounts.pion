@@ -462,7 +462,7 @@ fn plain_key(p : Option[codec::Json]) -> Bool {
 /// Whether its allowance has anything to show: windows, credits, or resets.
 fn has_quota(p : Option[codec::Json]) -> Bool {
   let q = settings::field(p, "quota")
-  (settings::text(q, "state") == "ok" && settings::items(q, "windows").length() > 0) || settings::text(q, "creditsText") != "" || settings::items(q, "resets").length() > 0
+  sfbase::has_quota(sfbase::profile_quota_of(q)) || settings::text(q, "creditsText") != "" || settings::items(q, "resets").length() > 0
 }
 
 ///|
@@ -2090,7 +2090,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
   // (each worked out once for each change of the account, what reads it woken only where it comes out otherwise)
   let quota_now = signals::computed(fn(_) { settings::field(p(), "quota") }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
   let quota = fn() { quota_now.get() }
-  let windows_now = signals::computed(fn(_) { settings::items(quota(), "windows") }, same=jsons_same, loc="src/sfpages/accounts.pion@stillfail")
+  let windows_now = signals::computed(fn(_) { sfbase::quota_windows(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let windows = fn() { windows_now.get() }
   let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let credits = fn() { credits_now.get() }

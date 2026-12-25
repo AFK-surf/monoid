@@ -108,7 +108,7 @@ test("a conversation of a workspace this station left is held, never sealed into
   assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 0 });
   assert.equal(bucket.puts, 0, "nothing sent");
   assert.ok(!warned.includes("archive batch deferred"), "no fence was tried");
-  await assert.rejects(cloud.seal(anchor, readBackupConfig(targetConfig()).s3[0]!.id), /The conversation changed during seal/);
+  await assert.rejects(cloud.seal(anchor, readBackupConfig(targetConfig(), "ws").s3[0]!.id), /The conversation changed during seal/);
   assert.equal(bucket.puts, 0);
   assert.deepEqual(receipts(r, key), []);
   assert.ok(onDisk(transcript));
@@ -755,7 +755,7 @@ test("a piece of its archive gone from the bucket: nothing let go, never taken f
   const before = bucket.puts;
   await moved.seal(r.store.conversationOf(key), "r2");
   assert.ok(bucket.puts - before >= 3, "chunks, chat and manifest sent again for the other bucket");
-  const elsewhere = await published(bucket, receipts(r, key)[0]!, readBackupConfig(targetConfig({ bucket: "elsewhere" })).s3[0]!);
+  const elsewhere = await published(bucket, receipts(r, key)[0]!, readBackupConfig(targetConfig({ bucket: "elsewhere" }), "ws").s3[0]!);
   const movedChunk = await archivedObject(elsewhere.catalog, elsewhere.manifest.transcripts[0]!.chunks[0]!.key);
   assert.ok(bucket.objectsFor("elsewhere").has(movedChunk), "the other bucket has the transcript");
   await r.close();
@@ -767,9 +767,9 @@ test("a target holding the only archive of a conversation let go cannot be remov
   const archivedAt = r.session(key).archivedAt!;
   at(archivedAt + 16 * DAY_MS);
   await cloud.upkeep(archivedAt + 16 * DAY_MS);
-  const before = readBackupConfig(targetConfig());
-  assert.deepEqual(targetsMoved(before, targetConfig().backup), []);
-  assert.deepEqual(targetsMoved(before, targetConfig({ bucket: "elsewhere" }).backup), ["r2"]);
+  const before = readBackupConfig(targetConfig(), "ws");
+  assert.deepEqual(targetsMoved(before, readBackupConfig(targetConfig(), "ws")), []);
+  assert.deepEqual(targetsMoved(before, readBackupConfig(targetConfig({ bucket: "elsewhere" }), "ws")), ["r2"]);
   assert.deepEqual(targetsMoved(before, { s3: [] }), ["r2"]);
   assert.equal(r.store.cloudStranded(["r2"]), 1);
   assert.equal(r.store.cloudStranded([]), 0);
@@ -1233,7 +1233,7 @@ test("a cloud 4K PNG serves a WebP preview and rechecks the fence for each part"
     const { fence } = await archiveCatalog(bucket, receipt!);
     const fenceKey = fence.base + "/fence.enc";
     const originalFence = bucket.objects.get(fenceKey)!;
-    const config = readBackupConfig(targetConfig());
+    const config = readBackupConfig(targetConfig(), "ws");
     const access = () => catalogAccess(r.store, config.s3[0]!, receipt!.ws, ORIGIN, ORIGIN, [], () => config);
     const reads = () => [...bucket.gets];
     const state = await fence.read(null, async () => {});

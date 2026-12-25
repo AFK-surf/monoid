@@ -23,14 +23,22 @@ pub fn chip_tone_level(left : Int) -> String {
 }
 
 ///|
-/// The fill of a chip of tone `level` (chip_tone_level's) in the light palette or the dark; none where it is no tone.
+/// The fill of a chip of tone `level` (chip_tone_level's) in the light palette or the dark, the chip's words 4.5 to 1 on
+/// it at least; none where it is no tone.
 fn chip_tone_fill(t : Theme, level : String) -> Option[Int64] {
   match level {
-    "tone-green" => Some(if t.dark { 0x2E8A52FFL } else { 0x74CF93FFL })
-    "tone-amber" => Some(if t.dark { 0xA8701EFFL } else { 0xF2B661FFL })
+    "tone-green" => Some(if t.dark { 0x297D4AFFL } else { 0x74CF93FFL })
+    "tone-amber" => Some(if t.dark { 0x976417FFL } else { 0xF2B661FFL })
     "tone-red" => Some(if t.dark { 0xB04848FFL } else { 0xEF9090FFL })
     _ => Option::None
   }
+}
+
+///|
+/// What a chip that waits to fill again is written in: the theme's red, a deeper one in Comma's light look, whose red is
+/// 3.8 to 1 on the chip's own red ground.
+fn chip_refill_ink(t : Theme) -> Int64 {
+  if comma_look_set.untracked() && !t.dark { 0xB42318FFL } else { t.p.red }
 }
 
 ///|
@@ -151,12 +159,12 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     // (a mark run on into its words, 磁盘剩 420 G, one line of words, never two touching)
     let joined = fn() { !is_refill() && !label_muted && chip_joined(mark(), words()) }
     let k = words_node(b, fn() { if joined() { "" } else { mark() } }, fn() {
-      if is_refill() { chip_refill_label_text } else if label_muted { chip_label_text } else { chip_text }
+      if is_refill() { chip_refill_label_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else if label_muted { chip_label_text } else { chip_text }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     match refill {
       Some(_) =>
       b.each(at_once=true, fn() { if is_refill() { [0] } else { [] } }, fn(i) { i }, fn(x, _) {
-        let ic = icon_node(x, "refresh", icon_sz, view::Live::By(fn() { theme().p.red }), loc="src/controls/meter_atoms_node.pion@ui")
+        let ic = icon_node(x, "refresh", icon_sz, view::Live::By(fn() { chip_refill_ink(theme()) }), loc="src/controls/meter_atoms_node.pion@ui")
         if squeezes {
           ic.shrink(view::Live::Is(0.0), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
         }
@@ -164,7 +172,7 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
       Option::None => ()
     }
     let f = words_node(b, fn() { if joined() { mark() + words() } else { words() } }, fn() {
-      if is_refill() { chip_refill_text } else { chip_text }
+      if is_refill() { chip_refill_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else { chip_text }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     // (squeezed where it may be: its figure cut short with an ellipsis, as the old line's chips kept to the last are;
     // else whole, its mark and figure never squeezed over each other, so a line short of the room for it gives it

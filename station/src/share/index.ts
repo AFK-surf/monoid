@@ -111,6 +111,7 @@ const KEEP_LENT_MS = 3600_000;
 /// renewed as a lend would renew it (`lendOf`, its one renewal at a time), only when near its end. A login is otherwise
 /// renewed only as it is used, and one left idle for days lapses on its pool machine.
 const POOL_KEEP_MS = 30 * 60_000;
+const POOL_KEEP_JITTER_MS = Math.floor(POOL_KEEP_MS * 0.1);
 /// The longest a sign-in lent to an account pool's target may still last as it is lent: what a lent login lasts by its
 /// provider (Claude's and the Antigravity CLI's hours, Copilot's minutes; Codex's access token days, renewed here before
 /// CODEX_LEND_MS), never a login good for a year (`claude setup-token`) that a lease taken back could not end.
@@ -5026,7 +5027,7 @@ export class Sharing {
     }
   }
 
-  /// A pool station's sign-ins looked at as it becomes one and every POOL_KEEP_MS while it is, none otherwise.
+  /// A pool station's sign-ins looked at as it becomes one and every POOL_KEEP_MS (+0..10% jitter) while it is, none otherwise.
   private armPoolKeep() {
     if (this.pool.role !== "pool" || this.closed) {
       this.poolKeepStop?.();
@@ -5034,8 +5035,20 @@ export class Sharing {
       return;
     }
     if (this.poolKeepStop !== null) return;
-    // (a provider's sign-in runs out with no push of it, an external system: renewed only near its end)
-    this.poolKeepStop = this.time.every(POOL_KEEP_MS, () => this.keepPoolSignedIn()); // timer: an external system's expiry
+    const scheduleNext = () => {
+      if (this.pool.role !== "pool" || this.closed) {
+        this.poolKeepStop = null;
+        return;
+      }
+      const delay = POOL_KEEP_MS + Math.floor(Math.random() * (POOL_KEEP_JITTER_MS + 1));
+      // timer: an external system's expiry (+0..10% upward jitter aligned with Pion pool_keep_interval_ms)
+      this.poolKeepStop = this.time.after(delay, () => {
+        this.poolKeepStop = null;
+        void this.keepPoolSignedIn();
+        scheduleNext();
+      });
+    };
+    scheduleNext();
     // (and once as it becomes a pool: a station started after days off renews what ran out meanwhile)
     this.time.spawn(() => this.keepPoolSignedIn());
   }

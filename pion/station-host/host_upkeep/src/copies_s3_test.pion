@@ -17,7 +17,7 @@ fn test_target_json() -> base_codec::Json {
 }
 
 fn test_s3_target() -> station_replica::NormalizedS3Target {
-  match station_replica::normalize_s3_target(test_target_json(),0) { Ok(t) => t; Err(e) => panic(e) }
+  match station_replica::normalize_s3_target(test_target_json(),0) { Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "w1", legacy: true }; Err(e) => panic(e) }
 }
 
 fn test_s3_reply(status : Int, body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -224,8 +224,8 @@ test "S3 PUT deadlines allow slow uploads and preserve the fixed non-PUT deadlin
 test "S3 redacts secrets in the settings view" {
   let cfg = station_replica::read_backup_config(base_codec::json_obj([("backup",base_codec::json_obj([
     ("s3",base_codec::json_arr([test_target_json()])),
-  ]))]))
-  let view = station_replica::build_backup_view(cfg,[],fn(_ : String) -> station_replica::S3TargetStatus { s3_status(7L,Some(50L),None) })
+  ]))]),home="w1")
+  let view = station_replica::build_backup_view(cfg,[],fn(_ : String) -> station_replica::S3TargetStatus { s3_status(7L,Some(50L),None) },"w1",fn(_) { 0 })
   let settings = s3_settings_json(view,cfg.s3)
   let version = s3_config_version(cfg.s3)
   debug_assert(station_common::json_str_field(settings,"s3Version")==Some(version),"version from the full config")
@@ -248,6 +248,7 @@ test "S3 resolves absolute source paths on Windows and Unix" {
 
 test "S3 settings version matches Node and covers every target in order" {
   let a = station_replica::NormalizedS3Target::{
+    ws: "w1", legacy: true,
     include_attachments: true,
     id:"r2",name:"R2",kind:"s3",endpoint:"https://r2.example",region:"auto",bucket:"bkt",broker_domain:"",broker_token:"",prefix:"pfx",
     force_path_style:true,include_transcripts:true,access_key_id:"AK",secret_access_key:"SK",encryption_key:rep("1",64),

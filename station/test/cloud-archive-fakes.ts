@@ -67,7 +67,7 @@ export class Bucket {
     return Object.assign(new BucketS3Client(target, { now }), this.client(target));
   }
 
-  client(target: NormalizedS3Target = readBackupConfig(targetConfig()).s3[0]!) {
+  client(target: NormalizedS3Target = readBackupConfig(targetConfig(), "ws").s3[0]!) {
     const self = this;
     const objects = self.objectsFor(target.bucket);
     const checkRead = (key: string) => {

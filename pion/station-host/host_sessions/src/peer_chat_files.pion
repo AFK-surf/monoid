@@ -39,7 +39,7 @@ fn peer_file(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : Stri
 fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, row : Map[String,base_codec::Json], request : base_codec::Json, include_handed~ : Bool = false) -> Result[host_mesh::PeerAnswer,sql_db::SqlError] {
   let path = field(request,"path")
   let handed = if include_handed { base_codec::json_str("handed:"+ws) } else { base_codec::json_null() }
-  let rooms = db.all("SELECT s.key, s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",[
+  let rooms = db.all("SELECT s.key, s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND ((COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) OR (?4 IS NOT NULL AND (s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(NULLIF(h.ws,''),?2)=?3))))",[
     sql_db::row_val(row,"id"),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws),handed,
   ])?
   let refusal = reject(path+" is not a file of that chat")
@@ -75,6 +75,19 @@ fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : S
         None => ()
       }
     }
+  }
+  // A chat handed here left its files where they were: said to an asker that knows it (`elsewhere`), which asks them
+  // itself. Never asked from here: two stations' readers each waiting on the other's would hold both up.
+  if include_handed && prop(request,"elsewhere") is Bool(true) && nodepath::basename(sep,nodepath::dirname("/",path.replace("\\","/")))=="uploads" {
+    let at : Array[base_codec::Json] = []
+    for room in rooms {
+      let skey = text_column(room,"key")
+      if let Some((from_ws,stations)) = handoff_file_source_candidates(data,skey,field(cloud,"station")) {
+        if from_ws != ws { continue }
+        for st in stations { at.push(base_codec::json_obj([("session",base_codec::json_str(skey)),("station",base_codec::json_str(st))])) }
+      }
+    }
+    if at.length() > 0 { return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("elsewhere",base_codec::json_arr(at))]),None)) }
   }
   Err(refusal)
 }

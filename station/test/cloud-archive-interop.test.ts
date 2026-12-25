@@ -53,7 +53,7 @@ function station(f: Fixture, origin: () => string = () => SUCCESSOR) {
   const cloud = new CloudArchive({
     store,
     config: () => ({ dataDir: dir, profiles: [] }),
-    backup: () => readBackupConfig({ backup: { s3: [{ id: "r2", name: "R2", endpoint: "http://127.0.0.1:9000", bucket: "kept", prefix: f.prefix ?? "p", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: f.key, includeTranscripts: true }] } }),
+    backup: () => readBackupConfig({ backup: { s3: [{ id: "r2", name: "R2", endpoint: "http://127.0.0.1:9000", bucket: "kept", prefix: f.prefix ?? "p", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: f.key, includeTranscripts: true }] } }, "ws"),
     home: () => "ws",
     // (another station reads it: what binds its objects is the receipt's origin, the station that sealed it)
     origin,
@@ -169,7 +169,7 @@ function legacyBucket(t: TestContext, recover?: number) {
   const dir = mkdtempSync(join(tmpdir(), "legacy-gc-"));
   const db = join(dir, "stillfail.db");
   const bucket = new Bucket();
-  const backup = () => readBackupConfig(targetConfig());
+  const backup = () => readBackupConfig(targetConfig(), "ws");
   const target = backup().s3[0]!;
   const scope = deleteTargetScope(target);
   const key = parseEncryptionKey(target.encryptionKey);
@@ -613,7 +613,7 @@ for (const legacy of [false, true]) test(`cold archive settings keep a readable 
   const f = legacyBucket(t);
   coldSession(f.store, "away");
   const old = f.put(1, ["away"]);
-  const a = readBackupConfig(targetConfig()).s3[0]!;
+  const a = readBackupConfig(targetConfig(), "ws").s3[0]!;
   const b = { ...a, id: "b", bucket: "second" };
   const other = { ...a, id: "other", bucket: "other" };
   const raw = { backup: { s3: [a, b, other] } };
@@ -626,9 +626,9 @@ for (const legacy of [false, true]) test(`cold archive settings keep a readable 
     }, c => c.evicted, legacy ? "" : deleteTargetScope(target)));
   }
   const route = routes({
-    copies: { configChanged() {}, backupView: () => raw.backup } as any, retire: {} as any, starts: false,
+    copies: { configChanged() {}, backupView: () => raw.backup } as any, retire: {} as any, starts: false, home: () => "ws",
     config: { raw: () => raw, updateSoon: async (write: (r: typeof raw) => void) => write(raw) } as any,
-    cloudStranded: change => f.store.cloudStranded(change),
+    cloudStranded: (change, not) => f.store.cloudStranded(change, not),
   }).find(r => r.method === "PUT" && r.pattern.test("/copies/settings"))!;
   const save = async (...s3: typeof a[]) => (await route.handle({
     body: Buffer.from(JSON.stringify({ s3 })), viewer: { workspace: "ws", role: "owner" }, lang: "en",

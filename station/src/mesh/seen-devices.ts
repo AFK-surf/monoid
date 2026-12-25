@@ -3,8 +3,9 @@
 // credentials it was asked for; it is the station's now (the root AGENTS.md, The cloud is the account system): a
 // device reads it of the stations it reaches (GET /lock/devices), each of which knows those that came to it. Kept on
 // disk, those of the last SEEN_SECS.
-import { readFileSync } from "node:fs";
-import { PrivateFile } from "../ops/files.ts";
+import { lstatSync, readFileSync, renameSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { PrivateFile, renameRetrying } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 
 /// How long a device that came is kept (as the cloud listed them: the last 31 days).
@@ -14,8 +15,13 @@ const AGAIN_SECS = 3600;
 /// At most this many kept: the least lately seen go.
 export const SEEN_MOST = 4096;
 
-/// One device (an endpoint) of a member's in a workspace, as the cloud's GET /devices said one.
-export type Seen = { workspace: string; sub: string; email: string; role?: string; device: string; base: string | null; kind: string | null; label: string | null; first_seen: number; last_seen: number };
+/// At most this many of the emails an account came with before are kept with its device.
+const EMAILS_MOST = 8;
+
+/// One device (an endpoint) of a member's in a workspace, as the cloud's GET /devices said one. `emails_before`: the
+/// emails its account came with before, lately first: whose a library saved under one is (vault/plain-accounts.ts), in
+/// the file and `accounts` alone.
+export type Seen = { workspace: string; sub: string; email: string; role?: string; device: string; base: string | null; kind: string | null; label: string | null; first_seen: number; last_seen: number; emails_before?: string[] };
 
 export class SeenDevices {
   /// Written off the station's thread: a device's connection waits on no disk.
@@ -26,29 +32,76 @@ export class SeenDevices {
   readonly #viewers = new Map<string, Map<string, { email: string; role?: string }>>();
   /// Moves on whenever who is known in a workspace may have changed (`members`, `roles`).
   #version = 0;
+  /// Whether what the file keeps is unknown: it could not be read. It is read again at the next use and never written
+  /// over meanwhile; what is seen until then is written with it.
+  #unread = false;
+  #reading: Promise<void> | null = null;
+  /// Whether what was kept was damaged once: set aside as `.corrupt`, which stays, as accounts may have come that no row
+  /// names.
+  #lost = false;
 
   constructor(path: string | null = null) {
     this.#file = path === null ? null : new PrivateFile(path);
     if (path === null) return;
     try {
-      const kept = JSON.parse(readFileSync(path, "utf8")) as Seen[]; // sync: read once, before the station serves (mesh.ts makes it before the first hello)
-      let merged = false;
-      for (const r of kept) {
-        if (typeof r?.device !== "string" || typeof r.sub !== "string" || typeof r.workspace !== "string") continue;
-        // (a file from before kept a row for each endpoint a device came from: one a device now, its latest endpoint's)
-        const k = key(r);
-        const had = this.#rows.get(k);
-        if (had !== undefined) merged = true;
-        this.#rows.delete(k);
-        this.#rows.set(k, had === undefined ? r : together(had, r));
+      const text = readFileSync(path, "utf8"); // sync: read once, before the station serves (mesh.ts makes it before the first hello)
+      const kept = rowsOf(text);
+      if (kept === null) renameSync(path, asideOf(path)); // sync: the same, before anything is written in its place
+      else if (this.#take(kept)) this.#write();
+    } catch (e) {
+      this.#unread = (e as { code?: string }).code !== "ENOENT";
+    }
+    try {
+      this.#lost = lstatSync(asideOf(path), { throwIfNoEntry: false }) !== undefined; // sync: the same
+    } catch {
+      this.#lost = true;
+    }
+  }
+
+  /// The file's rows with those seen meanwhile; whether two became one, or there were any of these.
+  #take(kept: Seen[]): boolean {
+    const mine = [...this.#rows.values()];
+    let merged = mine.length > 0;
+    this.#rows.clear();
+    for (const r of [...kept, ...mine]) {
+      if (typeof r?.device !== "string" || typeof r.sub !== "string" || typeof r.workspace !== "string") continue;
+      // (a file from before kept a row for each endpoint a device came from: one a device now, its latest endpoint's)
+      const k = key(r);
+      const had = this.#rows.get(k);
+      if (had !== undefined) merged = true;
+      this.#rows.delete(k);
+      this.#rows.set(k, had === undefined ? r : together(had, r));
+    }
+    this.#version++;
+    return merged;
+  }
+
+  /// The file read again, where it could not be: one reading at a time.
+  #again(): void {
+    if (!this.#unread || this.#file === null || this.#reading !== null) return;
+    const path = this.#file.path;
+    this.#reading = (async () => {
+      let kept: Seen[] | null = [];
+      try {
+        kept = rowsOf(await readFile(path, "utf8"));
+      } catch (e) {
+        if ((e as { code?: string }).code !== "ENOENT") throw e;
       }
-      if (merged) this.#write();
-    } catch {}
+      if (kept === null) {
+        await renameRetrying(path, asideOf(path));
+        this.#lost = true;
+      }
+      const write = this.#take(kept ?? []);
+      this.#unread = false;
+      if (write) this.#write();
+    })().catch((e) => log.warn("mesh", "the devices seen could not be read: tried again at the next use", { error: (e as Error).message }))
+      .finally(() => { this.#reading = null; });
   }
 
   /// A device came with a credential (`at`: unix seconds): kept, or its last use moved on. `said`: what it says of
   /// itself in its hello (its lock proof's `kind` and `label`), its base key from its lock proof.
   saw(at: number, who: { workspace: string; sub: string; email: string; role?: string }, device: string, base: string | null, said: unknown): void {
+    this.#again();
     const kind = (said as { kind?: unknown } | null)?.kind;
     const label = (said as { label?: unknown } | null)?.label;
     // (one row a device, by its base key; an older client's, saying none, by its endpoint. A device that came once
@@ -90,6 +143,8 @@ export class SeenDevices {
       first_seen: was?.first_seen ?? at,
       last_seen: at,
     };
+    const before = was === undefined ? [] : emailsBefore(next, was);
+    if (before.length > 0) next.emails_before = before;
     if (was !== undefined && !absorbed && at - was.last_seen < AGAIN_SECS && was.device === device && was.base === next.base && was.kind === next.kind && was.label === next.label && was.email === next.email && was.role === next.role) return;
     if (wasKey !== key(next)) this.#rows.delete(wasKey);
     this.#rows.delete(key(next));
@@ -105,7 +160,8 @@ export class SeenDevices {
   of(ws: string, at: number, sub: string, manages: boolean): Seen[] {
     return [...this.#rows.values()]
       .filter((r) => r.workspace === ws && r.last_seen >= at - SEEN_SECS && (manages || r.sub === sub))
-      .sort((a, b) => (a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : b.last_seen - a.last_seen));
+      .sort((a, b) => (a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : b.last_seen - a.last_seen))
+      .map(({ emails_before: _, ...r }) => r);
   }
 
   /// A member who asked the vault here (api/routes/vault.ts), whose email and role their credential said: known by
@@ -148,19 +204,51 @@ export class SeenDevices {
     return said;
   }
 
+  /// Each account a device here came with, by each email it is known to have come with (`at`: when last; 0: before), and
+  /// whether some may be missing (`lost`: what was kept was damaged once); null while what is kept cannot be read, which
+  /// is never taken for nobody (vault/plain-accounts.ts).
+  accounts(): { rows: { ws: string; sub: string; email: string; at: number }[]; lost: boolean } | null {
+    this.#again();
+    if (this.#unread) return null;
+    const rows = [...this.#rows.values()].flatMap((r) => [{ email: r.email, at: r.last_seen }, ...(Array.isArray(r.emails_before) ? r.emails_before : []).map((email) => ({ email, at: 0 }))]
+      .flatMap(({ email, at }) => (typeof email === "string" && email.trim() !== "" ? [{ ws: r.workspace, sub: r.sub, email: email.trim().toLowerCase(), at }] : [])));
+    return { rows, lost: this.#lost };
+  }
+
   /// Moves on as what `members` says may have changed.
   version(): number {
     return this.#version;
   }
 
   /// Once what was seen is on disk.
-  written(): Promise<void> {
-    return this.#file?.written() ?? Promise.resolve();
+  async written(): Promise<void> {
+    await this.#reading;
+    await this.#file?.written();
   }
 
   #write() {
+    if (this.#unread) return;
     this.#file?.write(JSON.stringify([...this.#rows.values()])).catch((e) => log.warn("mesh", "the devices seen were not kept", { error: (e as Error).message }));
   }
+}
+
+/// Where a file that is no list of devices is kept, as the Pion station does (host_mesh `SeenDevices`).
+const asideOf = (path: string) => `${path}.corrupt`;
+
+/// A file's rows; null: it is no list of them.
+function rowsOf(text: string): Seen[] | null {
+  try {
+    const kept: unknown = JSON.parse(text);
+    return Array.isArray(kept) ? kept as Seen[] : null;
+  } catch {
+    return null;
+  }
+}
+
+/// The emails of `old` and `late`, one device's rows, that `late` does not say now.
+function emailsBefore(late: Seen, old: Seen): string[] {
+  const all = [old.email, ...(late.emails_before ?? []), ...(old.emails_before ?? [])].filter((e) => typeof e === "string").map((e) => e.trim());
+  return [...new Set(all)].filter((e) => e !== "" && e !== late.email?.trim()).slice(0, EMAILS_MOST);
 }
 
 /// A device's row: by its base key (the same device whatever endpoint it came from), else by its endpoint.
@@ -172,8 +260,10 @@ const key = (r: { workspace: string; sub: string; device: string; base: string |
 function together(a: Seen, b: Seen): Seen {
   const [old, late] = a.last_seen > b.last_seen ? [b, a] : [a, b];
   const role = late.role ?? old.role;
+  const before = emailsBefore(late, old);
   return {
     ...late,
+    ...(before.length > 0 ? { emails_before: before } : {}),
     ...(role !== undefined ? { role } : {}),
     base: late.base ?? old.base ?? null,
     kind: late.kind ?? old.kind ?? null,

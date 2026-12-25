@@ -493,7 +493,7 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
         if now_ms > 0L && packed_left < hit_cap {
           let _ = drop_left_tmp_in(db, r.key, r.id, now_ms, stopped=fn() -> Bool { host_runtime::cancelled(t) })
           if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
-          if let Ok(hist_files) = session_history_files(db, data, r.key, false) {
+          if let Ok(hist_files) = session_history_files(db, data, r.key, false, t=t) {
             for hf in hist_files {
               if hf.contains(r.id) && hf.ends_with(".jsonl") {
                 packed_left += 1
@@ -546,7 +546,7 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
     t,
     db,
     data,
-    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(db, data, key) },
+    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(t, db, data, key) },
     do_wait=do_wait,
     segment_bytes=segment_bytes,
   )

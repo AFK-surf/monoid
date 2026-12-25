@@ -1847,6 +1847,35 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         Option::None => false
       }
     })
+    // (a press on it that nothing it holds takes, its padding round its words' row too, is its field's, the cursor put in
+    // it, and never the messages' under it (a drag from its edge picked their words); one on what waits to go over that
+    // row is that one's. Taken by what lies under all it holds, not the box itself: what is drawn small in it (send)
+    // reaches from round it as far as its press's room holds (reach.mbt's `cut` is only by what holds it). A press on
+    // that backdrop is the field's own (@ui.field_backdrop): a tap its caret and its menu to paste, a long press its
+    // 粘贴, the secondary button its editing menu.)
+    // (with what stands between ＋ and send (a station choice, as tall as a row's press room, past the row's foot):
+    // the box's own, under all it holds, as nothing it holds overlaps it; none while it is locked)
+    if spec.tools is Option::None {
+      box.box(fn(under) {
+        under
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+        .takes(fn(w, h, _) {
+          let dy = morph_dy(under)
+          if dy <= 0.0 {
+            [(0.0, 0.0, w, h)]
+          } else if dy < h {
+            [(0.0, dy, w, h - dy)]
+          } else {
+            []
+          }
+        })
+        |> ignore
+        ui::field_backdrop(under, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
+      }, loc="src/sfpages/composer_node.pion@stillfail")
+      |> ignore
+    } else {
+      ui::field_backdrop(box, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
+    }
     // (what waits to go over its words: its quotes, its files)
     composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)
@@ -1892,35 +1921,6 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
       .in_use(.By(fn() { !sfbase::speech_holds(w.key) }))
       |> ignore
-      // (a press on its words' row beside its field is its field's, the cursor put in it; one on what waits to go over
-      // it is that one's, as the old composer's cards took theirs, never the field's. Taken by what lies under the row,
-      // not the row itself: what is drawn small on it (send) reached from round it as far as its press's room holds,
-      // over the row's own, as the old composer's (reach.mbt's `cut` is only by what holds it). A press on that backdrop
-      // is the field's own (@ui.field_backdrop): a tap its caret and its menu to paste, a long press its 粘贴, the
-      // secondary button its editing menu.)
-      // (with what stands between ＋ and send (a station choice, as tall as a row's press room, past the row's foot):
-      // the box's own, under all it holds, as nothing it holds overlaps it; none while it is locked)
-      if spec.tools is Option::None {
-        line.box(fn(under) {
-          under
-          .over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
-          .takes(fn(w, h, _) {
-            let dy = morph_dy(under)
-            if dy <= 0.0 {
-              [(0.0, 0.0, w, h)]
-            } else if dy < h {
-              [(0.0, dy, w, h - dy)]
-            } else {
-              []
-            }
-          })
-          |> ignore
-          ui::field_backdrop(under, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
-        }, loc="src/sfpages/composer_node.pion@stillfail")
-        |> ignore
-      } else {
-        ui::field_backdrop(box, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
-      }
       let line_gap = 1.0
       line
       .row(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")

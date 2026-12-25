@@ -19,7 +19,9 @@ fn close_parallel(w : World, root : String, slow_s3 : Bool) -> Unit {
   let slow_keeper = root + "/slow-keeper"
   let peers = if slow_s3 { [CL_P2] } else { [CL_P1,CL_P2] }
   let stations = if slow_s3 { "\"" + CL_P2 + "\"" } else { "\"" + CL_P1 + "\",\"" + CL_P2 + "\"" }
-  let config = fn(s3 : String) -> String { "{\"backup\":{\"stations\":[" + stations + "]" + s3 + "}}" }
+  let config = fn(s3 : String) -> String {
+    "{\"backup\":{\"stations\":[" + stations + "]" + s3 + "},\"workspaceBackups\":{\"owners\":{\"test\":\"" + CL_HOME + "\"}}}"
+  }
   debug_assert(station_sys::write_file_atomic(root+"/config.json",config("").to_bytes()), "configure the keepers")
   let target = if slow_s3 {
     ",\"s3\":[{\"id\":\"test\",\"name\":\"Test\",\"endpoint\":\"http://127.0.0.1:9\",\"bucket\":\"synthetic\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CL_ORIGIN + "\"}]"
