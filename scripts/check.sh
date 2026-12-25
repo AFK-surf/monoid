@@ -606,6 +606,12 @@ if part ts; then
     prep station deps station
     step "what the core asks of a station's changed rows" after station node --test pion/client-core/test/parity-b6c1-sync.test.mjs
   fi
+  if touches '^pion/app/scripts/(bench-android|test_bench_android)\.py$'; then
+    step "Android bench script's own test" python3 pion/app/scripts/test_bench_android.py
+  fi
+  if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
+    step "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
+  fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi

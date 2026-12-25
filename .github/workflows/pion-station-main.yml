@@ -1054,6 +1054,8 @@ jobs:
             station/assets
             station/native
             station/src/ops
+            station/src/secret-run/seal.ts
+            station/src/vault/crypto.ts
             station/test/archive-rs
             station/test/front-wire-golden.json
             station/test/replica-patch-golden.json
@@ -1443,6 +1445,9 @@ jobs:
             fi
             if [ "$rc_vr" -eq 0 ]; then
               bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$vault_bin" "$f6_dir" feature6 2>&1 | sed -u 's/^/[vault-f6] /' || rc_vr=$?
+            fi
+            if [ "$rc_vr" -eq 0 ]; then
+              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} python3 pion/station-host/host_vault/tests/contract.py "$vault_bin" 2>&1 | sed -u 's/^/[vault-contract] /' || rc_vr=$?
             fi
             rm -f "$vault_bin" "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
             rm -rf "$f6_dir"
