@@ -68,6 +68,7 @@ fn replace_idle(w : World, s : State, upgrade : Bool) -> Bool {
   s.restart = never
   forget(s.c.run + "handoff-failed")
   let e = station(w, s.c, "run")
+  if e.kind == "none" && give_back(s) { return true }
   if e.kind == "" || e.kind == "none" {
     failure(w, s, "cannot run stillfail-station-pion after update")
     enter_self_heal(w, s, now())

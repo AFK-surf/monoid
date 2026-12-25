@@ -147,7 +147,7 @@ fn engine_notice(choice : Result[String, String], strict : Bool) -> Result[Strin
   }
 }
 
-fn retired_notice(name : String) -> String { "the station engine \"" + name + "\" is retired; starting Pion" }
+fn retired_notice(name : String) -> String { "the setting that picks the station engine \"" + name + "\" no longer does anything; starting Pion" }
 
 fn strict_engine(w : World) -> Bool {
   let strict = ascii_lower(env(w, "STATION_ENGINE_STRICT", "").trim())

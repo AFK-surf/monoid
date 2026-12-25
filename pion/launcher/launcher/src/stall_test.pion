@@ -207,6 +207,12 @@ test "the engine's words say what runs, why, and when that ends" {
   debug_assert(in_words(1L, true) == "1 min" && in_words(minutes(119), false) == "119 分钟" && in_words(minutes(121), true) == "3 h", "times")
 }
 
+test "a retired engine still picked is said to do nothing, in one line" {
+  debug_assert(setting_words(Ok("node"), false).contains("选了 Node 引擎") && setting_words(Ok("node"), false).contains("这个选项已经不起作用了"), "Node")
+  debug_assert(setting_words(Ok("moonbit"), true).contains("set to MoonBit") && setting_words(Ok("moonbit"), true).contains("no longer does anything"), "MoonBit, English")
+  for choice in [Ok("pion"), Ok("a private word"), Err("could not read")] { debug_assert(setting_words(choice, false) == "", "nothing to say") }
+}
+
 test "the last good Pion crashing after stalls keeps when the release's Pion is tried again" (w : World) {
   let s = stall_state(w, "prev-crash")
   let a = pion_child(101, "pion", "2")

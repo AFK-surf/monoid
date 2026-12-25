@@ -665,6 +665,47 @@ fn a_launcher_in_the_release_that_cannot_take_a_running_one_over_is_not_run() {
     assert!(station.wait().success());
 }
 
+/// The release's launcher says what it was started with, then runs the built one.
+fn noted_launcher(station: &Station, ran: &Path) {
+    release_launcher(station, &format!("[ \"$1\" = handoff-version ] || echo \"$@\" >> '{}'\nexec \"$BUILT\" \"$@\"\n", ran.display()));
+}
+
+#[test]
+fn a_station_that_ends_on_a_release_with_another_launcher_is_started_by_that_one() {
+    let mut station = Station::new("giveback");
+    station.start("backoff=10");
+    let first = station.up();
+    let old = station.started()[0];
+    // The installer put the release before back (its new one failed), whose launcher this one took the place of.
+    let ran = station.dir.join("ran");
+    noted_launcher(&station, &ran);
+    assert!(old > 1);
+    // SAFETY: a signal to the stand-in this test's launcher started.
+    assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
+    let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
+    assert_eq!(again["pid"], station.pid(), "the same process");
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), station.run_args().join(" ") + "\n");
+    assert_eq!(station.started().len(), 2, "{:?}", station.log());
+    // It holds the lock and hears its signals.
+    let held = output(station.command("").args(station.run_args()));
+    assert_eq!(held.status.code(), Some(3));
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+#[test]
+fn an_idle_launcher_gives_a_release_without_a_pion_to_its_own_launcher() {
+    let mut station = Station::new_no_node("giveidle");
+    station.start("heal_backoff=3600000,heal_retry=3600000,heal_retry_max=3600000");
+    until("no engine to run", || station.file("launcher-events.jsonl").filter(|e| e.contains("engine_self_heal_waiting")));
+    let ran = station.dir.join("ran");
+    release_launcher(&station, &format!("[ \"$1\" = handoff-version ] || echo \"$@\" >> '{}'\nexit 0\n", ran.display()));
+    station.signal(libc::SIGUSR2);
+    assert!(station.wait().success(), "it became the release's launcher, which ended");
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), station.run_args().join(" ") + "\n");
+    assert!(station.file("handoff-failed").is_none());
+}
+
 #[test]
 #[ignore = "side: no gap on real ports while real processes hand over is a matter of real timing"]
 fn sigusr2_hands_over_to_a_new_node_with_no_gap_on_the_ports() {
@@ -2005,7 +2046,7 @@ fn stop_and_forget(station: &mut Station) {
 fn the_release_s_pion_runs_whatever_engine_is_named() {
     let mut station = Station::new("named-engine");
     install_pion_station(&station, "0.1.0", false);
-    let retired = |name: &str| format!("the station engine \"{name}\" is retired; starting Pion");
+    let retired = |name: &str| format!("the setting that picks the station engine \"{name}\" no longer does anything; starting Pion");
     for (n, (config, named, said)) in [
         (Some(r#"{"http":{"port":0}}"#), "", String::new()),
         (Some(r#"{"http":{"port":0},"engine":"node"}"#), "", retired("node")),

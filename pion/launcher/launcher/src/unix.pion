@@ -333,6 +333,13 @@ fn passthrough(list : Ptr) -> Int {
   -1
 }
 
+// This process goes on as the release's launcher: none need watch it, as in a container.
+fn start_release(s : State) -> Unit {
+  let list = argv(own_args(s, release_launcher(s.c)))
+  let _ = passthrough(list)
+  ptr_free(list)
+}
+
 let updater_file : String = "stillfail-updater"
 let installer_ext : String = ".sh"
 extern "C" fn installer_env(path : Ptr, dir : Ptr, environment : Ptr) -> Int = "sf_install_env"

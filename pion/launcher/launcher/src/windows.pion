@@ -130,7 +130,7 @@ fn recover_lock(s : State) -> Unit {
 fn renew_windows(w : World, s : State) -> Unit {
   let a = s.current
   if env_get(w,"STILLFAIL_LAUNCHER_FOLLOWED").is_none() || !a.taken || a.fd <= 2 || a.outgoing != "" { return }
-  let release = s.c.app + "/mesh/target/release/stillfail-station.exe"
+  let release = release_launcher(s.c)
   let hash = cstr_to_str(image(release.as_cstr()))
   if hash == "" || hash == s.own { return }
   let (_, version) = probe([release,"handoff-version"], 20000, false)
@@ -143,14 +143,7 @@ fn renew_windows(w : World, s : State) -> Unit {
   ptr_free(buf)
   if n < 0 || s.stopping || a.ending || a.outgoing != "" { return }
   let name = renew_name(pid())
-  let args = [release]
-  let mut i = 1
-  while i < s.c.raw.length() {
-    if s.c.raw[i] == "--resume" { i = i + 2 } else {
-      args.push(s.c.raw[i])
-      i = i + 1
-    }
-  }
+  let args = own_args(s, release)
   args.push("--resume")
   args.push(name)
   let list = argv(args)
@@ -243,6 +236,9 @@ fn run(w : World, c : Config, port : Int, named : Bool, own : Bool, parent : Boo
   ptr_free(buf)
   result
 }
+
+// The scheduled task starts the release's launcher after this one's failure.
+fn start_release(_s : State) -> Unit { () }
 
 let updater_file : String = "stillfail-updater.exe"
 let installer_ext : String = ".ps1"

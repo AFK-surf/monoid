@@ -472,6 +472,25 @@ fn windows_new_pion_that_exits_before_it_took_over_is_said_failed_and_the_releas
 }
 
 #[test]
+fn windows_a_release_put_back_with_another_launcher_is_left_to_that_one() {
+    let mut s = Station::empty("give-back");
+    s.pion_release(16817);
+    std::fs::write(s.data.join("exit-ready-16818"), "1").unwrap();
+    let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,rollback=3000");
+    s.await_pion_serving("the first release serving", pid, "0.1.16817");
+    s.pion_update(pid);
+    s.await_handoff_failed();
+    // The release before goes back, and its launcher is not the one running.
+    std::fs::rename(&s.app, s.dir.join("app.failed")).unwrap();
+    s.pion_release_with(16817, b"the launcher before");
+    // The scheduled task starts that one after a failure.
+    let status = s.wrapper.as_mut().unwrap().wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{}", s.file("stillfail.log"));
+    assert_eq!(s.file("starts"), "16817\n16818\n", "this launcher starts it no station");
+    assert!(s.file("stillfail.log").contains("the release has another launcher"), "{}", s.file("stillfail.log"));
+}
+
+#[test]
 fn windows_default_pion_dual_slot_fallback_without_node() {
     let mut s = Station::upgraded("dual-slot");
     let pid = s.start_pion();
@@ -544,7 +563,7 @@ fn windows_a_breaker_latched_at_node_heals_itself() {
     assert_eq!(s.events().iter().filter(|e| e["kind"] == "engine_self_heal_waiting").count(), 2, "it waited first");
     assert_eq!(s.file("starts"), format!("{starts}16818\n"), "one try");
     assert!(!s.data.join(BREAKER).try_exists().unwrap());
-    assert!(s.file("stillfail.log").contains("the station engine \"node\" is retired; starting Pion"));
+    assert!(s.file("stillfail.log").contains("the setting that picks the station engine \"node\" no longer does anything; starting Pion"));
     s.stop_pion();
 }
 

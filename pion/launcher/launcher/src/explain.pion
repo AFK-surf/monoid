@@ -50,13 +50,28 @@ fn explained(said : json::JsonValue, record : json::JsonValue, trips : Int, wall
   out.join("\n")
 }
 
+// For a machine whose person picked a retired engine: that choice is why they look here.
+fn setting_words(choice : Result[String, String], english : Bool) -> String {
+  let name = match choice {
+    Ok("node") => "Node"
+    Ok("moonbit") => "MoonBit"
+    _ => return ""
+  }
+  if english {
+    "\nThe engine is set to " + name + " here (\"engine\" in config.json, or STILLFAIL_STATION_ENGINE). That setting no longer does anything: the station always runs Pion. You can remove it."
+  } else {
+    "\n这台机器上选了 " + name + " 引擎（config.json 里的 \"engine\"，或环境变量 STILLFAIL_STATION_ENGINE）。这个选项已经不起作用了：station 只用 Pion 版。可以把它删掉。"
+  }
+}
+
 fn explain(w : World, c : Config) -> String {
   let lang = ascii_lower(str(parse(read(w, config_file(w, c))), "language").trim())
+  let english = lang != "" && !lang.starts_with("zh")
   explained(
     parse(read(w, c.run + "station.json")),
     breaker(read(w, c.run + "engine-circuit-breaker.json")),
     num(parse(read(w, stalls_file(c))), "trips"),
     clock_now_ms(w),
-    lang != "" && !lang.starts_with("zh")
-  )
+    english
+  ) + setting_words(engine_choice(w, c), english)
 }

@@ -302,7 +302,7 @@ fn serve(w : World, s : State, buf : Ptr) -> Int {
       if !s.stopping && s.checking.id == 0 && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && !s.cold {
         if t >= s.restart {
           s.restart = never
-          launch(w, s, false)
+          if !give_back(s) { launch(w, s, false) }
         } else { heal_tick(w, s, t) }
       }
     }
@@ -310,7 +310,34 @@ fn serve(w : World, s : State, buf : Ptr) -> Int {
     poll_until(w, s)
   }
   finish_platform(s)
+  if s.giving { start_release(s) }
   s.exit
+}
+
+fn own_args(s : State, path : String) -> Array[String] {
+  let args = [path]
+  let mut i = 1
+  while i < s.c.raw.length() {
+    if s.c.raw[i] == "--resume" { i = i + 2 } else {
+      args.push(s.c.raw[i])
+      i = i + 1
+    }
+  }
+  args
+}
+
+fn release_launcher(c : Config) -> String { c.app + "/mesh/target/release/stillfail-station" + (if win { ".exe" } else { "" }) }
+
+// With no station running, a release is started by its own launcher. An update that failed after this launcher took the
+// old one's place leaves it with the release before: that one may have Node alone, which this launcher does not start,
+// or a Pion from before it was the station.
+fn give_back(s : State) -> Bool {
+  let theirs = cstr_to_str(image(release_launcher(s.c).as_cstr()))
+  if s.stopping || s.own == "" || theirs == "" || theirs == s.own { return false }
+  info("the release has another launcher; this one ends for it to start the station")
+  s.giving = true
+  stop(s, now(), 1)
+  true
 }
 
 struct Abandoned {
@@ -383,6 +410,7 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     relink_delay : tm.backoff,
     switch : false,
     renew : false,
+    giving : false,
     stalls : [],
     stall_identity : "",
     stall_trips : -1,

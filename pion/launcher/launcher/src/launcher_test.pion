@@ -352,8 +352,8 @@ test "a retired or unknown engine name is said and passed over, only an unreadab
   }
   for strict in [false, true] {
     debug_assert(of(Ok("pion"), strict) == "", "Pion")
-    debug_assert(of(Ok("node"), strict) == "the station engine \"node\" is retired; starting Pion", "Node")
-    debug_assert(of(Ok("moonbit"), strict) == "the station engine \"moonbit\" is retired; starting Pion", "MoonBit")
+    debug_assert(of(Ok("node"), strict) == "the setting that picks the station engine \"node\" no longer does anything; starting Pion", "Node")
+    debug_assert(of(Ok("moonbit"), strict) == "the setting that picks the station engine \"moonbit\" no longer does anything; starting Pion", "MoonBit")
   }
   debug_assert(of(Ok("secret"), false) == "unknown station engine; starting Pion", "unknown")
   debug_assert(of(Ok("secret"), true) == "refused: unknown station engine", "unknown, strict")

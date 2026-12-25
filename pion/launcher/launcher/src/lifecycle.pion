@@ -112,6 +112,8 @@ struct State {
   mut relink_delay : Int64
   mut switch : Bool
   mut renew : Bool
+  // Ending for the release's own launcher to start (`give_back`).
+  mut giving : Bool
   mut stalls : Array[Int64]
   mut stall_identity : String
   mut stall_trips : Int

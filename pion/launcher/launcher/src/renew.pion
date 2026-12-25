@@ -17,7 +17,7 @@ fn resume_state(s : State) -> String {
 }
 
 fn renew(w : World, s : State) -> Unit {
-  let path = s.c.app + "/mesh/target/release/stillfail-station"
+  let path = release_launcher(s.c)
   let other = cstr_to_str(image(path.as_cstr()))
   if other == "" || other == s.own || s.current.fd <= 2 { return }
   let (_, reply) = probe([path, "handoff-version"], 10000, false)
@@ -25,14 +25,7 @@ fn renew(w : World, s : State) -> Unit {
     io_eprintln(w, "the release's launcher cannot take this one's place")
     return
   }
-  let args = [path]
-  let mut i = 1
-  while i < s.c.raw.length() {
-    if s.c.raw[i] == "--resume" { i = i + 2 } else {
-      args.push(s.c.raw[i])
-      i = i + 1
-    }
-  }
+  let args = own_args(s, path)
   args.push("--resume")
   args.push(resume_state(s))
   let list = argv(args)
