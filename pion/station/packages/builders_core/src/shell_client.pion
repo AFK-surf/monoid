@@ -567,6 +567,107 @@ pub fn ShellClient::shell_sync_json(
   answer
 }
 
+/// Fast in-process `fs.stat` (follows symlinks), bypassing JSON round-trips when `host_shim::world()` is set.
+pub fn ShellClient::fs_stat_fast(self : ShellClient, path : String) -> Result[Option[String], ShellError] {
+  if self.stops_sync && (self.stopped)() { return Err(shell_error("station stopping")) }
+  match host_shim::fs_stat_local(path, follow=true, tell=self.tells) {
+    Some(Ok(v)) => return Ok(v)
+    Some(Err(msg)) => {
+      if self.tells { self.note_unread() }
+      return Err(shell_error(msg))
+    }
+    None => ()
+  }
+  match self.shell_sync_json("fs.stat", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(base_codec::Json::Str(kind)) => Ok(Some(kind))
+    Ok(_) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Fast in-process `fs.readdir` (names only), bypassing JSON round-trips when `host_shim::world()` is set.
+pub fn ShellClient::fs_readdir_fast(self : ShellClient, path : String) -> Result[Option[Array[String]], ShellError] {
+  if self.stops_sync && (self.stopped)() { return Err(shell_error("station stopping")) }
+  match host_shim::fs_readdir_local(path, tell=self.tells) {
+    Some(Ok(v)) => return Ok(v)
+    Some(Err(msg)) => {
+      if self.tells { self.note_unread() }
+      return Err(shell_error(msg))
+    }
+    None => ()
+  }
+  match self.shell_sync_json("fs.readdir", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(base_codec::Json::Arr(names)) => {
+      let out : Array[String] = []
+      for i in 0..<names.length() {
+        match names[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+      }
+      Ok(Some(out))
+    }
+    Ok(_) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Fast in-process `fs.readdir` with entry kinds (`types: true`), bypassing JSON round-trips when `host_shim::world()` is set.
+pub fn ShellClient::fs_readdir_typed_fast(self : ShellClient, path : String) -> Result[Option[Array[(String, String)]], ShellError] {
+  if self.stops_sync && (self.stopped)() { return Err(shell_error("station stopping")) }
+  match host_shim::fs_readdir_typed_local(path, tell=self.tells) {
+    Some(Ok(v)) => return Ok(v)
+    Some(Err(msg)) => {
+      if self.tells { self.note_unread() }
+      return Err(shell_error(msg))
+    }
+    None => ()
+  }
+  let args = base_codec::json_obj([
+    ("path", base_codec::json_str(path)),
+    ("types", base_codec::json_bool(true)),
+  ])
+  match self.shell_sync_json("fs.readdir", args) {
+    Ok(base_codec::Json::Arr(entries)) => {
+      let out : Array[(String, String)] = []
+      for i in 0..<entries.length() {
+        match entries[i] {
+          base_codec::Json::Arr(pair) => {
+            if pair.length() == 2 {
+              match (pair[0], pair[1]) {
+                (base_codec::Json::Str(name), base_codec::Json::Str(kind)) => out.push((name, kind))
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Ok(Some(out))
+    }
+    Ok(_) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Fast in-process `fs.realpath`, bypassing JSON round-trips when `host_shim::world()` is set.
+pub fn ShellClient::fs_realpath_fast(self : ShellClient, path : String) -> Result[Option[String], ShellError] {
+  if self.stops_sync && (self.stopped)() { return Err(shell_error("station stopping")) }
+  match host_shim::fs_realpath_local(path, tell=self.tells) {
+    Some(Ok(v)) => return Ok(v)
+    Some(Err(msg)) => {
+      if self.tells { self.note_unread() }
+      return Err(shell_error(msg))
+    }
+    None => ()
+  }
+  match self.shell_sync_json("fs.realpath", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(base_codec::Json::Str(s)) => Ok(Some(s))
+    Ok(_) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 // The looks at a transcript's directories and files, which answer null for whatever they could not read.
 fn told_why(op : String, args : base_codec::Json) -> base_codec::Json {
   let looks = op == "fs.stat" || op == "fs.meta" || op == "fs.readdir" || op == "fs.realpath" || op == "fs.bytes"
