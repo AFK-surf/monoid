@@ -52,16 +52,30 @@ export class ErrorGate {
     this.kept = kept;
   }
 
-  /// The summary to send, or null: empty, or the same sent within the window.
-  pass(source: string, message: string, now: number): string | null {
+  /// The summary to send if `(source, message)` is outside the suppression window at `now`, without recording it.
+  peek(source: string, message: string, now: number): string | null {
     const summary = errorSummary(message);
     if (summary === "") return null;
     const key = `${source}\u0000${summary}`;
     const was = this.#at.get(key);
-    if (was !== undefined && now - was < this.windowMs) return null;
+    if (was !== undefined && Number.isFinite(now) && now >= was && now - was < this.windowMs) return null;
+    return summary;
+  }
+
+  /// Records `(source, summary)` as delivered at `now`, evicting the oldest entries past `kept`.
+  record(source: string, summary: string, now: number): void {
+    if (summary === "" || !Number.isFinite(now)) return;
+    const key = `${source}\u0000${summary}`;
     this.#at.delete(key);
     this.#at.set(key, now);
     while (this.#at.size > this.kept) this.#at.delete(this.#at.keys().next().value as string);
+  }
+
+  /// The summary to send, or null: empty, or the same sent within the window.
+  pass(source: string, message: string, now: number): string | null {
+    const summary = this.peek(source, message, now);
+    if (summary === null) return null;
+    this.record(source, summary, now);
     return summary;
   }
 
@@ -72,11 +86,24 @@ export class ErrorGate {
 
 /// An error's text as `name: message`, or what was thrown said as it is.
 export function thrownText(thrown: unknown): string {
-  if (thrown && typeof thrown === "object" && typeof (thrown as { message?: unknown }).message === "string") {
-    const name = (thrown as { name?: unknown }).name;
-    return `${typeof name === "string" ? name : "Error"}: ${(thrown as { message: string }).message}`;
+  if (thrown === undefined || thrown === null) return "";
+  try {
+    if (typeof thrown === "object") {
+      const message = (thrown as { message?: unknown }).message;
+      if (typeof message === "string") {
+        const rawName = (thrown as { name?: unknown }).name;
+        const name = typeof rawName === "string" && rawName.trim() !== "" ? rawName.trim() : "Error";
+        return `${name}: ${message}`;
+      }
+    }
+    return String(thrown);
+  } catch {
+    try {
+      return Object.prototype.toString.call(thrown);
+    } catch {
+      return "";
+    }
   }
-  return thrown === undefined || thrown === null ? "" : String(thrown);
 }
 
 /// The source of the app's Wasm instance ending (`invar:fatal`, Invar's `web/pion_host_bridge.mjs`: a trap, a Pion
@@ -86,7 +113,13 @@ export const WEB_FATAL = "web_fatal";
 /// What an `invar:fatal` event says of what ended the instance (its `detail.error`), or null for the browser's noise
 /// or nothing said.
 export function fatalText(event: Event): string | null {
-  const text = thrownText((event as CustomEvent<{ error?: unknown } | null | undefined>).detail?.error);
+  let error: unknown;
+  try {
+    error = (event as CustomEvent<{ error?: unknown } | null | undefined> | null | undefined)?.detail?.error;
+  } catch {
+    return null;
+  }
+  const text = thrownText(error);
   return text === "" || isNoise(text) ? null : text;
 }
 
@@ -107,11 +140,19 @@ export class ClientErrors {
 
   report(post: ErrorPost, source: string, message: string): void {
     if (post === null) {
-      if (source === WEB_FATAL && message !== "") this.#fatal = message;
+      if (source === WEB_FATAL && errorSummary(message) !== "") this.#fatal = message;
       return;
     }
-    const summary = this.#gate.pass(source, message, this.#now());
-    if (summary !== null) post(source, summary);
+    const now = this.#now();
+    const summary = this.#gate.peek(source, message, now);
+    if (summary === null) return;
+    try {
+      post(source, summary);
+    } catch {
+      if (source === WEB_FATAL) this.#fatal = message;
+      return;
+    }
+    this.#gate.record(source, summary, now);
   }
 
   /// The fatal kept while no worker ran, sent now there is one.
