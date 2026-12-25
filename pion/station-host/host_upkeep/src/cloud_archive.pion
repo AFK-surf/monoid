@@ -44,7 +44,8 @@ let CLOUD_EVICT_WAIT_MS : Int64 = 120000L
 /// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; soft bounds: the conversation that reaches
 /// one is in the batch): a workspace's conversations of a round go in as many batches as they need. A commit writes most
 /// of the catalog's pages, whatever it holds: one every 8 MiB took more time than the archives did. So a batch goes on
-/// past that for `CLOUD_SEAL_STEP_MS`, as the live copy's does, to `CLOUD_SEAL_BATCH_MOST`.
+/// past that for `CLOUD_SEAL_STEP_MS`, as the live copy's does, to `CLOUD_SEAL_BATCH_MOST`, or to `LIVE_STEP_STAGED` of
+/// small files: they are sent only as it ends, which its time does not see.
 let CLOUD_SEAL_BATCH_BYTES : Int64 = 8388608L
 let CLOUD_SEAL_BATCH_MOST : Int64 = 67108864L
 let CLOUD_SEAL_STEP_MS : Int64 = 60000L
