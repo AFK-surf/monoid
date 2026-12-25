@@ -921,6 +921,10 @@ pub fn ActorsGen::take_wait_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if is_some(a.waiting) || is_some(a.turn) {
+    // (one that ran out while its chat was held, `fire_wait_now_k`: gone on with now)
+    if !is_some(a.turn) && a.waiting_until <= self.gen.counters.now {
+      self.wait_ms(a, a.waiting_seconds, 0.0)
+    }
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -3311,6 +3315,9 @@ pub fn ActorsGen::called_k(
                               self.start_kept_retry_k(a, r, tk)
                               return
                             }
+                            // (a person asks for it: what is held with a turn given up on is given too, as 重试 does)
+                            a.held_handed = None
+                            a.held_read = false
                             if has_p {
                               self.pump_k(a, -1, tk)
                               return
@@ -3610,6 +3617,10 @@ pub fn ActorsGen::called_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
         if is_some(a.refill) || is_some(a.turn) {
+          // (one that came while its chat was held: gone on with now)
+          if !is_some(a.turn) && a.refill_at <= self.gen.counters.now {
+            self.await_refill(a, self.gen.counters.now)
+          }
           tk(effect::Exit::Succeeded(()))
           return
         }
