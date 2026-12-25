@@ -342,6 +342,12 @@ fn http_builder_with_idle(tls: &rustls::ClientConfig, follow: bool, idle_timeout
         .redirect(if follow { reqwest::redirect::Policy::limited(10) } else { reqwest::redirect::Policy::none() })
 }
 
+/// The client of requests to a cloud entry (`EntryResolver`), or to an address its caller checked (a plugin's request):
+/// never through a proxy the environment names (`HTTPS_PROXY`), which would dial an address of its own choosing.
+pub(crate) fn entry_http_client(tls: &rustls::ClientConfig, follow: bool, host: String, port: u16) -> Result<reqwest::Client, String> {
+    http_builder(tls, follow).no_proxy().dns_resolver(Arc::new(EntryResolver { host, port })).build().map_err(http_error)
+}
+
 fn custom_http_client(
     default_tls: &rustls::ClientConfig,
     follow: bool,
@@ -1537,7 +1543,7 @@ impl Inner {
                     match entries.get(&(host.clone(), port, follow)) {
                         Some(c) => c.clone(),
                         None => {
-                            let c = http_builder(&self.tls, follow).dns_resolver(Arc::new(EntryResolver { host: host.clone(), port })).build().map_err(http_error)?;
+                            let c = entry_http_client(&self.tls, follow, host.clone(), port)?;
                             entries.insert((host, port, follow), c.clone());
                             c
                         }

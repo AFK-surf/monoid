@@ -12,9 +12,9 @@
 // of account, workspace, plugin and key, and where the store has nowhere safe to keep them (a Linux desktop without a
 // keyring, whose store is a file) in memory alone till the app ends: never in the clear on disk. Neither the plugin nor
 // the app is ever told one, and an answer echoing one is withheld. A record says what it was made for (`pvn_binding`:
-// the client's id, the addresses, the hosts it goes to) and which addresses the plugin could reach (`reach`), so a plugin
-// updated keeps its sign-in, and one that changed where the token goes, or reaches further than the person signed in to,
-// has none (`PvnRec.made_for`). Which records there are is one document of ordinary storage (`pvn_doc_key`: names, whose, no
+// the client's id, the addresses, the hosts it goes to), which addresses the plugin could reach (`reach`) and what the
+// person was asked to let it do (`scopes`), so a plugin updated keeps its sign-in, and one that changed where the token
+// goes, reaches further or asks for more than the person signed in to, has none (`PvnRec.made_for`). Which records there are is one document of ordinary storage (`pvn_doc_key`: names, whose, no
 // token), written before a token is kept and marked before one is deleted, so a deletion a stop cut short is done the
 // next time. Every read and write of the two goes one at a time (`turn`).
 //
@@ -46,6 +46,9 @@ let pvn_early_ms : Int64 = 60000L
 /// The least time between two asks whether the person entered the code (RFC 8628's own), and what `slow_down` adds.
 let pvn_poll_least_s : Int64 = 5L
 
+/// The most between two of them, whatever the service says: a sign-in holds one of `pvn_flows_most` places.
+let pvn_poll_most_s : Int64 = 60L
+
 /// The longest a sign-in stays open, whatever the service says.
 let pvn_flow_most_ms : Int64 = 1800000L
 
@@ -63,14 +66,14 @@ struct PvnEnv {
   random : (Int) -> Bytes
 }
 
-/// A sign-in's record as the document lists it: whose, its name in the store, the registry's epoch it was made at, and
-/// whether it is let go of (`gone`: its token deleted, or owed to be).
+/// A sign-in's record as the document lists it: whose, its name in the store, the registry's epoch as it was last
+/// written (an older registry's word on the plugin is not taken: `forget_unlisted`), and whether it is let go of (`gone`: its token deleted, or owed to be).
 struct PvnEntry {
   account : String
   ws : String
   plugin : String
   name : String
-  epoch : Int64
+  mut epoch : Int64
   mut gone : Bool
 }
 
@@ -84,6 +87,8 @@ struct PvnRec {
   binding : String
   /// The addresses its plugin could reach as the person signed in (`http.outbound`, cut to its grants).
   reach : Array[String]
+  /// The scopes the person was asked for.
+  scopes : Array[String]
   spec : proto::SigninSpec
   mut access : String
   mut refresh : String
@@ -389,6 +394,17 @@ fn pvn_entry(es : Array[PvnEntry], name : String) -> Option[PvnEntry] {
   None
 }
 
+/// `name` written at `epoch`: whether the list says so only now.
+fn pvn_entry_at(es : Array[PvnEntry], name : String, epoch : Int64) -> Bool {
+  match pvn_entry(es, name) {
+    Some(e) if e.epoch < epoch => {
+      e.epoch = epoch
+      true
+    }
+    _ => false
+  }
+}
+
 /// Every record `which` names let go of: marked first, then deleted. An error where neither could be done.
 fn PvnHost::drop_k(self : PvnHost, which : (PvnEntry) -> Bool, k : (Result[Unit, String]) -> Unit) -> Unit {
   self.entries_k(fn(r) {
@@ -489,8 +505,14 @@ fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest,
   })
 }
 
-/// Whether it was made for what the plugin asks of `key` now, by a plugin that reached all that this one does.
+/// Whether it was made for what the plugin asks of `key` now, by a plugin that reached all that this one does and asked
+/// for every scope it asks for.
 fn PvnRec::made_for(self : PvnRec, m : proto::Manifest, key : String, spec : proto::SigninSpec) -> Bool {
+  for x in spec.scopes {
+    if !self.scopes.contains(x) {
+      return false
+    }
+  }
   self.binding == pvn_binding(m, key, spec) && proto::outbound_within(m.capabilities.http.outbound, self.reach)
 }
 
@@ -510,13 +532,13 @@ fn pvn_rec_of(text : String, ask : sync::PluginNetAsk, name : String, spec : pro
   if pvn_int(j, "v") != Some(1L) {
     return None
   }
-  let reach = match pvn_strs(j, "reach") {
-    Some(r) => r
-    None => return None
+  let (reach, scopes) = match (pvn_strs(j, "reach"), pvn_strs(j, "scopes")) {
+    (Some(r), Some(s)) => (r, s)
+    _ => return None
   }
   match (pvn_str(j, "for"), pvn_str(j, "access"), pvn_str(j, "refresh"), pvn_int(j, "accessUntil"), pvn_int(j, "refreshUntil")) {
     (Some(binding), Some(access), Some(refresh), Some(access_until), Some(refresh_until)) if access.length() > 0 =>
-    Some(pvn_rec(ask, name, binding, reach, spec, PvnTokens::{ access, refresh, access_until, refresh_until }, "device"))
+    Some(pvn_rec(ask, name, binding, reach, scopes, spec, PvnTokens::{ access, refresh, access_until, refresh_until }, "device"))
     _ => None
   }
 }
@@ -529,7 +551,7 @@ struct PvnTokens {
   refresh_until : Int64
 }
 
-fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, reach : Array[String], spec : proto::SigninSpec, t : PvnTokens, kept : String) -> PvnRec {
+fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, reach : Array[String], scopes : Array[String], spec : proto::SigninSpec, t : PvnTokens, kept : String) -> PvnRec {
   let rec = PvnRec::{
     account: ask.account,
     ws: ask.ws,
@@ -538,6 +560,7 @@ fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, reach : Ar
     epoch: ask.epoch,
     binding,
     reach,
+    scopes,
     spec,
     access: "",
     refresh: "",
@@ -586,7 +609,13 @@ fn PvnHost::save_k(self : PvnHost, rec : PvnRec, k : () -> Unit) -> Unit {
         return end("")
       }
       match pvn_entry(es, rec.name) {
-        Some(e) if !e.gone => self.save_token_k(rec, es, end)
+        // (signed in anew, or the plugin updated: the epoch of now, written before the token is)
+        Some(e) if !e.gone =>
+        if pvn_entry_at(es, rec.name, rec.epoch) {
+          self.entries_write_k(es, fn(_w) { self.save_token_k(rec, es, end) })
+        } else {
+          self.save_token_k(rec, es, end)
+        }
         Some(_) =>
         // (one owed a deletion that would not go: a stop now would delete the new one in its place)
         end("run")
@@ -612,14 +641,18 @@ fn PvnHost::save_token_k(self : PvnHost, rec : PvnRec, es : Array[PvnEntry], end
   if rec.gone {
     return end("")
   }
-  let reach : Array[base_codec::Json] = []
-  for t in rec.reach {
-    reach.push(base_codec::json_str(t))
+  let strs = fn(xs : Array[String]) {
+    let out : Array[base_codec::Json] = []
+    for x in xs {
+      out.push(base_codec::json_str(x))
+    }
+    base_codec::Json::Arr(out)
   }
   let doc = base_codec::json_obj([
     ("v", base_codec::json_int(1)),
     ("for", base_codec::json_str(rec.binding)),
-    ("reach", base_codec::Json::Arr(reach)),
+    ("reach", strs(rec.reach)),
+    ("scopes", strs(rec.scopes)),
     ("access", base_codec::json_str(rec.access)),
     ("refresh", base_codec::json_str(rec.refresh)),
     ("accessUntil", base_codec::json_int64(rec.access_until)),
@@ -881,6 +914,7 @@ fn pvn_header(name : String, value : String) -> proto::Header {
 
 /// A view's request on its way: what it goes as now, and what is left it of redirects and of a second try.
 struct PvnCall {
+  ask : sync::PluginNetAsk
   m : proto::Manifest
   http_method : String
   headers : Array[proto::Header]
@@ -929,7 +963,7 @@ fn PvnHost::http_k(self : PvnHost, ask : sync::PluginNetAsk, req : sync::PluginN
   if !pvn_says(headers, "user-agent") {
     headers.push(pvn_header("User-Agent", pvn_agent))
   }
-  let call = PvnCall::{ m, http_method: req.http_method, headers, body, rec: None, secret_ref: req.secret_ref, hops: 0, again: false, k: end }
+  let call = PvnCall::{ ask, m, http_method: req.http_method, headers, body, rec: None, secret_ref: req.secret_ref, hops: 0, again: false, k: end }
   if req.secret_ref == "" {
     return self.send(call, u, "")
   }
@@ -1014,16 +1048,34 @@ fn PvnHost::came(self : PvnHost, call : PvnCall, u : proto::ParsedUrl, token : S
       shown.push(h)
     }
   }
-  match call.rec {
-    Some(rec) if proto::result_echoes_secret(rec.held, proto::AsyncResult::HttpResponse(1L, status, shown, body)) =>
-    return (call.k)(Err(("secret_echo_blocked", "the answer carried the sign-in and was withheld")))
-    _ => ()
+  if proto::result_echoes_secret(self.held_of(call), proto::AsyncResult::HttpResponse(1L, status, shown, body)) {
+    return (call.k)(Err(("secret_echo_blocked", "the answer carried a sign-in and was withheld")))
   }
   let out : Array[(String, String)] = []
   for h in shown {
     out.push((h.name, h.value))
   }
   (call.k)(Ok(sync::PluginNetAnswer::{ status, headers: out, body: body.to_bytes() }))
+}
+
+/// Every token its plugin's sign-ins had this run, the one `call` went with among them though let go of since: an answer
+/// may echo one its own request did not carry.
+fn PvnHost::held_of(self : PvnHost, call : PvnCall) -> Array[String] {
+  let out = match call.rec {
+    Some(rec) => rec.held.copy()
+    None => []
+  }
+  for name in self.recs.keys() {
+    match self.recs.get(name) {
+      Some(r) if r.account == call.ask.account && r.ws == call.ask.ws && r.plugin == call.ask.plugin => {
+        for v in r.held {
+          out.push(v)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
 }
 
 fn pvn_header_of(hs : Array[proto::Header], name : String) -> Option[String] {
@@ -1158,14 +1210,16 @@ fn pvn_cancelled() -> (String, String) {
   ("signin_cancelled", "the sign-in was given up")
 }
 
-/// Asks again after the service's own interval (an external service with no push: RFC 8628 has the device ask), one
-/// last time as the code runs out.
+/// Asks again after the service's own interval, `pvn_poll_most_s` at most (an external service with no push: RFC 8628 has
+/// the device ask), one last time as the code runs out.
 fn PvnHost::poll_later(self : PvnHost, f : PvnFlow) -> Unit {
-  if f.last {
+  let left = f.until - (self.env.now)()
+  if f.last || left <= 0L {
     return self.end_flow(f, Err(("signin_expired", "the code ran out")))
   }
-  let ms = f.every_s * 1000L
-  f.last = (self.env.now)() + ms >= f.until
+  let every = (if f.every_s > pvn_poll_most_s { pvn_poll_most_s } else { f.every_s }) * 1000L
+  f.last = every >= left
+  let ms = if f.last { left } else { every }
   (self.env.after)(ms.to_int(), fn() { self.poll(f) })
 }
 
@@ -1183,7 +1237,7 @@ fn PvnHost::poll(self : PvnHost, f : PvnFlow) -> Unit {
       PvnSaid::Tokens(t) => self.signed_in(f, t)
       PvnSaid::Trouble(_) | PvnSaid::Refused("authorization_pending") => self.poll_later(f)
       PvnSaid::Refused("slow_down") => {
-        f.every_s += 5L
+        f.every_s = if f.every_s >= pvn_poll_most_s { pvn_poll_most_s } else { f.every_s + pvn_poll_least_s }
         self.poll_later(f)
       }
       PvnSaid::Refused("expired_token") => self.end_flow(f, Err(("signin_expired", "the code ran out")))
@@ -1199,7 +1253,7 @@ fn PvnHost::signed_in(self : PvnHost, f : PvnFlow, t : PvnTokens) -> Unit {
     Some(old) => self.let_go(old)
     None => ()
   }
-  let rec = pvn_rec(f.ask, f.name, f.binding, f.reach, f.spec, t, "run")
+  let rec = pvn_rec(f.ask, f.name, f.binding, f.reach, f.spec.scopes, f.spec, t, "run")
   self.recs.set(f.name, rec)
   self.save_k(rec, fn() { self.end_flow(f, if rec.gone { Err(pvn_cancelled()) } else { Ok(self.state_of(rec)) }) })
 }

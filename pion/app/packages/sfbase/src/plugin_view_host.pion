@@ -102,9 +102,11 @@ pub struct PluginView {
   mut slot : String
   /// The module's SHA-256 the registry named as it was handed (none yet: "").
   mut sha : String
-  /// The SHA-256 of the module asked of the core and not yet answered ("": none).
+  /// The entry (`<module SHA-256>:<installed epoch>`) it was loaded of ("": none, or not by plugin_view_follow).
+  mut entry : String
+  /// The entry whose module is asked of the core and not yet answered ("": none).
   mut asked : String
-  /// The entry (`<module SHA-256>:<installed epoch>`) whose module was refused for its API version (not experiments
+  /// The entry whose module was refused for its API version (not experiments
   /// being off): not asked for again while it is the one named (plugin_view_follow); "": none.
   pub mut api_refused : String
   mut manifest : Option[proto::Manifest]
@@ -226,6 +228,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     src: Option::None,
     slot: "sidebar_applet",
     sha: "",
+    entry: "",
     asked: "",
     api_refused: "",
     manifest: Option::None,
@@ -311,6 +314,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.manifest = Option::None
   v.released = false
   v.sha = ""
+  v.entry = ""
   v.asked = ""
   v.api_refused = ""
   v.embed.set(PluginViewEmbed::None)

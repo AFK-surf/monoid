@@ -215,7 +215,7 @@ fn pvt_begin(w : Pvt, h : PvnHost, ask : sync::PluginNetAsk, code? : String) -> 
     })
   })
   let asked = w.say(200, code.unwrap_or(PVT_CODE))
-  pvt_must(asked.url == "https://example.com/login/device/code" && asked.body == "client_id=Iv23.example", "asked for a code: " + asked.url + " " + asked.body)
+  pvt_must(asked.url == "https://example.com/login/device/code" && asked.body.starts_with("client_id=Iv23.example"), "asked for a code: " + asked.url + " " + asked.body)
   let ended : Array[String] = []
   h.wait_k(flows[0], fn(r) { ended.push(pvt_state(r)) })
   (flows[0], ended)
@@ -288,12 +288,58 @@ test "plugin view net: a sign-in refused, run out, given up, or answered with an
   h.cancel(flow)
   let _ = w.say(200, pvt_tokens(1))
   pvt_must(left == ["signin_cancelled"] && pvt_status(h, ask) == "out" && w.kept.length() == 0, "given up: " + left.join(","))
+  // (nor a code that would be read otherwise than it is: U+202E turns the words after it round)
+  let turned : Array[String] = []
+  h.begin_k(ask, "account", fn(r) { turned.push(match r { Ok(_) => "begun", Err((c, _)) => c }) })
+  let _ = w.say(200, "{\"device_code\":\"d\",\"user_code\":\"WDJB\\u202eMJHT\",\"verification_uri\":\"https://example.com/login/device\",\"expires_in\":900}")
+  pvt_must(turned == ["signin_unavailable"], "a code turned round: " + turned.join(","))
   for uri in ["https://example.com.evil.test/login", "http://example.com/login/device", "https://evil.test/example.com"] {
     let got : Array[String] = []
     h.begin_k(ask, "account", fn(r) { got.push(match r { Ok(_) => "begun", Err((c, _)) => c }) })
     let _ = w.say(200, "{\"device_code\":\"d\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"" + uri + "\",\"expires_in\":900}")
     pvt_must(got == ["signin_unavailable"], "not the site the person is told of: " + uri)
   }
+}
+
+test "plugin view net: however long the service asks to wait, a sign-in asks once a minute and ends with its code" {
+  let code = fn(lasts : String, every : String) {
+    "{\"device_code\":\"dev-1\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"https://example.com/login/device\",\"expires_in\":" + lasts + ",\"interval\":" + every + "}"
+  }
+  let pending = "{\"error\":\"authorization_pending\"}"
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  for every in ["100000", "8000000000000000"] {
+    let (flow, _) = pvt_begin(w, h, ask, code=code("900", every))
+    w.wait(59_999L)
+    pvt_must(w.open.is_empty(), "not sooner than a minute")
+    w.wait(1L)
+    let _ = w.say(200, pending)
+    h.cancel(flow)
+  }
+  // (told to slow down again and again: no slower than that)
+  let (_, slowed) = pvt_begin(w, h, ask, code=code("1800", "5"))
+  for _i in 0..<20 {
+    w.wait(60_000L)
+    let _ = w.say(200, "{\"error\":\"slow_down\"}")
+  }
+  pvt_must(slowed.is_empty(), "still open: " + slowed.join(","))
+  w.wait(60_000L)
+  let _ = w.say(200, pvt_tokens(1))
+  pvt_must(slowed == ["in:device"], "and signed in: " + slowed.join(","))
+  // (longer than the code lasts: once more as it runs out, then over, its place free)
+  for _i in 0..<pvn_flows_most + 1 {
+    let (_, over) = pvt_begin(w, h, ask, code=code("12", "600"))
+    w.wait(12_000L)
+    let _ = w.say(200, pending)
+    pvt_must(over == ["signin_expired"] && h.flows.length() == 0, "over with its code: " + over.join(","))
+  }
+  // (an answer that comes only once the code ran out)
+  let (_, late) = pvt_begin(w, h, ask, code=code("30", "5"))
+  w.wait(5000L)
+  w.now += 60_000L
+  let _ = w.say(200, pending)
+  pvt_must(late == ["signin_expired"] && h.flows.length() == 0, "no other poll: " + late.join(","))
 }
 
 test "plugin view net: requests at once refresh one token once, kept before any uses it" {
@@ -436,6 +482,36 @@ test "plugin view net: what is another's stays, and so does a sign-in the plugin
       pvt_must(pvt_status(host, pvt_ask(manifest=moved)) == "out", "one that changed whom or where it goes has none")
     }
   }
+}
+
+test "plugin view net: a plugin that asks for more scopes has none of the sign-in made for fewer" {
+  let scoped = fn(xs : String) { pvt_manifest.replace("login/oauth/access_token\" }", "login/oauth/access_token\", \"scopes\": [" + xs + "] }") }
+  let w = pvt()
+  let h = w.run()
+  let two = pvt_ask(manifest=scoped("\"read:user\", \"repo\""))
+  pvt_signed_in(w, h, two)
+  pvt_must(w.sent[0].body == "client_id=Iv23.example&scope=read%3Auser%20repo", "asked for: " + w.sent[0].body)
+  for host in [h, w.run()] {
+    pvt_must(pvt_status(host, two) == "in:device", "the same")
+    pvt_must(pvt_status(host, pvt_ask(manifest=scoped("\"repo\", \"read:user\""))) == "in:device", "in another order")
+    pvt_must(pvt_status(host, pvt_ask(manifest=scoped("\"repo\""))) == "in:device" && pvt_status(host, pvt_ask()) == "in:device", "fewer")
+    let more = pvt_ask(manifest=scoped("\"read:user\", \"repo\", \"gist\""))
+    pvt_must(pvt_status(host, more) == "out" && pvt_get(host, more) == ["signin_required"], "one more")
+  }
+}
+
+test "plugin view net: signed in again, a registry from before that says nothing of it" {
+  let w = pvt()
+  let h = w.run()
+  pvt_signed_in(w, h, pvt_ask(epoch=3L))
+  w.wrote.clear()
+  pvt_signed_in(w, h, pvt_ask(epoch=8L))
+  pvt_must(w.wrote == ["doc", "set"], "listed at its epoch before it is kept: " + w.wrote.join(","))
+  // (a station behind: a registry between the two, without the plugin)
+  h.forget_unlisted("u-alice", "ws1", 5L, [])
+  pvt_must(pvt_status(h, pvt_ask(epoch=8L)) == "in:device" && w.kept.length() == 1 && pvt_status(w.run(), pvt_ask(epoch=8L)) == "in:device", "kept, here and in another run")
+  h.forget_unlisted("u-alice", "ws1", 9L, [])
+  pvt_must(pvt_status(h, pvt_ask(epoch=8L)) == "out" && w.kept.length() == 0, "one after it does")
 }
 
 test "plugin view net: a read on its way as it is let go of finds nothing" {
@@ -620,6 +696,17 @@ test "plugin view net: an answer that says the token is withheld, and its cookie
   let got = pvt_get(h, ask)
   let _ = w.say(200, "you sent ghu_access-1")
   pvt_must(got == ["secret_echo_blocked"], "withheld: " + got.join(","))
+  // (nor to a request that went without it; another workspace's plugin has none of its own to withhold)
+  let bare = fn(a : sync::PluginNetAsk) {
+    let said : Array[String] = []
+    h.http_k(a, sync::PluginNetRequest::{ http_method: "GET", url: "https://files.example.net/log", headers: [], body: "", secret_ref: "", encoding: "utf8" }, fn(r) {
+      said.push(match r { Ok(x) => x.status.to_string(), Err((c, _)) => c })
+    })
+    let sent = w.say(200, "seen: ghr_refresh-1")
+    pvt_must(pvt_auth(sent) == "-", "without the token")
+    said
+  }
+  pvt_must(bare(ask) == ["secret_echo_blocked"] && bare(pvt_ask(ws="ws2")) == ["200"], "withheld whatever the request carried")
   let heads : Array[String] = []
   h.http_k(ask, sync::PluginNetRequest::{ http_method: "GET", url: "https://api.example.com/user", headers: [], body: "", secret_ref: "account", encoding: "utf8" }, fn(r) {
     match r {

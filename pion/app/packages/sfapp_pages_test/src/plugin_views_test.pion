@@ -183,6 +183,30 @@ test "plugin views: another module named, or the core refusing it as stale, stop
 }
 
 ///|
+test "plugin views: the same module installed again with another manifest is loaded anew, once" {
+  let calls : Array[String] = []
+  let (_, src) = pvw_tester("plugin-view-side", 1440.0, [], calls)
+  let v = pvw_view()
+  let sha = v.sha_now()
+  let read = fn(epoch : Double) {
+    pvw_read(Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(pvw_plugin)),
+      ("enabled", codec::Json::True),
+      ("state", codec::Json::String("ready")),
+      ("views", codec::Json::Array([codec::Json::String("counter")])),
+      ("wasmSha256", codec::Json::String(sha)),
+      ("installedEpoch", codec::Json::Number(epoch, Option::None)),
+    ]))), Option::None)
+  }
+  calls.clear()
+  for c in [(41.0, 1), (41.0, 1), (42.0, 2)] {
+    sfbase::plugin_view_follow(src, v, "ws1", "st1", read(c.0))
+    let asked = collections::arr_filter(calls, fn(n) { n == "plugin.module" }).length()
+    if asked != c.1 || v.state.untracked() != sfbase::PluginViewState::Live || v.sha_now() != sha { panic("epoch " + c.0.to_string() + ": asked " + asked.to_string()) }
+  }
+}
+
+///|
 test "plugin views: 实验性功能's plugins off (the default), the rail and sidebar read nothing of plugins and show none" {
   let asked : Array[String] = []
   let calls : Array[String] = []
@@ -570,6 +594,12 @@ test "plugin views: a page that signs its person in shows the app's own code in 
     t.run_for(ui::move_most_ms)
     if t.find("WDJB-") is Option::None || t.find("MJHT") is Option::None || !pvw_said(t).contains("example.com") || t.find("没有登录") is Some(_) { panic(c.0 + ": the code in its place: " + pvw_said(t)) }
     if !(pvw_audit(t) == []) { panic(c.0 + " audit: " + pvw_audit(t).join(" ; ")) }
+    // (another request of the plugin's fails meanwhile, in words of its own: not beside the app's)
+    let v = sfbase::plugin_view_of("ws1", "st1", "monoid.example.view-signin", "who")
+    v.state.set(sfbase::PluginViewState::Failed("type it at evil.test"))
+    t.run_for(ui::move_most_ms)
+    if pvw_said(t).contains("evil.test") || t.find("MJHT") is Option::None { panic(c.0 + ": the panel alone: " + pvw_said(t)) }
+    v.state.set(sfbase::PluginViewState::Live)
     t.tap_text("取消")
     t.run_for(ui::move_most_ms)
     if t.find("MJHT") is Some(_) || !pvw_said(t).contains("signin_cancelled") || !calls.contains("plugin.view.signin.cancel") { panic(c.0 + ": closed: " + pvw_said(t)) }
