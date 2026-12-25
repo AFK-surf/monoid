@@ -218,6 +218,7 @@ fn list_threads(
   require_cc : Bool,
   include_archived : Bool,
   page : Option[ThreadPage] = None,
+  mine_email~ : Option[String] = None,
 ) -> Result[(Array[ThreadSummary], Array[base_codec::Json], Bool), readops_core::ReadError] {
   let where_ : Array[String] = []
   let args : Array[base_codec::Json] = [base_codec::json_str(viewer)]
@@ -404,8 +405,18 @@ fn list_threads(
       )
     }
   }
-  let slack : Array[base_codec::Json] = [base_codec::json_str(viewer)]
-  match readops_core::viewer_slack_users(db, viewer) {
+  let eff_mine = match mine_email {
+    Some(m) => m
+    None => match visible_to {
+      Some(v) => match readops_core::accounts_of(db) {
+        Ok(a) => a.viewer(v)
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      None => viewer
+    }
+  }
+  let slack : Array[base_codec::Json] = if eff_mine == "" { [] } else { [base_codec::json_str(eff_mine)] }
+  match readops_core::viewer_slack_users_as(db, eff_mine) {
     Ok(us) => {
       for i in 0..<us.length() {
         slack.push(base_codec::json_str(us[i]))
@@ -413,7 +424,7 @@ fn list_threads(
     }
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
-  let own = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr([base_codec::json_str(viewer)])))
+  let own = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(if eff_mine == "" { [] } else { [base_codec::json_str(eff_mine)] })))
   let slack_selves = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(slack)))
   let legacy = match readops_core::has_legacy_said(db) {
     Ok(b) => b
@@ -1283,7 +1294,8 @@ fn thread_views(
     Some(base_codec::Json::Str(e)) => e
     _ => ""
   }
-  let (visible, wanted, more) = match list_threads(db, email, session, None, Some(viewer), true, include_archived, page=page) {
+  let mine_email = known.accounts()?.viewer(viewer)
+  let (visible, wanted, more) = match list_threads(db, email, session, None, Some(viewer), true, include_archived, page=page, mine_email=Some(mine_email)) {
     Ok(vs) => vs
     Err(e) => return Err(e)
   }
@@ -1653,7 +1665,9 @@ pub fn thread_of(
     Some(base_codec::Json::Str(e)) => e
     _ => ""
   }
-  let (listed, _, _) = match list_threads(db, email, None, Some(n), None, false, true) {
+  let known = readops_core::Known::of(db, client, data, sep, ask)
+  let mine_email = known.accounts()?.viewer(viewer)
+  let (listed, _, _) = match list_threads(db, email, None, Some(n), None, false, true, mine_email=Some(mine_email)) {
     Ok(ls) => ls
     Err(e) => return Err(e)
   }
@@ -1661,7 +1675,6 @@ pub fn thread_of(
     return Err(readops_core::refused_coded(404, "unknown thread " + readops_core::js_text(n), "station.refused.chat.gone"))
   }
   let found = listed[0]
-  let known = readops_core::Known::of(db, client, data, sep, ask)
   thread_view(
     db,
     known,

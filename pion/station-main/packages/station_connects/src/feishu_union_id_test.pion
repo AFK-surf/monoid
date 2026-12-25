@@ -1,0 +1,38 @@
+// Deterministic tests for Feishu/Lark `sender.sender_id.union_id` extraction in `feishu_parse_message_for_app`.
+
+import "base_codec"
+
+fn fuid_parse(raw : String) -> Option[FeishuInbound] {
+  let ev = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  feishu_parse_message_for_app(ev, "ou_bot", "cli_me")
+}
+
+test "feishu parse captures trimmed union_id for human sender and drops it for bots or missing fields" {
+  let human = "{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_alice\",\"union_id\":\"  on_union_alice  \"}},\"message\":{\"message_id\":\"om_1\",\"chat_id\":\"oc_g\",\"chat_type\":\"group\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"hi\\\"}\"}}"
+  match fuid_parse(human) {
+    Some(m) => {
+      debug_assert(!m.from_bot, "human sender")
+      debug_assert(m.user == "ou_alice", "open_id preserved")
+      debug_assert(m.union_id == "on_union_alice", "union_id trimmed and captured: " + m.union_id)
+    }
+    None => panic("human message must parse")
+  }
+
+  let no_union = "{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_bob\"}},\"message\":{\"message_id\":\"om_2\",\"chat_id\":\"oc_g\",\"chat_type\":\"group\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"hi\\\"}\"}}"
+  match fuid_parse(no_union) {
+    Some(m) => debug_assert(m.union_id == "", "missing union_id must default to empty")
+    None => panic("message without union_id must parse")
+  }
+
+  let bot = "{\"sender\":{\"sender_type\":\"app\",\"sender_id\":{\"open_id\":\"ou_peer_bot\",\"app_id\":\"cli_peer\",\"union_id\":\"on_should_ignore\"}},\"message\":{\"message_id\":\"om_3\",\"chat_id\":\"oc_g\",\"chat_type\":\"group\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"bot\\\"}\"}}"
+  match fuid_parse(bot) {
+    Some(m) => {
+      debug_assert(m.from_bot, "peer app sender is a bot")
+      debug_assert(m.union_id == "", "bot sender must never carry union_id")
+    }
+    None => panic("peer bot message must parse")
+  }
+}

@@ -679,15 +679,30 @@ fn execute_connect_call(
         }
         (Some(w), "feishu") => {
           let uid = if args.length() > 0 { field_or_str(args[0]) } else { "" }
-          let res = match host_connects::feishu_user_info(w, data, local, workspace, home_str, uid) {
+          let (res, ans_extra) = match host_connects::feishu_user_info(w, data, local, workspace, home_str, uid) {
             Ok(u) => {
               let name = field(u, "name")
-              let email = field(u, "email")
-              if op == "userName" { nullable_text(name) } else if op == "userEmail" { nullable_text(email) } else if name == "" && email == "" { base_codec::json_null() } else { base_codec::json_obj([("name", base_codec::json_str(name)), ("email", base_codec::json_str(email))]) }
+              let email = host_connects::feishu_user_email(u)
+              let union_id = host_connects::feishu_union_valid_id(field(u, "union_id"))
+              let tenant_key = host_connects::feishu_tenant_of(local)
+              let platform = host_connects::feishu_union_domain(entry.feishu_domain)
+              let extra : Array[(String, base_codec::Json)] = if union_id != "" && tenant_key != "" && platform != "" {
+                [
+                  ("unionId", base_codec::json_str(union_id)),
+                  ("tenantKey", base_codec::json_str(tenant_key)),
+                  ("platform", base_codec::json_str(platform)),
+                ]
+              } else {
+                []
+              }
+              let r = if op == "userName" { nullable_text(name) } else if op == "userEmail" { nullable_text(email) } else if name == "" && email == "" { base_codec::json_null() } else { base_codec::json_obj([("name", base_codec::json_str(name)), ("email", base_codec::json_str(email))]) }
+              (r, extra)
             }
-            Err(_) => base_codec::json_null()
+            Err(_) => (base_codec::json_null(), [])
           }
-          Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", res)]), None))
+          let fields : Array[(String, base_codec::Json)] = [("result", res)]
+          for kv in ans_extra { fields.push(kv) }
+          Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fields), None))
         }
         (Some(w), "group") => {
           let uid = if args.length() > 0 { field_or_str(args[0]) } else { "" }
