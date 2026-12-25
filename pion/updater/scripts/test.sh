@@ -57,6 +57,11 @@ UPDATER_HOST_CC=1 bash "$SCRIPT_DIR/build.sh" "" "$BIN"
 VER="$("$BIN" --version)"
 echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
+echo "$VER" | grep -q "commands:.*station-apply"
+echo "$VER" | grep -q "station-apply-abi=2"
+echo "$VER" | grep -q "station-apply-abi=2 rev=1"
+ABI_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$BIN" | sort -u)"
+[ "$ABI_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
 
 echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
@@ -1821,6 +1826,7 @@ EOF
       [ -d "$T22/data/node/v22.14.0" ]
       [ -d "$T22/data/node/node-v24.22.1" ]
       [ -d "$T22/data/node/global" ]
+      grep -q 'station-apply: timing verify_ms=[0-9][0-9]* extract_ms=[0-9][0-9]* swap_ms=[0-9][0-9]* handoff_ms=[0-9][0-9]*' "$T22/data/run/update.log"
       sa_assert_clean "$T22/data"
       echo "E2E 4n-1 PASS: station-apply happy hot handoff verified"
 
@@ -2038,6 +2044,71 @@ EOF
       grep -q 'service template revision changed' "$T27/data/run/update.log"
       sa_assert_clean "$T27/data"
       echo "E2E 4n-6 PASS: station-apply service template rev mismatch exits 75 and preserves app/archive"
+
+      # 4n-7: Different-content staged updater with same abi=2 does NOT trigger pass-2 relay
+      T28="$sa_work/e2e-sa-same-abi"
+      mkdir -p "$T28/data/app" "$T28/data/run"
+      make_fake_rescue "$T28/data"
+      printf '0.1.100\n' > "$T28/data/app/VERSION"
+      rm -rf "$T28/src"
+      mkdir -p "$T28/src/stillfail/station"
+      printf '0.1.101\n' > "$T28/src/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T28/src/stillfail/station/stillfail-station-pion"
+      chmod +x "$T28/src/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\n# stillfail-station-apply-abi=2;rev=1;\nexit 99\n' > "$T28/src/stillfail/station/stillfail-updater"
+      chmod +x "$T28/src/stillfail/station/stillfail-updater"
+      tar -cf "$T28/release.tar" -C "$T28/src" stillfail
+      SHA7="$(sa_sha256 "$T28/release.tar")"
+      start_fake_launcher "$T28/launcher.c" "$T28/data" "$T28/data/run" 7000 "ok" "$T28/sig7"
+      "$BIN" station-apply \
+        --data "$T28/data" --app "$T28/data/app" \
+        --archive "$T28/release.tar" --sha256 "$SHA7" \
+        --channel stable --run 1007 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T28/data/run/update.log" --write-exit
+      sa_cleanup
+      [ "$(cat "$T28/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T28/data/app/VERSION")" = "0.1.101" ]
+      ! grep -q 'relaying to staged updater' "$T28/data/run/update.log" || { echo "FAIL 4n-7: same abi=2 must not relay" >&2; exit 1; }
+      sa_assert_clean "$T28/data"
+      echo "E2E 4n-7 PASS: different-content staged updater with same abi=2 skips pass-2 relay"
+
+      # 4n-8: Staged updater with higher abi=99 triggers pass-2 relay with --staged and STILLFAIL_UPDATER_HANDED=1
+      T29="$sa_work/e2e-sa-relay-abi"
+      mkdir -p "$T29/data/app" "$T29/data/run"
+      make_fake_rescue "$T29/data"
+      printf '0.1.100\n' > "$T29/data/app/VERSION"
+      rm -rf "$T29/src"
+      mkdir -p "$T29/src/stillfail/station"
+      printf '0.1.101\n' > "$T29/src/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T29/src/stillfail/station/stillfail-station-pion"
+      chmod +x "$T29/src/stillfail/station/stillfail-station-pion"
+      cat > "$T29/src/stillfail/station/stillfail-updater" <<EOF
+#!/bin/sh
+# stillfail-station-apply-abi=99;rev=1;
+printf 'handed=%s\nargs=%s\n' "\${STILLFAIL_UPDATER_HANDED:-}" "\$*" > "$T29/pass2.txt"
+exit 0
+EOF
+      chmod +x "$T29/src/stillfail/station/stillfail-updater"
+      tar -cf "$T29/release.tar" -C "$T29/src" stillfail
+      SHA8="$(sa_sha256 "$T29/release.tar")"
+      start_fake_launcher "$T29/launcher.c" "$T29/data" "$T29/data/run" 8000 "ok"
+      set +e
+      "$BIN" station-apply \
+        --data "$T29/data" --app "$T29/data/app" \
+        --archive "$T29/release.tar" --sha256 "$SHA8" \
+        --channel stable --run 1008 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T29/data/run/update.log" --write-exit
+      rc8=$?
+      set -e
+      sa_cleanup
+      [ "$rc8" = "0" ] || { echo "FAIL 4n-8: expected pass-1 rc=0, got $rc8" >&2; exit 1; }
+      [ -s "$T29/pass2.txt" ] || { echo "FAIL 4n-8: pass-2 relay did not run" >&2; exit 1; }
+      grep -q '^handed=1$' "$T29/pass2.txt"
+      grep -q -- '--staged' "$T29/pass2.txt"
+      grep -q 'relaying to staged updater' "$T29/data/run/update.log"
+      [ ! -e "$T29/data/run/stillfail-apply-next" ] || { echo "FAIL 4n-8: stillfail-apply-next leaked" >&2; exit 1; }
+      [ ! -e "$T29/data/run/install.lock" ] || { echo "FAIL 4n-8: install.lock leaked" >&2; exit 1; }
+      echo "E2E 4n-8 PASS: staged updater with abi=99 relays to pass-2 and cleans up"
     )
     ;;
 esac

@@ -7,11 +7,13 @@ import "station_sys"
 // Native `stillfail-updater station-apply` launch path and pure preflight guards for
 // `updates_station.pion`. Falls back transparently to the bundled shell/PowerShell installer
 // when no verified local archive exists, when service definitions are duplicated for the same
-// data directory or point elsewhere, when the installed updater binary lacks `station-apply`,
-// or when `stillfail-apply` exits 75 (normal fallback, including service template revision
-// changes detected after unpacking the new archive) or 76 (force restart).
+// data directory or point elsewhere, when the installed updater binary lacks the required
+// `station-apply` ABI marker, or when `stillfail-apply` exits 75 (normal fallback, including
+// service template revision changes detected after unpacking the new archive) or 76 (force restart).
 
 let PENDING_FALLBACK_FILE : String = "/run/update.fallback.json"
+let REQUIRED_STATION_APPLY_ABI : Int = 2
+let MAX_UPDATER_BIN_BYTES : Int64 = 67108864L
 
 struct NativeUpdateArgs {
   archive : String
@@ -115,6 +117,129 @@ fn clear_pending_fallback(w : World, data : String) -> Unit {
   let _ = fs_remove(w, data + PENDING_FALLBACK_FILE)
 }
 
+fn is_ascii_ws(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 13 || c == 10
+}
+
+fn bytes_find_sub(hay : Bytes, needle : Bytes, start : Int, end_limit : Int) -> Int {
+  let nlen = needle.length()
+  if nlen == 0 { return start }
+  let lim = if end_limit < hay.length() { end_limit } else { hay.length() }
+  if lim - start < nlen { return -1 }
+  let last = lim - nlen
+  let first = needle[0]
+  let mut i = start
+  while i <= last {
+    if hay[i] == first {
+      let mut ok = true
+      let mut j = 1
+      while j < nlen {
+        if hay[i + j] != needle[j] {
+          ok = false
+          break
+        }
+        j = j + 1
+      }
+      if ok { return i }
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn station_apply_abi_prefix() -> Bytes {
+  // Split prefix so the scanner itself never emits a contiguous marker literal in .rodata.
+  let a = "stillfail-station-apply-".to_bytes()
+  let b = "abi=".to_bytes()
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for i in 0..<b.length() { out[a.length() + i] = b[i] }
+  out
+}
+
+fn parse_station_apply_marker_bytes(bytes : Bytes) -> Option[(Int, Int)] {
+  let prefix = station_apply_abi_prefix()
+  let rev_key = "rev=".to_bytes()
+  let plen = prefix.length()
+  let rlen = rev_key.length()
+  let blen = bytes.length()
+  let mut pos = 0
+  while pos < blen {
+    let hit = bytes_find_sub(bytes, prefix, pos, blen)
+    if hit < 0 { return None }
+    let mut i = hit + plen
+    let mut abi_digits = 0
+    let mut abi_val = 0
+    while i < blen && abi_digits < 6 {
+      let c = bytes[i].to_int() & 0xFF
+      if c >= 48 && c <= 57 {
+        abi_val = abi_val * 10 + (c - 48)
+        abi_digits = abi_digits + 1
+        i = i + 1
+      } else {
+        break
+      }
+    }
+    if abi_digits >= 1 && i < blen && (bytes[i].to_int() & 0xFF) == 59 {
+      i = i + 1
+      if blen - i >= rlen && bytes_find_sub(bytes, rev_key, i, i + rlen) == i {
+        i = i + rlen
+        let mut rev_digits = 0
+        let mut rev_val = 0
+        while i < blen && rev_digits < 6 {
+          let c = bytes[i].to_int() & 0xFF
+          if c >= 48 && c <= 57 {
+            rev_val = rev_val * 10 + (c - 48)
+            rev_digits = rev_digits + 1
+            i = i + 1
+          } else {
+            break
+          }
+        }
+        if rev_digits >= 1 && i < blen && (bytes[i].to_int() & 0xFF) == 59 {
+          return Some((abi_val, rev_val))
+        }
+      }
+    }
+    pos = hit + 1
+  }
+  None
+}
+
+fn lstat_is_owner_exec(raw : String) -> Bool {
+  let parts = raw.split("|")
+  if parts.length() < 7 { return false }
+  let b = parts[6].to_bytes()
+  if b.length() == 0 { return false }
+  let mut mode = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 { return false }
+    mode = mode * 10 + (c - 48)
+  }
+  (mode & 64) != 0
+}
+
+fn plist_owns_data(text : String, data : String) -> Bool {
+  let hay = text.to_bytes()
+  let key = "<key>STILLFAIL_DATA</key>".to_bytes()
+  let expected_tag = ("<string>" + xml_escape(data) + "</string>").to_bytes()
+  let mut pos = 0
+  while pos < hay.length() {
+    let hit = bytes_find_sub(hay, key, pos, hay.length())
+    if hit < 0 { return false }
+    let mut i = hit + key.length()
+    while i < hay.length() && is_ascii_ws(hay[i].to_int() & 0xFF) {
+      i = i + 1
+    }
+    if hay.length() - i >= expected_tag.length() && bytes_find_sub(hay, expected_tag, i, i + expected_tag.length()) == i {
+      return true
+    }
+    pos = hit + 1
+  }
+  false
+}
+
 fn check_unix_service_matches(
   os : String,
   home : String,
@@ -123,12 +248,11 @@ fn check_unix_service_matches(
   app : String,
   exists_fn : (String) -> Bool,
   read_fn : (String) -> Result[String, String],
-) -> Bool {
+) -> Result[Unit, String] {
   // Align with install.ts `owns()`: count only services targeting this exact `data` directory so
   // separate products installed in separate data directories on one machine do not collide.
   if os == "darwin" {
     let dir = home + "/Library/LaunchAgents/"
-    let needle = "<key>STILLFAIL_DATA</key><string>" + xml_escape(data) + "</string>"
     let mut owned = 0
     let mut owned_text = ""
     for name in ["fail.still.station.plist", "build.monoid.station.plist", "surf.comma.station.plist"] {
@@ -136,17 +260,17 @@ fn check_unix_service_matches(
       if !exists_fn(path) { continue }
       match read_fn(path) {
         Ok(text) => {
-          if text.contains(needle) {
+          if plist_owns_data(text, data) {
             owned += 1
             owned_text = text
           }
         }
-        Err(_) => return false
+        Err(_) => return Err("darwin_service_mismatch")
       }
     }
-    if owned > 1 { return false }
-    if owned == 1 { return service_points_to(owned_text, data, app) }
-    return true
+    if owned > 1 { return Err("darwin_multi_service") }
+    if owned == 1 && !service_points_to(owned_text, data, app) { return Err("darwin_service_mismatch") }
+    return Ok(())
   }
   let config_base = match xdg_config {
     Some(x) if x != "" => x
@@ -165,12 +289,12 @@ fn check_unix_service_matches(
           owned_text = text
         }
       }
-      Err(_) => return false
+      Err(_) => return Err("linux_service_mismatch")
     }
   }
-  if owned > 1 { return false }
-  if owned == 1 { return service_points_to(owned_text, data, app) }
-  true
+  if owned > 1 { return Err("linux_multi_service") }
+  if owned == 1 && !service_points_to(owned_text, data, app) { return Err("linux_service_mismatch") }
+  Ok(())
 }
 
 // Default Windows installs delete `<data>\windows.json` (`install-windows.ts`); only custom
@@ -180,17 +304,17 @@ fn check_windows_task_ready(
   data : String,
   exists_fn : (String) -> Bool,
   read_fn : (String) -> Result[String, String],
-) -> Bool {
+) -> Result[Unit, String] {
   let path = nodepath::join("\\", [data, "windows.json"])
-  if !exists_fn(path) { return true }
+  if !exists_fn(path) { return Ok(()) }
   match read_fn(path) {
-    Ok(text) => match base_codec::json_parse(strip_utf8_bom(text).trim()) { Ok(Obj(_)) => true; _ => false }
-    Err(_) => false
+    Ok(text) => match base_codec::json_parse(strip_utf8_bom(text).trim()) { Ok(Obj(_)) => Ok(()); _ => Err("win_service_mismatch") }
+    Err(_) => Err("win_service_mismatch")
   }
 }
 
 /// Pure preflight for switching an update to native `stillfail-updater station-apply`.
-/// Returns `None` whenever legacy shell/PowerShell handling is required.
+/// Returns `Err(reason)` whenever legacy shell/PowerShell handling is required.
 fn native_preflight(
   os : String,
   home : String,
@@ -200,26 +324,35 @@ fn native_preflight(
   given : Array[(String, String)],
   exists_fn : (String) -> Bool,
   read_fn : (String) -> Result[String, String],
-) -> Option[NativeUpdateArgs] {
-  let archive = match find_env_pair(given, "STILLFAIL_ARCHIVE") {
-    Some(p) if p != "" && exists_fn(p) => p
-    _ => return None
+) -> Result[NativeUpdateArgs, String] {
+  if os != "darwin" && os != "linux" && os != "win32" {
+    return Err("unsupported_os")
   }
+  let archive = match find_env_pair(given, "STILLFAIL_ARCHIVE") {
+    Some(p) if p != "" => p
+    _ => return Err("missing_archive")
+  }
+  if !exists_fn(archive) { return Err("archive_not_found") }
   let sha256 = match find_env_pair(given, "STILLFAIL_RELEASE_SHA256") {
     Some(h) if is_hex64(h) => h
-    _ => return None
+    _ => return Err("missing_sha256")
   }
   let channel = match find_env_pair(given, "STILLFAIL_CHANNEL") {
     Some(c) if c != "" => c
     _ => "stable"
   }
-  let service_ok = if os == "win32" {
-    check_windows_task_ready(data, exists_fn, read_fn)
+  if os == "win32" {
+    match check_windows_task_ready(data, exists_fn, read_fn) {
+      Ok(_) => ()
+      Err(reason) => return Err(reason)
+    }
   } else {
-    check_unix_service_matches(os, home, xdg_config, data, app, exists_fn, read_fn)
+    match check_unix_service_matches(os, home, xdg_config, data, app, exists_fn, read_fn) {
+      Ok(_) => ()
+      Err(reason) => return Err(reason)
+    }
   }
-  if !service_ok { return None }
-  Some(NativeUpdateArgs::{ archive: archive, sha256: sha256, channel: channel })
+  Ok(NativeUpdateArgs::{ archive: archive, sha256: sha256, channel: channel })
 }
 
 fn native_apply_args(
@@ -274,6 +407,104 @@ fn clear_old_update_exits(w : World, run_dir : String, sep : String) -> Unit {
   }
 }
 
+fn log_native_skipped(w : World, reason : String, version : String) -> Unit {
+  host_upkeep::station_log_info(
+    w,
+    "updates",
+    "native station updater skipped; using legacy installer",
+    [("reason", base_codec::json_str(reason)), ("to", base_codec::json_str(version))],
+  )
+}
+
+fn try_start_native_updater_result_with(
+  w : World,
+  os : String,
+  home : String,
+  xdg_config : Option[String],
+  data : String,
+  app : String,
+  script : String,
+  given : Array[(String, String)],
+  version : String,
+  at : Int64,
+  exists_fn : (String) -> Bool,
+  read_fn : (String) -> Result[String, String],
+  read_bytes_fn : (String) -> Result[Bytes, String],
+  lstat_fn : (String) -> Option[String],
+  write_fn : (String, Bytes, Int) -> Bool,
+  chmod_fn : (String, Int) -> Bool,
+  spawn_fn : (String, Array[String], Array[(String, String)], Array[String], String) -> Bool,
+) -> Result[(StartedUpdate, PendingFallback), String] {
+  let nav = match native_preflight(os, home, xdg_config, data, app, given, exists_fn, read_fn) {
+    Ok(x) => x
+    Err(reason) => return Err(reason)
+  }
+  let is_win = os == "win32"
+  let sep = os_path_sep(os)
+  let updater_bin = nodepath::join(sep, [app, "station", if is_win { "stillfail-updater.exe" } else { "stillfail-updater" }])
+  if !exists_fn(updater_bin) { return Err("missing_updater_bin") }
+  let app_bytes = match read_bytes_fn(updater_bin) {
+    Ok(b) => b
+    Err(_) => return Err("updater_read_failed")
+  }
+  let (app_abi, app_rev) = match parse_station_apply_marker_bytes(app_bytes) {
+    Some(pair) if pair.0 >= REQUIRED_STATION_APPLY_ABI => pair
+    _ => return Err("updater_abi_unsupported")
+  }
+  let run_dir = nodepath::join(sep, [data, "run"])
+  if !fs_mkdir_p(w, run_dir) { return Err("run_dir_mkdir_failed") }
+  // Avoid UAC heuristic tokens (update/install/setup/patch) in the Windows copy name.
+  let copy_bin = nodepath::join(sep, [run_dir, if is_win { "stillfail-apply.exe" } else { "stillfail-apply" }])
+  let mut reuse_copy = false
+  match lstat_fn(copy_bin) {
+    Some(raw) if raw.starts_with("file|") => {
+      match read_bytes_fn(copy_bin) {
+        Ok(run_bytes) => {
+          match parse_station_apply_marker_bytes(run_bytes) {
+            Some((run_abi, run_rev)) if run_abi == app_abi && run_rev == app_rev && run_abi >= REQUIRED_STATION_APPLY_ABI => {
+              reuse_copy = is_win || lstat_is_owner_exec(raw) || chmod_fn(copy_bin, 493)
+            }
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    _ => ()
+  }
+  if !reuse_copy {
+    let mode = if is_win { 384 } else { 493 }
+    if !write_fn(copy_bin, app_bytes, mode) { return Err("copy_failed") }
+    if !is_win { let _ = chmod_fn(copy_bin, 493) }
+  }
+  let from = station_version_in(w, app)
+  let started_path = nodepath::join(sep, [run_dir, "update.started"])
+  let started = update_started_json(at, from, station_sys::boot_id(), to=Some(version), run=Some(at))
+  if !station_sys::write_file_atomic(started_path, base_codec::json_stringify(started).to_bytes()) {
+    return Err("update_started_write_failed")
+  }
+  let run = at.to_string()
+  clear_old_update_exits(w, run_dir, sep)
+  let log_path = nodepath::join(sep, [run_dir, "update.log"])
+  let args = native_apply_args(data, app, nav.archive, nav.sha256, nav.channel, run, log_path)
+  let (env_set, env_unset) = native_apply_env(data, given)
+  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
+    let _ = fs_remove(w, started_path)
+    let _ = fs_remove(w, copy_bin)
+    return Err("spawn_failed")
+  }
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
+  let st = StartedUpdate::{ version: version, from: from, at: at }
+  let fb = PendingFallback::{
+    script: script,
+    given: given.to_imm(),
+    version: version,
+    at: at,
+    run: run,
+  }
+  Ok((st, fb))
+}
+
 fn try_start_native_updater_with(
   w : World,
   os : String,
@@ -287,59 +518,36 @@ fn try_start_native_updater_with(
   at : Int64,
   exists_fn : (String) -> Bool,
   read_fn : (String) -> Result[String, String],
-  probe_fn : (String) -> Bool,
+  read_bytes_fn : (String) -> Result[Bytes, String],
+  lstat_fn : (String) -> Option[String],
+  write_fn : (String, Bytes, Int) -> Bool,
+  chmod_fn : (String, Int) -> Bool,
   spawn_fn : (String, Array[String], Array[(String, String)], Array[String], String) -> Bool,
 ) -> Option[(StartedUpdate, PendingFallback)] {
-  let nav = match native_preflight(os, home, xdg_config, data, app, given, exists_fn, read_fn) {
-    Some(x) => x
-    None => return None
+  match try_start_native_updater_result_with(
+    w, os, home, xdg_config, data, app, script, given, version, at,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn, write_fn, chmod_fn, spawn_fn,
+  ) {
+    Ok(v) => Some(v)
+    Err("update_started_write_failed") => {
+      host_upkeep::station_log_warn(
+        w,
+        "updates",
+        "update.started not written; falling back to legacy station installer",
+        [("reason", base_codec::json_str("update_started_write_failed")), ("to", base_codec::json_str(version))],
+      )
+      None
+    }
+    Err(reason) => {
+      log_native_skipped(w, reason, version)
+      None
+    }
   }
-  let is_win = os == "win32"
-  let sep = os_path_sep(os)
-  let updater_bin = nodepath::join(sep, [app, "station", if is_win { "stillfail-updater.exe" } else { "stillfail-updater" }])
-  if !exists_fn(updater_bin) || !probe_fn(updater_bin) { return None }
-  let bytes = match station_sys::read_file_strict(updater_bin) {
-    Ok(b) => b
-    Err(_) => return None
-  }
-  let run_dir = nodepath::join(sep, [data, "run"])
-  if !fs_mkdir_p(w, run_dir) { return None }
-  // Avoid UAC heuristic tokens (update/install/setup/patch) in the Windows copy name.
-  let copy_bin = nodepath::join(sep, [run_dir, if is_win { "stillfail-apply.exe" } else { "stillfail-apply" }])
-  let mode = if is_win { 384 } else { 493 }
-  if !station_sys::write_file_atomic(copy_bin, bytes, mode=mode) { return None }
-  if !is_win { let _ = station_sys::chmod(copy_bin, 493) }
-  let from = station_version_in(w, app)
-  let started_path = nodepath::join(sep, [run_dir, "update.started"])
-  let started = update_started_json(at, from, station_sys::boot_id(), to=Some(version), run=Some(at))
-  if !station_sys::write_file_atomic(started_path, base_codec::json_stringify(started).to_bytes()) {
-    host_upkeep::station_log_warn(w, "updates", "update.started not written; falling back to legacy station installer", [])
-    return None
-  }
-  let run = at.to_string()
-  clear_old_update_exits(w, run_dir, sep)
-  let log_path = nodepath::join(sep, [run_dir, "update.log"])
-  let args = native_apply_args(data, app, nav.archive, nav.sha256, nav.channel, run, log_path)
-  let (env_set, env_unset) = native_apply_env(data, given)
-  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
-    let _ = fs_remove(w, started_path)
-    return None
-  }
-  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
-  let st = StartedUpdate::{ version: version, from: from, at: at }
-  let fb = PendingFallback::{
-    script: script,
-    given: given.to_imm(),
-    version: version,
-    at: at,
-    run: run,
-  }
-  Some((st, fb))
 }
 
 fn try_start_native_updater(
   w : World,
-  stop : host_runtime::CancelToken,
+  _stop : host_runtime::CancelToken,
   data : String,
   app : String,
   script : String,
@@ -363,12 +571,15 @@ fn try_start_native_updater(
     at,
     fn(p : String) -> Bool { fs_exists(w, p) },
     fn(p : String) -> Result[String, String] { fs_read(w, p) },
-    fn(bin : String) -> Bool {
-      match host_upkeep::run_output(w, stop, [bin, "--version"], 5000) {
-        Ok(out) => out.contains("station-apply")
-        Err(_) => false
+    fn(p : String) -> Result[Bytes, String] {
+      match station_sys::read_file_strict_capped(p, MAX_UPDATER_BIN_BYTES) {
+        Ok(b) => Ok(b)
+        Err(_) => Err("read failed")
       }
     },
+    fn(p : String) -> Option[String] { station_sys::lstat_raw(p) },
+    fn(p : String, b : Bytes, mode : Int) -> Bool { station_sys::write_file_atomic(p, b, mode=mode) },
+    fn(p : String, mode : Int) -> Bool { station_sys::chmod(p, mode) },
     fn(prog : String, args : Array[String], env_set : Array[(String, String)], env_unset : Array[String], log_path : String) -> Bool {
       host_upkeep::spawn_detached_to_log(prog, args, env_set, env_unset, log_path)
     },

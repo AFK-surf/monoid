@@ -13,7 +13,7 @@ import "updater_sys"
 import "zip"
 
 pub fn version_line() -> String {
-  "stillfail-updater 0.1.0 commands:verify-manifest,station-plan,station-apply,stage,stage-slot,apply-mac,launch-slot,commit-health,recover"
+  "stillfail-updater 0.1.0 commands:verify-manifest,station-plan,station-apply,stage,stage-slot,apply-mac,launch-slot,commit-health,recover " + station_apply_abi_version_tag()
 }
 
 pub fn usage_line() -> String {
