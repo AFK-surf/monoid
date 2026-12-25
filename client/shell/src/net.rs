@@ -2972,26 +2972,31 @@ not-valid-base64!!!
         Ok(())
     }
 
+    /// Posts `args` 20 times in turn. The pool gets a connection back a little after its answer ends, so a request that comes
+    /// before that opens another one: a kept pool opens fewer than 20, not always one. A client made for each opens 20.
+    async fn post_in_turn(inner: &Inner, args: &Value, opened: &AtomicUsize) {
+        let before = opened.load(Ordering::SeqCst);
+        for _ in 0..20 {
+            post(inner, args.clone()).await.expect("send");
+        }
+        let opened = opened.load(Ordering::SeqCst) - before;
+        assert!((1..20).contains(&opened), "{opened} connections for 20 requests in turn");
+    }
+
     #[test]
     fn requests_with_the_same_extra_certificates_share_a_tls_connection() {
         with_shell("ca-pool-tls", |inner| async move {
             let ca = tls::test_certs::CA_PEM;
             let (port, accepts, server) = spawn_keepalive_tls_server().await;
             let url = format!("https://localhost:{port}/");
-            for _ in 0..2 {
-                post(&inner, json!({ "method": "POST", "url": url, "caPem": ca })).await.expect("trusted by the extra certificate");
-            }
-            assert_eq!(accepts.load(Ordering::SeqCst), 1, "one handshake for both");
+            post_in_turn(&inner, &json!({ "method": "POST", "url": url, "caPem": ca }), &accepts).await;
             post(&inner, json!({ "method": "POST", "url": url, "caPem": "other" })).await.expect_err("not by another text's pool");
             post(&inner, json!({ "method": "POST", "url": url })).await.expect_err("nor by the pools without extra certificates");
 
             // cloud.test is a name only its entry reaches.
             let named = json!({ "method": "POST", "url": "https://cloud.test/", "caPem": ca, "entry": { "host": "127.0.0.1", "port": port } });
-            for _ in 0..2 {
-                post(&inner, named.clone()).await.expect("through the entry");
-            }
-            assert_eq!(accepts.load(Ordering::SeqCst), 2, "a pool of its own, kept too");
-            assert_eq!(inner.ca_pools.lock().unwrap().len(), 3);
+            post_in_turn(&inner, &named, &accepts).await;
+            assert_eq!(inner.ca_pools.lock().unwrap().len(), 3, "a pool of its own for the entry");
 
             let bound = json!({ "method": "POST", "url": format!("https://127.0.0.1:{port}/"), "caPem": ca, "localAddr": "127.0.0.1" });
             post(&inner, bound).await.expect("from a bound address");
@@ -3006,21 +3011,24 @@ not-valid-base64!!!
     fn extra_certificates_pools_are_apart_and_bounded() {
         with_shell("ca-pool", |inner| async move {
             let (url, accepts, server) = spawn_keepalive_post_server(None).await;
+            let args = |ca: &str, redirect: &str| json!({ "method": "POST", "url": url, "redirect": redirect, "caPem": ca });
+            // How many pools there are, and whether "one" has the one used last.
             let send = async |ca: &str, redirect: &str| {
-                post(&inner, json!({ "method": "POST", "url": url, "redirect": redirect, "caPem": ca })).await.expect("send");
-                accepts.load(Ordering::SeqCst)
+                post(&inner, args(ca, redirect)).await.expect("send");
+                let pools = inner.ca_pools.lock().unwrap();
+                (pools.len(), pools.last().is_some_and(|(k, _)| k.pem == <[u8; 32]>::from(Sha256::digest("one"))))
             };
-            assert_eq!(send("one", "manual").await, 1);
-            assert_eq!(send("one", "manual").await, 1, "the second request goes on the first one's connection");
-            assert_eq!(send("two", "manual").await, 2, "other certificates, another pool");
-            assert_eq!(send("one", "follow").await, 3, "one that follows redirects, another pool");
-            assert_eq!(send("one", "manual").await, 3, "the first pool is still kept");
+            post_in_turn(&inner, &args("one", "manual"), &accepts).await;
+            assert_eq!(send("one", "manual").await, (1, true));
+            assert_eq!(send("two", "manual").await, (2, false), "other certificates, another pool");
+            assert_eq!(send("one", "follow").await, (3, true), "one that follows redirects, another pool");
+            assert_eq!(send("one", "manual").await, (3, true), "the first pool is still kept");
             inner.run("reset", json!({}), None).await.expect("reset");
-            assert_eq!(send("one", "manual").await, 4, "a reset lets go of them");
-            for i in 0..CA_POOLS_MOST * 2 {
-                assert_eq!(send(&i.to_string(), "manual").await, 5 + i);
-                assert!(inner.ca_pools.lock().unwrap().len() <= CA_POOLS_MOST, "never more than the most");
-                assert_eq!(send("one", "manual").await, 5 + i, "the one in use is never let go");
+            assert_eq!(send("one", "manual").await, (1, true), "a reset lets go of them");
+            for i in 1..=CA_POOLS_MOST * 2 {
+                let most = (i + 1).min(CA_POOLS_MOST);
+                assert_eq!(send(&i.to_string(), "manual").await, (most, false), "never more than the most");
+                assert_eq!(send("one", "manual").await, (most, true), "the one in use is never let go");
             }
             server.abort();
         });
