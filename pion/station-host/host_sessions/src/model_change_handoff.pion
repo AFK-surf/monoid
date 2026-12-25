@@ -88,7 +88,48 @@ fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
 }
 
 fn unmoved_refused(error : String) -> host_http::Reply {
-  if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { coded(409,error,"station.refused.chat.noAccountThere") } else { said(409,error) }
+  match unmoved_code(error) {
+    Some(key) => coded(409,error,key,args=if key == "station.refused.busy" { [("status",base_codec::json_str("409"))] } else { [] })
+    None => said(409,error)
+  }
+}
+
+/// The code of the words a hand-over is refused in, here or by the station asked; None for what a person cannot act on.
+fn unmoved_code(error : String) -> Option[String] {
+  match error {
+    "session is already moving" | "handoff already in progress for this session" => Some("station.refused.chat.moving")
+    "session is currently running a turn" => Some("station.refused.chat.replying")
+    "session is already handed over" | "session was already handed over" => Some("station.refused.chat.gone")
+    "archived sessions cannot be handed off" => Some("station.refused.chat.archivedStays")
+    "only native client chats can be switched with this action" => Some("station.refused.chat.notFromApp")
+    "session is pinned to a specific local profile" | "session is restricted to a local profile list" => Some("station.refused.chat.pinnedAccount")
+    "chat is pinned to a specific account; switch station directly or unpin the account first" => Some("station.refused.chat.pinnedNoAuto")
+    "multi-session or linked native chat cannot use zero-file handoff" | "native chat has an in-flight relay and cannot use zero-file handoff" | "native chat has active relayed external thread(s) and cannot use zero-file handoff" => Some("station.refused.chat.linkedFull")
+    "cloud-archived session cannot use zero-file handoff" => Some("station.refused.chat.cloudArchived")
+    "handoff pool unavailable" | "mesh plane unavailable" | "station identity unavailable" => Some("station.refused.station.starting")
+    "station connect pool is full; retry shortly" => Some("station.refused.busy")
+    _ => if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { Some("station.refused.chat.noAccountThere") } else { None }
+  }
+}
+
+/// `error` in the station's words where `unmoved_code` knows it, else as it came: said inside a sentence, so with no
+/// full stop of its own.
+fn unmoved_words(lang : host_upkeep::Words, error : String) -> String {
+  match unmoved_code(error) {
+    Some(key) => {
+      let words = lang.tr(key, if key == "station.refused.busy" { [("status","409")] } else { [] })
+      let stop = "。" // non-ui: the full stop taken off words the catalog said
+      if words.ends_with(stop) { words.slice(0,words.length() - stop.length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
+    }
+    None => error
+  }
+}
+
+/// Why a light move did not go through; a chat linked with others is told of the full move by its own words alone.
+fn light_failed(lang : host_upkeep::Words, error : String) -> String {
+  let why = unmoved_words(lang, error)
+  if unmoved_code(error) == Some("station.refused.chat.linkedFull") { return why }
+  move_words(lang, "station.move.why.lightFailed", [("why", why)])
 }
 
 // The settings parser has already rejected invalid runtime, context and speed values.

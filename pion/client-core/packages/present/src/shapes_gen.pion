@@ -337,7 +337,7 @@ let SH_TABLE : ImmArray[String] = [
   "MoveNow S0 0:1 0:1 2:?2 2:?2 0:2", "module", "line", "paused", "held", "stopping",
   "MoveProgress S0 0:3 0:3 0:1", "done", "total", "text",
   "MoveSize S0 0:1 0:1 0:2", "light", "full", "measuring",
-  "MoveTarget S0 0:1 0:1 0:1 0:1", "station", "name", "free", "why",
+  "MoveTarget S0 0:1 0:1 0:1 0:1 2:?1", "station", "name", "free", "why", "light",
   "MoveView S0 0:1 0:1 0:*@MoveTarget 0:2 2:?@MoveNow 0:2 0:1 0:1 0:1 0:2 2:?1 2:?1 0:*@MoveModule 0:1 2:?@MoveSize", "to", "toName", "targets", "canMove", "moving", "active", "title", "count", "note", "allThere", "allMove", "allBack", "modules", "nothing", "size",
   "NetFigure S0 0:1 0:@Level", "text", "level",
   "NetMeasured S0 0:2 0:*@NetRelay 2:?1", "measuring", "relays", "moved",
