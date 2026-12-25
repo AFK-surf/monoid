@@ -379,11 +379,9 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
   let db = cl_init_db(data + "/stillfail.db")
   let _ = cl_insert_chat(db, data, "chat:refusal-1", 2)
 
-  let chosen = station_replica::select_keeper_targets(CL_HOME, CL_ORIGIN, [CL_ORIGIN, CL_P1, CL_P2, CL_P3], "auto", [], Map::new(), Map::new())
+  let chosen = station_replica::ranked(CL_HOME, CL_ORIGIN, [CL_ORIGIN, CL_P1, CL_P2, CL_P3])
   let low_peer = chosen[0]
-  let mut backup_peer = ""
-  for p in [CL_P1, CL_P2, CL_P3] { if !chosen.contains(p) { backup_peer = p } }
-  debug_assert(backup_peer != "", "found stand-in backup peer")
+  let backup_peer = chosen[station_replica::replica_copies]
 
   let kd_p1 = root + "/ld-kept-p1"
   let kd_p2 = root + "/ld-kept-p2"

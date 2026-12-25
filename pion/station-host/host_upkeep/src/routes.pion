@@ -5,7 +5,6 @@ import "sql_db"
 import "sqlite_ffi"
 import "base_codec"
 import "station_common"
-import "station_sys"
 import "upkeep_routes_wire"
 import "upkeep_move_wire"
 import "upkeep_move_page"
@@ -259,49 +258,6 @@ pub struct RetireInventory {
   pub jobs : Array[upkeep_move_wire::NamedJob]
 }
 
-// Registered by the account owner. Requests select only a registered
-// adapter. Command lines, URLs and home directories are never request fields.
-pub struct LoginProviders {
-  pub services : Map[String,LoginStart]
-  pub access : Map[String,LoginStart]
-  pub runtimes : Map[String,LoginStart]
-}
-
-pub fn LoginProviders::select(self : LoginProviders,ask : upkeep_routes_wire::LoginRequest) -> Result[LoginStart,String] {
-  let service = ask.service.unwrap_or("")
-  if service != "" {
-    match self.services.get(service) { Some(a) => return Ok(a); None => return Err("unknown login service") }
-  }
-  match self.access.get(ask.access.unwrap_or("")) { Some(a) => return Ok(a); None => () }
-  match self.runtimes.get(ask.runtime.unwrap_or("")) { Some(a) => Ok(a); None => Err("unknown login runtime") }
-}
-
-pub struct LoginStart {
-  // The accounts owner records the pending sign-in and starts its selected
-  // adapter. The adapter owns the resulting job, including cancel and expiry.
-  pub start : (String,String,UpkeepViewer,host_runtime::CancelToken) -> Result[base_codec::Json,String]
-}
-
-extern "C" fn upkeep_login_home(parent : Ptr,id : Ptr) -> Int
-
-pub fn create_login(w : World,data : String,t : host_runtime::CancelToken,viewer : UpkeepViewer,ask : upkeep_routes_wire::LoginRequest,providers : LoginProviders) -> Result[upkeep_routes_wire::LoginCreated,String] {
-  let adapter = providers.select(ask)?
-  if host_runtime::cancelled(t) { return Err("login creation cancelled") }
-  let root = match real(data) { Some(p) => p; None => return Err("cannot open station account homes") }
-  let homes = root + "/homes"
-  if !fs_mkdir_p(w,homes) || real(homes) != Some(homes) { return Err("cannot open station account homes") }
-  let id_buf = ptr_alloc(15L)
-  let ok = upkeep_login_home(homes.as_cstr(),id_buf)
-  let id = if ok == 1 { bytes_from_ptr(id_buf,14).to_string() } else { "" }
-  ptr_free(id_buf)
-  if id == "" { return Err("cannot reserve a private login home") }
-  let home = homes + "/" + id
-  match (adapter.start)(id,home,viewer,t) {
-    Ok(job) => Ok(upkeep_routes_wire::LoginCreated::{id:id,job:job})
-    Err(e) => { let _ = station_sys::rmdir(home); Err(e) }
-  }
-}
-
 pub struct UpkeepRoutes {
   pub unused : (String,String) -> Result[Unit,String]
   pub installed_channel : String
@@ -311,14 +267,12 @@ pub struct UpkeepRoutes {
   pub moves : (UpkeepViewer,String,host_runtime::CancelToken) -> Result[MoveSnapshot,String]
   pub retirement : (UpkeepViewer,host_runtime::CancelToken) -> Result[RetireInventory,String]
   pub search : SearchCatalog
-  pub login : LoginProviders
 }
 
 pub enum UpkeepRequest {
   Move(UpkeepViewer,MoveRead)
   Retire(UpkeepViewer)
   Search(UpkeepViewer,String)
-  Login(UpkeepViewer,upkeep_routes_wire::LoginRequest)
   Check(UpkeepViewer)
   Back(UpkeepViewer,String)
 }
@@ -408,10 +362,6 @@ fn UpkeepRoutes::dispatch(
         let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), jobs_sidecar_pending=(jobs_t_needs_build || acq_jobs_needs_build), history_prefilter_pending=hist_pf_pending, now_ms=host_shim::now_ms())
       }
       Ok(res.to_json())
-    }
-    Login(v,ask) => {
-      if !v.manage { return Err("station management required") }
-      Ok(create_login(w,data,t,v,ask,self.login)?.to_json())
     }
     Check(v) => {
       if !v.manage { return Err("station management required") }

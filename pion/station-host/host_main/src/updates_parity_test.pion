@@ -25,7 +25,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     release: Some("stable"),
     installed: "stable",
     override_meta: None,
-    items: items,
+    items: items, known: no_updates_known(), held_asks: [],
     kinds: ["station"],
     checked_at: None,
     last_check: None,

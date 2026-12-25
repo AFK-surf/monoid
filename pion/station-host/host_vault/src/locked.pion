@@ -235,7 +235,7 @@ fn verify_grant(g : base_codec::Json, r : base_codec::Json, box : Bytes, item : 
       Some(env)
     }, secret: secret, expires_sec: exp, idle_sec: idle, uses: 0, revoked: false
   }
-  match station_vault::GrantStore::validate_grant(record, now) {
+  match station_vault::validate_grant(record, now) {
     Ok(_) => Ok(record)
     Err(_) => Err(bad)
   }

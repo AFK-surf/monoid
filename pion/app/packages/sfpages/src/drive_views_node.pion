@@ -518,7 +518,9 @@ pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, co
     w.reacts(fn() { s.b.shown(s.src) is Some(_) }, fn(_) { })
     for i in 0..<count {
       let (dir, name) = rows_sample_names[i % rows_sample_names.length()]
-      let e = sfbase::dv_entry(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", (if dir { codec::Json::True } else { codec::Json::False })), ("sizeText", codec::Json::String(if dir { "" } else { sf::sample_words(3) })), ("timeText", codec::Json::String(sf::sample_words(4)))])))
+      let size_n = 2 + (i % 2)
+      let time_n = 3 + (i % 3)
+      let e = sfbase::dv_entry(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", (if dir { codec::Json::True } else { codec::Json::False })), ("sizeText", codec::Json::String(if dir { "" } else { sf::sample_words(size_n) })), ("timeText", codec::Json::String(sf::sample_words(time_n)))])))
       let row = fn(r : view::View) {
         drive_row_node(r, Shown::{ ..s, src: sfbase::sample_source, row_of: fn(_, _) { rows_sample_props } }, at, fn() { e }, compact=compact)
       }

@@ -1,0 +1,122 @@
+// What a browser's page and the terminal are sent of the Profile overview's two topics (`core_bus::view_text`) is the
+// shape the contract declares of them (`shared/shapes/profiles.ts`, `as_shaped`): no field it asks for left out, none it
+// does not name, and every number one JSON can say.
+
+import "base_codec"
+import "core_bus"
+
+/// The overview as it is sent, whole.
+fn ov_text_of(v : core_bus::TypedProfilesOverviewView) -> String {
+  core_bus::view_text(core_bus::TypedView::ProfilesOverview(v)).1
+}
+
+/// A pool's fields as they are sent.
+fn ov_said(pool : core_bus::TypedOverviewPool) -> base_codec::Json {
+  cj_arr(ov_test_json(ov_text_of(core_bus::TypedProfilesOverviewView::{ pools: core_bus::Rows::of([pool]) })), "pools")[0]
+}
+
+/// `v` without the fields that say null, which a shape leaves out.
+fn pos_said(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        let (k, x) = f
+        if !(x is base_codec::Json::Null) { out.push((k, pos_said(x))) }
+      }
+      base_codec::Json::Obj(out)
+    }
+    base_codec::Json::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(pos_said(x)) }
+      base_codec::Json::Arr(out)
+    }
+    _ => v
+  }
+}
+
+/// `view` as sent is `shape` and reads back the same: whole where every field is `full`, else but for those that say null.
+fn pos_is(shape : String, view : core_bus::TypedView, what : String, full : Bool = false) -> Unit {
+  let (name, text) = core_bus::view_text(view)
+  let sent = ov_test_json(text)
+  let shaped = as_shaped(shape, sent)
+  if shaped is base_codec::Json::Null { panic(what + " is not a " + shape + ": " + text) }
+  let same = if full { base_codec::json_eq(shaped, sent) } else { base_codec::json_eq(pos_said(shaped), pos_said(sent)) }
+  if !same { panic(what + " is not as " + shape + " says: " + text + " / " + base_codec::json_stringify(shaped)) }
+  match core_bus::view_read(name, text) {
+    Some(back) if core_bus::typed_view_same(back, view) => ()
+    _ => panic(what + " is not read back the same: " + text)
+  }
+}
+
+fn pos_overview(pools : Array[core_bus::TypedOverviewPool], what : String, full : Bool = false) -> Unit {
+  pos_is("ProfilesOverviewView", core_bus::TypedView::ProfilesOverview(core_bus::TypedProfilesOverviewView::{ pools: core_bus::Rows::of(pools) }), what, full~)
+}
+
+test "the overview as it is sent is the shape the contract declares: none, one, several, with speed, every field" {
+  let now = 1800001200000L
+  let quiet = fn(_st : String) -> base_codec::Json { base_codec::Json::Null }
+  pos_is("ProfilesOverviewView", core_bus::TypedView::ProfilesOverview(profiles_overview([], quiet, now, 480)), "no account", full=true)
+  let claude = ov_test_item("c", "claude", "w/one", 40)
+  let codex = ov_test_item("x", "chatgpt", "w/two", 60)
+  pos_is("ProfilesOverviewView", core_bus::TypedView::ProfilesOverview(profiles_overview([claude], quiet, now, 480)), "one pool")
+  let pace = fn(st : String) -> base_codec::Json { if st == "w/one" { ov_with_speed(ov_test_pace("c", "0.4"), "claude", 25) } else { ov_test_pace("x", "9") } }
+  let several = profiles_overview([claude, codex], pace, now, 480)
+  if several.pools.items.length() != 2 || several.pools.items[0].speed is None { panic("two pools, the first timed: " + ov_text_of(several)) }
+  pos_is("ProfilesOverviewView", core_bus::TypedView::ProfilesOverview(several), "several pools, one timed")
+  // (no account of it can be used: said with no pace and nothing foreseen)
+  pos_overview([ov_pool_of(OvSpec::{ title: "Gemini", slots: [] }, now.to_double(), 480)], "an empty pool")
+  pos_overview([core_bus::TypedOverviewPool::{
+    ..several.pools.items[0], exhaust_hours: Some(3), short_full_hours: Some(1), short_back_hours: Some(2), needed_accounts: Some(4),
+    needed_plan: Some("Max 20x"), starve_spans: core_bus::Rows::of([3, 9]),
+  }], "every field", full=true)
+}
+
+fn pos_finite(xs : ImmArray[Double], what : String) -> Unit {
+  for v in xs { if !v.is_finite() { panic(what + " says " + v.to_string()) } }
+}
+
+test "the overview's numbers are ones JSON can say however large the spend and speeds are" {
+  let now = 1800001200000L
+  for much in ["1e308", "1.7e308"] {
+    let sample = fn(at : Int) -> base_codec::Json {
+      ov_test_json("[{\"model\":\"claude\",\"at\":" + at.to_string() + ",\"output\":" + much + ",\"ms\":1},{\"model\":\"claude\",\"at\":" + at.to_string() + ",\"output\":" + much + ",\"ms\":1}]")
+    }
+    let pace = fn(_st : String) -> base_codec::Json { cj_with(cj_with(ov_test_pace("c", much), "speedQuarters", sample(2000001)), "speedHours", sample(500000)) }
+    let view = profiles_overview([ov_test_item("c", "claude", "w/one", 40)], pace, now, 480)
+    for p in view.pools.items {
+      pos_finite(p.hourly_net.items, "hourlyNet")
+      pos_finite(ImmArray::from_array([p.net_per_hour]), "netPerHour")
+      match p.speed {
+        Some(s) => { pos_finite(s.quarters.items, "quarters"); pos_finite(s.hours.items, "hours"); pos_finite(s.days.items, "days") }
+        None => ()
+      }
+    }
+    pos_is("ProfilesOverviewView", core_bus::TypedView::ProfilesOverview(view), "spend of " + much)
+  }
+  let inf = 1.0 / 0.0
+  for v in [inf, 0.0 - inf, inf - inf] {
+    if ov_round(v, 1) != 0.0 || ov_whole(v) != 0 || mc_known(v) != -1.0 { panic("no number: " + v.to_string()) }
+  }
+  if ov_round(1.25, 1) != 1.3 || ov_whole(41.5) != 42 || mc_known(-1.0) != -1.0 || mc_known(7.0) != 7.0 { panic("a number is said as it is") }
+}
+
+test "the model cache as it is sent is the shape the contract declares, its numbers ones JSON can say" {
+  let view = fn(rows : Array[String], span : String) -> core_bus::TypedModelCacheView {
+    let texts : Map[String, String] = Map::new()
+    texts.set("w/a", pce_cache(rows))
+    model_caches(["w/a"], fn(_st : String) -> base_codec::Json { base_codec::Json::Null }, PCE_NOW, span, "en", raw=Some(texts))
+  }
+  for span in ["h6", "h24", "d7"] {
+    pos_is("ModelCacheView", core_bus::TypedView::ModelCache(view([], span)), "nothing " + span, full=true)
+    let some = view(PCE_ROWS, span)
+    if some.rows.items.length() == 0 { panic("no row " + span) }
+    pos_is("ModelCacheView", core_bus::TypedView::ModelCache(some), "rows " + span, full=true)
+    // (sums past what a double holds: each number not known, never one JSON has no word for)
+    let big = "\"gpt-5\",\"codex\",1.7e308,1.7e308,1.7e308,1.7e308,1.7e308,1.7e308,1.7e308,1.7e308,1.7e308,1.7e308"
+    let over = view([big, big], span)
+    if over.rows.items.length() != 1 { panic("one row " + span) }
+    pos_finite(over.rows.items[0].n.items, "n")
+    pos_is("ModelCacheView", core_bus::TypedView::ModelCache(over), "sums too large " + span, full=true)
+  }
+}

@@ -164,7 +164,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
         Option::None => ()
       }
       // (those offered here alone, no line where one is not: message_files's file_options)
-      for x in [beside_option(here, a, signals::untracked(at)), download_option(src, here, a, owner_of(here, a))] {
+      for x in [beside_option(here, a, signals::untracked(at)), download_option(src, here, a, owner_of(here, a)), share_option(src, here, a, owner_of(here, a))] {
         if x is Some(_) {
           items.push(x)
         }

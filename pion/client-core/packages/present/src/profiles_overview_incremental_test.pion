@@ -27,7 +27,7 @@ test "overview keeps the bytes of a fresh projection after each input change" {
     let before = m.work()
     let got = m.project("w", items, pace, at, offset, said~)
     let fresh = profiles_overview(items, pace, at, offset)
-    if base_codec::json_stringify(got) != base_codec::json_stringify(fresh) { panic("overview bytes differ") }
+    if ov_text_of(got) != ov_text_of(fresh) { panic("overview bytes differ") }
     if m.work().0 != before.0 + 1 { panic("project must count one request") }
   }
   let first = ov_with_speed(ov_test_pace("a", "0.4"), "claude", 25)
@@ -130,9 +130,9 @@ test "overview keeps unit weights for fixed pools and reads the Claude plan" {
   }
   for pair in fixed { items.push(make(pair.0)) }
   items.push(make("claude"))
-  let fresh = base_codec::json_stringify(profiles_overview(items, pace, now, 0))
+  let fresh = ov_text_of(profiles_overview(items, pace, now, 0))
   for _ in 0..<2 {
-    if base_codec::json_stringify(memo.project("w", items, pace, now, 0)) != fresh {
+    if ov_text_of(memo.project("w", items, pace, now, 0)) != fresh {
       panic("fixed pool projection differs from a fresh calculation")
     }
   }

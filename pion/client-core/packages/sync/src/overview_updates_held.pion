@@ -1,0 +1,227 @@
+// How a station's own update goes, held in memory over its overview kept (`overview_readings.pion`): each release takes
+// a station from `idle` through `updating` to `done` and back, and its `updates` stand in `station_part.chat` beside its
+// Slack people, so each such step wrote that whole column again on every device.
+//
+// - What passes is `updating`, what it says meanwhile (`message`, `percent`, `progress`) and `done`. It is never written:
+//   the row keeps the item settled (`updates_settled`), its version, its newer release, a failure and the rest as told.
+// - Only the item `station`: a runtime's install is read by forms and pages of the row itself, and is rare.
+// - Shown, it is as told: every reader takes the readings held over the row (`puts_overview_shown`, `software_over`,
+//   `overview_held_now`).
+// - No overview's tag is kept while such a state is held: the row does not say what the tag was given for, so the next
+//   read must bring it whole (`write_overview`). A tag kept before stands, as it says the row as it is.
+// - An app stopped meanwhile opens on the item settled, until its station tells its overview again.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+/// Whether the station's own item `item` says a state that passes: under way, or what it did.
+fn updates_item_passing(item : base_codec::Json) -> Bool {
+  base_codec::json_get(item, "state") is Some(base_codec::Json::Str("updating")) ||
+  (match base_codec::json_get(item, "done") { None | Some(base_codec::Json::Null) => false; _ => true })
+}
+
+/// The station's own item without what passes: as it stands once its update is over, where nothing else moved.
+fn updates_item_settled(item : base_codec::Json) -> base_codec::Json {
+  let fs = match item {
+    base_codec::Json::Obj(fs) => fs
+    _ => return item
+  }
+  let under_way = base_codec::json_obj_get(fs, "state") is Some(base_codec::Json::Str("updating"))
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fs {
+    if f.0 == "percent" || f.0 == "progress" || f.0 == "done" || under_way && f.0 == "message" { continue }
+    out.push(if under_way && f.0 == "state" { ("state", base_codec::json_str("idle")) } else { f })
+  }
+  base_codec::Json::Obj(out)
+}
+
+/// A station's software `updates` as its row keeps it, where its own item says a state that passes; else none (kept as
+/// told).
+fn updates_settled(updates : base_codec::Json) -> Option[base_codec::Json] {
+  let xs = match updates {
+    base_codec::Json::Arr(xs) => xs
+    _ => return None
+  }
+  match updates_station_item(updates) {
+    Some(item) if updates_item_passing(item) => ()
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    out.push(if base_codec::json_get(x, "id") is Some(base_codec::Json::Str("station")) { updates_item_settled(x) } else { x })
+  }
+  Some(base_codec::Json::Arr(out))
+}
+
+/// An overview's fields as its row keeps them (`updates_settled`).
+fn overview_fields_settled(fs : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  match base_codec::json_obj_get(fs, "updates") {
+    Some(us) => match updates_settled(us) {
+      Some(settled) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs { out.push(if f.0 == "updates" { ("updates", settled) } else { f }) }
+        out
+      }
+      None => fs
+    }
+    None => fs
+  }
+}
+
+/// Whether what a station's own item shows of its update moved, its readings held `was` before and `now` after. None
+/// held shows the row, which says no state that passes: one held beside none moved it only where it says one.
+fn updates_station_state_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) -> Bool {
+  updates_station_moved(was, now, ["state", "done", "message"])
+}
+
+fn updates_station_moved(was : Option[base_codec::Json], now : Option[base_codec::Json], keys : Array[String]) -> Bool {
+  match (was, now) {
+    (None, None) => false
+    (Some(a), Some(b)) => {
+      if physical_equal(a, b) { return false }
+      match (updates_station_item(a), updates_station_item(b)) {
+        (Some(x), Some(y)) => {
+          for k in keys {
+            if !protocol::json_equal(base_codec::json_get(x, k).unwrap_or(base_codec::Json::Null), base_codec::json_get(y, k).unwrap_or(base_codec::Json::Null)) { return true }
+          }
+          false
+        }
+        (None, None) => false
+        _ => true
+      }
+    }
+    (Some(x), None) | (None, Some(x)) => match updates_station_item(x) { Some(item) => updates_item_passing(item); None => false }
+  }
+}
+
+/// `updates` held over `station`'s row in place of those held before (none: the row's are shown), all else held as it
+/// is. Whether that moved anything held.
+fn OverviewReadings::hold_updates(self : OverviewReadings, db_id : Int, station : String, updates : Option[base_codec::Json]) -> Bool {
+  let held = self.of(db_id, station)
+  let next : Array[(String, base_codec::Json)] = []
+  for r in held {
+    if r.0 != "updates" { next.push(r) }
+  }
+  match updates {
+    Some(us) => next.push(("updates", us))
+    None => if next.length() == held.length() { return false }
+  }
+  if readings_text_same(held, next) { return false }
+  self.put(db_id, station, next)
+  true
+}
+
+/// `station`'s overview written (`write_overview_as`), its own update's passing state held over it in memory: the row
+/// says it settled, and no tag is kept beside a row that does not say all its overview does.
+fn StationEvents::write_overview(
+  self : StationEvents,
+  b : sql::Burst,
+  value : base_codec::Json,
+  events : Array[CoreEvent],
+  edited : Option[Map[String, Option[base_codec::Json]]] = None,
+  prev_fields : Option[Array[(String, base_codec::Json)]] = None,
+  overview_tag : Option[(String, String)] = None,
+  raw : Option[String] = None,
+  hold_readings : Bool = false,
+) -> sql::SqlResult[Int] {
+  let told = if hold_readings { None } else { base_codec::json_get(value, "updates") }
+  match (value, told) {
+    (base_codec::Json::Obj(fs), Some(updates)) => match updates_settled(updates) {
+      Some(settled) => {
+        let edits = match edited {
+          Some(ed) if ed.contains("updates") => {
+            let next : Map[String, Option[base_codec::Json]] = Map::new()
+            for k in ed.keys() { next.set(k, if k == "updates" { Some(settled) } else { ed.get(k).unwrap_or(None) }) }
+            Some(next)
+          }
+          _ => edited
+        }
+        // (its text as told says what passes: made of the fields instead)
+        let wrote = self.write_overview_as(b, base_codec::Json::Obj(overview_fields_settled(fs)), events, edited=edits, prev_fields~)
+        if wrote is sql::SqlResult::Ok(_) && self.rd.held.hold_updates(b.db.id, self.station, Some(updates)) { self.rd.told = 2 }
+        return wrote
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  self.write_overview_as(b, value, events, edited~, prev_fields~, overview_tag~, raw~, hold_readings~)
+}
+
+/// The overview read again is as its row keeps it (`304`): a passing state held over it is over.
+fn StationEvents::updates_unchanged(self : StationEvents) -> Unit {
+  match self.rd.held.updates_station_of(self.db.id, self.station) {
+    Some(item) if updates_item_passing(item) => ()
+    _ => return
+  }
+  self.readings_batch_begun()
+  if self.rd.held.hold_updates(self.db.id, self.station, None) { self.rd.told = 2 }
+  self.readings_batch_ended(true)
+  self.tell_readings(false, updates=self.overview_updates_kept())
+}
+
+/// The software `station`'s overview row says now: of what is kept parsed of it only where that is still the row
+/// (its software may be written apart, its profiles not read yet), else of the row read again.
+fn StationEvents::overview_updates_kept(self : StationEvents) -> Array[base_codec::Json] {
+  let gen = store::station_overview_row_gen_sync(self.db, self.station)
+  match self.rd.kept {
+    Some((id, at, fs)) if id == self.db.id && at == gen => return overview_updates_told(fs)
+    _ => ()
+  }
+  let base = match self.rd.kept_base {
+    Some((id, at, base)) if id == self.db.id && at == gen => Some(base)
+    _ => match store::get_station_overview_base(self.db, self.station) {
+      sql::SqlResult::Ok(read) => read
+      sql::SqlResult::Err(_) => None
+    }
+  }
+  match base {
+    Some(b) => match b.fields { Some(fs) => overview_updates_told(fs); None => [] }
+    None => []
+  }
+}
+
+/// The software an overview's fields say, as a batch tells it.
+fn overview_updates_told(fs : Array[(String, base_codec::Json)]) -> Array[base_codec::Json] {
+  match base_codec::json_obj_get(fs, "updates") {
+    Some(u) => if u is base_codec::Json::Arr(_) { [u] } else { [] }
+    None => []
+  }
+}
+
+/// What an event of a station's stream says of its software, kept in order for what waits on it.
+fn record_overview_updates(ev_name : String, payload : base_codec::Json, batch_updates : Array[base_codec::Json]) -> Unit {
+  let said = if ev_name == "overview" {
+    Some(payload)
+  } else if ev_name == "overview-patch" {
+    base_codec::json_get(payload, "set")
+  } else {
+    None
+  }
+  match said {
+    Some(base_codec::Json::Obj(fs)) => { for u in overview_updates_told(fs) { batch_updates.push(u) } }
+    _ => ()
+  }
+}
+
+/// A station's own update went a step held in memory alone (`updates`, each list of its software told): what waits on
+/// its overview written goes on by it as by one written. The pages are told by `overview_readings_changed`.
+fn ClientCore::overview_updates_held(self : ClientCore, st : String, updates : Array[base_codec::Json]) -> Unit {
+  self.overview_cache.full.remove(st)
+  self.overview_cache.agent.remove(st)
+  self.begun_observe(st, updates)
+  self.puts_known(st)
+  self.software_batch_updates(st, updates)
+  self.arm_station_updates_stale_wake()
+}
+
+/// A station's overview as it said it last: `overview_held` with its software held over it.
+fn ClientCore::overview_held_now(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  match (self.overview_held(station), self.overview_readings.updates_of(self.db.id, station)) {
+    (Some(o), Some(us)) => Some(present::cj_with(o, "updates", us))
+    (o, _) => o
+  }
+}

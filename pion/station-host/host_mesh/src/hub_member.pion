@@ -261,6 +261,11 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
   self.hub_hear_body(stream, flags, body, now, secs)
 }
 
+fn hub_raw_header(raw : Array[(String, String)], name : String) -> String {
+  for pair in raw { if station_common::ascii_lower(pair.0) == name { return pair.1 } }
+  ""
+}
+
 fn hub_member_headers(raw : Array[(String, String)]) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
   let hop = ["connection", "keep-alive", "transfer-encoding", "trailer", "upgrade", "te", "proxy-authenticate", "proxy-authorization", "traceparent", "tracestate"]
@@ -347,18 +352,21 @@ fn Plane::hub_use_body(self : Plane, stream : HubMember, body : Bytes, fin : Boo
     self.hub_door_request(stream, path, headers, request, now, secs)
     return
   }
+  // (its headers go on without the sender's trace)
+  let came = MemberCame::now("hub", parent=hub_raw_header(stream.meta.headers, "traceparent"))
   let (queue, wake) = match self.members.sink {
     Some(s) => s
-    None => { self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is starting"); return }
+    None => { self.message_refused(stream.meta.method, path, "{}", came, "starting"); self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is starting"); return }
   }
   let ask = MemberAsk::{
     viewer: stream.viewer, method: stream.meta.method, path, body: request, inbox: self.inbox,
     // The sessions actor registers both transports in its OnceBook after checking the viewer and target.
     token: stream.token, headers, completion: None, once: None, cancel: stream.cancel, gone: stream.gone,
+    came,
   }
-  if queue.full() { self.warn_member_busy("hub", path, queue); self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is busy"); return }
+  if queue.full() { self.message_refused(stream.meta.method, path, "{}", came, "busy"); self.warn_member_busy("hub", path, queue); self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is busy"); return }
   let note = MemberNote::Asked(ask)
-  if !queue.put(note) { self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is stopping"); return }
+  if !queue.put(note) { self.message_refused(stream.meta.method, path, "{}", came, "stopping"); self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is stopping"); return }
   stream.arrived = true
   if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
 }

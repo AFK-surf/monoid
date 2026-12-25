@@ -193,12 +193,6 @@ fn back_in_order(
   }
 }
 
-fn default_win_task(data : String) -> String { host_upkeep::default_win_task(data) }
-
-fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
-  host_upkeep::windows_update_script(run_dir, given, task)
-}
-
 fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None, run~ : Option[Int64] = None) -> base_codec::Json {
   host_upkeep::update_started_json(at, from, boot_id, to=to, run=run)
 }

@@ -1,5 +1,4 @@
 import "base_codec"
-import "host_upkeep"
 import "js_json"
 import "pieces"
 import "reader_serve"
@@ -491,23 +490,4 @@ test "runtime-migration-bounded parity: non-rewriting column add, original_runti
   )
   db5.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d5)
-}
-
-test "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han" {
-  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-  let body = render_proposal_body(
-    words,
-    base_codec::json_null(),
-    "ws-1",
-    "chat:c-1",
-    Map::new(),
-    1L,
-    "slack",
-    "p1",
-    "infra",
-    Some("Build infra"),
-    None,
-  )
-  debug_assert(body.contains("[#p1]"), "proposal must preserve [#p1] marker: " + body)
-  debug_assert(!rrs_has_han(body), "English proposal must contain no Han: " + body)
 }

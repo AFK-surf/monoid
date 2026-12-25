@@ -193,19 +193,7 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
       Err(e) => panic("usage: " + e.message)
     }
   }
-  let read = fn() -> String {
-    let (noted, made) = match builders_usage::usage_cache_dirty(db, 0L) { Ok(d) => d; Err(e) => panic(e.message) }
-    let kept = match db.all(PACE_CACHE_HOURS_SQL, [base_codec::json_str("shared"), sql_db::int64_to_json(0L), base_codec::json_str("wsB"), sql_db::int64_to_json(1L), builders_usage::usage_cache_noted_arg(made)]) { Ok(r) => r; Err(e) => panic(e.message) }
-    let out = StringBuilder::new()
-    for r in pace_cache_merged(kept, noted, "shared", "wsB", true, 0L, true) {
-      out.write_string(sql_int64_col(r, "at").to_string() + "|" + text_column(r, "m") + "|" + sql_int64_col(r, "ti").to_string() + "|" + sql_int64_col(r, "ct").to_string() + "|" + sql_int64_col(r, "ex").to_string() + ";")
-    }
-    out.to_string()
-  }
-  let noted_read = read()
-  debug_assert(noted_read == "0|anthropic/claude-opus-5.5|80020|1|40000;", "noted, made in memory: " + noted_read)
   match station_store::usage_cache_step(db, 2000000L) { Ok(done) => debug_assert(done, "made again"); Err(e) => panic(e.message) }
-  debug_assert(read() == noted_read, "the same once made again")
   match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty", []) { Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "none left noted"); _ => panic("dirty") }
   // Also works when called inside an already-open outer transaction (savepoint fallback path).
   match db.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c3', 1120000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {

@@ -582,6 +582,9 @@ pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 // monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
 
+// monoid-process-global: per-viewer per-workspace prompt suggestion preference fetched from Garden via station
+let suggest_pref_kept : collections::OrderedMap[String, signals::Signal[SuggestPref]] = collections::ordered_map_new()
+
 let suggested_most : Int = 64
 
 // origin: compose_given.mbt:25:1:49:68
@@ -2717,6 +2720,10 @@ let sent_delay_fresh : collections::OrderedSet[String] = collections::ordered_se
 
 // origin: sent.mbt:557:1:82:120
 let sent_parts_at : collections::OrderedMap[String, collections::OrderedMap[String, (Double, Double, Double, Double)]] = collections::ordered_map_new()
+
+// (how each part of what was sent looked in the composer, by the send's key: sent_looks_take)
+// monoid-process-global: by the key of one send, taken once by its row, as sent_parts_at is
+let sent_looks_at : collections::OrderedMap[String, Array[(String, SentLook)]] = collections::ordered_map_new()
 
 // origin: sent.mbt:585:1:54:73
 let sent_quote_ids_at : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
@@ -7605,6 +7612,8 @@ let words_keys : String =
 "web-pages.settings.garden.removeConfirm\u{1e}" +
 "web-pages.settings.garden.removed\u{1e}" +
 "web-pages.settings.garden.removedManualRevoke\u{1e}" +
+"web-pages.settings.garden.replySuggest.description\u{1e}" +
+"web-pages.settings.garden.replySuggest.title\u{1e}" +
 "web-pages.settings.garden.safeModeNotice\u{1e}" +
 "web-pages.settings.garden.slowDown\u{1e}" +
 "web-pages.settings.garden.stillPending\u{1e}" +
@@ -13188,6 +13197,8 @@ let en_packed : String =
 "Disconnecting stops syncing future chats and revokes Garden MCP and Git/LFS access on this workspace's stations. Chats already synced to that Garden tenant remain there.\u{1e}" +
 "Disconnected from Monoid Garden\u{1e}" +
 "Disconnected locally. You can revoke the token manually on Garden's token page.\u{1e}" +
+"Only affects you and syncs across devices\u{1e}" +
+"Reply suggestions\u{1e}" +
 "Safe mode is enabled for this workspace; data written to Garden is hosted on the Garden server.\u{1e}" +
 "Checked too soon. Wait a few seconds, then click below to try again.\u{1e}" +
 "Authorization is not ready yet. Wait a moment, make sure it is approved, and click below to try again.\u{1e}" +
@@ -18759,6 +18770,8 @@ let ja_packed : String =
 "解除すると、今後の会話の同期が停止し、ワークスペースの Station の Garden MCP と Git/LFS へのアクセス権が取り消されます。すでにその Garden テナントに同期された会話はそのまま残ります。\u{1e}" +
 "Monoid Garden の接続を解除しました\u{1e}" +
 "ローカル接続を解除しました。必要に応じて Garden のトークン画面から手動で失効させてください。\u{1e}" +
+"自分だけに反映され、デバイス間で同期されます\u{1e}" +
+"返信の提案\u{1e}" +
 "このワークスペースはセーフモードが有効です。Garden に書き込まれたデータは Garden サーバー側で保管されます。\u{1e}" +
 "確認が早すぎます。数秒待ってから下のボタンをもう一度押してください。\u{1e}" +
 "認可がまだ完了していないか反映中です。少し待ってから下のボタンをもう一度押してください。\u{1e}" +
@@ -24330,6 +24343,8 @@ let ko_packed : String =
 "연결을 해제하면 이후 대화 동기화가 중지되고 워크스페이스 Station의 Garden MCP 및 Git/LFS 접근 권한이 철회됩니다. 이미 해당 Garden 테넌트에 동기화된 대화는 그대로 유지됩니다.\u{1e}" +
 "Monoid Garden 연결이 해제됨\u{1e}" +
 "로컬 연결이 해제되었습니다. Garden 토큰 페이지에서 직접 자격 증명을 폐기할 수 있습니다.\u{1e}" +
+"나에게만 적용되며 기기 간 동기화됩니다\u{1e}" +
+"답장 제안\u{1e}" +
 "이 워크스페이스는 안전 모드가 켜져 있으며, Garden에 기록되는 데이터는 Garden 서버에 보관됩니다.\u{1e}" +
 "확인이 너무 빠릅니다. 몇 초 기다린 뒤 아래 버튼을 다시 눌러 주세요.\u{1e}" +
 "인증이 아직 완료되지 않았거나 반영 중입니다. 잠시 후 아래 버튼을 다시 눌러 주세요.\u{1e}" +
@@ -29901,6 +29916,8 @@ let zh_packed : String =
 "断开后将停止后续对话同步，并撤销工作区 Station 的 Garden MCP 与 Git/LFS 访问权限；已同步至该 Garden 租户的对话仍会保留在 Garden 中。\u{1e}" +
 "已断开 Monoid Garden\u{1e}" +
 "本地已断开，可前往 Garden 令牌页手动吊销凭据。\u{1e}" +
+"只对你生效，跨设备同步\u{1e}" +
+"回复建议\u{1e}" +
 "当前工作区已开启安全模式，写入 Garden 的数据将托管于 Garden 服务端。\u{1e}" +
 "检查过于频繁，请等待几秒后再点下方按钮重试。\u{1e}" +
 "授权尚未生效或尚未批准，请稍后再点下方按钮重试。\u{1e}" +
@@ -35472,6 +35489,8 @@ let zh_tw_packed : String =
 "中斷後將停止後續對話同步，並撤銷工作區 Station 的 Garden MCP 與 Git/LFS 存取權限；已同步至該 Garden 租戶的對話仍會保留在 Garden 中。\u{1e}" +
 "已中斷 Monoid Garden\u{1e}" +
 "本機已中斷，可前往 Garden 權杖頁手動撤銷憑證。\u{1e}" +
+"只對你生效，跨裝置同步\u{1e}" +
+"回覆建議\u{1e}" +
 "目前工作區已開啟安全模式，寫入 Garden 的資料將託管於 Garden 伺服器端。\u{1e}" +
 "檢查過於頻繁，請等待幾秒後再點下方按鈕重試。\u{1e}" +
 "授權尚未生效或尚未核准，請稍後再點下方按鈕重試。\u{1e}" +

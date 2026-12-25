@@ -364,8 +364,8 @@ fn test_forward_tolerant_future_db(db_path : String) -> Result[Unit, String] {
     _ => { s2.close(); return Err("future table read failed") }
   }
   // Normal writes still succeed on the future DB, and save_handover_in preserves extra future columns.
-  match s2.set_session_running("s-fut", true) {
-    Ok(true) => ()
+  match s2.db.run("UPDATE sessions SET running = 1 WHERE key = 's-fut'", []) {
+    Ok(_) => ()
     _ => { s2.close(); return Err("write on future DB failed") }
   }
   match s2.db.exec("ALTER TABLE handover_in ADD COLUMN extra_v99 TEXT DEFAULT 'keep';") {
@@ -440,10 +440,10 @@ fn test_wal_concurrency_busy_and_rollback(db_path : String) -> Result[Unit, Stri
     Ok(Some(r)) => if row_i64(r, "n", 0.to_int64()) != 2.to_int64() { reader.close(); writer.close(); return Err("reader did not see committed row") }
     _ => { reader.close(); writer.close(); return Err("post-snapshot count failed") }
   }
-  // 2. SQLITE_BUSY detection & retry wrapper when another connection holds write lock.
+  // 2. SQLITE_BUSY is told as such when another connection holds write lock.
   let busy_res = reader.tx_err(
     fn(_t : sql_db::Db) -> Result[Unit, String] {
-      match writer.tx_retry_busy(2, fn(w : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      match writer.tx(fn(w : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         let _ = w.run("UPDATE sessions SET running = 1 WHERE key = 's-wal-1'", [])
         Ok(())
       }) {
@@ -758,20 +758,6 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     Ok(true) => ()
     _ => { s.close(); return Err("mark_delivered failed") }
   }
-  // Chat list search & filter
-  let recent = match s.recent_chat_ids(Some("ws-main"), Some("ws-main"), 10) {
-    Ok(r) => r
-    Err(e) => { s.close(); return Err(e.message) }
-  }
-  if recent.total != 1 || recent.ids.length() != 1 || recent.ids[0] != tid {
-    s.close()
-    return Err("recent_chat_ids mismatch")
-  }
-  let filt = station_store::ChatListFilter::{ model: Some("opus"), created_by: Some("alice"), archived: Some(false), project: Some("Monoid"), offset: 0 }
-  match s.search_chat_threads(Some("ws-main"), Some("ws-main"), "sqlite", filt, 10) {
-    Ok((rows, tot)) => if tot != 1 || rows.length() != 1 { s.close(); return Err("search_chat_threads mismatch") }
-    Err(e) => { s.close(); return Err(e.message) }
-  }
   // Archive conversation -> both members archived together!
   match station_store::archive_session(s.db, "slack2:C1:100.1", 2000.to_int64(), by=station_store::MANUAL) {
     Ok(out) => if out.sessions.length() != 2 { s.close(); return Err("archive_session expected 2 conv members") }
@@ -791,7 +777,7 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     Err(e) => { s.close(); return Err(e.message) }
   }
 
-  // 2. Jobs store: watch job, remote queue job, process job, notices, remote_runs, orphan recovery
+  // 2. Jobs store: watch job, remote queue job, process job, notices, remote_runs
   let j_watch = station_store::JobRecord::{
     id: "j-watch-1",
     session_key: "slack2:C1:100.1",
@@ -860,10 +846,6 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     Err(e) => { s.close(); return Err(e.message) }
   }
   match station_store::note_remote_run(s.db, "remote_task_1", 3100.to_int64(), "remote:ws-main:st1:s1") { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }
-  match station_store::recover_orphaned_jobs(s.db, [4242.to_int64()], 4000.to_int64()) {
-    Ok(rec) => if rec.length() != 1 || rec[0] != "remote_task_1" { s.close(); return Err("orphan recovery mismatch") }
-    Err(e) => { s.close(); return Err(e.message) }
-  }
 
   // 3. Handover: export pages from `s`, import into `dst`, persist handover_in, test drop_import rollback.
   let dst = match station_store::Store::open(target_path, wait_ms=2000, now_ms=5000.to_int64()) {
@@ -875,7 +857,7 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
   let m_pages = match station_store::chat_page(s.db, "thread_sessions", sql_db::int64_to_json(tid), keys=["slack2:C1:100.1"]) { Ok(r) => r, Err(e) => { dst.close(); s.close(); return Err(e.message) } }
   let e_pages = match station_store::chat_page(s.db, "entries", sql_db::int64_to_json(tid)) { Ok(r) => r, Err(e) => { dst.close(); s.close(); return Err(e.message) } }
 
-  let mut hstate = station_store::HandoverImportState::new("st-src", "/tmp/ws", "/var/ws", station_store::coming_ws("ws-main"))
+  let mut hstate = station_store::HandoverImportState::new("st-src", "/tmp/ws", "/var/ws", "coming:ws-main")
   // Verify import_rows_in_tx rejects when called outside a transaction.
   match station_store::import_rows_in_tx(dst.db, hstate, "threads", t_pages) {
     Ok(_) => { dst.close(); s.close(); return Err("import_rows_in_tx must reject outside tx") }
@@ -1050,12 +1032,6 @@ fn test_r2_contracts(db_path : String, ho_dst_path : String) -> Result[Unit, Str
     Ok(Some(r)) => if !str_contains(row_str(r, "options", ""), "\"Go\"") { s.close(); return Err("card->options complement failed") }
     _ => { s.close(); return Err("entry 12 missing") }
   }
-  // search_chat_threads must match first_text ("Über") with Unicode lowercase ("über") even though said_text is "later reply"
-  match s.search_chat_threads(Some("ws-main"), Some("ws-main"), "über", station_store::ChatListFilter::empty(), 10) {
-    Ok((rows, tot)) => if tot != 1 || rows.length() != 1 { s.close(); return Err("search_chat_threads first_text + jscase::lower failed") }
-    Err(e) => { s.close(); return Err(e.message) }
-  }
-
   // 3. Seed dependent tables & test turns composite cursor pagination + jobs + delete_session cascade
   match test_r2_jobs_and_delete(s, tid) {
     Ok(_) => ()
@@ -1089,10 +1065,6 @@ fn test_r2_jobs_and_delete(s : station_store::Store, tid : Int64) -> Result[Unit
   let tp3 = match station_store::chat_page(s.db, "turns", base_codec::json_str("s-r2-solo"), limit=1, after_cursor=Some(c2)) { Ok(r) => r, Err(e) => return Err(e.message) }
   if tp3.length() != 1 || row_str(tp3[0], "id", "") != "t-c" { return Err("turns page 3 mismatch") }
 
-  match station_store::recover_orphaned_jobs(s.db, [], 900.to_int64()) {
-    Ok(rec) => if rec.length() != 1 || rec[0] != "j-q0" { return Err("queued=0 orphan was not recovered") }
-    Err(e) => return Err(e.message)
-  }
   match station_store::note_remote_run(s.db, "rr-1", 100.to_int64(), "remote:ws:st:s1") { Ok(_) => (), Err(e) => return Err(e.message) }
   match station_store::note_remote_run(s.db, "rr-1", 999.to_int64(), "remote:ws:st:s1") { Ok(_) => (), Err(e) => return Err(e.message) }
   match s.db.first("SELECT at FROM remote_runs WHERE job = 'rr-1'", []) {
@@ -1151,7 +1123,7 @@ fn test_r2_handover_remap(ho_dst_path : String) -> Result[Unit, String] {
     Ok(_) => ()
     Err(e) => { dst.close(); return Err(e.message) }
   }
-  let mut st = station_store::HandoverImportState::new("st-src", "/tmp/ws", "/var/ws", station_store::coming_ws("ws-main"))
+  let mut st = station_store::HandoverImportState::new("st-src", "/tmp/ws", "/var/ws", "coming:ws-main")
   // Rolled-back tx MUST NOT pollute `st`!
   let t_row : Map[String, base_codec::Json] = Map::new()
   t_row.set("id", sql_db::int64_to_json(55.to_int64()))
@@ -1288,7 +1260,7 @@ fn test_r3_handover_abort_and_usage_files(db_path : String) -> Result[Unit, Stri
   }
   match dst.update_thread_metadata(ext_tid, None, Some("OldProj"), Some(false), None) { Ok(_) => (), Err(e) => { dst.close(); return Err(e.message) } }
 
-  let mut st = station_store::HandoverImportState::new("st-away", "/away", "/here", station_store::coming_ws("ws-main"), here_station=Some("st-home"))
+  let mut st = station_store::HandoverImportState::new("st-away", "/away", "/here", "coming:ws-main", here_station=Some("st-home"))
   st.profiles.set("p-away", "p-here")
 
   // Page 1 (committed): thread (project_locked=1 overrides unlocked OldProj), session (overwrites s-ov, returns to origin st-home -> clears began_on/came_from, maps profile), entry with attachment path
@@ -1405,7 +1377,7 @@ fn test_r3_handover_abort_and_usage_files(db_path : String) -> Result[Unit, Stri
   t_row2.set("project", base_codec::json_str("ImportedProj2"))
   t_row2.set("project_locked", base_codec::json_int(1))
   t_row2.set("created_at", sql_db::int64_to_json(1000.to_int64()))
-  let st_h = station_store::HandoverImportState::new("st-away", "/away", "/here", station_store::coming_ws("ws-main"))
+  let st_h = station_store::HandoverImportState::new("st-away", "/away", "/here", "coming:ws-main")
   let st_h1 = match station_store::import_rows_tx(dst.db, st_h, "threads", [t_row2]) { Ok((_, ns)) => ns, Err(e) => { dst.close(); return Err(e.message) } }
   // Another connection sets human-project + project_locked=1 during handover
   let other_conn = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d, Err(e) => { dst.close(); return Err(e.message) } }
@@ -1641,105 +1613,6 @@ fn test_usage_15m_exact_rollup(db_path : String) -> Result[Unit, String] {
   Ok(())
 }
 
-fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
-  let s1 = match station_store::Store::open(db_path, wait_ms=2000, now_ms=1000L) {
-    Ok(st) => st
-    Err(e) => return Err("open #1 failed: " + e.message)
-  }
-  match s1.get_rig_add("ws-1", "rig-a") {
-    Ok(None) => ()
-    Ok(Some(_)) => { s1.close(); return Err("expected None before insert") }
-    Err(e) => { s1.close(); return Err("get before insert failed: " + e.message) }
-  }
-  match s1.put_rig_add("ws-1", "rig-a", "{\"body\":{\"v\":1}}") {
-    Ok(_) => ()
-    Err(e) => { s1.close(); return Err("put #1 failed: " + e.message) }
-  }
-  // Upsert overwrites cleanly
-  match s1.put_rig_add("ws-1", "rig-a", "{\"body\":{\"v\":2}}") {
-    Ok(_) => ()
-    Err(e) => { s1.close(); return Err("put #2 failed: " + e.message) }
-  }
-  s1.close()
-
-  // Reopen across simulated restart and verify persisted row survives
-  let s2 = match station_store::Store::open(db_path, wait_ms=2000, now_ms=2000L) {
-    Ok(st) => st
-    Err(e) => return Err("open #2 failed: " + e.message)
-  }
-  match s2.get_rig_add("ws-1", "rig-a") {
-    Ok(Some(body)) if body == "{\"body\":{\"v\":2}}" => ()
-    Ok(Some(body)) => { s2.close(); return Err("unexpected body after restart: " + body) }
-    Ok(None) => { s2.close(); return Err("missing rig_adds row after restart") }
-    Err(e) => { s2.close(); return Err("get after restart failed: " + e.message) }
-  }
-  // Verify rig_outbox enqueue -> reopen -> peek -> delete roundtrip
-  match s2.enqueue_rig_outbox("ws-1", "rig-a", "added", "{\"signed\":{\"v\":1}}") {
-    Ok(_) => ()
-    Err(e) => { s2.close(); return Err("enqueue_rig_outbox failed: " + e.message) }
-  }
-  s2.close()
-  let s3 = match station_store::Store::open(db_path, wait_ms=2000, now_ms=3000L) {
-    Ok(st) => st
-    Err(e) => return Err("open #3 failed: " + e.message)
-  }
-  match s3.peek_rig_outbox("ws-1", "rig-a") {
-    Ok(Some(row)) if row.kind == "added" && row.body == "{\"signed\":{\"v\":1}}" => {
-      match s3.delete_rig_outbox(row.n) {
-        Ok(_) => ()
-        Err(e) => { s3.close(); return Err("delete_rig_outbox failed: " + e.message) }
-      }
-    }
-    Ok(_) => { s3.close(); return Err("unexpected rig_outbox row after restart") }
-    Err(e) => { s3.close(); return Err("peek_rig_outbox failed: " + e.message) }
-  }
-  match s3.peek_rig_outbox("ws-1", "rig-a") {
-    Ok(None) => ()
-    _ => { s3.close(); return Err("rig_outbox row not cleared after delete") }
-  }
-  // Verify atomic `put_rig_add_and_enqueue_outbox` + keyset cursor `list_rig_outbox_targets`
-  match s3.put_rig_add_and_enqueue_outbox("ws-1", "rig-b", "{\"body\":{\"v\":3}}", "added", "{\"signed\":{\"v\":3}}") {
-    Ok(_) => ()
-    Err(e) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox failed: " + e.message) }
-  }
-  match s3.put_rig_add_and_enqueue_outbox("ws-2", "rig-c", "{\"body\":{\"v\":4}}", "added", "{\"signed\":{\"v\":4}}") {
-    Ok(_) => ()
-    Err(e) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox #2 failed: " + e.message) }
-  }
-  match s3.list_rig_outbox_targets(limit=1) {
-    Ok(page1) if page1.length() == 1 && page1[0].0 == "ws-1" && page1[0].1 == "rig-b" => {
-      match s3.list_rig_outbox_targets(after_ws=page1[0].0, after_rig=page1[0].1, limit=1) {
-        Ok(page2) if page2.length() == 1 && page2[0].0 == "ws-2" && page2[0].1 == "rig-c" => ()
-        _ => { s3.close(); return Err("keyset cursor page2 mismatch") }
-      }
-    }
-    _ => { s3.close(); return Err("keyset cursor page1 mismatch") }
-  }
-  // R5 RED-3: BEFORE INSERT ON rig_outbox trigger forces 2nd INSERT failure -> rig_adds MUST roll back to 0 rows!
-  match s3.db.run(
-    "CREATE TEMP TRIGGER fail_rig_outbox_insert BEFORE INSERT ON rig_outbox BEGIN SELECT RAISE(ABORT, 'injected_outbox_fail'); END",
-    [],
-  ) {
-    Ok(_) => ()
-    Err(e) => { s3.close(); return Err("create trigger failed: " + e.message) }
-  }
-  match s3.put_rig_add_and_enqueue_outbox("ws-rb", "rig-rb", "{\"body\":{\"v\":9}}", "added", "{\"signed\":{\"v\":9}}") {
-    Ok(_) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox unexpectedly succeeded despite trigger") }
-    Err(_) => ()
-  }
-  let _ = s3.db.run("DROP TRIGGER IF EXISTS fail_rig_outbox_insert", [])
-  match s3.get_rig_add("ws-rb", "rig-rb") {
-    Ok(None) => ()
-    _ => { s3.close(); return Err("rig_adds row was NOT rolled back after rig_outbox INSERT failure") }
-  }
-  match s3.peek_rig_outbox("ws-rb", "rig-rb") {
-    Ok(None) => ()
-    _ => { s3.close(); return Err("rig_outbox row left behind after rollback") }
-  }
-  s3.close()
-  Ok(())
-}
-
 fn test_jobs_token_guard_and_adoptable_sqlite(db_path : String) -> Result[Unit, String] {
   let s = match station_store::Store::open(db_path, wait_ms=2000, now_ms=1000L) {
     Ok(st) => st
@@ -1829,7 +1702,6 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_r3_handover_abort_and_usage_files(temp_dir + "/r3_ho.db") { Ok(_) => (), Err(e) => return Err("r3_handover: " + e) }
   match test_r5_card_outbox_install_compat(temp_dir + "/r5_narrow.db", temp_dir + "/r5_node.db") { Ok(_) => (), Err(e) => return Err("r5_outbox_compat: " + e) }
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
-  match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
   match test_jobs_token_guard_and_adoptable_sqlite(temp_dir + "/jobs_guard.db") { Ok(_) => (), Err(e) => return Err("jobs_token_guard: " + e) }
   match test_fb109_opened_chats_import(temp_dir + "/fb109_opened.db") { Ok(_) => (), Err(e) => return Err("fb109_opened_chats_import: " + e) }
   Ok(())
@@ -1876,7 +1748,7 @@ fn test_fb109_opened_chats_import(db_path : String) -> Result[Unit, String] {
     match station_store::insert_row_tolerant(dst.db, "opened_chats", seed[i]) { Ok(_) => (), Err(e) => { dst.close(); return Err(e.message) } }
   }
   let before = fb109_rows(dst.db)
-  let st0 = station_store::HandoverImportState::new("st-a", "/away", "/here", station_store::coming_ws("ws"), here_station=Some("st-b"))
+  let st0 = station_store::HandoverImportState::new("st-a", "/away", "/here", "coming:ws", here_station=Some("st-b"))
   st0.session_befores.push(("chat:c-lead", None))
   let rows = [
     fb109_opened("st-b", "chat:c-here", "", "chat:c-lead"),

@@ -56,8 +56,3 @@ pub fn transient_step(
   }
   TransientStep::LeaveForPerson
 }
-
-/// Whether its chat is told of a retry now: not when the last thing there is that notice already.
-pub fn transient_notice_due(last_is_notice : Bool) -> Bool {
-  !last_is_notice
-}

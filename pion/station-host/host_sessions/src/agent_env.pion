@@ -274,20 +274,6 @@ pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : St
   env_put(env, "no_proxy", merged)
 }
 
-/// Injects a dedicated login-CLI loopback TCP proxy URL into `env`:
-/// sets `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (and lowercase variants) and resets `NO_PROXY`/`no_proxy`
-/// to `localhost,127.0.0.1,::1` so host residue cannot bypass the login proxy.
-pub fn pool_login_apply_proxy_env(env : Array[(String, String)], local_proxy_url : String) -> Unit {
-  env_put(env, "HTTPS_PROXY", local_proxy_url)
-  env_put(env, "https_proxy", local_proxy_url)
-  env_put(env, "HTTP_PROXY", local_proxy_url)
-  env_put(env, "http_proxy", local_proxy_url)
-  env_put(env, "ALL_PROXY", local_proxy_url)
-  env_put(env, "all_proxy", local_proxy_url)
-  env_put(env, "NO_PROXY", "localhost,127.0.0.1,::1")
-  env_put(env, "no_proxy", "localhost,127.0.0.1,::1")
-}
-
 let POOL_CGROUP_ENV_KEY : String = "STILLFAIL_POOL_CGROUP_PATH"
 let POOL_LAUNCH_SOCKET_ENV_KEY : String = "STILLFAIL_LAUNCH_SOCKET"
 let POOL_LAUNCH_KEY_ENV_KEY : String = "STILLFAIL_LAUNCH_KEY"

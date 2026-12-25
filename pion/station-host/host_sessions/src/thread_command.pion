@@ -106,7 +106,7 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
   }
 }
 
-// What the actor does with a command asked of it (`Request::ThreadCommandAsked`): taken as delivered, then done
+// What the actor does with a command asked of it (`rooms.schedule_thread_command`): taken as delivered, then done
 // (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken (done by an ask before,
 // or the store not written), nothing: delivering again would only ask it again at once, a loop with nothing changed;
 // one left waiting is asked again at the next wake.

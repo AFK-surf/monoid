@@ -59,7 +59,7 @@ fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
     PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
     DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
     Ask(_, _, _, ms, _) => ms
-    PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
+    Disconnect(_) => COMMA_ASK_TIMEOUT_MS
     Notify(method, params) => comma_notice_timeout_ms(method, params)
   }
 }
@@ -69,7 +69,7 @@ fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
     PostTask(ws, _, _, _, _, _, _, _, _) => ws
     DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
     Ask(ws, _, _, _, _) => ws
-    PushMetadata | Disconnect(_) | Notify(_, _) => ""
+    Disconnect(_) | Notify(_, _) => ""
   }
 }
 
@@ -78,14 +78,13 @@ fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
     PostTask(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Ask(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    PushMetadata | Disconnect(_) | Notify(_, _) => ()
+    Disconnect(_) | Notify(_, _) => ()
   }
 }
 
 fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch : host_runtime::BoundedChan[CommaOutboundCmd], queued : Array[QueuedOutbound]) -> Unit {
   while true {
     match out_ch.try_recv() {
-      Ok(Some(PushMetadata)) => bridge.push_metadata_all()
       Ok(Some(cmd)) => {
         let ws = cmd_workspace(cmd)
         let dl = now_ms + cmd_timeout_ms(cmd)
@@ -103,7 +102,6 @@ fn fail_stale_queued(queued : Array[QueuedOutbound], cur_gen : Int64, eff_ws : S
     match item.cmd {
       Disconnect(_) => kept.push(item)
       Notify(method, params) if comma_notice_kept(method, params) => kept.push(item)
-      PushMetadata => ()
       _ => {
         let wrong_gen = item.gen != cur_gen
         let wrong_ws = item.workspace != "" && eff_ws != "" && item.workspace != eff_ws
@@ -123,7 +121,7 @@ fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
   let kept : Array[QueuedOutbound] = []
   for item in queued {
     match item.cmd {
-      PushMetadata | Disconnect(_) => kept.push(item)
+      Disconnect(_) => kept.push(item)
       Notify(method, params) if comma_notice_kept(method, params) => kept.push(item)
       _ => if now_ms >= item.deadline_ms {
         reject_cmd(item.cmd, "comma request timed out")
@@ -275,17 +273,6 @@ fn dispatch_outbound_item(
     Disconnect(_) => (next_req_id, true, true, last_meta)
     // (sent by the worker's loop itself: comma_notices.pion)
     Notify(_, _) => (next_req_id, false, false, last_meta)
-    PushMetadata => {
-      let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
-      if host_runtime::cancelled(stop) { return (next_req_id, true, false, last_meta) }
-      match comma_metadata_step(caps_res, cfg, host, last_meta) {
-        (true, Some((frame, meta_json))) => {
-          if !ws_send_json(ws, frame) { return (next_req_id, true, false, last_meta) }
-          (next_req_id, false, false, meta_json)
-        }
-        _ => (next_req_id, false, false, last_meta)
-      }
-    }
     PostTask(_, task, session, text, key, declared, question_raw, files, reply) => {
       let rid = "st-" + next_req_id.to_string()
       let pfields : Array[(String, base_codec::Json)] = [

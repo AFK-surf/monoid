@@ -50,6 +50,8 @@ fn ci_follow(index : RevIndex, sync : IndexSync, copy : FakeCommaCopy) -> Array[
   resets
 }
 
+fn json_int64_of(v : base_codec::Json) -> Int64 { match v { Num(d, _) => d.to_int64(); _ => 0L } }
+
 test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spares up-to-date reader, handles ahead-of-rev and clamped floor" (w : World) {
   station_sys::set_world(w)
   // 1. Reconnecting Comma resets when another copy pruned a tombstone it missed.

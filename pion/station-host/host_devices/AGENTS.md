@@ -1,6 +1,6 @@
 # host_devices
 
-Self-contained flat 2-layer Actor/CSP package for ADB / Phone sharing, local process/session gating, async streaming `phone_send`, and Rig device tunnels / `GET /rigs` / `station_use` / `POST /mode`.
+Self-contained flat 2-layer Actor/CSP package for ADB / Phone sharing, local process/session gating, async streaming `phone_send`, and Rig device tunnels / `GET /rigs` / `station_use`.
 
 ## Architecture & Invariants
 

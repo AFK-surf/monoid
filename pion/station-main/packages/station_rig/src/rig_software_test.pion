@@ -29,25 +29,12 @@ fn make_software_body(
   form::Json::Obj(fs)
 }
 
-test "software: parse_signed_software and canonical_software enforce action/auto rules" {
+test "software: parse_signed_software enforces action/auto rules" {
   let rc = default_rig_crypto()
   let owner = make_person("lin@example.com", 41, rc.lock_crypto)
   let ws = "01SWWS0001"
   let rig_id = "1111111111111111111111111111111111111111111111111111111111111111"
   let now_s = 1800000000L
-
-  let auto_body = make_software_body("lin@example.com", ws, rig_id, "auto", Some(true), 1L, now_s)
-  let auto_signed = sign_rig_stmt(Kind::Software, auto_body, owner.first)
-  match parse_signed_software(auto_signed) {
-    Some(s) => {
-      assert_true(s.body.action == "auto" && s.body.auto == Some(true) && s.body.seq == 1L, "parsed auto body")
-      match canonical_software(s.body) {
-        Ok(c) => assert_true(c == form::canonical(auto_body).unwrap_or(""), "canonical_software matches form::canonical")
-        Err(e) => panic("canonical_software failed: " + e)
-      }
-    }
-    None => panic("valid auto signed software must parse")
-  }
 
   let auto_missing = sign_rig_stmt(Kind::Software, make_software_body("lin@example.com", ws, rig_id, "auto", None, 2L, now_s), owner.first)
   assert_true(parse_signed_software(auto_missing) is None, "action=auto missing auto must be rejected")
@@ -204,10 +191,14 @@ test "rig.network: parses, verifies, persists networkSeq floor, and dispatches o
   let owner = make_person("lin@example.com", 44, rc.lock_crypto)
   let ws = "01NETWS001"
   let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let now_s = 1_750_000_000L
   let now_ms = now_s * 1000L
-  let body = network_body_to_json(NetworkBody::{ v: 1, sub: "lin@example.com", ws: ws, rig: rig_id, dht: false, seq: 7L, at: now_s })
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("sub", form::Json::Str("lin@example.com")), ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)), ("dht", form::Json::Bool(false)), ("seq", form::Json::Num(7.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
   let signed = sign_rig_stmt(Kind::Network, body, owner.first)
   match parse_signed_network(signed) {
     Some(p) => assert_true(!p.body.dht && p.body.seq == 7L, "parsed network body")

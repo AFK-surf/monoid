@@ -16,8 +16,6 @@ extern "C" fn sfc_open(path : Ptr, append : Int) -> Int
 extern "C" fn sfc_write(fd : Int, data : Ptr, byte_len : Int64) -> Int
 extern "C" fn sfc_close(fd : Int) -> Int
 extern "C" fn sfc_utimes(path : Ptr, secs : Double) -> Int
-extern "C" fn sfc_nlink(path : Ptr) -> Int
-extern "C" fn sfc_link(from : Ptr, to : Ptr) -> Int
 extern "C" fn sfc_denied(path : Ptr, dir : Int) -> Int
 extern "C" fn sfc_missing(path : Ptr, follow : Int) -> Int
 extern "C" fn sfc_dir_missing(path : Ptr) -> Int
@@ -73,19 +71,6 @@ pub fn c_close(fd : Int) -> Int {
 pub fn c_utimes(path : String, secs : Double) -> Int {
   let rc = sfc_utimes(path.as_cstr(), secs)
   let _ = path.length()
-  rc
-}
-
-pub fn c_nlink(path : String) -> Int {
-  let rc = sfc_nlink(path.as_cstr())
-  let _ = path.length()
-  rc
-}
-
-pub fn c_link(from : String, to : String) -> Int {
-  let rc = sfc_link(from.as_cstr(), to.as_cstr())
-  let _ = from.length()
-  let _ = to.length()
   rc
 }
 
@@ -519,10 +504,6 @@ pub fn jval_num(d : Double) -> js_json::JValue {
 
 pub fn jval_bool(b : Bool) -> js_json::JValue {
   js_json::JValue::Bool(b)
-}
-
-pub fn jval_null() -> js_json::JValue {
-  js_json::JValue::Null
 }
 
 pub fn jval_arr(items : Array[js_json::JValue]) -> js_json::JValue {
@@ -1555,10 +1536,6 @@ fn lstat_mtime(v : base_codec::Json, whole : Bool) -> Option[Double] {
 
 pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
   self.lookup(p, false, false).unwrap_or(None)
-}
-
-pub fn Files::lstat_floor(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
-  self.lookup(p, true, false).unwrap_or(None)
 }
 
 /// `Files::lstat` telling nothing there (`Ok(None)`: no such name, or a parent that is not a directory) from a look that

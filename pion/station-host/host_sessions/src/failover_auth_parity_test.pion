@@ -264,15 +264,6 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
 
   // 5) failure_notice_coded formats model_unsupported as station.notice.modelWhy (never auth expired).
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::product_of("") }
-  let msg = "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
-  let (notice, code) = failure_notice_coded(words, "model_unsupported", msg)
-  debug_assert(notice.contains(msg) && !notice.contains("登录"), "model_unsupported notice preserves provider msg without auth expired: " + notice)
-  debug_assert(field(code, "key") == "station.notice.modelWhy" && prop(code, "failed") is Bool(true), "noticeCode key == station.notice.modelWhy")
-  debug_assert(station_ops::valid_code(code), "noticeCode valid")
-  let (auth_notice, auth_code) = failure_notice_coded(words, "auth", "token expired")
-  debug_assert(auth_notice.contains("登录"), "auth notice uses catalog words: " + auth_notice)
-  debug_assert(field(auth_code, "key") == "station.notice.auth" && prop(auth_code, "failed") is Bool(true), "noticeCode key == station.notice.auth")
-  debug_assert(station_ops::valid_code(auth_code), "auth noticeCode valid")
 
   // 6) FB-121: bare "model_unsupported" (e.g. agy catalog omission) formats as cannotStartWhy + station.failure.modelUnsupported,
   //    and switch_unsupported_plan fails fast when remaining accounts already have live check.models omitting the model.
@@ -512,7 +503,7 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted" (w : World) {
+test "parity(fb39 & fb68): auth_failure_outcome short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("fb39-68")
   let now = 1000000L
@@ -541,20 +532,20 @@ test "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skip
 
   // 1) Passive turns (nudge, title, refill) never trigger auth_retry.
   fo_seed_session(db, "s-passive", "claude", "cc", 0, "NULL", "opus")
-  debug_assert(auth_failure_plan(None, db, owner, "s-passive", "cc", "nudge", "401 unauthorized", now).is_none(), "nudge skips auth_retry")
-  debug_assert(auth_failure_plan(None, db, owner, "s-passive", "cc", "title", "401 unauthorized", now).is_none(), "title skips auth_retry")
-  debug_assert(auth_failure_plan(None, db, owner, "s-passive", "cc", "refill", "401 unauthorized", now).is_none(), "refill skips auth_retry")
+  debug_assert(auth_failure_outcome(None, db, owner, "s-passive", "cc", "nudge", "401 unauthorized", now) is AuthStop, "nudge skips auth_retry")
+  debug_assert(auth_failure_outcome(None, db, owner, "s-passive", "cc", "title", "401 unauthorized", now) is AuthStop, "title skips auth_retry")
+  debug_assert(auth_failure_outcome(None, db, owner, "s-passive", "cc", "refill", "401 unauthorized", now) is AuthStop, "refill skips auth_retry")
   debug_assert(seen_reasons.length() == 0, "no recheck on passive turns")
 
   // 2) Pinned session short-circuits when recheck confirms login even though cc2 is healthy.
   fo_seed_session(db, "s-pin-dead", "claude", "cc", 1, "NULL", "opus")
-  debug_assert(auth_failure_plan(None, db, owner, "s-pin-dead", "cc", "input", "token expired", now).is_none(), "pinned dead short-circuits")
+  debug_assert(auth_failure_outcome(None, db, owner, "s-pin-dead", "cc", "input", "token expired", now) is AuthStop, "pinned dead short-circuits")
   debug_assert(seen_reasons.length() == 1 && seen_reasons[0] == "token expired", "recheck ran with failure msg")
 
   // 3) Unpinned session switches to healthy cc2 when cc is confirmed login/restricted.
   fo_seed_session(db, "s-unpin", "claude", "cc", 0, "NULL", "opus")
   let restricted = "API Error: Your account can't receive replies from Claude right now. Anthropic Verification Portal"
-  debug_assert(auth_failure_plan(None, db, owner, "s-unpin", "cc", "input", restricted, now) == Some("cc2"), "unpinned switches to cc2")
+  debug_assert((match auth_failure_outcome(None, db, owner, "s-unpin", "cc", "input", restricted, now) { AuthSwitched(id, _, _) => id == "cc2"; _ => false }), "unpinned switches to cc2")
   debug_assert(seen_reasons[1] == restricted, "restricted reason passed to recheck")
 
   // 4) Restricted (blocked) quota is excluded by select_profile_at.

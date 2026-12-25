@@ -38,6 +38,15 @@ pub fn connect_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnect
   match view_said("connect", v) { Some(core_bus::TypedView::Connect(x)) => Some(x); _ => Option::None }
 }
 
+/// The Profile overview's pools (`profilesOverview`), none while not answered.
+pub fn overview_pools_of(v : Option[codec::Json]) -> Array[core_bus::TypedOverviewPool] {
+  match view_said("profilesOverview", v) { Some(core_bus::TypedView::ProfilesOverview(x)) => x.pools.items.to_array(); _ => [] }
+}
+
+pub fn model_cache_of(v : Option[codec::Json]) -> Option[core_bus::TypedModelCacheView] {
+  match view_said("modelCache", v) { Some(core_bus::TypedView::ModelCache(x)) => Some(x); _ => Option::None }
+}
+
 /// Whether `a` and `b` are the very same view, or neither is one.
 pub fn same_held[T](a : Option[T], b : Option[T]) -> Bool {
   match (a, b) {

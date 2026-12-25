@@ -5694,11 +5694,15 @@ let nav_cut_faint : ui::TextStyle = ui::text_style(w=.Cut, color=.Muted)
 // origin: skeleton_node.mbt:98:5:32:32
 pub let skeleton_ms : Double = 1600.0
 
+/// How faint a skeleton pulses down to, and the ink's share its neutral fill is (measured across light/dark themes and surfaces).
 // origin: skeleton_node.mbt:101:1:29:29
-let skeleton_low : Double = 0.5
+let skeleton_low : Double = 0.58
 
 // origin: skeleton_node.mbt:104:1:32:32
-let skeleton_ground : Double = 0.08
+let skeleton_ground : Double = 0.075
+
+/// Maximum corner radius of a skeleton line bar (r_xs), keeping tall title bars softly rounded instead of bloated capsules.
+let skeleton_line_r : Double = 6.0
 
 // origin: skeleton_node.mbt:108:1:35:35
 let skeleton_card_face : Double = 40.0
@@ -8219,8 +8223,8 @@ let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_colo
 
 // origin: skeleton_node.mbt:113:1:33:33
 fn skeleton_card() -> ui::Style {
-  // (a card's stand-in: its line a point; in Comma's look a surface's half point, as the card it stands for)
-  style_kept(420, fn() { ui::css(if comma_look_set.untracked() { "w=Full p=S5 gap=S3 bg=Surface border=B0_5 border_color=Border" } else { "w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border" }).then(ui::style(radius=look_radius(row_radius))) })
+  // Borderless quiet well surface (matches Zanwei SkeletonCard); 20pt inset clears row_radius arc across both looks.
+  style_kept(420, fn() { ui::css("w=Full p=S5 gap=S4 bg=Card").then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: tiles_node.mbt:167:1:29:29
@@ -8950,7 +8954,7 @@ pub let updating_rise_ms : Double = 1400.0
 let updating_stand : Double = 0.4
 
 // origin: waiting.mbt:326:1:25:25
-let wait_low : Double = 0.5
+let wait_low : Double = 0.58
 
 // origin: waiting.mbt:330:1:29:29
 let wait_pills_x : Double = 20.0

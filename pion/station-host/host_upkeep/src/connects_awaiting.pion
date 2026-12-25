@@ -86,30 +86,6 @@ fn awaiting_save(data : String, a : Awaiting) -> Result[Unit, String] {
   if station_sys::write_file_atomic(awaiting_json(data), base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes(), mode=384) { Ok(()) } else { Err("cannot write " + awaiting_json(data)) }
 }
 
-// Connect `id` keeps what it says for chats `keys` until each is here (workspace.ts `await`), merged into what it waits
-// for already: whether it waited for none before (so a take that fails after lets it go again, `awaiting_drop`).
-pub fn awaiting_add(data : String, id : String, keys : Array[String]) -> Result[Bool, String] {
-  let mut out : Result[Bool, String] = Ok(false)
-  in_awaiting(data, fn(a : Awaiting) -> Unit {
-    let had = a.waits.get(id)
-    let merged : Array[String] = []
-    for k in had.unwrap_or([]) { merged.push(k) }
-    for k in keys { if k != "" && !merged.contains(k) { merged.push(k) } }
-    if id == "" || merged.length() == 0 { return }
-    a.waits.set(id, merged)
-    if !a.ids.contains(id) { a.ids.push(id) }
-    out = match awaiting_save(data, a) {
-      Ok(_) => Ok(had.is_none())
-      Err(e) => {
-        // (not kept on disk: not waited for either, as it was)
-        match had { Some(ks) => a.waits.set(id, ks); None => { let _ = a.waits.remove(id) } }
-        Err(e)
-      }
-    }
-  })
-  out
-}
-
 // Connect `id` keeps what it says for chats `keys` until each is here, returning the exact subset of keys
 // newly added by this call so a failed take can remove ONLY those keys while preserving pre-existing entries.
 pub fn awaiting_add_exact(data : String, id : String, keys : Array[String]) -> Result[Array[String], String] {
@@ -170,16 +146,6 @@ pub fn awaiting_remove_keys(data : String, id : String, keys_to_remove : Array[S
     }
   })
   out
-}
-
-// Connect `id` waits for none of its chats any more, what it kept dropped: a take that failed once it was waited for.
-pub fn awaiting_drop(data : String, id : String) -> Unit {
-  in_awaiting(data, fn(a : Awaiting) -> Unit {
-    if !a.waits.contains(id) { return }
-    let _ = a.waits.remove(id)
-    match awaiting_save(data, a) { Err(e) => awaiting_say(e); Ok(_) => () }
-    let _ = station_sys::unlink(awaiting_file(data, id))
-  })
 }
 
 // Whether connect `id` waits for chats on their way here.

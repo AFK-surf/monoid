@@ -377,10 +377,6 @@ pub fn SerialOutbox::queued_handles(self : SerialOutbox) -> Int {
   self.queues.length()
 }
 
-pub fn SerialOutbox::is_busy(self : SerialOutbox, handle_id : Int) -> Bool {
-  self.in_flight.contains(handle_id)
-}
-
 /// Enqueue an outbound async call for `handle_id`.
 /// If no call is currently in-flight for `handle_id`, dispatches immediately via `mux` and returns `Some(call_id)`.
 /// Otherwise queues FIFO and returns `None`.

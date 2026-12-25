@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, watch } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect as tcpConnect, createServer as tcpServer } from "node:net";
@@ -716,28 +716,6 @@ test("native builder searches durable jobs only in the admitted workspace", asyn
   assert.deepEqual(group.hits.map(h=>h.job),["job-first","job-third"]);
   assert.equal(group.hits[0].link,"https://example.com/chat/first");
   assert.deepEqual((await read("other")).groups.find(g=>g.kind==="job").hits.map(h=>h.job),["job-second"]);
-});
-
-test("login creation reserves a private home before contacting the registered issuer", async (t) => {
-  const data=await sandbox(t);
-  const requests=[];
-  const issuer=createServer(async(req,res)=>{
-    let body="";
-    for await(const part of req) body+=part;
-    requests.push([req.method,req.url,body]);
-    res.end(JSON.stringify({verification_uri:"https://example.com/verify",device_code:"local-test"}));
-  });
-  await new Promise(resolve=>issuer.listen(0,"127.0.0.1",resolve));
-  t.after(()=>issuer.close());
-  await writeFile(join(data,"issuer"),"http://127.0.0.1:"+issuer.address().port+"/device");
-  await assert.rejects(run(data,"login",data,"unregistered"));
-  const reply=JSON.parse((await run(data,"login",data,"local")).stdout);
-  assert.match(reply.id,/^login-[0-9a-f]{8}$/);
-  assert.deepEqual(reply.job,{id:reply.id,url:"https://example.com/verify"});
-  const home=join(data,"homes",reply.id);
-  assert.equal((await stat(home)).mode & 0o777,0o700);
-  assert.equal(JSON.parse(await readFile(join(home,"response"))).device_code,"local-test");
-  assert.deepEqual(requests,[["POST","/device","client_id=integration"]]);
 });
 
 test("archive cadence survives restart and orphan rooms honor incoming transfers and jobs", async (t)=>{

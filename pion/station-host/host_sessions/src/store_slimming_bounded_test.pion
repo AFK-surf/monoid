@@ -1,5 +1,5 @@
-// Real-SQLite tests for SW1 store slimming, index cleanup, job_ended_by_time retirement,
-// bounded SESSION_JOBS_SQL, and Store::search_chat_threads empty-query fast path & no-N+1.
+// Real-SQLite tests for SW1 store slimming, index cleanup, job_ended_by_time retirement
+// and bounded SESSION_JOBS_SQL.
 
 import "base_codec"
 import "readops_core"
@@ -121,62 +121,4 @@ test "sw1: SESSION_JOBS_SQL returns bounded rows ordered newest first" {
   slim_assert(slim_row_str(rows[0], "id") == "j129", "expected newest job j129 first")
   slim_assert(slim_row_str(rows[99], "id") == "j30", "expected 100th job j30 last")
   db.close()
-}
-
-test "sw1: search_chat_threads empty-query fast path and filtered path match expected pagination and filters" {
-  let st = match station_store::Store::open(":memory:", wait_ms=0, now_ms=1000L) {
-    Ok(s) => s
-    Err(e) => panic("open store: " + e.message)
-  }
-  let db = st.db
-  slim_assert(
-    db.exec(
-      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,workspace,token,running,created_at,last_active_at,archived_at,ws) VALUES" +
-      " ('s1','chat','thread','Alpha','lin@example.com','claude','cc','claude-opus','/w/1','tok1',0,100,100,NULL,'ws1')," +
-      " ('s2','chat','thread','Beta','bob@example.com','codex','cx','gpt-5','/w/2','tok2',0,200,200,999,'ws1')," +
-      " ('s3','chat','thread','Gamma','lin@example.com','claude','cc','claude-sonnet','/w/3','tok3',0,300,300,NULL,'ws1');" +
-      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home,project) VALUES" +
-      " (1,'chat','c1','t1','First thread','lin@example.com',100,'s1','proj-a')," +
-      " (2,'chat','c2','t2','Second thread','bob@example.com',200,'s2','proj-a')," +
-      " (3,'chat','c3','t3','Third thread','lin@example.com',300,'s3','proj-b');" +
-      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
-      " (1,'s1','chat',100),(2,'s2','chat',200),(3,'s3','chat',300);",
-    ).is_ok(),
-    "seed threads",
-  )
-
-  // Empty query fast path with pagination
-  let empty_filter = station_store::ChatListFilter::{ archived: None, project: None, model: None, created_by: None, offset: 1 }
-  let (page, total) = match st.search_chat_threads(Some("ws1"), Some("ws1"), "", empty_filter, 1) {
-    Ok(r) => r
-    Err(e) => panic("empty fast path: " + e.message)
-  }
-  slim_assert(total == 3, "expected total 3, got " + total.to_string())
-  slim_assert(page.length() == 1 && page[0].id == 2L, "expected thread 2 on offset=1 limit=1")
-
-  // Empty query fast path with project + archived=false
-  let proj_filter = station_store::ChatListFilter::{ archived: Some(false), project: Some("proj-a"), model: None, created_by: None, offset: 0 }
-  let (p_rows, p_total) = match st.search_chat_threads(Some("ws1"), Some("ws1"), "", proj_filter, 10) {
-    Ok(r) => r
-    Err(e) => panic("project filter: " + e.message)
-  }
-  slim_assert(p_total == 1 && p_rows.length() == 1 && p_rows[0].id == 1L, "expected only active proj-a thread 1")
-
-  // Model filter path (uses json_group_array without N+1)
-  let model_filter = station_store::ChatListFilter::{ archived: None, project: None, model: Some("gpt-5"), created_by: None, offset: 0 }
-  let (m_rows, m_total) = match st.search_chat_threads(Some("ws1"), Some("ws1"), "", model_filter, 10) {
-    Ok(r) => r
-    Err(e) => panic("model filter: " + e.message)
-  }
-  slim_assert(m_total == 1 && m_rows.length() == 1 && m_rows[0].id == 2L, "expected gpt-5 thread 2")
-
-  // Text search path
-  let text_filter = station_store::ChatListFilter::{ archived: None, project: None, model: None, created_by: None, offset: 0 }
-  let (q_rows, q_total) = match st.search_chat_threads(Some("ws1"), Some("ws1"), "gamma", text_filter, 10) {
-    Ok(r) => r
-    Err(e) => panic("text search: " + e.message)
-  }
-  slim_assert(q_total == 1 && q_rows.length() == 1 && q_rows[0].id == 3L, "expected gamma thread 3")
-
-  st.close()
 }

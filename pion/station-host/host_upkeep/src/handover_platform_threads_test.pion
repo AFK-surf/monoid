@@ -303,9 +303,9 @@ test "HandOut to HandIns e2e: Hub-hosted Feishu chat with catch-up rows" (w : Wo
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   match res {
@@ -435,9 +435,9 @@ test "HandOut to HandIns e2e: Slack team surface chat preserves slack:T_TEAM and
       }
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req2), bytes, flushing=Some(hpt_noop_flush))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   match res {

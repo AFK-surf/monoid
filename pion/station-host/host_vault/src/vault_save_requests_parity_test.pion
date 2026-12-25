@@ -125,8 +125,8 @@ test "parity(vault-save): GET /vault/requests checks member.remove, device.remov
     let ch1 : Channel[VaultReply] = Channel::new(1)
     let ch2 : Channel[VaultReply] = Channel::new(1)
     let key = "pending:0:" + ws
-    let j1 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: cancel_tok, result: ReplyTo::Direct(ch1) }
-    let j2 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: live_tok, result: ReplyTo::Direct(ch2) }
+    let j1 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: cancel_tok, result: ch1 }
+    let j2 = Read::{ query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 }, cancel: live_tok, result: ch2 }
     debug_assert(state.on_read(db, j1, stop) == Some(key), "first caller starts shared pending prep")
     debug_assert(state.on_read(db, j2, stop).is_none(), "second caller joins shared pending prep")
     host_runtime::cancel(cancel_tok)

@@ -6,15 +6,54 @@ import "base_codec"
 import "builders_core"
 import "host_shim"
 
+fn json_int_field(o : base_codec::Json, k : String, fallback : Int) -> Int {
+  match builders_core::json_get_last(o, k) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => fallback
+  }
+}
+
+fn json_str_field(o : base_codec::Json, k : String, fallback : String) -> String {
+  match builders_core::json_get_last(o, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => fallback
+  }
+}
+
+fn json_bool_field(o : base_codec::Json, k : String, fallback : Bool) -> Bool {
+  match builders_core::json_get_last(o, k) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => fallback
+  }
+}
+
+/// Case-insensitive ASCII equality.
+fn ascii_eq_ci(a : String, b : String) -> Bool {
+  let ab = a.to_bytes()
+  let bb = b.to_bytes()
+  let n = ab.length()
+  if n != bb.length() {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let mut ca = ab[i].to_int() & 0xFF
+    let mut cb = bb[i].to_int() & 0xFF
+    if ca >= 65 && ca <= 90 {
+      ca = ca + 32
+    }
+    if cb >= 65 && cb <= 90 {
+      cb = cb + 32
+    }
+    if ca != cb {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 pub let CLIENT_TOK_FETCH : Int = 2101
-pub let CLIENT_TOK_STREAM_OPEN : Int = 2102
-pub let CLIENT_TOK_STREAM_READ : Int = 2103
-pub let CLIENT_TOK_STREAM_CLOSE : Int = 2104
-pub let CLIENT_TOK_WS_OPEN : Int = 2111
-pub let CLIENT_TOK_WS_NEXT : Int = 2112
-pub let CLIENT_TOK_WS_SEND : Int = 2113
-pub let CLIENT_TOK_WS_PING : Int = 2114
-pub let CLIENT_TOK_WS_CLOSE : Int = 2115
 
 /// Unified error type for `HttpClient` and `WsClient`.
 pub struct HttpClientError {
@@ -61,31 +100,6 @@ pub fn FetchResponse::header(self : FetchResponse, name : String) -> Option[Stri
 
 pub fn FetchResponse::body_text(self : FetchResponse) -> String {
   self.body.to_string()
-}
-
-/// Decoded head of a streaming HTTP response from `client/shell` `stream.open`.
-pub struct StreamResponseHead {
-  pub id : Int
-  pub status : Int
-  pub headers : Array[(String, String)]
-  pub redirected : Bool
-}
-
-/// Chunk result from `client/shell` `stream.read`.
-pub enum StreamChunk {
-  Data(Bytes)
-  End
-}
-
-/// Options for `WsClient::open_async`.
-pub struct WsOpenOptions {
-  pub url : String
-  pub headers : Array[(String, String)]
-  pub protocols : Array[String]
-  pub timeout_ms : Option[Int64]
-  pub entry : Option[(String, Int)]
-  pub binary : Bool
-  pub control : Bool
 }
 
 /// Decoded event from `client/shell` `ws.next`.
@@ -231,59 +245,6 @@ pub fn decode_fetch_done(done : host_shim::ShellDone) -> Result[FetchResponse, H
   }
 }
 
-/// Async WebSocket client wrapper over `ShellMux` (`ws.open` / `ws.next` / `ws.send` / `ws.ping` / `ws.close`).
-pub struct WsClient {
-  pub mux : builders_core::ShellMux
-}
-
-pub fn WsClient::new(mux : builders_core::ShellMux) -> WsClient {
-  WsClient::{ mux: mux }
-}
-
-pub fn WsClient::open_async(self : WsClient, req_id : Int, opts : WsOpenOptions) -> Int64 {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("url", base_codec::json_str(opts.url)),
-    ("binary", base_codec::json_bool(opts.binary)),
-    ("control", base_codec::json_bool(opts.control)),
-  ]
-  if opts.headers.length() > 0 {
-    fields.push(("headers", encode_header_pairs(opts.headers)))
-  }
-  if opts.protocols.length() > 0 {
-    let ps : Array[base_codec::Json] = []
-    let mut i = 0
-    while i < opts.protocols.length() {
-      ps.push(base_codec::json_str(opts.protocols[i]))
-      i = i + 1
-    }
-    fields.push(("protocols", base_codec::json_arr(ps)))
-  }
-  match opts.timeout_ms {
-    Some(ms) => fields.push(("timeoutMs", base_codec::json_int(clamp_ms_i32(ms))))
-    None => ()
-  }
-  match opts.entry {
-    Some((host, port)) => {
-      fields.push(
-        (
-          "entry",
-          base_codec::json_obj([
-            ("host", base_codec::json_str(host)),
-            ("port", base_codec::json_int(port)),
-          ]),
-        ),
-      )
-    }
-    None => ()
-  }
-  self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(req_id, CLIENT_TOK_WS_OPEN, 0L),
-    "ws.open",
-    base_codec::json_stringify(base_codec::json_obj(fields)),
-    None,
-  )
-}
-
 pub fn decode_ws_open_done(done : host_shim::ShellDone) -> Result[Int, HttpClientError] {
   match builders_core::decode_shell_done(done) {
     Err(e) => Err(HttpClientError::new(e.message))
@@ -299,18 +260,6 @@ pub fn decode_ws_open_done(done : host_shim::ShellDone) -> Result[Int, HttpClien
       Ok(id)
     }
   }
-}
-
-/// Receive next WebSocket frame via `client/shell` `ws.next`.
-/// Lifecycle contract: an in-flight `ws.next` wait terminates when the next frame arrives or when
-/// the WebSocket connection closes (either peer close or calling `WsClient::close_async`).
-pub fn WsClient::recv_async(self : WsClient, ws_id : Int) -> Int64 {
-  self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(ws_id, CLIENT_TOK_WS_NEXT, 0L),
-    "ws.next",
-    "{\"id\":" + ws_id.to_string() + "}",
-    None,
-  )
 }
 
 pub fn decode_ws_next_done(
@@ -350,26 +299,4 @@ pub fn decode_ws_next_done(
       }
     }
   }
-}
-
-pub fn WsClient::send_text_async(self : WsClient, ws_id : Int, text : String) -> Int64 {
-  let args = base_codec::json_obj([
-    ("id", base_codec::json_int(ws_id)),
-    ("text", base_codec::json_str(text)),
-  ])
-  self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(ws_id, CLIENT_TOK_WS_SEND, 0L),
-    "ws.send",
-    base_codec::json_stringify(args),
-    None,
-  )
-}
-
-pub fn WsClient::close_async(self : WsClient, ws_id : Int) -> Int64 {
-  self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(ws_id, CLIENT_TOK_WS_CLOSE, 0L),
-    "ws.close",
-    "{\"id\":" + ws_id.to_string() + "}",
-    None,
-  )
 }

@@ -6,7 +6,6 @@ import "readops_chats"
 import "readops_core"
 import "sql_db"
 import "station_jobs"
-import "station_ops"
 import "station_store"
 import "station_sys"
 
@@ -282,40 +281,8 @@ test "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; pr
   db3.close()
 }
 
-test "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::needs_hold counts watched port services" (w : World) {
+test "awake parity: AwakeHolder::needs_hold counts watched port services and lingers 60s after the last work" (w : World) {
   station_sys::set_world(w)
-  // 1. station_ops::AwakeState state machine parity with awake.test.ts
-  let holds : Array[String] = []
-  let mut released = 0
-  let awake = station_ops::AwakeState::new(fn(why : String) -> Option[() -> Unit] {
-    holds.push(why)
-    Some(fn() -> Unit { released += 1 })
-  })
-  let mut now = 1000000L
-  debug_assert(!awake.check(now, false), "idle at start")
-  debug_assert(awake.check(now, true), "held when working")
-  debug_assert(awake.check(now, true), "still held")
-  debug_assert(holds.length() == 1, "held once while busy")
-  now += 30000L
-  debug_assert(awake.check(now, false), "still held during 60s linger")
-  now += 31000L
-  debug_assert(!awake.check(now, false), "released after 60s linger")
-  debug_assert(released == 1, "released once")
-  debug_assert(awake.check(now, true), "re-acquired on work")
-  awake.close()
-  debug_assert(!awake.is_held() && released == 2, "close releases hold")
-
-  // Unheld machine: asked again without failing
-  let mut asked = 0
-  let unheld = station_ops::AwakeState::new(fn(_why : String) -> Option[() -> Unit] {
-    asked += 1
-    None
-  })
-  debug_assert(!unheld.check(now, true), "unheld returns false")
-  debug_assert(!unheld.check(now + 1000L, true), "asked again")
-  debug_assert(asked == 2, "asked twice")
-  unheld.close()
-
   // 2. AwakeHolder::needs_hold_at regression: watched service on a port holds awake within 2h JOB_SPAN, expires at >= 2h
   let data = scratch("aaa-awake-holder")
   let owner = wt_test_owner(data)

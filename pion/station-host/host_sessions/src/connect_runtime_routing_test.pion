@@ -184,7 +184,6 @@ test "peer_connect_missing_runtime_refusal defaults empty runtime to claude, ski
   match res {
     Err(e) => {
       debug_assert(e == CONNECT_REFUSED + "no profile to run on", "expected refused error, got: " + e)
-      debug_assert(!may_have_taken_connect_error(e), "refused must not be may_have_taken")
       debug_assert(connect_station_said_no(e), "refused must be connect_station_said_no")
     }
     Ok(_) => panic("expected refusal when codex profile is missing")

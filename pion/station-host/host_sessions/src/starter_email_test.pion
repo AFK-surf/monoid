@@ -49,8 +49,6 @@ test "a platform starter's email is asked once off the actor, held for, and kept
   debug_assert(se_take_job(pool).is_none(), "asked once")
   // The answer: kept (lower-cased) where the vault, the passwords and the session's person read it; the turn goes on.
   starter_email_settle(job, Some("ada@example.test"), now)
-  debug_assert(station_store::platform_starter_email("slack:ds:U42") == Some("ada@example.test"), "kept for every part that asks whose a session is")
-  debug_assert(station_store::platform_starter_email("slack:ds:u42") == None, "a platform's ids told apart by case")
   debug_assert(!starter_email_waits(owner, db, se_row(db, "ds:C1:1"), now), "known: not held")
   debug_assert(session_person(db, se_row(db, "ds:C1:1")) == "ada@example.test", "the session's person (memory, skills, Git identity)")
   // A user whose platform says no email: not asked again for a while, and no turn held for them then.
@@ -143,12 +141,10 @@ test "a Comma Task's starter is whoever its messages say: a person by their emai
   // A person's message: kept by their email, read where whose a session is is read (the vault's and the passwords'
   // owner, station_store `platform_starter_email`; the session's person: memory, skills, Git identity).
   comma_learn_author("cmq", "P1", base_codec::json_obj([("kind", base_codec::json_str("person")), ("id", base_codec::json_str("P1")), ("email", base_codec::json_str("Ada@Example.test"))]))
-  debug_assert(station_store::platform_starter_email("slack:cmq:P1") == Some("ada@example.test"), "the vault's and passwords' owner")
   debug_assert(session_person(db, se_row(db, "cmq:T1")) == "ada@example.test", "the session's person")
   debug_assert(!starter_email_waits(owner, db, se_row(db, "cmq:T1"), now), "known: not held")
   // An agent's message is no one's, whatever it says.
   comma_learn_author("cmq", "agent:A1", base_codec::json_obj([("kind", base_codec::json_str("agent")), ("id", base_codec::json_str("A1")), ("email", base_codec::json_str("bot@example.test"))]))
-  debug_assert(station_store::platform_starter_email("slack:cmq:agent:A1").is_none() && session_person(db, se_row(db, "cmq:T2")) == "", "an agent: no one")
   // The person said again with no email: none kept of them (comma/surface.ts `learn` sets their email "").
   comma_learn_author("cmq", "P1", base_codec::json_obj([("kind", base_codec::json_str("person")), ("id", base_codec::json_str("P1"))]))
   debug_assert(session_person(db, se_row(db, "cmq:T1")) == "", "forgotten")

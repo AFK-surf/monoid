@@ -870,11 +870,6 @@ fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, ag
   take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents,handed_turns=handed_turns, runtimes~)
 }
 
-// A runner left by the process before that nothing took up: ended with its agent.
-fn end_left(_w : World, runners : String, id : String) -> Result[Unit,String] {
-  end_left_runner_hard(runners, id)
-}
-
 // Reads metadata of a runner left by the process before (`unheld`).
 // Fails closed (retaining files and `owner.left`) on unreadable JSON, invalid PID, or missing socket.
 // Returns `Ok(None)` ONLY on `ENOENT` or a `.json` cut short (what one it does not name left is ended as one of its id is

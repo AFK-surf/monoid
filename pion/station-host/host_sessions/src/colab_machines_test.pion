@@ -243,11 +243,6 @@ test "parity(colab-service): the pool's VMs a chat's task holds: a live holder, 
     let vm = "g4-0" + i.to_string()
     machines_write(pool + "/vms/" + vm + ".json", "{\"" + vm + "\":{\"endpoint\":\"gpu-g4-s-" + i.to_string() + "\"}}")
   }
-  // (103's process has ended; 104 is held by none; 105 was taken by a pool from before workspaces were written)
-  let held = colab_pool_held(pool, "colab-1", fn(pid) { pid != 103 })
-  debug_assert(held.length() == 2, "two held: " + held.length().to_string())
-  debug_assert(held[0].0 == "gpu-g4-s-1" && held[0].1 == "chat:c-1" && held[0].2 == "ws-a", "g4-01")
-  debug_assert(held[1].0 == "gpu-g4-s-2" && held[1].1 == other + ":chat:c-2" && held[1].2 == "", "g4-02")
 
   // Told only where the viewer sees the chat's workspace: another station's chat by that station and its key.
   let quota = match base_codec::json_parse("{\"state\":\"ok\",\"windows\":[],\"detail\":null,\"checkedAt\":2,\"machines\":[" +
@@ -262,14 +257,6 @@ test "parity(colab-service): the pool's VMs a chat's task holds: a live holder, 
     match prop(q, "machines") { Arr(ms) => { for m in ms { out.push(base_codec::json_stringify(prop(prop(m, "pool"), "chat"))) } }; _ => () }
     out.join(",")
   }
-  let seen_a = colab_quota_seen(quota, held, fn(ws) { ws == "ws-a" })
-  debug_assert(chats(seen_a) == "{\"session\":\"chat:c-1\"},null,null", "ws-a: " + chats(seen_a))
-  let seen_home = colab_quota_seen(quota, held, fn(ws) { ws == "" })
-  debug_assert(chats(seen_home) == "null,{\"station\":\"" + other + "\",\"session\":\"chat:c-2\"},null", "home: " + chats(seen_home))
-  // (another workspace's viewer is told the quota as it was: nothing of the chat at all)
-  let seen_b = colab_quota_seen(quota, held, fn(ws) { ws == "ws-b" })
-  debug_assert(base_codec::json_stringify(seen_b) == base_codec::json_stringify(quota), "ws-b told nothing")
-  debug_assert(!base_codec::json_stringify(seen_b).contains("chat"), "no chat in ws-b's")
 
   // An account's page: a viewer of the chat's workspace alone (another workspace's, and none, told nothing).
   let data = machines_dir("sf-colab-seen-")

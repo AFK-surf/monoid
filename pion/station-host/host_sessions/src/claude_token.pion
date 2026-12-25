@@ -550,21 +550,6 @@ fn probe_failed_line_restricted(line : String, is_stdout : Bool) -> Option[Strin
   None
 }
 
-// Pure classifier over probe stdout/stderr lines (mirrors `probeRestricted` in `claude-probe.ts`).
-fn probe_output_restricted(stdout : String, stderr : String, failed : Bool) -> Option[String] {
-  for line in stdout.split("\n") {
-    match probe_line_restricted(line) { Some(r) => return Some(r); None => () }
-  }
-  if !failed { return None }
-  for line in stdout.split("\n") {
-    match probe_failed_line_restricted(line, true) { Some(r) => return Some(r); None => () }
-  }
-  for line in stderr.split("\n") {
-    match probe_failed_line_restricted(line, false) { Some(r) => return Some(r); None => () }
-  }
-  None
-}
-
 // Unified 5-step probe outcome classifier (mirrors `classifyProbe` in `station/src/accounts/claude-probe.ts`):
 // 1. Error JSON frame restriction (even if the process later timed out / was killed)
 // 2. Timeout/killed: preserve `ProbeTold` if `rate_limit_event` was already emitted, else `ProbeTimeout`

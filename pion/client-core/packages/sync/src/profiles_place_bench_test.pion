@@ -131,7 +131,7 @@ fn ppb_topic(name : String) -> protocol::Topic {
 
 fn ppb_sub(core : ClientCore, id : Int64, name : String) -> Unit {
   match core.handle_request(protocol::CoreRequest::Subscribe(id, ppb_topic(name), false, None, None, protocol::SubGen::none())) {
-    Some(protocol::CoreEvent::Value(_, _, _)) => ()
+    Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::View(_, _)) => ()
     other => panic("profiles place bench: " + name + " answered " + (match other { Some(_) => "not a value"; None => "nothing" }))
   }
 }

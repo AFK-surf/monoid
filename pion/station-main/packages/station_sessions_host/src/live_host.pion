@@ -1,4 +1,4 @@
-// `LiveHost` (`#live` `ProgramShell`, `uncounted: true`, `station/src/sessions/live.ts` equivalent):
+// `LiveHost` (`#live` `ProgramShell`, `station/src/sessions/live.ts` equivalent):
 // - All 13 `#live` `call` methods (`carried`, `event`, `forget`, `moved`, `now`, `running`, `soon`,
 //   `subscribe`, `takePlans`, `takeTails`, `turnEnded`, `unsubscribe`, `usage`).
 // - All 4 bare RPCs (no `node.` prefix) with async callback reply signatures: `locate`, `page`, `state`, `tailRead`.
@@ -195,12 +195,11 @@ pub fn LiveHost::new(
   }
 }
 
-/// Register `#live` as an `uncounted: true` `ProgramShell` on `ActorsHost`.
-pub fn LiveHost::register(self : LiveHost) -> Int {
+/// Register `#live` as a `ProgramShell` on `ActorsHost`.
+pub fn LiveHost::register(self : LiveHost) -> Unit {
   self.actors.register_shell(ProgramShell::{
     key: LIVE_KEY,
     runtime: "claude",
-    uncounted: true,
     clock_now: self.clock_now,
     asked: fn(
       f : String,
@@ -229,7 +228,7 @@ fn LiveHost::call_live(
     on_done(Ok(base_codec::json_null()))
     return 0
   }
-  self.actors.call_raw(LIVE_KEY, method, args, None, on_done)
+  self.actors.call_raw(LIVE_KEY, method, args, on_done)
 }
 
 /// 2. `event`

@@ -315,23 +315,45 @@ fn peer_summary_capacity(described : base_codec::Json, runtime : String, model :
   "none"
 }
 
-fn handoff_connect_is_routed(data : String, cid : String, ws~ : String = "", here~ : String = "") -> Bool {
+fn handoff_connect_is_routed(
+  data : String,
+  cid : String,
+  ws~ : String = "",
+  here~ : String = "",
+  has_hub_connectors~ : Bool = false,
+  surface~ : String = "",
+) -> Bool {
   if cid == "" || cid == "chat" || cid == "ember" { return false }
   let kind_routed = fn(k : String, mode : String) -> Bool {
     (k == "slack" || k == "feishu") && mode != "single-session"
   }
+  let (kid, korg) = connect_known_of(cid, here)
   let mut claim_removed = false
+  let mut removed_claim_routed : Option[Bool] = None
   if ws != "" {
-    let (kid, korg) = connect_known_of(cid, here)
     match host_upkeep::directory_claim_of(data, ws, kid, korg) {
       Some(c) => {
         if !(prop(c, "removed") is Bool(true)) {
           return kind_routed(field(c, "kind"), field(c, "mode"))
         }
         claim_removed = true
+        removed_claim_routed = Some(kind_routed(field(c, "kind"), field(c, "mode")))
       }
       None => ()
     }
+  }
+  let can_defer_hub_probe = fn() -> Bool {
+    if !has_hub_connectors || korg == PLUGIN_ORIGIN { return false }
+    if removed_claim_routed == Some(false) { return false }
+    if surface != "" {
+      let colon = surface.index_of(":")
+      let raw_k = if colon > 0 { surface.slice(0, colon) } else { surface }
+      let nk = hub_kind_norm(raw_k)
+      return nk == "feishu" || nk == "slack"
+    }
+    if removed_claim_routed == Some(true) { return true }
+    let low = station_common::ascii_lower(cid)
+    low.starts_with("feishu") || low.starts_with("slack")
   }
   if !claim_removed {
     match local_connect_entry(data, cid) {
@@ -340,21 +362,23 @@ fn handoff_connect_is_routed(data : String, cid : String, ws~ : String = "", her
     }
     return match remote_connect_of(data, cid) {
       Some((_, desc)) => kind_routed(field(desc, "kind"), field(desc, "mode"))
-      None => false
+      None => can_defer_hub_probe()
     }
   }
   // A removed claim never treats a blocked or retired local entry as routable; allow only when
-  // `remote_connect_of` remains routable (e.g. converged to Hub) or local activation is permitted.
+  // `remote_connect_of` remains routable (e.g. converged to Hub), local activation is permitted,
+  // or Hub connectors are active so the off-actor job can probe Hub authoritatively.
   match remote_connect_of(data, cid) {
     Some((_, desc)) if kind_routed(field(desc, "kind"), field(desc, "mode")) => return true
     _ => ()
   }
   match local_connect_entry(data, cid) {
     Some(e) if e.enabled && kind_routed(e.kind, e.mode) => {
-      host_upkeep::connect_local_activation_blocked(data, here, ws, cid).is_none()
+      if host_upkeep::connect_local_activation_blocked(data, here, ws, cid).is_none() { return true }
     }
-    _ => false
+    _ => ()
   }
+  can_defer_hub_probe()
 }
 
 struct HandoffEligible {
@@ -372,6 +396,7 @@ fn handoff_check_eligibility(
   home_ws : String,
   allow_pinned_manual~ : Bool = false,
   here~ : String = "",
+  has_hub_connectors~ : Bool = false,
 ) -> Result[HandoffEligible, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -390,8 +415,11 @@ fn handoff_check_eligibility(
   if handoff_ws_is_inactive(ws_raw) { return Err("session is no longer live") }
   let ws = if ws_raw != "" { ws_raw } else { home_ws }
   if ws == "" { return Err("session has no workspace") }
+  if session_is_native_connect(row) {
+    return Err("native chats are not eligible for Phase 1 cross-station handoff")
+  }
   let rows = match db.all(
-    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 20",
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY CASE WHEN t.surface IN ('chat','stillfail','ember') THEN 1 ELSE 0 END ASC, m.rowid DESC LIMIT 20",
     [base_codec::json_str(key)],
   ) {
     Ok(rs) => rs
@@ -401,12 +429,16 @@ fn handoff_check_eligibility(
   let threads : Array[HandoffThreadSpec] = []
   let mut msg_count = 0L
   let mut first_cid = ""
+  let mut saw_native = false
   let sess_connect = text_column(row, "connect")
   for r in rows {
     let surf = text_column(r, "surface")
-    if surf == "chat" { return Err("native still.fail chats are not eligible for Phase 1 cross-station handoff") }
+    if handoff_is_native_surface(surf) {
+      saw_native = true
+      continue
+    }
     let cid = { let c = text_column(r, "connect"); if c != "" { c } else { sess_connect } }
-    if !handoff_connect_is_routed(data, cid, ws=ws, here=here) {
+    if !handoff_connect_is_routed(data, cid, ws=ws, here=here, has_hub_connectors~, surface=surf) {
       return Err("connect " + cid + " is not a cross-station routable multi-session connect")
     }
     if first_cid == "" { first_cid = cid } else if cid != first_cid {
@@ -421,6 +453,12 @@ fn handoff_check_eligibility(
       thread_id: tid, surface: surf, channel: text_column(r, "channel"), thread_ts: text_column(r, "thread_ts"),
       title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid, captured_max_n: 0L,
     })
+  }
+  if threads.length() == 0 {
+    if sess_connect == "" && saw_native {
+      return Err("native chats are not eligible for Phase 1 cross-station handoff")
+    }
+    return Err("session has no active external threads")
   }
   Ok(HandoffEligible::{ row, ws, threads, origin_message_count: msg_count })
 }

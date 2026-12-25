@@ -14,8 +14,6 @@ import "station_sys"
 // shell's) finds its command, its version as it says it, the latest its registry says, and how it is installed,
 // updated or removed the way it was installed; run to its end within RUNTIME_LIMIT_MS, where it is said as it goes.
 
-let REGISTRY : String = "https://registry.npmjs.org"
-let DEVIN_MANIFEST : String = "https://static.devin.ai/cli/current/manifest.json"
 let CLAUDE_VERSIONS : String = "/.local/share/claude/versions/"
 
 fn main_env_get(w : World, name : String) -> Option[String] {
@@ -261,12 +259,6 @@ fn win_path_starts_under(path : String, dir : String, os : String) -> Bool {
   if n == 0 || path_norm.length() <= n { return false }
   if !station_common::ascii_lower(path_norm).starts_with(station_common::ascii_lower(dir_norm)) { return false }
   dir_norm.ends_with("/") || (path_norm.code_unit_at(n) == 47 && path_norm.length() > n + 1)
-}
-
-/// `claudeNativeUninstall`: the builds' directory and each link into it (the one on PATH, the installer's own
-/// ~/.local/bin/claude); never a file that is not a link into it.
-fn claude_native_uninstall_with_home(home : String, found : Found) -> Plan {
-  claude_native_uninstall_for_os(home, found, station_sys::os_name())
 }
 
 fn claude_native_uninstall_for_os(home : String, found : Found, os : String) -> Plan {

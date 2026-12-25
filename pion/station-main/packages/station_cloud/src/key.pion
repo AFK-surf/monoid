@@ -2,11 +2,8 @@
 // created on first use. Its public half (64 lowercase hex) is the station's id.
 // 1:1 with `station/src/cloud/key.ts`.
 
-import "base_codec"
 import "crypto"
 import "nodepath"
-
-pub let PRIVATE_FILE_MODE : Int = 384 // 0o600
 
 pub struct StationKey {
   pub seed : Bytes
@@ -50,84 +47,6 @@ pub struct KeyFs {
   pub read_bytes : (String) -> Result[Option[Bytes], String]
   pub write_private : (String, Bytes) -> Result[Unit, String]
   pub random_bytes : (Int) -> Result[Bytes, String]
-}
-
-fn readdir_has_name(items : Array[base_codec::Json], target : String) -> Bool {
-  let mut i = 0
-  while i < items.length() {
-    match items[i] {
-      base_codec::Json::Str(s) => if s == target { return true }
-      base_codec::Json::Obj(fields) => {
-        match base_codec::json_obj_get(fields, "name") {
-          Some(base_codec::Json::Str(s)) => if s == target { return true }
-          _ => ()
-        }
-      }
-      _ => ()
-    }
-    i = i + 1
-  }
-  false
-}
-
-/// Classify a `None` result from `client/shell` `fs.bytes` by walking `fs.lstat` and `fs.readdir`
-/// up the ancestor chain:
-/// - If `fs.lstat(path)` is non-null -> file exists -> fail closed (`Err`).
-/// - If both `fs.bytes(path)` and `fs.lstat(path)` are null, walk up to the nearest existing ancestor
-///   directory (`lstat(dir) != null`):
-///   - If `fs.readdir(dir)` is null/error (e.g. `chmod 0000` untraversable parent) or lists the next
-///     path component -> fail closed (`Err("cannot read existing file or directory: ...")`).
-///   - Only when the nearest existing ancestor is readable via `fs.readdir` and confirms the next
-///     component is absent -> return `Ok(None)` (genuine NotFound).
-pub fn classify_read_none_with_ancestors(
-  path : String,
-  sep : String,
-  lstat_fn : (String) -> Result[base_codec::Json, String],
-  readdir_fn : (String) -> Result[base_codec::Json, String],
-) -> Result[Option[Bytes], String] {
-  match lstat_fn(path) {
-    Ok(base_codec::Json::Null) => ()
-    Ok(_) => return Err("cannot read existing file or directory: " + path)
-    Err(e) => return Err(e)
-  }
-  let mut child_path = path
-  let mut depth = 0
-  while depth < 256 {
-    let parent = nodepath::dirname(sep, child_path)
-    let child_name = nodepath::basename(sep, child_path)
-    if parent == child_path {
-      match readdir_fn(parent) {
-        Ok(base_codec::Json::Arr(items)) => {
-          if child_name != "" && readdir_has_name(items, child_name) {
-            return Err("cannot read existing file or directory: " + child_path)
-          }
-          return Ok(None)
-        }
-        Ok(_) => return Err("cannot read existing file or directory: " + parent)
-        Err(e) => return Err(e)
-      }
-    }
-    match lstat_fn(parent) {
-      Err(e) => return Err(e)
-      Ok(base_codec::Json::Null) => {
-        child_path = parent
-      }
-      Ok(_) => {
-        match readdir_fn(parent) {
-          Ok(base_codec::Json::Arr(items)) => {
-            if readdir_has_name(items, child_name) {
-              return Err("cannot read existing file or directory: " + child_path)
-            }
-            return Ok(None)
-          }
-          Ok(_) => return Err("cannot read existing file or directory: " + parent)
-          Err(e) => return Err(e)
-        }
-      }
-    }
-    depth = depth + 1
-  }
-  Err("cannot read existing file or directory: " + path)
 }
 
 /// Load `<data>/mesh/secret.key`, or generate a fresh 32-byte Ed25519 seed and write it with mode 0600.

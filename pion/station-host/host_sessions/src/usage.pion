@@ -239,18 +239,6 @@ fn write_usage_json(t : sql_db::Db, id : String, quota_json : String, wins_json 
   write_usage_hour(t, id, at / 3600000L, wins_json, at)
 }
 
-// What a turn's `rate_limit_event` told of its local non-borrowed Claude subscription's allowance:
-// `setup-token` keeps its existing `seenAt` / `quota_generation` contract; normal OAuth losslessly merges standard
-// windows while preserving `/api/oauth/usage`-only fields, throttles identical writes to 60s, and defers active
-// fallback polling to 6h ± 1h (accounts/index.ts `claudeRateLimit`).
-fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String) -> Result[Option[(String,Bool)],sql_db::SqlError] {
-  keep_usage_at(
-    db, owner, tokens, key, turn, generation, raw, clock_now_ms(w),
-    fn(_ : String) -> Option[String] { None },
-    token_kind_of=Some(fn(id : String) -> Option[(String, Bool)] { usage_token_kind(w, owner, id) }),
-  )
-}
-
 fn is_setup_token_oauth_json(login : base_codec::Json) -> Bool {
   if field(login, "refreshToken") != "" { return false }
   match prop(login, "scopes") {
@@ -282,90 +270,6 @@ fn usage_token_kind(w : World, owner : TurnOwner, id : String) -> Option[(String
   }
   let tok = field(login, "accessToken")
   if tok != "" { Some((tok, false)) } else { None }
-}
-
-fn usage_token(w : World, owner : TurnOwner, id : String) -> Option[String] {
-  match usage_token_kind(w, owner, id) {
-    Some((tok, _)) => Some(tok)
-    None => None
-  }
-}
-
-fn keep_usage_at(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  tokens : TokenQuotas,
-  key : String,
-  turn : String,
-  generation : String,
-  raw : String,
-  at : Int64,
-  token_of : (String) -> Option[String],
-  is_setup_token~ : (String) -> Bool = fn(_ : String) -> Bool { true },
-  token_kind_of~ : Option[(String) -> Option[(String, Bool)]] = None,
-  random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
-) -> Result[Option[(String,Bool)],sql_db::SqlError] {
-  let resolve_kind = match token_kind_of {
-    Some(f) => f
-    None => fn(id : String) -> Option[(String, Bool)] { match token_of(id) { Some(t) => Some((t, is_setup_token(id))); None => None } }
-  }
-  let (info, id, setup) = match usage_source_kind(db, owner, key, turn, generation, raw, resolve_kind)? { Some(v) => v; None => return Ok(None) }
-  if tokens.borrowed.auth_revoked.contains(id) { return Ok(None) }
-  let pid = base_codec::json_str(id)
-  // (what the transaction kept: whether its copies go by it otherwise now)
-  let moved : Array[Bool] = []
-  let accepted : Array[Bool] = []
-  // (the quota hour written: told to `PACE_READ_CACHE` once the transaction committed)
-  let wrote : Array[(Int64,String)] = []
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let mut stored : Option[base_codec::Json] = None
-    let mut check_login = false
-    let previous = match t.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?",[pid])? {
-      Some(r) => {
-        match base_codec::json_parse(text_column(r,"check_json")) {
-          Ok(cj) if field(cj,"state") == "login" => check_login = true
-          _ => ()
-        }
-        if check_login { return Ok(()) }
-        match base_codec::json_parse(text_column(r,"quota_json")) {
-          Ok(j) => {
-            if prop(j,"restricted") is Bool(true) { return Ok(()) }
-            stored = Some(j)
-            match ProfileReading::from_json_value(j) { Ok(q) if owner.quota_generation.get(id)==Some(generation) && q.state=="ok" => Some(q); _ => None }
-          }
-          _ => None
-        }
-      }
-      None => None
-    }
-    if setup {
-      let q = match usage_reading(info,previous,at,true) { Some(r) => r; None => return Ok(()) }
-      accepted.push(true)
-      moved.push(quota_moved(stored,q.to_json_value()))
-      account_summary_due()
-      let wins_json = write_usage(t,id,q,at)?
-      wrote.push((at/3600000L,wins_json))
-      return Ok(())
-    }
-    let (merged, wins_json) = match merge_oauth_usage_json(info, stored, at) { Some(v) => v; None => return Ok(()) }
-    accepted.push(true)
-    if oauth_passive_should_write(info, stored, merged, at) {
-      moved.push(quota_moved(stored, merged))
-      account_summary_due()
-      write_usage_json(t, id, base_codec::json_stringify(merged), wins_json, at)?
-      wrote.push((at / 3600000L, wins_json))
-    }
-    Ok(())
-  })?
-  for q in wrote { pace_read_note_quota_upsert(owner.data,id,q.0,at,q.1) }
-  if accepted.length() == 0 { return Ok(None) }
-  if setup {
-    tokens.told_now(owner,id,generation)
-    return Ok(Some((id, moved[0])))
-  }
-  tokens.defer_claude_passive_due(id, at, random=random)
-  if moved.length() == 0 { return Ok(None) }
-  Ok(Some((id, moved[0])))
 }
 
 fn usage_source_kind(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, generation : String, raw : String, token_kind_of : (String) -> Option[(String, Bool)]) -> Result[Option[(RateLimitInfo, String, Bool)], sql_db::SqlError] {
@@ -416,6 +320,10 @@ fn write_usage_hour(t : sql_db::Db, id : String, hour : Int64, wins_json : Strin
   Ok(())
 }
 
+// What a turn's `rate_limit_event` told of its local non-borrowed Claude subscription's allowance:
+// `setup-token` keeps its existing `seenAt` / `quota_generation` contract; normal OAuth losslessly merges standard
+// windows while preserving `/api/oauth/usage`-only fields, throttles identical writes to 60s, and defers active
+// fallback polling to 6h ± 1h (accounts/index.ts `claudeRateLimit`).
 fn keep_usage_actor(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64) -> Result[Option[(String,Bool,Bool,Bool)],sql_db::SqlError] {
   keep_usage_actor_classified(
     db, owner, profiles, key, turn, generation, raw, now_mono, clock_now_ms(w),

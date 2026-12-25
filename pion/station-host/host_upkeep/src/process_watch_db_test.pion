@@ -183,7 +183,7 @@ test "process watch: only the open processes' lines are looked up, within the bo
   let all_lines : Array[String] = []
   for p in table { match args.get(p.pid) { Some(l) => all_lines.push(l); None => () } }
   // What the look read before: every line, past the bounds, so the live chats' scan.
-  debug_assert(station_store::session_directory_arguments(db, all_lines, home) is Ok(None), "every line outgrows the bounds")
+  debug_assert(station_store::session_directory_arguments_with_need(db, all_lines, home) is Ok((None, _)), "every line outgrows the bounds")
   let seed = whose_seed(table, jobs, runners, station)
   let lines = seed.open_lines(table, args)
   debug_assert(lines.length() == 6, "only the open lines naming a directory: " + lines.length().to_string())

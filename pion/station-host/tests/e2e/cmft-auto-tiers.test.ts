@@ -199,7 +199,7 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
   // (a "SLOW" chat's answer is held behind a gate until the test releases it; every other answers immediately)
   const decider = new FakeDecider((text) => text.includes("SLOW") ? { tier: "high", hold: true } : { tier: text.includes("design") ? "high" : "low" });
   await decider.start();
-  // (a profile whose Jev the station verified, as its check keeps it: decisions_engine.pion `decision_fingerprint`)
+  // (a profile whose Jev the station verified, as its check keeps it: decisions_engine.pion `decision_fingerprint_fs`)
   const dec = { id: "p-dec", name: "Decider", runtime: "codex", runtimes: ["codex"], home: join(dir, "dec-home"), env: { JEV_API_KEY: "jk-test", TYPESAFE_BASE_URL: decider.base }, models: ["decider-mini"] };
   const fingerprint = createHash("sha256").update(JSON.stringify([dec.id, "subscription", dec.home, dec.models, [], null, [decider.base, "jk-test", "jev"]])).digest("hex");
   const check = { state: "ok", decision: { state: "ready", detail: "", reason: "found", model: "decider-mini", provider: "jev", models: ["decider-mini"], fingerprint } };
