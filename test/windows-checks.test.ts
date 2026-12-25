@@ -74,7 +74,7 @@ gcc() {
 test("ARM64 waits for lifecycle and propagates either failure before the launcher step", unix, t => {
   const { root } = fixture(t);
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
-  const arm = yaml.split("\n  station-win-arm64:")[1]!.split("\n  station-win-arm64-tests:")[0]!;
+  const arm = yaml.split("\n  station-win-arm64:")[1]!.split("\n  station-win-arm64-installer:")[0]!;
   const block = arm.match(/set -euo pipefail[\s\S]*?trap finish EXIT/)![0];
   for (const [host, program] of [[0, 0], [3, 0], [0, 7], [3, 7]] as const) {
     const r = spawnSync("bash", ["-c", `cygpath() { echo "$2"; }
