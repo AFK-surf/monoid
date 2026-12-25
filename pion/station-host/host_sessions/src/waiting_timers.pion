@@ -692,9 +692,9 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some(r)) => r
       _ => { borrow_abandon(owner, key); continue }
     }
-    if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+    if overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
+    if can_give(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
-      if overload_input(db, owner, key) { clear_failed_input(owner, key) }
       untaken.push(key)
       continue
     }
@@ -732,7 +732,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     Ok(None) => { let _ = owner.failover.cap_queue.remove(key); owner.release_slot(key); abandon_waiting(owner, key); return }
     Err(_) => return
   }
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) { return }
+  if can_give(db, owner, key) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { CodexDriver, CodexUnanswered } from "../src/agents/codex.ts";
-import { GO_ON_AFTER_FAILED } from "../src/agents/instructions.ts";
+import { GO_ON_AFTER_FAILED, GO_ON_AFTER_NETWORK } from "../src/agents/instructions.ts";
 import { allLeft } from "../src/agents/runner.ts";
 import type { AgentSession, OpenOptions, RuntimeEvent, TurnOutcome } from "../src/agents/runtime.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -832,6 +832,105 @@ for (const what of ["a message", "a job's notice", "nothing yet"]) for (const wh
     const after = given().slice(1).join("\n");
     for (const text of ["the late job ended", ...(what === "nothing yet" ? [] : ["still there?"])]) assert.equal(after.split(text).length - 1, 1, `${text}: ${after}`);
     assert.equal(r.store.hasPending(key), false);
+  } finally {
+    await r.close();
+  }
+});
+
+// Given into the turn, which did not say whether it read it: given again by itself it might be done twice.
+for (const when of ["before", "after"]) for (const then of ["they say more", "the turn it started fails and they press 重试"]) test(`never started: what the turn given up on may have read waits until ${then}, a job that ends ${when} it is over starting a turn alone`, async () => {
+  const r = new Rig({ maxNudges: 0 });
+  try {
+    const m = message({ text: "start task" });
+    await r.accept(m, "gpt");
+    await settle();
+    const key = sessionKey("gpt", m.channel, m.threadTs);
+    const first = r.codex.last();
+    await r.accept(message({ text: "add this too", threadTs: m.threadTs }), "gpt");
+    await settle();
+    assert.equal(first.steers.length, 1, "given into the turn");
+    first.end({ kind: "failed", reason: "other", message: "codex did not confirm that its turn stopped", unanswered: true });
+    first.events({ type: "closed", why: "codex did not confirm that its turn stopped" });
+    await r.quiet();
+    const given = () => r.codex.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    const times = (text: string) => given().slice(2).join("\n").split(text).length - 1;
+    const steps = [() => r.hub.notify(key, "the late job ended"), () => first.events({ type: "turnGone" })];
+    if (when === "after") steps.reverse();
+    steps[0]!();
+    await r.quiet();
+    assert.equal(given().length, 2, "nothing starts yet");
+    steps[1]!();
+    await r.quiet();
+    assert.deepEqual([times("the late job ended"), times("add this too")], [1, 0], given().join("\n"));
+    r.hub.notify(key, "another job ended");
+    await r.quiet();
+    assert.deepEqual([times("another job ended"), times("add this too")], [1, 0], given().join("\n"));
+    r.codex.last().reads();
+    if (then === "they say more") {
+      r.codex.last().complete();
+      await r.quiet();
+      assert.equal(times("add this too"), 0, "nor as that turn ends");
+      assert.equal(r.store.hasPending(key), true);
+      await r.accept(message({ text: "go on then", threadTs: m.threadTs }), "gpt");
+    } else {
+      r.codex.last().end({ kind: "failed", reason: "other", message: "it broke" });
+      await r.quiet();
+      assert.equal(times("add this too"), 0, "nor as that turn fails");
+      const about = r.store.lastTurn(key)!.about!;
+      await r.hub.retryFailed(key, about.thread, about.seq);
+    }
+    await r.quiet();
+    r.codex.last().complete();
+    await r.quiet();
+    assert.equal(times("add this too"), 1, given().join("\n"));
+    assert.equal(r.store.hasPending(key), false);
+  } finally {
+    await r.close();
+  }
+});
+
+// What is held starts nothing, so it takes the place of nothing either: the notice's own turn goes on as any other does.
+for (const how of ["waits", "does not reach its model", "ends without a state"]) test(`never started: a job's turn that ${how} goes on by itself, what was said still held`, async () => {
+  const time = testClock();
+  const r = new Rig({ maxNudges: how === "ends without a state" ? 1 : 0, clock: time.clock });
+  try {
+    const m = message({ text: "start task" });
+    await r.accept(m, "gpt");
+    await settle();
+    const key = sessionKey("gpt", m.channel, m.threadTs);
+    const first = r.codex.last();
+    await r.accept(message({ text: "add this too", threadTs: m.threadTs }), "gpt");
+    await settle();
+    assert.equal(first.steers.length, 1, "given into the turn");
+    first.end({ kind: "failed", reason: "other", message: "codex did not confirm that its turn stopped", unanswered: true });
+    first.events({ type: "closed", why: "codex did not confirm that its turn stopped" });
+    first.events({ type: "turnGone" });
+    await r.quiet();
+    r.hub.notify(key, "the late job ended");
+    await r.quiet();
+    const given = () => r.codex.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    const times = (text: string) => given().slice(2).join("\n").split(text).length - 1;
+    assert.deepEqual([given().length, times("the late job ended"), times("add this too")], [3, 1, 0], given().join("\n"));
+    if (how === "waits") {
+      await r.call(key, "chat_state", { kind: "waiting", seconds: 60, for: "the build" });
+      r.codex.last().complete();
+    } else if (how === "ends without a state") r.codex.last().complete();
+    else r.codex.last().end({ kind: "failed", reason: "network", message: "Can't reach the API server" });
+    await r.quiet();
+    if (how !== "ends without a state") {
+      assert.equal(given().length, 3, "not yet");
+      await time.adjust(61 * SECOND);
+      await r.quiet();
+    }
+    const next = { waits: "waiting on work you started", "does not reach its model": GO_ON_AFTER_NETWORK, "ends without a state": "ended without a state" }[how]!;
+    assert.deepEqual([given().length, times(next), times("add this too")], [4, 1, 0], given().join("\n"));
+    await r.call(key, "chat_state", { kind: "all_done", done: "the build passed" });
+    r.codex.last().complete();
+    await r.quiet();
+    assert.deepEqual([given().length, r.store.hasPending(key)], [4, true], "held still");
+    await r.accept(message({ text: "go on then", threadTs: m.threadTs }), "gpt");
+    await r.quiet();
+    assert.deepEqual([times("add this too"), times("go on then"), r.store.hasPending(key)], [1, 1, false], given().join("\n"));
   } finally {
     await r.close();
   }

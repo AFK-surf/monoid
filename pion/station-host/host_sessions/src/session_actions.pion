@@ -123,7 +123,7 @@ fn dispatch_actor_owner_request(owner : TurnOwner, req : Request) -> Bool {
   }
 }
 
-fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ : Option[Running] = None) -> Result[Option[String], (Int, String)] {
+fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ : Option[Running] = None, said~ : Array[String] = []) -> Result[Option[String], (Int, String)] {
   let noop = fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}
   match deliver_pending_prepare(db, owner, noop) {
     Ok(batches) => {
@@ -143,6 +143,7 @@ fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ 
             if b.notices_upto > upto { return Ok(None) }
             for m in b.deliveries { if !sent.contains(base_codec::json_stringify(input_mark_json(m))) { return Ok(None) } }
           }
+          said.push(b.newest_said())
           return Ok(Some(b.newest()))
         }
       }
@@ -163,9 +164,13 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
     strays.push(run.turn)
     owner.failover.strays.set(key, strays)
   }
+  let said : Array[String] = []
   if all || run.queue.written.length() > 0 {
-    match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }) {
-      Ok(Some(newest)) => if all { hold_unanswered(owner, key, newest) } else { fail_input(owner, key, newest) }
+    match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }, said~) {
+      Ok(Some(newest)) => if all {
+        hold_unanswered(owner, key, newest)
+        if run.said_unread() { for s in said { owner.failover.held_said.set(key, s) } }
+      } else { fail_input(owner, key, newest) }
       // (nothing waits yet: a notice that comes while it may be at work is held too, `deliver_pending`)
       Ok(None) if all => owner.failover.given_up.set(key, NOTHING_WAITED)
       Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
@@ -838,7 +843,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Err(err) => return Err((500,err.message))
   }
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return Ok(()) }
-  if owner.failover.cap_queue.is_queued(key) || has_pending_delivery(db,key) {
+  if owner.failover.cap_queue.is_queued(key) || can_give(db, owner, key) {
     if request_cap_choice(db, owner, srow, key, thread, seq) {
       match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
     }
