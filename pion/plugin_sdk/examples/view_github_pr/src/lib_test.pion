@@ -464,6 +464,22 @@ test "view_github_pr: a file whose changes are no JSON fails alone, never the pa
   ck(patch_read("[{\"filename\":\"a.ts\",\"patch\":\"" + long + "\\n\"}]", "a.ts").is_ok(), "one that is")
 }
 
+test "view_github_pr: a check that failed is told where the rest is nearly full, however long its address" {
+  let hh = signed("en")
+  let checks : Array[String] = []
+  for i in 0..<100 {
+    checks.push("{\"t\":\"unit " + i.to_string() + "\",\"k\":\"SUCCESS\",\"u\":\"https://ci.example.com/" + again("job/", 40) + "\"}")
+  }
+  checks.push("{\"t\":\"deploy\",\"k\":\"FAILURE\",\"u\":\"https://ci.example.com/" + again("job/", 1500) + "\"}")
+  hh.route_asked("POST", GRAPH, "l:files", 200, one())
+  hh.route_asked("POST", GRAPH, "CheckRun", 200, checks_body(checks.join(","), 101))
+  ck(press(hh, "pr/paperkite/kite-web#482").is_done(), "opened")
+  ck(proto::jarr(hh.view_state(), "checksOk").length() < 100, "no more of the others fit")
+  let bad = proto::json_text(proto::Json::Arr(proto::jarr(hh.view_state(), "checksBad")))
+  ck(bad.contains("\"deploy\"") && !bad.contains("openUrl"), "told without its address: " + bad)
+  clean(hh)
+}
+
 test "view_github_pr: the most of everything at once stays within the app's 64 KiB" {
   let hh = h()
   hh.route("POST", GRAPH, 200, list_body([], 0))

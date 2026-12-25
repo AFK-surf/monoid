@@ -496,7 +496,7 @@ fn check_text(to : RowsText, st : St, c : Check, now : Int64) -> Unit {
   to.sb.write_string(",\"icon\":\"" + icon + "\",\"tone\":\"" + tone + "\"")
   to.put(if c.kind == "bad" { ",\"meta\":[{\"tone\":\"red\",\"text\":" } else { ",\"meta\":[{\"text\":" }, check_said(st, c, now))
   to.sb.write_string("}]")
-  if c.url.starts_with("https://") && c.url.length() < 600 {
+  if c.url != "" {
     to.put(",\"openUrl\":", c.url)
   }
   to.end_row()

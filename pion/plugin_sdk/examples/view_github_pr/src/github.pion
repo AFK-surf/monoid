@@ -273,7 +273,7 @@ fn more_files_read(st : St, p : Pr, body : String) -> Result[Unit, String] {
 }
 
 /// One check: how it stands (`bad`, `run`, `ok`, `skip`), its name, GitHub's word for how it stands, when it began and
-/// ended (0: not said), its page.
+/// ended (0: not said), its page ("" where its row opens none: no `https` one, or one too long to keep).
 struct Check {
   kind : String
   name : String
@@ -285,7 +285,8 @@ struct Check {
 
 fn check_of(c : proto::Json) -> Check {
   let name = short(proto::jstr_or(c, "t", ""), CHECK_BYTES_MOST)
-  let url = proto::jstr_or(c, "u", "")
+  let page = proto::jstr_or(c, "u", "")
+  let url = if page.starts_with("https://") && page.length() < 600 { page } else { "" }
   match proto::jstr(c, "k") {
     // (a commit status, not a check run)
     Some(state) => return Check::{ kind: if state == "PENDING" || state == "EXPECTED" { "run" } else { ended(state) }, name, word: state, from: 0L, to: 0L, url }
