@@ -2522,8 +2522,9 @@ jobs:
             mode: blackbox
             blackbox_shard: "2/3"
     name: station-host-e2e (${{ matrix.shard }})
-    # Keep the cloud lockfile for setup. Black-box shards need the manifest’s Pion tests and the shared host binary.
-    # faults-0 installs the sample plugins. The black-box gate reads the Pion tests named in blackbox-suites.json.
+    # Keep the cloud lockfile for setup. Black-box shards need blackbox-suites.json, the blackbox-http-*.test.ts suites
+    # and the shared host binary; the runner reads only each suite's file and test names, not its pion_refs.
+    # faults-0 installs the sample plugins.
     env:
       HOST_FAULTS_MOVES_PATHS: |
         /.gitignore
