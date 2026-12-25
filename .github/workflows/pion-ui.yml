@@ -1774,7 +1774,7 @@ jobs:
                     PION_CAS_TRACE=1 "$PIONC" test --release --json pion/app \
                     -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
                     -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-                    -p sfdesk -p sf_smoke -p sfnoel_threep
+                    -p sfdesk -p sf_smoke -p sfkept -p sfnoel_threep
                   echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
                 ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
                 PID_APP=$!
