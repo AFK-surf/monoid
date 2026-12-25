@@ -2135,7 +2135,7 @@
     "other": "Applies to {n} accounts"
   },
   "web-pages.profiles.batch.appliesSkip": "Applies to {n} accounts, skipping {skip} that can't be shared",
-  "web-pages.profiles.batch.autoOld": "Some accounts are on older stations; update them to follow the workspace whitelist",
+  "web-pages.profiles.batch.selectorOld": "Some accounts are on stations that need an update to share by labels",
   "web-pages.profiles.batch.done": {
     "one": "Updated 1 account",
     "other": "Updated {n} accounts"
@@ -2504,13 +2504,26 @@
   "web-pages.profiles.share.copy": "This profile is shared from {station}; edit it there",
   "web-pages.profiles.share.done": "Done",
   "web-pages.profiles.share.everyStation": "All",
-  "web-pages.profiles.share.followAuto": "Follow whitelist",
-  "web-pages.profiles.share.followAutoEmpty": "Whitelist empty; add stations in workspace settings",
-  "web-pages.profiles.share.followAutoNote": {
-    "one": "1 station on the whitelist; follows it",
-    "other": "{n} stations on the whitelist; follows it"
+  "web-pages.profiles.share.bySelector": "By station labels",
+  "web-pages.profiles.share.bySelectorNote": "Only stations with these labels; follows label changes",
+  "web-pages.profiles.share.bySelectorValue": "Labels: {labels}",
+  "web-pages.profiles.share.selectorAdd": "Add",
+  "web-pages.profiles.share.selectorEgress": "Egress group",
+  "web-pages.profiles.share.selectorEgressBad": "Egress group cannot contain spaces",
+  "web-pages.profiles.share.selectorEgressHint": "Another egress group",
+  "web-pages.profiles.share.selectorEmpty": "Choose at least one label or condition",
+  "web-pages.profiles.share.selectorExprBad": "Write a condition as key in a,b, key notin a, key (has it) or !key (lacks it)",
+  "web-pages.profiles.share.selectorExprHint": "Condition, e.g. env in prod,dev or !gpu",
+  "web-pages.profiles.share.selectorExprLabel": "Conditions",
+  "web-pages.profiles.share.selectorLabelBad": "Write a label as key=value, without spaces",
+  "web-pages.profiles.share.selectorLabelHint": "Add a label, e.g. gpu=a100",
+  "web-pages.profiles.share.selectorMatched": {
+    "one": "Matches 1 station: {stations}",
+    "other": "Matches {n} stations: {stations}"
   },
-  "web-pages.profiles.share.followAutoOld": "Update this station to use it",
+  "web-pages.profiles.share.selectorMore": "More conditions",
+  "web-pages.profiles.share.selectorNone": "No station matches these labels yet",
+  "web-pages.profiles.share.selectorOld": "Update this station to share by labels",
   "web-pages.profiles.share.futureIn": "Stations added later can use it too",
   "web-pages.profiles.share.goHost": "Go to {station}",
   "web-pages.profiles.share.here": "This station",
@@ -2563,7 +2576,7 @@
   "web-pages.profiles.sharing.empty": "No accounts to manage",
   "web-pages.profiles.sharing.filter.custom": "Manual",
   "web-pages.profiles.sharing.filter.unshared": "Unshared",
-  "web-pages.profiles.sharing.filter.whitelist": "Whitelist",
+  "web-pages.profiles.sharing.filter.labels": "By labels",
   "web-pages.profiles.sharing.filterEmpty": "No accounts match this filter",
   "web-pages.profiles.sharing.policy.all": "All stations",
   "web-pages.profiles.sharing.policy.stations": {
@@ -2571,7 +2584,7 @@
     "other": "{n} stations"
   },
   "web-pages.profiles.sharing.policy.unshared": "Off",
-  "web-pages.profiles.sharing.policy.whitelist": "Whitelist",
+  "web-pages.profiles.sharing.policy.labels": "By labels",
   "web-pages.profiles.sharing.severalAction": "Set per station",
   "web-pages.profiles.sharing.stopOneBody": "Other stations can no longer use this account, and their copies will be removed",
   "web-pages.profiles.sharing.stopOneTitle": "Stop sharing this account?",
@@ -2582,8 +2595,6 @@
     "other": "{n} unshared"
   },
   "web-pages.profiles.sharing.title": "Manage",
-  "web-pages.profiles.sharing.whitelistEmpty": "No stations on whitelist",
-  "web-pages.profiles.sharing.whitelistEmptyNote": "Tap to add stations so accounts following the whitelist can reach them",
   "web-pages.profiles.signIn": "Sign in",
   "web-pages.profiles.signInNote": "Sign-in happens on the machine hosting {name}; you only need to authorize in the browser",
   "web-pages.profiles.signInUnfinished": "Sign-in didn't finish",

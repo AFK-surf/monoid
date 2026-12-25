@@ -2099,7 +2099,7 @@
     "other": "将应用于 {n} 个账号"
   },
   "web-pages.profiles.batch.appliesSkip": "将应用于 {n} 个账号，已跳过 {skip} 个不能分享的账号",
-  "web-pages.profiles.batch.autoOld": "有账号所在的 station 版本较旧，更新后才能跟随工作区白名单",
+  "web-pages.profiles.batch.selectorOld": "有账号所在的 station 版本较旧，更新后才能按标签分享",
   "web-pages.profiles.batch.done": {
     "one": "已更新 1 个账号",
     "other": "已更新 {n} 个账号"
@@ -2465,13 +2465,26 @@
   "web-pages.profiles.share.copy": "此 Profile 由 {station} 分享，请在该 station 上修改",
   "web-pages.profiles.share.done": "完成",
   "web-pages.profiles.share.everyStation": "全部",
-  "web-pages.profiles.share.followAuto": "跟随工作区白名单",
-  "web-pages.profiles.share.followAutoEmpty": "白名单为空，可在工作区设置中添加",
-  "web-pages.profiles.share.followAutoNote": {
-    "one": "白名单内现有 1 台 station，随白名单同步",
-    "other": "白名单内现有 {n} 台 station，随白名单同步"
+  "web-pages.profiles.share.bySelector": "按标签分享",
+  "web-pages.profiles.share.bySelectorNote": "只给带这些标签的 station 用，标签变了自动跟随",
+  "web-pages.profiles.share.bySelectorValue": "按标签：{labels}",
+  "web-pages.profiles.share.selectorAdd": "添加",
+  "web-pages.profiles.share.selectorEgress": "出口组",
+  "web-pages.profiles.share.selectorEgressBad": "出口组不能有空格",
+  "web-pages.profiles.share.selectorEgressHint": "其他出口组",
+  "web-pages.profiles.share.selectorEmpty": "选择至少一个标签或条件",
+  "web-pages.profiles.share.selectorExprBad": "条件写法：键 in 值1,值2、键 notin 值1、键（有此标签）或 !键（没有此标签）",
+  "web-pages.profiles.share.selectorExprHint": "条件，如 env in prod,dev 或 !gpu",
+  "web-pages.profiles.share.selectorExprLabel": "条件",
+  "web-pages.profiles.share.selectorLabelBad": "标签写成 键=值，键和值里不能有空格",
+  "web-pages.profiles.share.selectorLabelHint": "添加标签，如 gpu=a100",
+  "web-pages.profiles.share.selectorMatched": {
+    "one": "匹配 1 台 station：{stations}",
+    "other": "匹配 {n} 台 station：{stations}"
   },
-  "web-pages.profiles.share.followAutoOld": "该 station 版本较旧，更新后可用",
+  "web-pages.profiles.share.selectorMore": "更多条件",
+  "web-pages.profiles.share.selectorNone": "当前没有 station 匹配这些标签",
+  "web-pages.profiles.share.selectorOld": "该 station 版本较旧，更新后可按标签分享",
   "web-pages.profiles.share.futureIn": "以后新加的 station 也能用",
   "web-pages.profiles.share.goHost": "去 {station}",
   "web-pages.profiles.share.here": "此 station",
@@ -2524,7 +2537,7 @@
   "web-pages.profiles.sharing.empty": "暂无可管理的账号",
   "web-pages.profiles.sharing.filter.custom": "手动",
   "web-pages.profiles.sharing.filter.unshared": "未分享",
-  "web-pages.profiles.sharing.filter.whitelist": "白名单",
+  "web-pages.profiles.sharing.filter.labels": "按标签",
   "web-pages.profiles.sharing.filterEmpty": "当前筛选下没有账号",
   "web-pages.profiles.sharing.policy.all": "所有 station",
   "web-pages.profiles.sharing.policy.stations": {
@@ -2532,7 +2545,7 @@
     "other": "指定 {n} 台"
   },
   "web-pages.profiles.sharing.policy.unshared": "未分享",
-  "web-pages.profiles.sharing.policy.whitelist": "白名单",
+  "web-pages.profiles.sharing.policy.labels": "按标签",
   "web-pages.profiles.sharing.severalAction": "各站分别设置",
   "web-pages.profiles.sharing.stopOneBody": "其他 station 将不能再使用此账号，它们那里的副本会被移除",
   "web-pages.profiles.sharing.stopOneTitle": "停止分享此账号？",
@@ -2543,8 +2556,6 @@
     "other": "{n} 个未分享"
   },
   "web-pages.profiles.sharing.title": "批量管理",
-  "web-pages.profiles.sharing.whitelistEmpty": "白名单暂无 station",
-  "web-pages.profiles.sharing.whitelistEmptyNote": "点此添加自动分配对话的 station，以便账号跟随白名单同步",
   "web-pages.profiles.signIn": "登录",
   "web-pages.profiles.signInNote": "登录在运行 {name} 的机器上完成，你只需在浏览器中授权",
   "web-pages.profiles.signInUnfinished": "登录未完成",

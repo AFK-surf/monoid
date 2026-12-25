@@ -52,7 +52,7 @@ fn part_of(column : String, j : String) -> String {
     "    ELSE json_array() END)"
     "row" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\"]') AS k\n" +
+    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\",\"scheduling\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(" + j + ", '$.' || k.value) <> 'null')))\n" +
     "    END"
     "chat" =>

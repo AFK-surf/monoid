@@ -131,10 +131,14 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
     ("off", off),
     ("canBatchShare", base_codec::json_bool(cj_true(item, "canBatchShare"))),
   ]
-  for k in ["shared", "shareAuto", "batchShareAllowAuto"] {
+  for k in ["shared", "shareAuto", "batchShareAllowAuto", "batchShareSelector"] {
     if cj_true(item, k) {
       fs.push((k, base_codec::json_bool(true)))
     }
+  }
+  match cj_get(item, "shareSelector") {
+    Some(base_codec::Json::Obj(fs2)) => fs.push(("shareSelector", base_codec::Json::Obj(fs2)))
+    _ => ()
   }
   match cj_get(item, "shareStationCount") {
     Some(n) => fs.push(("shareStationCount", n))
@@ -220,6 +224,10 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, station : Stri
       fs.push((k, base_codec::json_bool(true)))
     }
   }
+  match cj_get(seed, "shareSelector") {
+    Some(base_codec::Json::Obj(sel)) => fs.push(("shareSelector", base_codec::Json::Obj(sel)))
+    _ => ()
+  }
   match cj_get(seed, "shareStationCount") {
     Some(n) => fs.push(("shareStationCount", n))
     None => ()
@@ -231,6 +239,9 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, station : Stri
   }
   if cj_true(seed, "batchShareAllowAuto") {
     fs.push(("batchShareAllowAuto", base_codec::json_bool(true)))
+  }
+  if cj_true(seed, "batchShareSelector") {
+    fs.push(("batchShareSelector", base_codec::json_bool(true)))
   }
   fs.push(("usable", base_codec::json_bool(usable)))
   fs.push(("state", state))

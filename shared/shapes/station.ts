@@ -46,6 +46,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "This machine's own logins (none from a station older than them)." }],
     ["sharing", "bool", { default: true, doc: "It can share profiles and skills with the workspace's other stations." }],
     ["shareAllowAuto", "bool", { default: true, doc: "A profile it shares can follow the workspace's whitelist (`profile.share` `allowAuto`); false from a station older\nthan it, which then is not offered." }],
+    ["shareSelector", opt("bool"), { doc: "A profile it shares can be lent by its stations' labels (`profile.share` `selector`); absent from a station older\nthan it, which then is not offered." }],
     ["consoleSignIn", "bool", { default: true, doc: "An OpenCode Go profile can be signed in to the OpenCode Console rather than given a key (false from a station\nolder than it: not offered)." }],
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
@@ -85,6 +86,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "As Overview's." }],
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
+    ["shareSelector", opt("bool"), { doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["qoderProfiles", opt("bool"), { doc: "As Overview's." }],
     ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
@@ -542,6 +544,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["home", opt("String"), { said: true, doc: "As StationView's." }],
     ["mine", "bool", { default: true, doc: "As StationView's." }],
     ["acceptAutoChats", "bool", { default: true, doc: "Whether this station is opted into automatic assignment for new chats and presets (`autoChats.enabled`)." }],
+    ["labels", opt(map("String")), { doc: "Its scheduling labels (`scheduling.station.labels`), which a share's `selector` is matched against; absent\nwhere it says none." }],
+    ["egressGroup", opt("String"), { doc: "Its egress group (`scheduling.station.egressGroup`); absent where none." }],
     ["profileMode", opt("String"), { doc: "As Overview's." }],
     ["consoleManaged", opt("bool"), { doc: "As Overview's." }],
     ["host", opt("HostRow")],

@@ -192,7 +192,15 @@ test "a station's row says whether its share follows the whitelist, and whether 
   let host = fn(more : String) { row_test_profile("a", ",\"enabled\":true,\"serves\":true,\"share\":{\"id\":\"sh\",\"role\":\"host\",\"host\":\"st1\"" + more + "}") }
   let auto_ = row_test_station_rows(true, [host(",\"allowAuto\":true,\"allow\":[\"st3\"]")], "{}", overview=",\"shareAllowAuto\":true")[0]
   if !auto_.share_auto || !auto_.allow_auto || auto_.share_stations is Some(_) { panic("one following the whitelist") }
-  if pm_policy_label(auto_) != sf::t("web-pages.profiles.sharing.policy.whitelist") { panic(pm_policy_label(auto_)) }
+  if pm_policy_label(auto_) != sf::t("web-pages.profiles.sharing.policy.labels") { panic(pm_policy_label(auto_)) }
+  // (one by its stations' labels: said as by labels, never counted as stations picked, its selector kept whole)
+  let by_labels = row_test_station_rows(true, [host(",\"selector\":{\"matchLabels\":{\"gpu\":\"a100\"},\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"In\",\"values\":[\"prod\"]}]},\"allow\":null")], "{}", overview=",\"shareSelector\":true")[0]
+  if by_labels.share_auto || !by_labels.sel_ok || by_labels.share_stations is Some(_) { panic("one by its stations' labels") }
+  match by_labels.share_selector {
+    Some(sel) => if share_selector_words(sel) != "gpu=a100" + sf::t("web-main.list.separator") + "env in prod" { panic(share_selector_words(sel)) }
+    Option::None => panic("its selector kept")
+  }
+  if pm_policy_label(by_labels) != sf::t("web-pages.profiles.sharing.policy.labels") { panic(pm_policy_label(by_labels)) }
   let picked = row_test_station_rows(true, [host(",\"allowAuto\":false,\"allow\":[\"st3\"]")], "{}", overview="")[0]
   if picked.share_auto || picked.allow_auto || picked.share_stations != Some(2) { panic("one shared to stations picked by hand") }
 }

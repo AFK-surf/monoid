@@ -505,11 +505,24 @@ fn pt_share_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfileShare] {
     pool_session_max: ct_opt_i64(v, "poolSessionMax"),
     allow: ct_opt_strings(v, "allow"),
     allow_auto: ct_opt_bool(v, "allowAuto"),
+    selector: pt_share_selector_of(settings::field(v, "selector")),
     reachable: ct_opt_bool(v, "reachable"),
     pausable: ct_opt_bool(v, "pausable"),
     host_off: ct_opt_bool(v, "hostOff"),
     users: ct_strings(v, "users"),
   })
+}
+
+fn pt_share_selector_of(v : Option[codec::Json]) -> Option[core_bus::TypedShareSelector] {
+  if !ct_is_obj(v) { return Option::None }
+  let exprs = match settings::field(v, "matchExpressions") {
+    Some(codec::Json::Array(xs)) => Some(collections::arr_map(xs, fn(x) {
+      let xv = Some(x)
+      core_bus::TypedShareSelectorExpression::{ key: settings::text(xv, "key"), operator: settings::text(xv, "operator"), values: ct_opt_strings(xv, "values") }
+    }).take_imm())
+    _ => Option::None
+  }
+  Some(core_bus::TypedShareSelector::{ match_labels: pt_opt_str_entries(v, "matchLabels"), match_expressions: exprs, egress_group: ct_opt_text(v, "egressGroup") })
 }
 
 fn pt_trouble_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfileTrouble] {

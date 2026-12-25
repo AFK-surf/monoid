@@ -330,12 +330,23 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["poolContextMax", opt("u64"), { client: opt("I54"), doc: "For a pool copy: positive token ceiling set by the pool for default context; absent when the pool sets no ceiling." }],
     ["poolSessionMax", opt("u64"), { client: opt("I54"), doc: "For a pool copy: positive concurrency ceiling set by the pool for maxConcurrentSessions; absent when the pool sets no ceiling." }],
     ["allow", opt(vec("String")), { doc: "The stations that may use it; absent: every station of the workspace." }],
-    ["allowAuto", opt("bool"), { doc: "Who may use it follows the workspace's whitelist (stations taking automatically assigned chats, and its host):\n`allow` is then the stations that makes now. Absent: `allow` is a list chosen by hand (or every station)." }],
+    ["allowAuto", opt("bool"), { doc: "Who may use it follows the workspace's whitelist (stations taking automatically assigned chats, and its host):\n`allow` is then the stations that makes now. Absent: `allow` is a list chosen by hand (or every station). Read only,\nfrom stations before `selector`: one now said is the selector `{matchLabels: {工作区白名单: \"true\"}}`." }], // non-ui: migration label key name
+    ["selector", opt("ShareSelector"), { doc: "Who may use it follows its stations' labels and egress group (`profile.share` `selector`): its host and every station\nthe selector matches, judged as pion/sched judges it (fail closed: one that names nothing matches none). `allow` and\n`allowAuto` say nothing then. Absent: shared by `allow` (or `allowAuto`)." }],
     ["reachable", opt("bool"), { doc: "For a copy: whether its host answered lately (absent on the host)." }],
     ["pausable", opt("bool"), { doc: "For a copy: its station pauses it (`profile.put` `enabled`), since 2026-11-11; absent on a station from before, which refuses that." }],
     ["hostOff", opt("bool"), { doc: "For a copy: disabled on its host (or pool) rather than paused locally; absent when not host-disabled or on older stations." }],
     ["users", vec("String"), { default: true, doc: "On its host: the stations that have it (a copy, or borrowing it)." }],
   ], { doc: "How a profile is shared between the workspace's stations." }),
+  ShareSelector: struct([
+    ["matchLabels", opt(map("String")), { doc: "Labels a station must have, each with this value." }],
+    ["matchExpressions", opt(vec("ShareSelectorExpression")), { doc: "Conditions on its labels a station must meet, all of them." }],
+    ["egressGroup", opt("String"), { doc: "The egress group a station must reach the internet through." }],
+  ], { doc: "Which stations a shared profile lends to, by their labels (Kubernetes' `LabelSelector`) and egress group\n(pion/sched `matches_share_selector_json`)." }),
+  ShareSelectorExpression: struct([
+    ["key", "String"],
+    ["operator", "String", { doc: "In | NotIn | Exists | DoesNotExist" }],
+    ["values", opt(vec("String")), { doc: "For In and NotIn: the values (at least one); none for Exists and DoesNotExist." }],
+  ], { doc: "A condition of a ShareSelector on one label." }),
   ProfileTrouble: struct([
     ["title", "String", { said: true }],
     ["detail", "String", { said: true }],
@@ -488,7 +499,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["shareAuto", opt("bool"), { doc: "Shared, who may use it following the workspace's whitelist; omitted when false." }],
     ["shareStationCount", opt("u32"), { doc: "When shared to a hand-picked station list on a single editable host (`shared && !shareAuto && !several`), how many stations of this workspace may use it (including its host); absent when unshared, following the whitelist, allowed on all stations, or not single-host editable." }],
     ["canBatchShare", "bool", { default: true, doc: "Sharing management can share it or set its stations (`profile.share` on `station`'s profile): its station has it\n(not a copy of another's), signed in there alone, is up, shares, and its login can be lent." }],
+    ["shareSelector", opt("ShareSelector"), { doc: "Shared by its stations' labels: its share's selector (a share following the whitelist from a station before it, as\nthe selector it now is); omitted otherwise." }],
     ["batchShareAllowAuto", opt("bool"), { doc: "Its station lets its stations follow the workspace's whitelist (Overview `shareAllowAuto`); omitted when false." }],
+    ["batchShareSelector", opt("bool"), { doc: "Its station lends by labels (Overview `shareSelector`); omitted when false." }],
     ["batchShareWhy", opt("String"), { doc: "Why sharing management cannot edit it directly, where it cannot: borrowed (another station's copy), several (signed in on several\nstations, each set on its own page), unsupported (its station shares nothing), offline (its station is down), unshareable\n(its kind of login cannot be lent yet)." }],
   ], { doc: "An account as the workspace's list draws its row (settings profiles.mbt profile_list_blocks, sfdesk places.mbt\nprofiles_side, place_route_first): its kind, its title, how it is and where, its profile's name, words and allowance's\nchips. What else an account is (its members, places and stations, its check's detail, its allowance's resets and\ntimes) is that account's own topic's (`profile`, WorkspaceProfile), which its pages ask." }),
   RowProfile: struct([
@@ -601,6 +614,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["connects", vec("StationConnect"), { doc: "The connects using the profile (its `usedBy`), 8 at most." }],
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
+    ["shareSelector", opt("bool"), { doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
@@ -638,6 +652,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["unprotected", opt("bool"), { doc: "As ShareStation's." }],
     ["tooOld", opt("bool"), { doc: "As ShareStation's." }],
     ["canProtect", opt("bool"), { doc: "As ShareStation's." }],
+    ["labels", opt(map("String")), { doc: "As ShareStation's." }],
+    ["egressGroup", opt("String"), { doc: "As ShareStation's." }],
   ], { doc: "A station an account's page may let use it (`profilePlaces`): ShareStation's, and whether it may now, which the page\nreads where its profile's share's list is cut (`ProfileDetail.cut`)." }),
   ProfileMember: struct([
     ["station", "String"],
@@ -659,6 +675,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["unprotected", opt("bool"), { doc: "The workspace is in safe mode and this station is not protected, so sharing with protected stations is paused." }],
     ["tooOld", opt("bool"), { doc: "With `unprotected`: this station's version is too old to join safe mode until updated." }],
     ["canProtect", opt("bool"), { doc: "With `unprotected`: this device can protect this station directly (`lock.joinStation`). Omitted when false." }],
+    ["labels", opt(map("String")), { doc: "Its scheduling labels as its overview says them (`scheduling.station.labels`), which a share's `selector` is\nmatched against; absent where it says none or was not read." }],
+    ["egressGroup", opt("String"), { doc: "Its egress group as its overview says it (`scheduling.station.egressGroup`); absent where none." }],
   ], { doc: "A station a shared account's page may let use it (accounts.mbt pick_stations). Its address and whether it may now\n(`station`, `allowed`) are the core's: the page ticks those its profile's `share.allow` names." }),
   Picked: struct([
     ["model", opt("String")],

@@ -250,6 +250,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.linked_meta_asks.kept.clear()
   self.file_kept_cache.clear()
   self.station_now_cache.clear()
+  self.share_scope_heads.clear()
   self.linked_agents_cache.clear()
   self.opened_meta.clear()
   self.opened_pack.clear()

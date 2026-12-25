@@ -1,0 +1,663 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// 按标签分享: a shared account lent by its stations' labels (`share.selector`, shared/shapes `ShareSelector`) in the
+// 可用的 station dialog (share_pick.pion): the labels chosen (quick chips of those the workspace's stations carry, and
+// any typed), the egress group, the conditions on labels (`matchExpressions`, each kept whole as it came and shown,
+// never dropped unseen), and the stations it matches now. It is matched as the station judges it (pion/sched
+// `matches_share_selector_json`; the core's present share_selector.pion): fail closed, one that names nothing matches
+// none, a station saying no labels has none.
+
+///|
+/// The label the workspace's whitelist became (the stations taking automatically assigned chats carry it): a share that
+/// followed the whitelist is this selector now.
+let share_whitelist_label : String = "工作区白名单" // non-ui: a label's key the stations write, never translated
+
+///|
+/// What a selector being chosen holds: the labels chosen (`matchLabels`, a key once, in the order chosen), those typed
+/// here (kept as chips when unticked), the conditions (`matchExpressions`, each whole with whether it is on), the egress
+/// group, and the fields to type a label, a condition and an egress group in.
+struct ShareSel {
+  labels : signals::Signal[Array[(String, String)]]
+  typed : signals::Signal[Array[(String, String)]]
+  exprs : signals::Signal[Array[(codec::Json, Bool)]]
+  egress : signals::Signal[String]
+  egress_typed : signals::Signal[Array[String]]
+  more : signals::Signal[Bool]
+  label_field : ui::Field
+  expr_field : ui::Field
+  egress_field : ui::Field
+  bad : signals::Signal[String]
+}
+
+///|
+/// The pairs of a JSON object as they stand (a value of any kind); none of what is not an object.
+fn share_pairs_of(j : Option[codec::Json]) -> Array[(String, codec::Json)] {
+  let out : Array[(String, codec::Json)] = []
+  match j {
+    Some(codec::Json::Object(fields)) => {
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some(kv) => out.push(kv)
+          Option::None => break
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+///|
+/// A station item's own scheduling as the workspace's stations list carries it (a station's row: its `overview`'s
+/// `scheduling.station`), for an item that says no `labels` or `egressGroup` of its own (ShareStation does).
+fn share_item_scheduling(x : codec::Json) -> Option[codec::Json] {
+  settings::field(settings::field(settings::field(Some(x), "overview"), "scheduling"), "station")
+}
+
+///|
+/// A station item's labels (`labels`, else its row's overview's).
+fn share_item_labels(x : codec::Json) -> Option[codec::Json] {
+  match settings::field(Some(x), "labels") {
+    Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+    _ => settings::field(share_item_scheduling(x), "labels")
+  }
+}
+
+///|
+/// A station item's egress group (`egressGroup`, else its row's overview's); "" where none.
+fn share_item_egress(x : codec::Json) -> String {
+  let g = settings::text(Some(x), "egressGroup")
+  if g != "" { g } else { settings::text(share_item_scheduling(x), "egressGroup") }
+}
+
+///|
+/// The labels a station item says (`share_item_labels`, strings alone), in its order.
+fn share_station_labels(x : codec::Json) -> Array[(String, String)] {
+  collections::arr_filter_map(share_pairs_of(share_item_labels(x)), fn(kv) {
+    match kv.1 {
+      codec::Json::String(s) => Some((kv.0, s))
+      _ => Option::None
+    }
+  })
+}
+
+///|
+/// A selector being chosen from one a share has (`sel`, none for a new one): its labels, conditions and egress group as
+/// they are, each on.
+fn share_sel_of(sel : Option[codec::Json]) -> ShareSel {
+  let labels = collections::arr_filter_map(share_pairs_of(settings::field(sel, "matchLabels")), fn(kv) {
+    match kv.1 {
+      codec::Json::String(s) => Some((kv.0, s))
+      _ => Option::None
+    }
+  })
+  let exprs = collections::arr_map(settings::items(sel, "matchExpressions"), fn(e) { (e, true) })
+  let egress = settings::text(sel, "egressGroup")
+  ShareSel::{
+    labels: signals::signal(labels),
+    typed: signals::signal([]),
+    exprs: signals::signal(exprs),
+    egress: signals::signal(egress),
+    egress_typed: signals::signal([]),
+    more: signals::signal(exprs.length() > 0),
+    label_field: ui::Field::new(),
+    expr_field: ui::Field::new(),
+    egress_field: ui::Field::new(),
+    bad: signals::signal(""),
+  }
+}
+
+///|
+/// The selector chosen, as `profile.share` sends it: the labels chosen, the conditions on, the egress group where one
+/// is chosen; each part left out where it has none.
+fn ShareSel::json(self : ShareSel) -> codec::Json {
+  let out : Array[(String, codec::Json)] = []
+  let labels = self.labels.get()
+  if labels.length() > 0 {
+    out.push(("matchLabels", settings::obj(collections::arr_map(labels, fn(kv) { (kv.0, settings::str(kv.1)) }))))
+  }
+  let exprs = collections::arr_filter_map(self.exprs.get(), fn(e) { if e.1 { Some(e.0) } else { Option::None } })
+  if exprs.length() > 0 {
+    out.push(("matchExpressions", codec::Json::Array(exprs)))
+  }
+  let egress = self.egress.get()
+  if egress != "" {
+    out.push(("egressGroup", settings::str(egress)))
+  }
+  settings::obj(out)
+}
+
+///|
+/// Whether it names anything: a selector naming nothing lends to no station.
+fn ShareSel::names_any(self : ShareSel) -> Bool {
+  self.labels.get().length() > 0 || self.egress.get() != "" || collections::arr_iter(self.exprs.get()).any(fn(e) { e.1 })
+}
+
+///|
+/// Label `k` = `v` chosen or not: chosen, it takes the place of another value of its key.
+fn ShareSel::turn_label(self : ShareSel, k : String, v : String, on : Bool) -> Unit {
+  let now = collections::arr_filter(signals::untracked(fn() { self.labels.get() }), fn(kv) { kv.0 != k })
+  if on {
+    now.push((k, v))
+  }
+  self.labels.set(now)
+}
+
+///|
+/// A label as typed (`key=value`, `key:value`, or a key alone, whose value is "true"); none where it names no key or
+/// its key or value has a space or a second `=`.
+fn share_label_parse(raw : String) -> Option[(String, String)] {
+  let s = utf16::trim(raw, chars=" \t\n\r")
+  if s == "" {
+    return Option::None
+  }
+  let at = match utf16::find(s, "=") {
+    Some(i) => Some(i)
+    Option::None => utf16::find(s, ":")
+  }
+  let (k, v) = match at {
+    Some(i) => (utf16::trim(utf16::clamped_view(s, end=i), chars=" \t"), utf16::trim(utf16::exact_view(s, start=i + 1), chars=" \t"))
+    Option::None => (s, "")
+  }
+  let v = if v == "" { "true" } else { v }
+  if k == "" || share_has_space(k) || share_has_space(v) || utf16::find(v, "=") is Some(_) {
+    return Option::None
+  }
+  Some((k, v))
+}
+
+///|
+/// Whether `s` has a space, a tab or a line break in it: none of them is in a label's key or value, nor in a value of a
+/// condition.
+fn share_has_space(s : String) -> Bool {
+  utf16::find(s, " ") is Some(_) || utf16::find(s, "\t") is Some(_) || utf16::find(s, "\n") is Some(_) || utf16::find(s, "\r") is Some(_)
+}
+
+///|
+/// A condition as typed, Kubernetes' set-based way: `key in a,b`, `key notin a,b`, `key` (it has the label) or `!key`
+/// (it has not); none where it is none of them.
+fn share_expr_parse(raw : String) -> Option[codec::Json] {
+  let s = utf16::trim(raw, chars=" \t\n\r")
+  if s == "" {
+    return Option::None
+  }
+  let words = share_split(s, " ")
+  let expr = fn(key : String, op : String, values : Array[String]) -> Option[codec::Json] {
+    if key == "" || share_has_space(key) || utf16::find(key, ",") is Some(_) || utf16::find(key, "!") is Some(_) {
+      return Option::None
+    }
+    let fs = [("key", settings::str(key)), ("operator", settings::str(op))]
+    if values.length() > 0 {
+      fs.push(("values", codec::Json::Array(collections::arr_map(values, settings::str))))
+    }
+    Some(settings::obj(fs))
+  }
+  if words.length() == 1 {
+    let w = words[0]
+    return if w.starts_with("!") { expr(utf16::exact_view(w, start=1), "DoesNotExist", []) } else { expr(w, "Exists", []) }
+  }
+  if words.length() < 3 {
+    return Option::None
+  }
+  let op = match utf16::to_lower(words[1]) {
+    "in" => "In"
+    "notin" => "NotIn"
+    _ => return Option::None
+  }
+  let rest : Array[String] = []
+  for i in 2..<words.length() {
+    rest.push(words[i])
+  }
+  // (values are cut at commas alone, each trimmed: an empty one, or one with a space in it, a comma left out
+  // as in `prod dev`, is refused rather than run together)
+  let values : Array[String] = []
+  let mut left = rest.join(" ")
+  while true {
+    let (piece, more) = match utf16::find(left, ",") {
+      Some(i) => (utf16::clamped_view(left, end=i), Some(utf16::exact_view(left, start=i + 1)))
+      Option::None => (left, Option::None)
+    }
+    let value = utf16::trim(piece, chars=" \t\n\r")
+    if value == "" || share_has_space(value) {
+      return Option::None
+    }
+    values.push(value)
+    match more {
+      Some(m) => left = m
+      Option::None => break
+    }
+  }
+  expr(words[0], op, values)
+}
+
+///|
+/// An egress group as typed, trimmed; none where it is empty or has a space in it (`hk tokyo`: two names, never one).
+fn share_egress_parse(raw : String) -> Option[String] {
+  let g = utf16::trim(raw, chars=" \t\n\r")
+  if g == "" || share_has_space(g) {
+    return Option::None
+  }
+  Some(g)
+}
+
+///|
+/// `s` cut at each `sep`, its empty pieces left out.
+fn share_split(s : String, sep : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut rest = s
+  while true {
+    match utf16::find(rest, sep) {
+      Some(i) => {
+        let piece = utf16::clamped_view(rest, end=i)
+        if piece != "" { out.push(piece) }
+        rest = utf16::exact_view(rest, start=i + utf16::len(sep))
+      }
+      Option::None => {
+        if rest != "" { out.push(rest) }
+        break
+      }
+    }
+  }
+  out
+}
+
+///|
+/// A condition in words as it is typed (`env in prod,dev`, `gpu`, `!gpu`); one of another shape as its JSON, so it is
+/// shown as it came.
+fn share_expr_text(e : codec::Json) -> String {
+  let key = settings::text(Some(e), "key")
+  let values = settings::strings(Some(e), "values").join(",")
+  match settings::text(Some(e), "operator") {
+    "In" => key + " in " + values
+    "NotIn" => key + " notin " + values
+    "Exists" => key
+    "DoesNotExist" => "!" + key
+    _ => e.stringify()
+  }
+}
+
+///|
+/// A label in words, as the account's labels say one: its key alone where its value is "true".
+fn share_label_text(kv : (String, String)) -> String {
+  if kv.1 == "true" { kv.0 } else { kv.0 + "=" + kv.1 }
+}
+
+// ── matching, as pion/sched matches it ───────────────────────────────────
+
+fn share_only_keys(v : Option[codec::Json], allowed : Array[String]) -> Bool {
+  collections::arr_iter(share_pairs_of(v)).all(fn(kv) { allowed.contains(kv.0) })
+}
+
+fn share_expr_holds(e : codec::Json, labels : Option[codec::Json]) -> Bool {
+  let ev = Some(e)
+  if !(e is codec::Json::Object(_)) || !share_only_keys(ev, ["key", "operator", "values"]) {
+    return false
+  }
+  let key = match settings::field(ev, "key") { Some(codec::Json::String(k)) if k != "" => k; _ => return false }
+  let have = match settings::field(labels, key) { Some(codec::Json::String(h)) => Some(h); _ => Option::None }
+  let values : Array[codec::Json] = match settings::field(ev, "values") {
+    Option::None | Some(codec::Json::Null) => []
+    Some(codec::Json::Array(xs)) => xs
+    _ => return false
+  }
+  let op = settings::text(ev, "operator")
+  if op == "Exists" || op == "DoesNotExist" {
+    if values.length() > 0 {
+      return false
+    }
+    return if op == "Exists" { have is Some(_) } else { have is Option::None }
+  }
+  if values.length() == 0 {
+    return false
+  }
+  let mut found = false
+  for v in values {
+    match v {
+      codec::Json::String(s) => if have == Some(s) { found = true }
+      _ => return false
+    }
+  }
+  if op == "In" { found } else if op == "NotIn" { !found } else { false }
+}
+
+///|
+/// Whether selector `sel` lets station item `x` (its `labels`, `egressGroup`) use the account: it is an object of only
+/// `matchLabels`, `matchExpressions` and `egressGroup`, names at least one of them, and all of it holds.
+fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
+  let sv = Some(sel)
+  if !(sel is codec::Json::Object(_)) || !share_only_keys(sv, ["matchLabels", "matchExpressions", "egressGroup"]) {
+    return false
+  }
+  let labels = share_item_labels(x)
+  let mut named = 0
+  match settings::field(sv, "matchLabels") {
+    Option::None | Some(codec::Json::Null) => ()
+    Some(codec::Json::Object(_)) => {
+      for kv in share_pairs_of(settings::field(sv, "matchLabels")) {
+        match (kv.1, settings::field(labels, kv.0)) {
+          (codec::Json::String(want), Some(codec::Json::String(have))) => if want != have { return false }
+          _ => return false
+        }
+        named += 1
+      }
+    }
+    Some(_) => return false
+  }
+  match settings::field(sv, "matchExpressions") {
+    Option::None | Some(codec::Json::Null) => ()
+    Some(codec::Json::Array(xs)) => {
+      for e in xs {
+        if !share_expr_holds(e, labels) {
+          return false
+        }
+        named += 1
+      }
+    }
+    Some(_) => return false
+  }
+  match settings::field(sv, "egressGroup") {
+    Option::None | Some(codec::Json::Null) => ()
+    Some(codec::Json::String(g)) => {
+      if g == "" || g != share_item_egress(x) {
+        return false
+      }
+      named += 1
+    }
+    Some(_) => return false
+  }
+  named > 0
+}
+
+///|
+/// The stations of `stations` other than `own` that selector `sel` lets use the account, in their order.
+fn share_sel_matched(stations : Array[codec::Json], own : String, sel : codec::Json) -> Array[codec::Json] {
+  collections::arr_filter(stations, fn(x) { settings::text(Some(x), "id") != own && share_sel_matches(sel, x) })
+}
+
+///|
+/// Each label the stations carry, once, by key then value.
+fn share_known_labels(stations : Array[codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for x in stations {
+    for kv in share_station_labels(x) {
+      if !out.contains(kv) {
+        out.push(kv)
+      }
+    }
+  }
+  collections::arr_sort_by(out, fn(a, b) { if a.0 != b.0 { utf16::str_lexical_compare(a.0, b.0) } else { utf16::str_lexical_compare(a.1, b.1) } })
+  out
+}
+
+///|
+/// Each egress group the stations reach the internet through, once, in order.
+fn share_known_egress(stations : Array[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for x in stations {
+    let g = share_item_egress(x)
+    if g != "" && !out.contains(g) {
+      out.push(g)
+    }
+  }
+  collections::arr_sort_string(out)
+  out
+}
+
+// ── the part of the dialog ───────────────────────────────────────────────
+
+///|
+/// How far apart the selector's lines stand, and its chips.
+let share_sel_gap : Double = 10.0
+
+let share_chips_gap : Double = 6.0
+
+///|
+/// A line of chips in `v`: `chips()`, each by its key, wrapping onto lines of its own as the dialog is narrow.
+fn share_chips_node[T : Eq](v : view::View, chips : () -> Array[T], key : (T) -> String, make : (view::View, T) -> Unit) -> Unit {
+  v.box(fn(line) {
+    line.row(.Is(true), loc="src/sfpages/share_labels.pion@stillfail").gap(.Is(share_chips_gap), loc="src/sfpages/share_labels.pion@stillfail").wraps(.Is(Some(share_chips_gap)), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    line.each(chips, key, fn(item, x) { make(item, signals::untracked(fn() { x.get() })) }, loc="src/sfpages/share_labels.pion@stillfail")
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A field in `v` with its 添加 beside it: what is typed goes by `add` (on its return too), which says whether it took
+/// it (the field emptied) or not (its words kept, `bad` said under it).
+fn share_add_node(v : view::View, field : ui::Field, placeholder : String, add : (String) -> Bool) -> Unit {
+  let typed = fn() { utf16::trim(field.text(), chars=" \t\n\r") }
+  let go = fn() {
+    if add(field.text()) {
+      field.set("")
+    }
+  }
+  v.box(fn(r) {
+    // (as wide as its part, the field what 添加 leaves: 添加 never pushed past the dialog's edge)
+    r.row(.Is(true), loc="src/sfpages/share_labels.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/share_labels.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/share_labels.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    r.box(fn(g) {
+      g.grow(.Is(1.0), loc="src/sfpages/share_labels.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/share_labels.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+      sf::input_node(g, field, placeholder=placeholder, small=true, submitted=fn(_) { go() }) |> ignore
+    }, loc="src/sfpages/share_labels.pion@stillfail")
+    |> ignore
+    sf::button_node(r, fn() { sf::t("web-pages.profiles.share.selectorAdd") }, go, tone=.Ghost, disabled=fn() { utf16::str_is_empty(typed()) }, loc="src/sfpages/share_labels.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What the selector matches now, in a line: the stations it lets use the account (by name), none matching, or that it
+/// names nothing yet; in red where it lends to none.
+fn share_sel_said(sel : ShareSel, stations : Array[codec::Json], own : String) -> (String, Bool) {
+  if !sel.names_any() {
+    return (sf::t("web-pages.profiles.share.selectorEmpty"), true)
+  }
+  let matched = share_sel_matched(stations, own, sel.json())
+  if matched.is_empty() {
+    return (sf::t("web-pages.profiles.share.selectorNone"), true)
+  }
+  let names = collections::arr_map(matched, fn(x) { settings::text(Some(x), "name") }).join(sf::t("web-main.list.separator"))
+  (sf::t("web-pages.profiles.share.selectorMatched", args=[("n", matched.length().to_string()), ("stations", names)]), false)
+}
+
+///|
+/// 按标签分享's part under its way (`v`): the labels the stations carry and those typed, as chips to tick; a field to
+/// type one; the egress groups they reach the internet through; 更多条件 (the conditions, each a chip, a field to type
+/// one, and an egress group to type), open as it opens where the selector has conditions; and what it matches now.
+fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[codec::Json], own : String) -> Unit {
+  v.gap(.Is(share_sel_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  let known = share_known_labels(stations)
+  let chips = fn() -> Array[(String, String)] {
+    let out = known.copy()
+    for kv in sel.labels.get() {
+      if !out.contains(kv) { out.push(kv) }
+    }
+    for kv in sel.typed.get() {
+      if !out.contains(kv) { out.push(kv) }
+    }
+    out
+  }
+  share_chips_node(v, chips, fn(kv) { kv.0 + "=" + kv.1 }, fn(item, kv) {
+    let on = fn() { sel.labels.get().contains(kv) }
+    sf::toggle_chip_node(item, fn() { share_label_text(kv) }, on, fn() { sel.turn_label(kv.0, kv.1, !signals::untracked(on)) }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  })
+  share_add_node(v, sel.label_field, sf::t("web-pages.profiles.share.selectorLabelHint"), fn(raw) {
+    match share_label_parse(raw) {
+      Some(kv) => {
+        if !signals::untracked(fn() { sel.typed.get() }).contains(kv) && !known.contains(kv) {
+          let t = signals::untracked(fn() { sel.typed.get() }).copy()
+          t.push(kv)
+          sel.typed.set(t)
+        }
+        sel.turn_label(kv.0, kv.1, true)
+        sel.bad.set("")
+        true
+      }
+      Option::None => {
+        sel.bad.set(sf::t("web-pages.profiles.share.selectorLabelBad"))
+        false
+      }
+    }
+  })
+  // (the egress groups the stations say, each a chip: one chosen at a time, pressed again none)
+  let groups = fn() -> Array[String] {
+    let out = share_known_egress(stations)
+    for g in sel.egress_typed.get() {
+      if !out.contains(g) { out.push(g) }
+    }
+    let now = sel.egress.get()
+    if now != "" && !out.contains(now) { out.push(now) }
+    out
+  }
+  v.show(fn() { !groups().is_empty() }, at_once=true, fn(e) {
+    e.gap(.Is(share_chips_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    sf::words_node(e, fn() { sf::t("web-pages.profiles.share.selectorEgress") }, fn() { sf::desk_hint_words }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    share_chips_node(e, groups, fn(g) { g }, fn(item, g) {
+      let on = fn() { sel.egress.get() == g }
+      sf::toggle_chip_node(item, fn() { g }, on, fn() { sel.egress.set(if signals::untracked(on) { "" } else { g }) }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    })
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  // (on a line of its own, as wide as its words)
+  v.box(fn(line) {
+    line.row(.Is(true), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    sf::toggle_chip_node(line, fn() { sf::t("web-pages.profiles.share.selectorMore") }, fn() { sel.more.get() }, fn() { sel.more.set(!signals::untracked(fn() { sel.more.get() })) }, chevron=true, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  |> ignore
+  sf::fold_part_node(v, fn() { sel.more.get() }, fn(m) {
+    m.gap(.Is(share_sel_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    // (another egress group first, by the groups above; named here where none is known so none shows above)
+    m.show(fn() { groups().is_empty() }, at_once=true, fn(e) {
+      sf::words_node(e, fn() { sf::t("web-pages.profiles.share.selectorEgress") }, fn() { sf::desk_hint_words }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_labels.pion@stillfail")
+    share_add_node(m, sel.egress_field, sf::t("web-pages.profiles.share.selectorEgressHint"), fn(raw) {
+      if utf16::trim(raw, chars=" \t\n\r") == "" {
+        return false
+      }
+      let g = match share_egress_parse(raw) {
+        Some(g) => g
+        Option::None => {
+          sel.bad.set(sf::t("web-pages.profiles.share.selectorEgressBad"))
+          return false
+        }
+      }
+      let t = signals::untracked(fn() { sel.egress_typed.get() }).copy()
+      if !t.contains(g) { t.push(g) }
+      sel.egress_typed.set(t)
+      sel.egress.set(g)
+      sel.bad.set("")
+      true
+    })
+    sf::words_node(m, fn() { sf::t("web-pages.profiles.share.selectorExprLabel") }, fn() { sf::desk_hint_words }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    // (every condition it came with stays, shown as it came; pressed, it is let go of and pressed again taken back)
+    share_chips_node(m, fn() { collections::arr_mapi(sel.exprs.get(), fn(i, e) { (i, e) }) }, fn(x) { x.0.to_string() + share_expr_text(x.1.0) }, fn(item, x) {
+      let i = x.0
+      let on = fn() {
+        let now = sel.exprs.get()
+        i < now.length() && now[i].1
+      }
+      sf::toggle_chip_node(item, fn() { share_expr_text(x.1.0) }, on, fn() {
+        let now = signals::untracked(fn() { sel.exprs.get() }).copy()
+        if i < now.length() {
+          now[i] = (now[i].0, !now[i].1)
+          sel.exprs.set(now)
+        }
+      }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    })
+    share_add_node(m, sel.expr_field, sf::t("web-pages.profiles.share.selectorExprHint"), fn(raw) {
+      match share_expr_parse(raw) {
+        Some(e) => {
+          let now = signals::untracked(fn() { sel.exprs.get() }).copy()
+          now.push((e, true))
+          sel.exprs.set(now)
+          sel.bad.set("")
+          true
+        }
+        Option::None => {
+          sel.bad.set(sf::t("web-pages.profiles.share.selectorExprBad"))
+          false
+        }
+      }
+    })
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  v.show(fn() { sel.bad.get() != "" }, at_once=true, fn(x) {
+    sf::words_node(x, fn() { sel.bad.get() }, fn() { sf::list_note_bad }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  sf::words_node(v, fn() { share_sel_said(sel, stations, own).0 }, fn() { if share_sel_said(sel, stations, own).1 { sf::list_note_bad } else { sf::desk_hint_words } }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+}
+
+///|
+/// A selector the station cannot lend by (one from before selectors, following the whitelist, read as its label's):
+/// what it matches said alone, nothing of it to change there (only 全部 or 指定 can be saved on such a station).
+fn share_selector_said_node(v : view::View, sel : ShareSel, stations : Array[codec::Json], own : String) -> Unit {
+  v.gap(.Is(share_sel_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  // (what it asks first, as a row's policy says it, so the labels it follows are seen and not only whom they match)
+  v.show(fn() { sel.names_any() }, at_once=true, fn(x) {
+    sf::words_node(x, fn() { sf::t("web-pages.profiles.share.bySelectorValue", args=[("labels", share_selector_words(sel.json()))]) }, fn() { sf::desk_hint_words }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  sf::words_node(v, fn() { share_sel_said(sel, stations, own).0 }, fn() { sf::desk_hint_words }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+}
+
+///|
+/// The selector an account that followed the workspace's whitelist (`allowAuto`, from a station before selectors) is
+/// now: its stations carrying the whitelist's label.
+fn share_whitelist_selector() -> codec::Json {
+  settings::obj([("matchLabels", settings::obj([(share_whitelist_label, settings::str("true"))]))])
+}
+
+///|
+/// A short word for a selector, as a row's policy says it (按标签: 工作区白名单, gpu=a100 …): its labels, conditions and
+/// egress group joined, at most `most` of them.
+pub fn share_selector_words(sel : codec::Json) -> String {
+  let parts : Array[String] = []
+  let sv = Some(sel)
+  for kv in share_pairs_of(settings::field(sv, "matchLabels")) {
+    match kv.1 {
+      codec::Json::String(s) => parts.push(share_label_text((kv.0, s)))
+      other => parts.push(kv.0 + "=" + other.stringify())
+    }
+  }
+  for e in settings::items(sv, "matchExpressions") {
+    parts.push(share_expr_text(e))
+  }
+  let g = settings::text(sv, "egressGroup")
+  if g != "" {
+    parts.push(g)
+  }
+  parts.join(sf::t("web-main.list.separator"))
+}
+
+///|
+/// A typed share's selector (sfbase's reading of `share.selector`) as the JSON `profile.share` takes: its labels,
+/// conditions and egress group as they are.
+fn share_typed_selector_json(s : core_bus::TypedShareSelector) -> codec::Json {
+  let out : Array[(String, codec::Json)] = []
+  match s.match_labels {
+    Some(xs) => out.push(("matchLabels", settings::obj(collections::arr_map(xs.to_array(), fn(x) { (x.key, settings::str(x.value)) }))))
+    Option::None => ()
+  }
+  match s.match_expressions {
+    Some(xs) => out.push(("matchExpressions", codec::Json::Array(collections::arr_map(xs.to_array(), fn(e) {
+      let fs = [("key", settings::str(e.key)), ("operator", settings::str(e.operator))]
+      match e.values {
+        Some(vs) => fs.push(("values", codec::Json::Array(collections::arr_map(vs.to_array(), settings::str))))
+        Option::None => ()
+      }
+      settings::obj(fs)
+    }))))
+    Option::None => ()
+  }
+  match s.egress_group {
+    Some(g) => out.push(("egressGroup", settings::str(g)))
+    Option::None => ()
+  }
+  settings::obj(out)
+}

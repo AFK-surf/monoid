@@ -2099,7 +2099,7 @@
     "other": "{n} 件のアカウントに適用されます"
   },
   "web-pages.profiles.batch.appliesSkip": "{n} 件のアカウントに適用されます（共有できない {skip} 件はスキップ）",
-  "web-pages.profiles.batch.autoOld": "一部のアカウントは古い station 上にあるため、ワークスペースのホワイトリストに従うにはアップデートが必要です",
+  "web-pages.profiles.batch.selectorOld": "一部のアカウントの station はバージョンが古いため、アップデート後にラベルで共有できます",
   "web-pages.profiles.batch.done": {
     "one": "1 件のアカウントを更新しました",
     "other": "{n} 件のアカウントを更新しました"
@@ -2465,13 +2465,26 @@
   "web-pages.profiles.share.copy": "このプロファイルは {station} から共有されています。変更はその station で行ってください",
   "web-pages.profiles.share.done": "完了",
   "web-pages.profiles.share.everyStation": "すべて",
-  "web-pages.profiles.share.followAuto": "ホワイトリストに従う",
-  "web-pages.profiles.share.followAutoEmpty": "ホワイトリストは空です。ワークスペース設定から追加できます",
-  "web-pages.profiles.share.followAutoNote": {
-    "one": "ホワイトリストに 1 台の station があり、リストと同期されます",
-    "other": "ホワイトリストに {n} 台の station があり、リストと同期されます"
+  "web-pages.profiles.share.bySelector": "ラベルで共有",
+  "web-pages.profiles.share.bySelectorNote": "これらのラベルを持つ station のみ。ラベルの変更に追従します",
+  "web-pages.profiles.share.bySelectorValue": "ラベル：{labels}",
+  "web-pages.profiles.share.selectorAdd": "追加",
+  "web-pages.profiles.share.selectorEgress": "出口グループ",
+  "web-pages.profiles.share.selectorEgressBad": "出口グループにスペースは使えません",
+  "web-pages.profiles.share.selectorEgressHint": "ほかの出口グループ",
+  "web-pages.profiles.share.selectorEmpty": "ラベルか条件を 1 つ以上選んでください",
+  "web-pages.profiles.share.selectorExprBad": "条件は キー in 値1,値2、キー notin 値1、キー（ラベルあり）、!キー（ラベルなし）のいずれかで書きます",
+  "web-pages.profiles.share.selectorExprHint": "条件（例：env in prod,dev、!gpu）",
+  "web-pages.profiles.share.selectorExprLabel": "条件",
+  "web-pages.profiles.share.selectorLabelBad": "ラベルは キー=値 の形式で、スペースは使えません",
+  "web-pages.profiles.share.selectorLabelHint": "ラベルを追加（例：gpu=a100）",
+  "web-pages.profiles.share.selectorMatched": {
+    "one": "1 台の station が一致：{stations}",
+    "other": "{n} 台の station が一致：{stations}"
   },
-  "web-pages.profiles.share.followAutoOld": "この station はバージョンが古いため、アップデート後に利用できます",
+  "web-pages.profiles.share.selectorMore": "その他の条件",
+  "web-pages.profiles.share.selectorNone": "これらのラベルに一致する station はまだありません",
+  "web-pages.profiles.share.selectorOld": "この station はバージョンが古いため、アップデート後にラベルで共有できます",
   "web-pages.profiles.share.futureIn": "今後追加される station でも利用可能になります",
   "web-pages.profiles.share.goHost": "{station} へ移動",
   "web-pages.profiles.share.here": "この station",
@@ -2524,7 +2537,7 @@
   "web-pages.profiles.sharing.empty": "管理できるアカウントがありません",
   "web-pages.profiles.sharing.filter.custom": "手動",
   "web-pages.profiles.sharing.filter.unshared": "未共有",
-  "web-pages.profiles.sharing.filter.whitelist": "ホワイトリスト",
+  "web-pages.profiles.sharing.filter.labels": "ラベル",
   "web-pages.profiles.sharing.filterEmpty": "この条件に一致するアカウントはありません",
   "web-pages.profiles.sharing.policy.all": "すべての station",
   "web-pages.profiles.sharing.policy.stations": {
@@ -2532,7 +2545,7 @@
     "other": "{n} 台を指定"
   },
   "web-pages.profiles.sharing.policy.unshared": "オフ",
-  "web-pages.profiles.sharing.policy.whitelist": "ホワイトリスト",
+  "web-pages.profiles.sharing.policy.labels": "ラベル",
   "web-pages.profiles.sharing.severalAction": "station ごとに設定",
   "web-pages.profiles.sharing.stopOneBody": "他の station ではこのアカウントを使用できなくなり、コピーも削除されます",
   "web-pages.profiles.sharing.stopOneTitle": "このアカウントの共有を停止しますか？",
@@ -2543,8 +2556,6 @@
     "other": "{n} 件未共有"
   },
   "web-pages.profiles.sharing.title": "一括管理",
-  "web-pages.profiles.sharing.whitelistEmpty": "ホワイトリストに station がありません",
-  "web-pages.profiles.sharing.whitelistEmptyNote": "ここをタップして station を追加すると、ホワイトリストに従うアカウントが同期されます",
   "web-pages.profiles.signIn": "サインイン",
   "web-pages.profiles.signInNote": "サインインは {name} が動作しているマシン上で行われます。ブラウザで認可するだけで完了します",
   "web-pages.profiles.signInUnfinished": "サインインが完了しませんでした",

@@ -161,6 +161,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.profile_models.drop_stations(owns)
   self.puts_let_go(self.puts.drop_stations(owns))
   self.station_now_cache.clear()
+  self.share_scope_heads.clear()
   self.overview_cache.drop_stations(owns)
   self.overview_readings.drop_stations(owns)
   self.drive_replies_stale(self.drive_folders.forget_stations(owns))
