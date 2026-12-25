@@ -33,43 +33,146 @@ fn safe_summary_diff_bucket(key : String) -> String {
   key
 }
 
-fn note_write_bucket(m : Map[String, (Int, Int64)], db : sql::Sql, bucket : String, max_buckets : Int, bytes : Int64) -> Unit {
+let ENTRY_WRITE_PREFIX : String = "entry:"
+
+fn note_write_bucket(
+  m : Map[String, (Int, Int64)],
+  db : sql::Sql,
+  bucket : String,
+  max_buckets : Int,
+  bytes : Int64,
+  only_prefix~ : String = "",
+  exclude_prefix~ : String = "",
+  overflow~ : String = "other",
+) -> Unit {
   if db.is_read_only() || db.is_closed() { return }
   let mut b = bucket
-  if !m.contains(b) && m.length() >= max_buckets - 1 {
-    if m.length() >= max_buckets && !m.contains("other") { return }
-    if !m.contains("other") || m.length() >= max_buckets { b = "other" }
+  if !m.contains(b) {
+    let part_len = if only_prefix == "" && exclude_prefix == "" {
+      m.length()
+    } else {
+      let mut n = 0
+      for k in m.keys() {
+        let matched = if only_prefix != "" { k.starts_with(only_prefix) } else { !k.starts_with(exclude_prefix) }
+        if matched { n += 1 }
+      }
+      n
+    }
+    if part_len >= max_buckets - 1 {
+      if part_len >= max_buckets && !m.contains(overflow) { return }
+      if !m.contains(overflow) || part_len >= max_buckets { b = overflow }
+    }
   }
   let (rows, total_bytes) = m.get(b).unwrap_or((0, 0L))
   m.set(b, (rows + 1, total_bytes + bytes))
 }
 
 /// Record one successful `workspace_pref` upsert against `db` (UTF-8 bytes of workspace + key + raw json).
-pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { if db.write_stats { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) } }
+pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit {
+  if db.write_stats {
+    note_write_bucket(
+      db.pref_writes,
+      db,
+      pref_write_bucket(key),
+      64,
+      (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64(),
+      exclude_prefix=ENTRY_WRITE_PREFIX,
+    )
+  }
+}
 /// Record one row of `inbox_item` written, beside the prefs' (it took the place of `inboxState`, so the two compare).
 pub fn note_inbox_item_write(db : sql::Sql, ws : String, sub : String, r : InboxItemRow) -> Unit {
   if !db.write_stats { return }
   let mut bytes = 0
   for t in [ws, sub, r.kind, r.key, r.json] { bytes += t.to_bytes().length() }
-  note_write_bucket(db.pref_writes, db, INBOX_ITEM_TABLE, 64, bytes.to_int64())
+  note_write_bucket(db.pref_writes, db, INBOX_ITEM_TABLE, 64, bytes.to_int64(), exclude_prefix=ENTRY_WRITE_PREFIX)
 }
 /// Record one row of `station_heard` written, beside the prefs' (it took the place of `heard:*`, so the two compare).
 pub fn note_station_heard_write(db : sql::Sql, ws : String, station : String, id : String) -> Unit {
-  if db.write_stats { note_write_bucket(db.pref_writes, db, STATION_HEARD_TABLE, 64, (ws.to_bytes().length() + station.to_bytes().length() + id.to_bytes().length()).to_int64()) }
+  if db.write_stats {
+    note_write_bucket(
+      db.pref_writes,
+      db,
+      STATION_HEARD_TABLE,
+      64,
+      (ws.to_bytes().length() + station.to_bytes().length() + id.to_bytes().length()).to_int64(),
+      exclude_prefix=ENTRY_WRITE_PREFIX,
+    )
+  }
 }
+/// Normalize an `entry` write into one of 12 fixed, privacy-safe buckets (`(1|n) x size_band`).
+pub fn entry_write_bucket(raw_bytes : Int, batch_len : Int) -> String {
+  let prefix = if batch_len <= 1 { "1:" } else { "n:" }
+  let band = if raw_bytes < 512 {
+    "lt512"
+  } else if raw_bytes < 1024 {
+    "b512"
+  } else if raw_bytes < 1536 {
+    "b1024"
+  } else if raw_bytes < 2048 {
+    "b1536"
+  } else if raw_bytes < 4096 {
+    "b2048"
+  } else {
+    "ge4096"
+  }
+  prefix + band
+}
+
+fn safe_entry_write_bucket(key : String) -> String {
+  match key {
+    "1:lt512" | "1:b512" | "1:b1024" | "1:b1536" | "1:b2048" | "1:ge4096"
+    | "n:lt512" | "n:b512" | "n:b1024" | "n:b1536" | "n:b2048" | "n:ge4096" => key
+    _ => "other"
+  }
+}
+
+/// Record one successful `entry` row write against `db` (UTF-8 `json` bytes and logical batch row count),
+/// stored under `"entry:"` in `db.pref_writes` so `pion/base/sql` stays free of feature-specific maps.
+pub fn note_entry_write(db : sql::Sql, raw_bytes : Int, batch_len : Int) -> Unit {
+  if !db.write_stats { return }
+  let clamped = if raw_bytes < 0 { 0 } else { raw_bytes }
+  note_write_bucket(
+    db.pref_writes,
+    db,
+    ENTRY_WRITE_PREFIX + entry_write_bucket(clamped, batch_len),
+    16,
+    clamped.to_int64(),
+    only_prefix=ENTRY_WRITE_PREFIX,
+    overflow=ENTRY_WRITE_PREFIX + "other",
+  )
+}
+
 /// Record one successful `session` summary-only write diff bucket against `db`.
 pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { if db.write_stats { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) } }
 
-fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, limit : Int, rest~ : String = "") -> String {
+fn drain_write_top(
+  m : Map[String, (Int, Int64)],
+  norm : (String) -> String,
+  limit : Int,
+  rest~ : String = "",
+  only_prefix~ : String = "",
+  exclude_prefix~ : String = "",
+) -> String {
   if m.length() == 0 { return "" }
   let normalized : Map[String, (Int, Int64)] = Map::new()
+  let remove_keys : Array[String] = []
+  let partitioned = only_prefix != "" || exclude_prefix != ""
   for raw_key in m.keys() {
+    if only_prefix != "" && !raw_key.starts_with(only_prefix) { continue }
+    if exclude_prefix != "" && raw_key.starts_with(exclude_prefix) { continue }
     let bucket = norm(raw_key)
     let (r, b) = m.get(raw_key).unwrap_or((0, 0L))
     let (pr, pb) = normalized.get(bucket).unwrap_or((0, 0L))
     normalized.set(bucket, (pr + r, pb + b))
+    if partitioned { remove_keys.push(raw_key) }
   }
-  m.clear()
+  if partitioned {
+    if remove_keys.length() == 0 { return "" }
+    for k in remove_keys { m.remove(k) }
+  } else {
+    m.clear()
+  }
   let items : Array[(String, Int, Int64)] = []
   let mut rest_rows = 0
   let mut rest_bytes = 0L
@@ -104,10 +207,19 @@ fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, lim
   out.join(",")
 }
 
-/// Drain `workspace_pref` write attribution (top 6 by bytes), re-normalized on drain.
-pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6) }
+/// Drain `workspace_pref` write attribution (top 6 by bytes), re-normalized on drain; leaves `"entry:"` keys intact.
+pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6, exclude_prefix=ENTRY_WRITE_PREFIX) }
 /// Drain `session` summary-only diff attribution (top 6 by bytes), allowlist-checked on drain.
 pub fn take_session_summary_diffs(db : sql::Sql) -> String { drain_write_top(db.session_summary_diffs, safe_summary_diff_bucket, 6) }
+/// Drain `entry` write size attribution (all 12 fixed buckets by bytes), allowlist-checked on drain; leaves non-`"entry:"` keys intact.
+pub fn take_entry_writes(db : sql::Sql) -> String {
+  drain_write_top(
+    db.pref_writes,
+    fn(k : String) -> String { safe_entry_write_bucket(k.slice(ENTRY_WRITE_PREFIX.length(), k.length())) },
+    12,
+    only_prefix=ENTRY_WRITE_PREFIX,
+  )
+}
 /// Format and clear top `limit` `(rows, bytes)` buckets (bytes desc, rows desc, key asc). With `rest` named, the buckets
 /// past them and the one of that name are summed under it, said last and only where there are any: nothing is left out.
 pub fn format_write_top(m : Map[String, (Int, Int64)], limit : Int, rest~ : String = "") -> String { drain_write_top(m, fn(k) { k }, limit, rest~) }
