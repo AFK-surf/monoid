@@ -106,24 +106,29 @@ pub fn NoticesHeard::push_system(self : NoticesHeard, ws : String, item : views:
   }
 }
 
-/// Hydrates persisted history into `ws` before any in-memory notices (deduped by id, capped at `notices_keep()`).
+/// Persisted history put into `ws` in its order, before the in-memory notices it does not hold (one it holds stays as it
+/// is in memory; deduped by id, capped at `notices_keep()`): done again, it changes nothing but what was kept since.
 pub fn NoticesHeard::hydrate(self : NoticesHeard, ws : String, kept : Array[views::NoticeItemInput]) -> Unit {
   if kept.length() == 0 {
     return
   }
   let items = nh_heard(self, ws)
-  let existing : Map[String, Bool] = Map::new()
+  let existing : Map[String, views::NoticeItemInput] = Map::new()
   for x in items {
-    existing.set(x.id, true)
+    existing.set(x.id, x)
   }
+  let taken : Map[String, Bool] = Map::new()
   let merged : Array[views::NoticeItemInput] = []
   for x in kept {
-    if !existing.contains(x.id) {
-      merged.push(x)
+    if !taken.contains(x.id) {
+      taken.set(x.id, true)
+      merged.push(existing.get(x.id).unwrap_or(x))
     }
   }
   for x in items {
-    merged.push(x)
+    if !taken.contains(x.id) {
+      merged.push(x)
+    }
   }
   items.clear()
   let keep = notices_keep()
