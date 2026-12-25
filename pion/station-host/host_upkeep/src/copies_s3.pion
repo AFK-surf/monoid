@@ -36,7 +36,7 @@ struct S3Keeping {
   mut reason : String
 }
 
-fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
+fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
   let h = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
@@ -49,7 +49,7 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runt
     kept.clear()
     kept.push(h)
   })
-  spawn(owners, fn() -> Unit { host_mesh::owner_thread("copies_s3", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_s3", fn() -> Unit {
     h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview)
     COPIES_S3_STEPS.say()
   }) })
@@ -119,8 +119,9 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
 }
 
 // A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
-// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for. A cold stop gives the
-// worker its last level, ten seconds at most.
+// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for: the
+// worker has the second a stop gives what it may leave (host_main loose.pion). A cold stop alone, with no next process
+// to go on, gives the worker its last level, ten seconds at most, before that second begins.
 fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
   self.closed.store(1)
   if handover {
