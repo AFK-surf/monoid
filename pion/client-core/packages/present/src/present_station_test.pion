@@ -47,8 +47,7 @@ fn output_fixture(spec : protocol::KeyedSpec) -> base_codec::Json {
 test "every keyed topic can reword a source without writing to its original items" {
   let clock = PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
   let later = PresentClock::{ ..clock, now: clock.now + 60000L }
-  for name in ["chats", "chatSearch", "search", "chat", "archive", "chatRows", "archivedRows",
-    "threads", "sessions", "jobs", "history", "chatOutline", "changelog", "vaults", "vaultItems",
+  for name in ["chats", "chatSearch", "search", "chat", "archive", "sessions", "jobs", "history", "chatOutline", "changelog", "vaults", "vaultItems",
     "driveTransfers", "jobLog", "stations", "newChat"] {
     let spec = match protocol::spec_for_topic(name) { Some(s) => s; None => panic("missing keyed topic " + name) }
     let raw = output_fixture(spec)

@@ -81,7 +81,6 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
           emit_topic_refresh(sess, "connect")
           emit_topic_refresh(sess, "connectCandidates")
           emit_topic_refresh(sess, "hub")
-          emit_topic_refresh(sess, "hubNet")
           // (a Hub connect's model control: its options and binding read of the Hub's list)
           emit_topic_refresh(sess, "pick")
         }

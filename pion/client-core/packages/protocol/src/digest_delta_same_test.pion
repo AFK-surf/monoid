@@ -347,7 +347,7 @@ fn de_chat(rows : Array[base_codec::Json]) -> base_codec::Json {
 
 test "diffs of drawn values, objects with keys said twice and keyed lists say the ops they said, op for op" {
   let r = DeRng::{ x: 23L }
-  let specs : Array[Option[KeyedSpec]] = [None, spec_for_topic("chat"), spec_for_topic("chats"), spec_for_topic("workspaceMarks"), spec_for_topic("chatRows")]
+  let specs : Array[Option[KeyedSpec]] = [None, spec_for_topic("chat"), spec_for_topic("chats"), spec_for_topic("workspaceMarks"), spec_for_topic("jobs")]
   for round in 0..<600 {
     let spec = specs[round % specs.length()]
     let w = DiffWork::new()

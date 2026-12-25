@@ -58,7 +58,7 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let chats = topics_for_confirmed_key("chats:w1/st1")
   rt_must(
     chats.join(",") ==
-    "chats,chatRow,chatWatch,chatPeek,chat,chatJobs,chatGpus,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,profilePace,modelCache,stationUpdates,fleet,usage,usageRecap,usageWorkload,agentRates,stationRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,shareIn,connects,driveBrowse,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,linkRooms,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,otherPresets,agentEnvForm,profileFlow,connectFlow,slackTokens",
+    "chats,chatRow,chatWatch,chatPeek,chat,chatJobs,chatGpus,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,modelCache,stationUpdates,fleet,usage,usageRecap,usageWorkload,agentRates,stationRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,shareIn,connects,driveBrowse,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,linkRooms,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,otherPresets,agentEnvForm,profileFlow,connectFlow,slackTokens",
     "chats: " + chats.join(","),
   )
   rt_all_in(form_topic_names(), chats, "chats key (forms)")

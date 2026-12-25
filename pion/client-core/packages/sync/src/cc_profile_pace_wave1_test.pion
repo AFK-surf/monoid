@@ -140,7 +140,7 @@ test "w1 pace: restart 304 zero-write, unexpected 304 rejected, and 30s SWR coal
   let etag1 = "\"0123456789abcdef0123456789abcdef\""
   let compact_json = "{\"compact\":1,\"rev\":\"0123456789abcdef0123456789abcdef\",\"nowAt\":1000000,\"fromHour\":0,\"profiles\":{\"p1\":[[],[[1,\"\",3]]]},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}"
 
-  let _ = core.handle_wire("{\"id\":7,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + addr + "\"}}")
+  let _ = core.handle_wire("{\"id\":7,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
   w1p_must(st.held.length() == 1, "first pace request sent")
   // Unexpected 304 without If-None-Match -> rejected and retried unconditionally.
@@ -186,7 +186,7 @@ test "w1 pace: stale pace read finishing after reconnect does not release replac
   let addr = pow_address(1)
 
   // Start initial read R1 on addr.
-  let _ = core.handle_wire("{\"id\":8,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + addr + "\"}}")
+  let _ = core.handle_wire("{\"id\":8,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
   w1p_must(st.held.length() == 1, "initial pace read R1 sent")
   w1p_must(core.pace_slots.out.get(addr).is_some(), "R1 holds a pace slot")
@@ -244,15 +244,12 @@ test "w1 pace: dropping workspace holding pace slots pumps waiting station of an
   core.note_station_link(addr_wait, ConnectionState::Connected)
 
   // Fill all pace slots with stations from OPS_WS.
-  for i in 1..<(MAX_CONCURRENT_PACE + 1) {
-    let sub_id = (10 + i).to_string()
-    let _ = core.handle_wire("{\"id\":" + sub_id + ",\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + pow_address(i) + "\"}}")
-  }
+  let _ = core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
   w1p_must(st.held.length() == MAX_CONCURRENT_PACE, "OPS_WS fills all pace slots")
 
-  // Subscribe to addr_wait: must wait because all pace slots are held by OPS_WS.
-  let _ = core.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + addr_wait + "\"}}")
+  // Subscribe to the second workspace's page: must wait because all pace slots are held by OPS_WS.
+  let _ = core.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + ws2 + "\"}}")
   let _ = rt.run_ready()
   w1p_must(st_wait.held.length() == 0, "other workspace station waits while OPS_WS holds all slots")
 

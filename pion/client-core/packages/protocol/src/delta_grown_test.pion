@@ -112,7 +112,7 @@ test "a keyed message's md crossing a block is a patch of its last block and an 
 }
 
 test "a keyed list with a key twice grows by place, and its kept index stays right as the keys come apart" {
-  let spec = spec_for_topic("chatRows")
+  let spec = spec_for_topic("jobs")
   let one = base_codec::json_arr([dg_row("1", "a"), dg_row("1", "b")])
   let two = base_codec::json_arr([dg_row("1", "a"), dg_row("1", "c"), dg_row("2", "d")])
   let three = base_codec::json_arr([dg_row("1", "a"), dg_row("3", "c"), dg_row("2", "e"), dg_row("4", "f")])

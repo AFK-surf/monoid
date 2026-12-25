@@ -68,7 +68,6 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   overview: "Overview",
   sessions: { vec: "Session" },
   session: "SessionDetail",
-  threads: { vec: "ChatThread" },
   host: "Host",
   status: "StatusView",
   connection: "ConnectionView",
