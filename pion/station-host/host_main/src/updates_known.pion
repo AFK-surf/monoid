@@ -165,13 +165,12 @@ fn Updates::shown_lines(self : Updates, w : World, read : Array[host_upkeep::Sof
 /// channel it is on.
 fn Updates::known_release(self : Updates, w : World, line : host_upkeep::SoftwareLine) -> host_upkeep::SoftwareLine {
   let r = match self.known.release { Some(r) => r; None => return line }
-  if line.latest is Some(_) || r.channel != self.channel(w) { return line }
+  // (one with no channel is not updated from here: it says no release)
+  if line.channel is None || line.latest is Some(_) || r.channel != self.channel(w) { return line }
   let (newer, downgrade) = self.station_offer(line.version, Some(r.latest), r.channel)
   let earlier : Array[String] = []
-  if line.channel is Some(_) {
-    let current = build_of(line.version)
-    for v in r.earlier { match (build_of(Some(v)), current) { (Some(b), Some(c)) if b < c => earlier.push(v); _ => () } }
-  }
+  let current = build_of(line.version)
+  for v in r.earlier { match (build_of(Some(v)), current) { (Some(b), Some(c)) if b < c => earlier.push(v); _ => () } }
   host_upkeep::SoftwareLine::{ ..line, latest: Some(r.latest), newer, downgrade, earlier: earlier.to_imm() }
 }
 
@@ -209,17 +208,40 @@ fn Updates::keep_known(self : Updates, shown : Array[host_upkeep::SoftwareLine])
   // (nothing read yet, by this process or the one before)
   if checked_at is None && release is None { return }
   let text = base_codec::json_stringify(base_codec::json_obj(f))
-  if text != self.known.text && station_sys::write_file_atomic(self.data + UPDATES_KNOWN_FILE, text.to_bytes()) { self.known.text = text }
+  if text == self.known.text || !station_sys::mkdir_p(self.data + "/run") { return }
+  if station_sys::write_file_atomic(self.data + UPDATES_KNOWN_FILE, text.to_bytes()) { self.known.text = text }
+}
+
+/// The runtime `ask` installs, updates or removes.
+fn runtime_asked(ask : host_upkeep::UpdatesAsk) -> Option[String] {
+  match ask {
+    UpdateOne(id, _, repair, _, _) => Some(if repair { "codex" } else { id })
+    UninstallOne(id, _, _) => Some(id)
+    _ => None
+  }
 }
 
 /// Whether `ask` is of a runtime shown only as last known: how it is updated or removed is this process's to read, so
-/// it waits for that reading and is not refused for want of it.
+/// it waits for that reading and is not refused for want of it. One this station never reads is refused at once.
 fn Updates::held_until_read(self : Updates, ask : host_upkeep::UpdatesAsk) -> Bool {
-  match ask {
-    UpdateOne(id, _, repair, _, _) => self.known.runtimes.get(if repair { "codex" } else { id }) is Some(_)
-    UninstallOne(id, _, _) => self.known.runtimes.get(id) is Some(_)
-    _ => false
+  match runtime_asked(ask) {
+    Some(kind) => kind != "station" && self.kinds.contains(kind) && self.known.runtimes.get(kind) is Some(_)
+    None => false
   }
+}
+
+/// What was asked of `kind` and still waits is given up, answered as one begun and then cancelled is.
+fn Updates::cancel_held(self : Updates, kind : String) -> Unit {
+  let kept : Array[host_upkeep::UpdatesAsk] = []
+  for ask in self.held_asks {
+    if runtime_asked(ask) != Some(kind) { kept.push(ask); continue }
+    match ask {
+      UpdateOne(_, _, _, _, reply) | UninstallOne(_, _, reply) => { let _ = reply.send(Ok(())) }
+      _ => ()
+    }
+  }
+  self.held_asks.clear()
+  for ask in kept { self.held_asks.push(ask) }
 }
 
 fn Updates::take_held(self : Updates, w : World, s : Scope) -> Unit {

@@ -40,12 +40,15 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     kinds.push("qodercn")
   }
   for k in kinds { items.set(k, empty_item()) }
+  let known = read_updates_known(w, data)
+  // (it reads no runtime, so what was known of them would never be read again)
+  if station_only { known.runtimes.clear() }
   if !station_only {
     remove_own_node_links(station_sys::env_homedir(), data, station_sys::os_name())
   }
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
-    override_meta: read_override(w, app), items: items, known: read_updates_known(w, data), held_asks: [], kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
+    override_meta: read_override(w, app), items: items, known, held_asks: [], kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,

@@ -273,3 +273,102 @@ test "a release shows no runtime gone and back" (w : World) {
     _ => ()
   }
 }
+
+test "a station that reads no runtime shows and keeps none of those known, and holds nothing asked of them" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let full = known_start(w, root)
+    known_check(w, s, full, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.100"))
+    known_end(full)
+    let only = Updates::new(w, root, root + "/app", host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new(), station_only=true)
+    only.items["station"].note = None
+    only.last_setting = only.setting(w)
+    only.changed(w)
+    debug_assert(known_line(w, only, "claude") == "none" && known_line(w, only, "mar") == "none", "the station alone")
+    let asks : Array[Channel[Result[Unit, (Int, String, Option[String])]]] = [Channel::new(1), Channel::new(1), Channel::new(1)]
+    only.asked(w, s, host_upkeep::UpdatesAsk::UpdateOne("claude", None, false, "en", asks[0]))
+    only.asked(w, s, host_upkeep::UpdatesAsk::UninstallOne("claude", "en", asks[1]))
+    only.asked(w, s, host_upkeep::UpdatesAsk::UpdateOne("any", None, true, "en", asks[2]))
+    for r in asks { debug_assert(r.try_recv() is Ok(Some(Err((400, _, _)))), "refused at once") }
+    debug_assert(only.held_asks.length() == 0, "nothing held")
+    match fs_read(w, root + UPDATES_KNOWN_FILE) {
+      Ok(t) => debug_assert(!t.contains("runtimes") && t.contains("0.1.100"), "the release alone kept: " + t)
+      Err(_) => panic("kept")
+    }
+    known_end(only)
+  })
+  known_clean(root)
+}
+
+test "a runtime in the file that this station does not have holds nothing asked of it" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let u = known_start(w, root)
+    let line = u.lines(w)[0]
+    for kind in ["station", "gone"] { u.known.runtimes.set(kind, known_of(line)) }
+    for kind in ["station", "gone"] {
+      let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+      u.asked(w, s, host_upkeep::UpdatesAsk::UninstallOne(kind, "en", reply))
+      debug_assert(reply.try_recv() is Ok(Some(Err((400, _, _)))) && u.held_asks.length() == 0, kind + " refused at once")
+    }
+    known_end(u)
+  })
+  known_clean(root)
+}
+
+test "a station not updated from here does not show the release last known" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, None, Some("0.1.103"))
+    known_end(a)
+    let b = known_start(w, root)
+    b.changed(w)
+    debug_assert(known_line(w, b, "station").contains("0.1.103"), "shown where it is updated from here")
+    known_end(b)
+    let c = known_start(w, root)
+    c.items["station"].note = Some(said("station.updates.notJoined", []))
+    c.changed(w)
+    let st = known_line(w, c, "station")
+    debug_assert(!st.contains("0.1.103") && !st.contains("\"newer\":true"), "not where it is not: " + st)
+    known_end(c)
+  })
+  known_clean(root)
+}
+
+test "what was read is kept where the run directory is not there yet" (w : World) {
+  let root = known_root(w, "100")
+  debug_assert(host_upkeep::remove_tree_under_root(root, root + "/run") is Ok(_), "take the directory away")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.101"))
+    debug_assert(fs_read(w, root + UPDATES_KNOWN_FILE) is Ok(_), "kept")
+    known_end(a)
+  })
+  known_clean(root)
+}
+
+test "an update or removal still waiting for the reading is given up as its runtime is cancelled, and no other" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.100"))
+    known_end(a)
+    let b = known_start(w, root)
+    let new_reply = fn() -> Channel[Result[Unit, (Int, String, Option[String])]] { Channel::new(1) }
+    let (update, removal, other, cancel) = (new_reply(), new_reply(), new_reply(), new_reply())
+    b.asked(w, s, host_upkeep::UpdatesAsk::UpdateOne("claude", None, false, "en", update))
+    b.asked(w, s, host_upkeep::UpdatesAsk::UninstallOne("claude", "en", removal))
+    b.asked(w, s, host_upkeep::UpdatesAsk::UninstallOne("codex", "en", other))
+    debug_assert(b.held_asks.length() == 3, "all wait")
+    b.asked(w, s, host_upkeep::UpdatesAsk::CancelRuntime("claude", "en", cancel))
+    debug_assert(cancel.try_recv() is Ok(Some(Ok(_))), "cancelled")
+    debug_assert(update.try_recv() is Ok(Some(Ok(_))) && removal.try_recv() is Ok(Some(Ok(_))), "both answered")
+    debug_assert(other.try_recv().is_err() && b.held_asks.length() == 1, "Codex's still waits")
+    known_check(w, s, b, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.100"))
+    debug_assert(b.items["claude"].updating is None, "nothing begun once read")
+    debug_assert(other.try_recv() is Ok(Some(Err((400, _, _)))), "Codex's answered once read")
+    known_end(b)
+  })
+  known_clean(root)
+}

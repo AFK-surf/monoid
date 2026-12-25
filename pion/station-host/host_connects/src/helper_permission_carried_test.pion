@@ -68,3 +68,14 @@ test "the permissions last known are shown over a restart, asked again, and gone
   }
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
 }
+
+test "the permissions are kept for the next process where the run directory is not there yet" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = station_sys::tmpdir() + "/perm-carried-" + station_sys::random_hex(8).unwrap_or("0000")
+  debug_assert(station_sys::mkdir_p(data), "make the directory")
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  debug_assert(carried_refresh(carried_watch(w, data), dirty, Ok(carried_status(true))), "told")
+  debug_assert(carried_screen(carried_watch(w, data)) == "true", "as last known")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}

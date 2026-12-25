@@ -124,7 +124,7 @@ fn PermissionWatch::refresh_with(
   self.snapshot.set(PermissionSnapshot::{ checked: now_us, json: updated, carried: false })
   self.snapshot.unlock()
   if changed {
-    let _ = station_sys::write_file_atomic(self.helper.data + PERMISSIONS_KNOWN_FILE, updated.to_bytes())
+    let _ = station_sys::mkdir_p(self.helper.data + "/run") && station_sys::write_file_atomic(self.helper.data + PERMISSIONS_KNOWN_FILE, updated.to_bytes())
     let _ = dirty.try_send(true)
     self.views.changed()
   }

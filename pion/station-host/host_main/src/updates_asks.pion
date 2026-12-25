@@ -61,6 +61,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
     }
     CancelRuntime(id, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
+      self.cancel_held(id)
       let _ = reply.send(self.cancel_runtime(w, id, words))
     }
     Hup => self.answer_asks(w, s)
