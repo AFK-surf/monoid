@@ -114,54 +114,6 @@ pub fn VaultActor::renew_locked(self : VaultActor, caller : Caller, home : Strin
   result.unwrap_or(None)
 }
 
-pub fn VaultActor::release_locked(self : VaultActor, caller : Caller, home : String, id : String) -> Result[Bool, GrantError] {
-  with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
-    let session = authenticate(db, caller, home)?
-    let key = held_key(caller.workspace, id)
-    match entries.get(key) {
-      Some(Granted(g, _, uses)) if g.session == session => {
-        if g.once && uses > 0 { self.handover.ended(key,session,spent_grant) }
-        entries.remove(key)
-        self.unindex_held_grant(key, g.session)
-        Ok(true)
-      }
-      _ => Ok(false)
-    }
-  })
-}
-
-// The member door supplies the verified workspace lock and viewer. The vault
-// membership comes from the current vault row, even if its item has gone.
-pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String, lock : vault::LockView, id : String) -> Result[Bool, GrantError] {
-  if !valid_workspace(ws) || lock.ws != ws || !lock.members.contains(viewer) {
-    return Err(Refused(403, "workspace membership required"))
-  }
-  with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
-    let key = held_key(ws, id)
-    let lease = match entries.get(key) { Some(Granted(g, _, _)) => g; _ => return Ok(false) }
-    if lease.cross_ws != "" {
-      if lease.signer != viewer { return Err(Refused(403, "vault membership required")) }
-      entries.remove(key)
-      self.handover.ended(key,lease.session,revoked_grant)
-      self.unindex_held_grant(key, lease.session)
-      return Ok(true)
-    }
-    let row = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(lease.vault)]) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(403, "vault membership required"))
-      Err(_) => return Err(Storage)
-    }
-    let body = from_row(row, "body")?
-    if base_codec::json_get(body, "deleted") is Some(Bool(true)) || !arr(body, "members").contains(viewer) {
-      return Err(Refused(403, "vault membership required"))
-    }
-    entries.remove(key)
-    self.handover.ended(key,lease.session,revoked_grant)
-    self.unindex_held_grant(key, lease.session)
-    Ok(true)
-  })
-}
-
 // End a session (archived or removed): forget its in-memory grants in deterministic order,
 // delete its plain vault_grants via `vault_grants_session` index, and expire its pending
 // requests via `vault_pending_session_v5` (keeper.ts `end` + secrets.ts sessionRemoved).
@@ -252,6 +204,7 @@ pub fn VaultActor::deny_locked(
   lock : vault::LockView,
   d : base_codec::Json,
   viewer_email : String = "",
+  roster : Option[lock::LockState] = None,
   now : Int64 = 0L,
   personal_only : Bool = false,
   caller_device : Option[String] = None,
@@ -259,11 +212,12 @@ pub fn VaultActor::deny_locked(
   if !valid_workspace(ws) || ws != field(d, "ws") || lock.ws != ws || integer(d, "v") != Some(1L) {
     return Err(Refused(403, "invalid workspace denial"))
   }
-  if !lock.members.contains(viewer) {
+  // (outside security mode one whose own lock is not heard here yet may still refuse what is kept for them, below)
+  let named = lock.members.contains(viewer)
+  if !named && !personal_only {
     return Err(Refused(403, "workspace membership required"))
   }
   let id = field(d, "request")
-  let email_lc = jscase::lower(viewer_email.trim())
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Unit, GrantError] {
     db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
       let row = match tx.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
@@ -282,8 +236,8 @@ pub fn VaultActor::deny_locked(
       let sig_key = match base_codec::json_get(d, "sig") { Some(s) => field(s, "key"); None => "" }
       let by_empty = sig_key == "" || vault::signers_of(lock, sig_key).length() == 0
       if owner_only {
-        let req_owner = jscase::lower(field(r, "owner"))
-        if req_owner == "" || email_lc == "" || email_lc != req_owner {
+        let owners = request_owners(tx, ws, roster)
+        if !(if named { owners.is_of(r, viewer) } else { owners.may_refuse(r, viewer, viewer_email) }) {
           return Err(Refused(403, "only the person it is kept for decides it"))
         }
         let sig_ok = if !by_empty {
@@ -298,6 +252,8 @@ pub fn VaultActor::deny_locked(
         if !sig_ok {
           return Err(Refused(403, "a refusal is signed by one of their devices in the lock"))
         }
+      } else if !named {
+        return Err(Refused(403, "workspace membership required"))
       } else if is_describe || is_remove {
         let vid = field(r, "vault")
         let vrow = match tx.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(vid)]) {

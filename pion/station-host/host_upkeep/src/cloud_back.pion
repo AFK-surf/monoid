@@ -85,9 +85,6 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
   Err("read cancelled")
 }
 
-/// Wakes the cloud archive thread for a bounded upkeep round without waiting on it (`cloud-archive.ts` `kick`).
-pub fn cloud_archive_kick_now(now : Int64) -> Unit { cloud_archive_kick(now) }
-
 fn cloud_archive_kick(now : Int64) -> Unit {
   let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
     let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }

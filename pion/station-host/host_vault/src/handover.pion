@@ -320,6 +320,7 @@ fn held_entry_json(ws : String, id : String, g : Lease, until : Int64, uses : In
   ]
   if g.cross_ws != "" {
     req_fields.push(("owner", text(g.cross_owner)))
+    if g.signer != "" { req_fields.push(("ownerSub", text(g.signer))) }
     req_fields.push(("cross", base_codec::json_obj([("workspace", text(g.cross_ws))])))
   }
   if g.run_on != "" && g.run_on_name != "" {
@@ -442,14 +443,16 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
     self.unsaved.with_lock(fn(staged) {
       for key in staged.keys() {
         let (k_ws, req_id) = split_unsaved_key(key)
-        let (owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
+        let (owner, sub, raw_fields) = unsaved_whose(staged.get(key).unwrap_or(""))
         if !by_id_fields.contains(req_id) {
           let parsed = match base_codec::json_parse(raw_fields) { Ok(v) => v; Err(_) => continue }
           by_id_fields.set(req_id, parsed)
           ids.push(req_id)
         }
         if k_ws != "" && owner != "" {
-          let scope_obj = base_codec::json_obj([("ws", text(k_ws)), ("owner", text(owner))])
+          let whose = [("ws", text(k_ws)), ("owner", text(owner))]
+          if sub != "" { whose.push(("sub", text(sub))) }
+          let scope_obj = base_codec::json_obj(whose)
           match by_id_scopes.get(req_id) {
             Some(xs) => xs.push(scope_obj)
             None => by_id_scopes.set(req_id, [scope_obj])
@@ -569,13 +572,9 @@ fn recover_legacy_signer(
       if members.contains(pair.0) { matches.push(pair) }
     }
   } else {
-    let req_owner = jscase::lower(field(req, "owner").trim())
-    if req_owner == "" { return None }
+    let owners = request_owners(db, ws, Some(lock_state))
     for pair in cand {
-      match lock_state.members.get(pair.0) {
-        Some(m) if jscase::lower(m.email.trim()) == req_owner => matches.push(pair)
-        _ => ()
-      }
+      if owners.is_of(req, pair.0) { matches.push(pair) }
     }
   }
   if matches.length() != 1 { return None }
@@ -932,7 +931,7 @@ fn VaultActor::carry_json(
                           if s_ws != "" && s_owner != "" {
                             let k = unsaved_key(s_ws, id)
                             if !staged.contains(k) {
-                              staged.set(k, unsaved_pack(s_owner, raw_fields))
+                              staged.set(k, unsaved_pack(s_owner, raw_fields, sub=field(sc, "sub")))
                             }
                             had_scope = true
                           }
@@ -968,8 +967,8 @@ fn VaultActor::carry_json(
   db.close()
 }
 
-fn unsaved_pack(owner : String, raw_fields : String) -> String {
-  if owner == "" { raw_fields } else { owner + "\n" + raw_fields }
+fn unsaved_pack(owner : String, raw_fields : String, sub : String = "") -> String {
+  if owner == "" { raw_fields } else { owner + (if sub != "" { "\t" + sub } else { "" }) + "\n" + raw_fields }
 }
 
 /// Reconcile carried unsaved saves against owners' current lock-verified device certificates once
@@ -1026,7 +1025,7 @@ fn VaultActor::reconcile_carried_saves_in_db(
               Ok(body) => {
                 let owner = jscase::lower(field(body, "owner").trim())
                 if owner != "" && base_codec::json_get(body, "save") is Some(Obj(_)) {
-                  promoted.push((unsaved_key(row.ws, row.id), unsaved_pack(owner, raw_fields), unscoped_key))
+                  promoted.push((unsaved_key(row.ws, row.id), unsaved_pack(owner, raw_fields, sub=field(body, "ownerSub")), unscoped_key))
                 }
               }
               Err(_) => ()
@@ -1105,13 +1104,7 @@ fn VaultActor::reconcile_carried_saves_in_db(
       }
       found_pending = true
       let ls = match lock_for(ws) { Some(l) if l.ws == ws => l; _ => continue }
-      let mut owner_sub = ""
-      for sub in ls.members.keys() {
-        match ls.members.get(sub) {
-          Some(m) if jscase::lower(m.email.trim()) == owner_email => { owner_sub = sub; break }
-          _ => ()
-        }
-      }
+      let owner_sub = request_owners(db, ws, Some(ls)).member(body)
       if owner_sub == "" { continue }
       let owner_devs = locked_member_devices(ls, owner_sub)
       if owner_devs.length() == 0 { continue }

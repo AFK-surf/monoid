@@ -212,3 +212,15 @@ test "a server that fails to give a key is asked again, and nothing is passed ov
     })
   }
 }
+
+test "which room it was in is kept once its invite is not, and none is said before it entered one" {
+  let s = made(5L, MAYA_LINK, false, false, "")
+  s.token = new_room().token(MAYA_LINK)
+  let read = fn(s : Saved) -> Saved { match Saved::from_json(s.to_json()) { Some(s) => s; None => panic("read") } }
+  debug_assert(read(s).channel() == "" && read(s.leave("expired", 6L)).channel() == "", "an invite not used is no room")
+  s.entered = true
+  let out = read(read(s).leave("removed", 6L))
+  debug_assert(read(s).channel() == ROOM_ID && out.channel() == ROOM_ID && out.token == "", "the room: " + out.channel())
+  // (one that was out before its room was kept says none)
+  match Saved::from_json(out.to_json().replace(ROOM_ID, "")) { Some(old) => debug_assert(old.channel() == "" && old.out == "removed", "none"); None => panic("read") }
+}

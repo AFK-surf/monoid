@@ -48,7 +48,7 @@ test "parity(api-key-priority): pick_profile respects API key priority over load
     fn(id : String) -> ProfileHealth {
       ProfileHealth::{
         check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
-        quota: Some(ProfileQuota::{ state: "unsupported", windows: [], scoped: [], resets: [], credits: None, extra_usage: None, detail: None, checked_at: 0L }),
+        quota: Some(ProfileQuota::{ state: "unsupported", windows: [], scoped: [], credits: None, extra_usage: None, detail: None, checked_at: 0L }),
         spent: id == spent_id,
         host_unreachable: false,
       }

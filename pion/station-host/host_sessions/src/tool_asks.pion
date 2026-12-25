@@ -138,9 +138,33 @@ fn cancelled_token() -> host_runtime::CancelToken {
   stop
 }
 
+fn ToolAsk::say_agents_closing(self : ToolAsk, sent : Bool) -> Unit {
+  match tool_ask_restarts(self.call.name, tool_json(self.call.args), self.station, sent) {
+    Some(restarted) => {
+      match self.answer {
+        AnswerSent(_, _, sending) => {
+          let s = if sent { XshareSending::{ ..sending, unheard: true } } else { sending }
+          match self.call.xshare { Some(x) => x.sent(s, false, stop=cancelled_token()); None => () }
+        }
+        _ => ()
+      }
+      answer(self.call.id, Ok(base_codec::json_stringify(restarted)), self.call.done)
+    }
+    None => if sent { self.unheard(true).say_stopping(Err(READ_STOPPED)) } else { self.say_stopping(Err(READ_STOPPED)) }
+  }
+}
+
+fn ToolGather::say_agents_closing(self : ToolGather, sent : Bool) -> Unit {
+  match tool_ask_restarts(self.call.name, tool_json(self.call.args), "", sent) {
+    Some(restarted) => answer(self.call.id, Ok(base_codec::json_stringify(restarted)), self.call.done)
+    None => answer(self.call.id, Err(READ_STOPPED), self.call.done)
+  }
+}
+
 struct ToolAsksHeld {
   mut open : Bool
   mut closed : Bool
+  mut agents_closing : Bool
   mut next : Int64
   asks : Map[Int64,ToolAsk]
   gathers : Array[GatherHeld]
@@ -152,7 +176,7 @@ struct ToolAsks {
 }
 
 fn ToolAsks::new() -> ToolAsks {
-  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,closed:false,next:0L,asks:Map::new(),gathers:[]})}
+  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,closed:false,agents_closing:false,next:0L,asks:Map::new(),gathers:[]})}
 }
 
 fn ToolAsks::waiting(self : ToolAsks) -> Int { self.held.with_lock(fn(h) { h.asks.length()+h.gathers.length() }) }
@@ -195,6 +219,23 @@ fn ToolAsks::close(self : ToolAsks) -> Unit {
   self.replies.close()
 }
 
+fn ToolAsks::close_agents(self : ToolAsks) -> Unit {
+  self.held.with_lock(fn(h) { h.open = false; h.closed = true; h.agents_closing = true })
+  self.replies.close()
+}
+
+fn ToolAsks::is_agents_closing(self : ToolAsks) -> Bool {
+  self.held.with_lock(fn(h) { h.agents_closing })
+}
+
+fn ToolAsks::answer_if_closing(self : ToolAsks, call : StationTool) -> Bool {
+  if !self.is_agents_closing() { return false }
+  match tool_ask_restarts(call.name, tool_json(call.args), "", false) {
+    Some(restarted) => { answer(call.id, Ok(base_codec::json_stringify(restarted)), call.done); true }
+    None => false
+  }
+}
+
 // What a tool came to on a worker: said, or kept until it is answered. Closed, nothing more is asked of anyone; never
 // opened, it is waited for on this thread.
 fn ToolAsks::take(self : ToolAsks, call : StationTool, step : ToolStep) -> Unit {
@@ -204,8 +245,10 @@ fn ToolAsks::take(self : ToolAsks, call : StationTool, step : ToolStep) -> Unit 
     ToolGathers(gather) => self.gather(gather)
   }
   if kept { return }
-  let closed = self.held.with_lock(fn(h) { h.closed })
+  let (closed, agents_closing) = self.held.with_lock(fn(h) { (h.closed, h.agents_closing) })
   match step {
+    ToolAsked(ask) if agents_closing => ask.say_agents_closing(false)
+    ToolGathers(gather) if agents_closing => gather.say_agents_closing(false)
     ToolAsked(ask) if closed => ask.say_stopping(Err(READ_STOPPED))
     ToolGathers(_) if closed => answer(call.id,Err(READ_STOPPED),call.done)
     _ => answer(call.id,step.settled(),call.done)
@@ -245,19 +288,23 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
       Ok(None) => break
       Err(_) => ()
       Ok(Some(r)) => {
-        let ask = self.held.with_lock(fn(h) {
+        let (ask, agents_closing) = self.held.with_lock(fn(h) {
           let a = h.asks.get(r.token)
           let _ = h.asks.remove(r.token)
           if a.is_none() { for g in h.gathers { if g.take(r) { break } } }
-          a
+          (a, h.agents_closing)
         })
         match ask {
           None => ()
           // (its caller went: nobody to tell, nothing more to fetch)
           Some(asked) => if asked.keeps() || !asked.call.done.is_gone() {
-            let ask = asked.unheard(r.unheard())
-            if !ask.for_worker(r.result) { ask.say(r.result) }
-            else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
+            if agents_closing {
+              asked.say_agents_closing(true)
+            } else {
+              let ask = asked.unheard(r.unheard())
+              if !ask.for_worker(r.result) { ask.say(r.result) }
+              else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
+            }
           }
         }
       }
@@ -265,18 +312,25 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
     for due in self.gathered(gather_now()) {
       let (gather,got) = due
       if gather.call.done.is_gone() { continue }
-      if !pool.submit(Job::ToolGathered(gather,got),again=true) { answer(gather.call.id,Err(READ_STOPPED),gather.call.done) }
+      if self.is_agents_closing() { gather.say_agents_closing(true) }
+      else if !pool.submit(Job::ToolGathered(gather,got),again=true) { answer(gather.call.id,Err(READ_STOPPED),gather.call.done) }
     }
   }
-  let (left,gathers) = self.held.with_lock(fn(h) {
+  let (left,gathers,agents_closing) = self.held.with_lock(fn(h) {
     let left : Array[ToolAsk] = []
     for k in h.asks.keys() { left.push(h.asks[k]) }
     h.asks.clear()
     let gathers : Array[ToolGather] = []
     for g in h.gathers { gathers.push(g.gather) }
     h.gathers.clear()
-    (left.to_imm(),gathers.to_imm())
+    (left.to_imm(),gathers.to_imm(),h.agents_closing)
   })
-  for ask in left { ask.unheard(true).say_stopping(Err(READ_STOPPED)) }
-  for g in gathers { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
+  for ask in left {
+    if agents_closing { ask.say_agents_closing(true) }
+    else { ask.unheard(true).say_stopping(Err(READ_STOPPED)) }
+  }
+  for g in gathers {
+    if agents_closing { g.say_agents_closing(true) }
+    else { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
+  }
 }

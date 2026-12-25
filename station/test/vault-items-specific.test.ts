@@ -21,7 +21,7 @@ function fixture() {
   vaults.putVault({ ws: "another", id: "target", seq: 0, owner: "bob", members: ["bob"], epoch: 0 } as never);
   const item = { ws: "w", vault: "target", id: "one", version: 0, epoch: 0 };
   vaults.putItem(item as never);
-  const route = routes({ vaults, lock: (ws) => ws === "w" ? { ws: "w" } as never : null })
+  const route = routes({ vaults, lock: (ws) => ws === "w" ? { ws: "w", members: new Map() } as never : null })
     .find((r) => r.method === "GET" && r.pattern.test("/vault/items"))!;
   const read = async (sub: string, vault?: string) => {
     inspected = 0;

@@ -1,5 +1,5 @@
 // Guarded card restatement (`begin_card_edit_scan`, `end_card_edit_scan`,
-// `restate_queued_card`, `save_card_outcome`) matching `station/src/store/store.ts`.
+// `restate_queued_card`) matching `station/src/store/store.ts`.
 // All transactions go through `sql_db::Db::tx` / `Db::savepoint_err` (zero raw tx SQL).
 
 import "base_codec"
@@ -77,64 +77,6 @@ fn next_restate_token(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
     }
     None => Err(sql_db::sql_error(1, "failed to generate 16-byte random guard token"))
   }
-}
-
-/// Save a request, close its card when requested, and enqueue the outcome in one write
-/// transaction. Refuses to run inside an already-open outer transaction so callers
-/// cannot defer store notifications arbitrarily.
-pub fn save_card_outcome(
-  db : sql_db::Db,
-  thread : Int64,
-  ts : String,
-  agent : String,
-  field : String,
-  close : Bool,
-  outcome_json : String,
-  now_ms : Int64,
-  save : (sql_db::Db) -> Result[Unit, sql_db::SqlError],
-) -> Result[(String, Option[Int64]), sql_db::SqlError] {
-  if !db.autocommit() {
-    return Err(sql_db::sql_error(1, "card outcome save must run outside an existing transaction"))
-  }
-  db.tx(fn(t : sql_db::Db) -> Result[(String, Option[Int64]), sql_db::SqlError] {
-    let mut closed_n : Option[Int64] = None
-    let id = save_with_card_outcome(
-      t,
-      thread,
-      ts,
-      agent,
-      field,
-      close,
-      outcome_json,
-      fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        save(tx)?
-        if close {
-          match tx.first(
-            "SELECT n FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' AND author_kind='agent' AND author=?3 AND card IS NOT NULL",
-            [sql_db::int64_to_json(thread), base_codec::json_str(ts), base_codec::json_str(agent)],
-          )? {
-            Some(r) => {
-              let n_val = row_i64(r, "n", 0L)
-              let inserted = tx.run_thread_entry(
-                "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
-                [
-                  sql_db::int64_to_json(thread),
-                  sql_db::int64_to_json(n_val),
-                  base_codec::json_str(agent),
-                  sql_db::int64_to_json(now_ms),
-                ], thread)?
-              if inserted > 0 {
-                closed_n = Some(n_val)
-              }
-            }
-            None => ()
-          }
-        }
-        Ok(())
-      },
-    )?
-    Ok((id, closed_n))
-  })
 }
 
 /// Register a `card_scan_guard` before paging through older card edits for `item`.
@@ -608,17 +550,4 @@ pub fn restate_queued_card(
     None => ()
   }
   res
-}
-
-pub fn Store::begin_card_edit_scan(self : Store, item : CardOutcome) -> Result[Option[CardEditScan], sql_db::SqlError] {
-  begin_card_edit_scan(self.db, item)
-}
-
-pub fn Store::restate_queued_card(
-  self : Store,
-  item : CardOutcome,
-  now_ms : Int64,
-  prepared : Option[CardEditPrepared] = None,
-) -> Result[RestateResult, sql_db::SqlError] {
-  restate_queued_card(self.db, item, now_ms, prepared=prepared)
 }

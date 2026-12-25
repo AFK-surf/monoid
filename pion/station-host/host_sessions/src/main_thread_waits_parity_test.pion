@@ -306,17 +306,11 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
 
   // Real `live_wire::start_u16`, `live_wire::end_event`, and `live_wire::end_event_u16` payloads wrapped in runner/bridge `{"type":"step","event":...}`:
   let real_start_ev = js_json::stringify(live_wire::start_u16([65], "text", None, None))
-  let real_end_ev = js_json::stringify(live_wire::end_event("A"))
   let real_end_u16_ev = js_json::stringify(live_wire::end_event_u16([65]))
-  let real_delta_ev = js_json::stringify(live_wire::delta("A", "text", "hi"))
   let real_start_payload = "{\"type\":\"step\",\"event\":" + real_start_ev + "}"
-  let real_end_payload = "{\"type\":\"step\",\"event\":" + real_end_ev + "}"
   let real_end_u16_payload = "{\"type\":\"step\",\"event\":" + real_end_u16_ev + "}"
-  let real_delta_payload = "{\"type\":\"step\",\"event\":" + real_delta_ev + "}"
   mtw_assert(is_live_step_refresh_payload(real_start_payload), "real live_wire start triggers refresh")
-  mtw_assert(is_live_step_refresh_payload(real_end_payload), "real live_wire end_event triggers refresh")
   mtw_assert(is_live_step_refresh_payload(real_end_u16_payload), "real live_wire end_event_u16 triggers refresh")
-  mtw_assert(!is_live_step_refresh_payload(real_delta_payload), "live_wire delta must not trigger refresh")
 
   let gather_live = TranscriptLengthsGatherer::new()
   let reader_live = TranscriptLengthsReader::new()

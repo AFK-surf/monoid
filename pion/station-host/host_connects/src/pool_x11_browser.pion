@@ -1278,19 +1278,6 @@ fn x11_pool_fallback_dims(gate : X11PoolH264Gate) -> (Int, Int) {
   (gate.requested_bounds_w, gate.requested_bounds_h)
 }
 
-fn X11PoolH264Gate::on_config(self : X11PoolH264Gate, w : Int, h : Int, avcc : Bytes, dpr : Double) -> Option[String] {
-  if self.active_h264 {
-    if w <= 0 || h <= 0 || avcc.length() == 0 { return None }
-    let desc = base_codec::base64_encode(avcc)
-    self.config_sent = false
-    self.await_idr = true
-    return Some(pool_browser_config_json(w, h, dpr, codec=Some("h264"), description=Some(desc)))
-  }
-  if w <= 0 || h <= 0 { return None }
-  let codec_opt = if self.viewer_h264 { Some("jpeg") } else { None }
-  Some(pool_browser_config_json(w, h, dpr, codec=codec_opt))
-}
-
 fn X11PoolH264Gate::prepare_config(self : X11PoolH264Gate, latest_cfg : Option[X11PoolCapConfig], dpr : Double) -> Option[(Int, String)] {
   if self.active_h264 {
     if let Some(cfg) = latest_cfg {
@@ -1393,16 +1380,6 @@ fn X11PoolH264Gate::decide_frame(self : X11PoolH264Gate, frame : X11PoolCapFrame
     return X11PoolFrameAction::Send
   }
   X11PoolFrameAction::Send
-}
-
-fn X11PoolH264Gate::should_forward_frame(self : X11PoolH264Gate, is_key : Bool) -> Bool {
-  if !self.active_h264 { return true }
-  if !self.config_sent { return false }
-  if self.await_idr {
-    if !is_key { return false }
-    self.await_idr = false
-  }
-  true
 }
 
 /// Generation-guarded persistent capture state shared between capture/writer threads and the main loop.

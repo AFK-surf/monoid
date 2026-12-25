@@ -1013,12 +1013,19 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
 
 test("beta-station: only the Mac job uses the keychain and its handoff gates signing", () => {
   const mac = jobBlock(betaStation, "station-mac");
+  const macPack = jobBlock(betaStation, "station-mac-pack");
   const merge = jobBlock(betaStation, "station");
   assert.match(mac, /runs-on: macos-26/);
   assert.match(mac, /MACOS_DEVELOPER_ID_KEYCHAIN_B64_1/);
   assert.match(mac, /KEYCHAIN_PASSWORD_AFK/);
-  assert.match(mac, /release\.sh station --station-mac/);
-  assert.doesNotMatch(mac, /RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.match(mac, /release\.sh station --station-mac-sign/);
+  assert.doesNotMatch(mac, /RELEASE_SIGNING_KEY|git-history\.sh|actions\/setup|pnpm|--stage|tar\.xz/);
+  assert.match(macPack, /runs-on: ubuntu-24\.04/);
+  assert.match(macPack, /needs: \[plan, wait-natives, station-mac\]/);
+  assert.match(macPack, /release\.sh station --station-mac-pack/);
+  assert.match(macPack, /STILLFAIL_HAND_EXPECT_SHA256="\$\{MAC_SIGN_DIGEST:\?/);
+  assert.ok(macPack.includes("needs.station-mac.outputs.hand_sha256"));
+  assert.doesNotMatch(macPack, /KEYCHAIN|RELEASE_SIGNING_KEY|git-history\.sh/);
   assert.match(merge, /runs-on: ubuntu-24\.04/);
   assert.doesNotMatch(merge, /KEYCHAIN/);
   assert.match(merge, /RELEASE_SIGNING_KEY/);
@@ -1043,7 +1050,10 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
   assert.doesNotMatch(merge, /actions\/(setup|natives)|pnpm/);
   assert.match(merge, /STILLFAIL_HAND_EXPECT_SHA256="\$\{digest:\?/);
   assert.match(merge, /STILLFAIL_UNSTAGE_MATCH="stillfail-station-\$p"/);
-  for (const job of ["station-mac", "station-other"]) {
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evalStationJob("station-mac-pack", { "station-mac": result }, { outputs: { station: "true" } }), false);
+  }
+  for (const job of ["station-mac-pack", "station-other"]) {
     assert.ok(merge.includes("needs." + job + ".outputs.hand_sha256"));
     for (const result of ["failure", "cancelled", "skipped"]) {
       assert.equal(evalStationJob("station", { [job]: result }, { outputs: { station: "true" } }), false);
@@ -2379,6 +2389,61 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
   }
 });
 
+test("main-natives-linux publish-readers reuses queue station-pion and pion-reader across all 4 targets", () => {
+  const job = docs[".github/workflows/main-natives-linux.yml"]!.jobs!["publish-readers"]!;
+  assert.match(jobBlock(mainNatives, "publish-readers"), /^      actions: read/m);
+  const steps = job.steps!;
+  const mq = steps.find(step => step.id === "mq-station-pion")!;
+  const setup = steps.find(step => step.uses === "./.github/actions/setup-native-linux")!;
+  const toolchain = steps.find(step => step.with?.path === "~/.cache/pion-station-toolchain")!;
+  const cas = steps.find(step => step.id === "pion-cas")!;
+  const zig = steps.find(step => step.with?.path === "~/.cache/zig")!;
+  const build = steps.find(step => step.id === "build")!;
+  assert.equal(steps[steps.indexOf(mq) - 1]?.uses, "./.github/actions/node");
+  assert.ok(steps.indexOf(mq) < steps.indexOf(setup));
+  assert.ok(steps.indexOf(mq) < steps.indexOf(cas) && steps.indexOf(cas) < steps.indexOf(build));
+  assert.ok(mq["continue-on-error"]);
+  assert.match(mq.run!, /ci_mq_native_artifact\.py fetch/);
+  assert.match(build.run!, /native\.ts ensure --publish/);
+  const inbox = build.env!.STILLFAIL_NATIVE_INBOX!;
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    const values: Record<string, string> = {
+      "matrix.target": target,
+      "matrix.parts": "station-pion:" + target,
+      "runner.temp": "/tmp",
+      "steps.mq-station-pion.outputs.hit": "true",
+      "steps.mq-station-pion.outputs.all_hit": "true",
+    };
+    const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
+    const checkTools = (expected: boolean) => {
+      for (const s of [setup, toolchain, cas, zig]) assert.equal(runs(s.if, ctx), expected, target);
+    };
+    // Full hit on station-pion or pion-reader or both skips all setup/cache steps and passes inbox.
+    for (const parts of ["station-pion:" + target, "pion-reader:" + target, `pion-reader:${target} station-pion:${target}`]) {
+      values["matrix.parts"] = parts;
+      assert.ok(runs(mq.if, ctx), parts);
+      checkTools(false);
+      assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox", parts);
+    }
+    // Partial hit keeps inbox AND restores build tools/caches.
+    values["matrix.parts"] = `pion-reader:${target} station-pion:${target}`;
+    values["steps.mq-station-pion.outputs.hit"] = "true";
+    values["steps.mq-station-pion.outputs.all_hit"] = "false";
+    checkTools(true);
+    assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox", target);
+    // Miss falls back with empty inbox and restores build tools/caches.
+    for (const hit of ["false", ""]) {
+      values["steps.mq-station-pion.outputs.hit"] = hit;
+      values["steps.mq-station-pion.outputs.all_hit"] = hit;
+      checkTools(true);
+      assert.equal(evaluate(inbox, ctx).value, "", target);
+    }
+    // Non-reader/station-pion parts or darwin-arm64 do not trigger mq-station-pion.
+    assert.ok(!runs(mq.if, { ...ctx, lookup: k => ({ ...values, "matrix.parts": "runner:" + target })[k] }), target);
+  }
+  assert.ok(!runs(mq.if, { lookup: k => ({ "matrix.target": "darwin-arm64", "matrix.parts": "station-pion:darwin-arm64" })[k], cancelled: false, needs: [] }));
+});
+
 test("merge queue builds offer optional station-pion (Windows), pion-reader and updater archives", () => {
   const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["natives-build"]!.steps!;
   const pack = steps.find(step => step.id === "mq-pack")!;
@@ -3539,7 +3604,7 @@ test("each station shard downloads only delta inputs and shares one worker pool"
   assert.match(deltaScript, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
   assert.equal(deltaScript.match(/release-put\.sh --files/g)?.length, 2);
 
-  assert.deepEqual(needsOf(macBlock), ["plan", "wait-natives", "station-mac"]);
+  assert.deepEqual(needsOf(macBlock), ["plan", "wait-natives", "station-mac-pack"]);
   assert.deepEqual(needsOf(otherBlock), ["plan", "station-other"]);
   assert.match(macBlock, /PART: station-darwin-arm64/);
   assert.match(macBlock, /PLATFORMS: "darwin-arm64"/);
@@ -3556,10 +3621,10 @@ test("each station shard downloads only delta inputs and shares one worker pool"
   }
   const opts = { outputs: { station: "true" } };
   for (const result of ["success", "skipped", "failure", "cancelled"]) {
-    assert.equal(evalStationJob("deltas-station-mac", { "station-mac": result }, opts), result === "success");
+    assert.equal(evalStationJob("deltas-station-mac", { "station-mac-pack": result }, opts), result === "success");
     assert.equal(evalStationJob("deltas-station-mac", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
     assert.equal(evalStationJob("deltas-station-other", { "station-other": result }, opts), result === "success");
-    assert.equal(evalStationJob("deltas-station-other", { "station-mac": result, "wait-natives": result }, opts), true);
+    assert.equal(evalStationJob("deltas-station-other", { "station-mac": result, "station-mac-pack": result, "wait-natives": result }, opts), true);
   }
 });
 

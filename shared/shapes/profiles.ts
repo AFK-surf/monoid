@@ -847,6 +847,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["station", "ModelStation", { doc: "This station, where it runs until another is chosen." }],
     ["at", vec("ModelStation"), { doc: "The stations to choose among, this one first." }],
     ["there", "String", { said: true, doc: "Why there is a choice, under the station shown." }],
+    ["asks", opt("bool"), { skipNone: true, doc: "What is picked is another than what is set, so a panel that saves each pick at once waits for it to be confirmed. Omitted when not." }],
   ], { doc: "A model used up on this station that others can still run. Once another is chosen `borrow` says going there, its `at` with this\nstation first." }),
   PendingLogin: struct([
     ["id", "String"],

@@ -207,6 +207,8 @@ struct Copies {
   not_lan : Map[String,Int64]
   // How many times running each was found so (`NOT_LAN_FIRST_MS` doubled as many times).
   not_lan_tries : Map[String,Int]
+  // Expired `not_lan` peers currently being probed before re-entering LAN targets.
+  not_lan_probing : Map[String,Bool]
 }
 
 fn Copies::now_ms(self : Copies, w : World) -> Int64 {
@@ -271,7 +273,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
     }
   }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("copies", fn() -> Unit {
-    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
     c.load_not_lan(c.now_ms(w))
     c.run(w)
     COPIES_STEPS.say()
@@ -807,9 +809,9 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     // (cleared only as its one message is taken: then the channel is empty, and the next sender's send never waits)
     match got { Ok(None) => break; Ok(Some(_)) => self.handle.woken.store(0); Err(_) => () }
     if self.stop.load() == 0 {
-      // (a station whose time out of the places is over is one again for what this wake does)
+      // (a station whose time out of the places is over is probed before re-entering LAN targets)
       let back = self.not_lan_over(self.now_ms(w))
-      for ws in back { if self.levelling > 0 { self.relevel.set(ws, true) } else { copies_step("targets", fn() { self.level_all(w, ws) }) } }
+      for ws in back { if self.levelling > 0 { self.relevel.set(ws, true) } else { copies_step("targets", fn() { self.probe_not_lan_peers(w, ws) }) } }
       // (a copy kept here for want of it may go to it now)
       if back.length() > 0 { self.hand_at = earliest(self.hand_at, self.now_ms(w)) }
     }
@@ -1246,7 +1248,7 @@ fn Copies::targets(self : Copies, ws : String) -> Array[String] {
     for s in order {
       if manual && (s == self.here || !station_common::str_array_contains(roster,s)) { continue }
       if !manual && self.accepts.get(s) == Some(false) { continue }
-      if self.not_lan.contains(s) && !self.paths.contains(s) { continue }
+      if (self.not_lan.contains(s) || self.not_lan_probing.contains(s)) && !self.paths.contains(s) { continue }
       if self.paths.get(s).unwrap_or("lan") != tier { continue }
       out.push(s)
       if tier == "relay" {
@@ -1272,9 +1274,84 @@ fn Copies::level_all_on(self : Copies, ws : String, level : (String) -> Unit) ->
   }
 }
 
+// Whether `peer` would be included in `targets(ws)` if it were reachable on LAN (skipping `not_lan`/`not_lan_probing`
+// exclusions for `peer` itself and assuming `tier == "lan"`).
+fn Copies::would_target_if_lan(self : Copies, ws : String, peer : String) -> Bool {
+  if self.here == "" || peer == self.here { return false }
+  let roster = self.of.get(ws).unwrap_or([])
+  if !station_common::str_array_contains(roster, peer) { return false }
+  let manual = self.backup.mode == "manual"
+  if manual { return station_common::str_array_contains(self.backup.stations, peer) }
+  if self.accepts.get(peer) == Some(false) { return false }
+  let order = station_replica::ranked(ws, self.here, roster)
+  let mut reached = 0
+  for s in order {
+    if self.accepts.get(s) == Some(false) { continue }
+    if s == peer { return true }
+    if (self.not_lan.contains(s) || self.not_lan_probing.contains(s)) && !self.paths.contains(s) { continue }
+    if self.paths.get(s).unwrap_or("lan") != "lan" { continue }
+    match self.keeping.get(ws + "\n" + s) { Some(k) if k.error is Some(_) && !k.answers => (); _ => reached += 1 }
+    if reached >= station_replica::replica_copies { return false }
+  }
+  false
+}
+
+fn Copies::has_publishable_head(self : Copies, ws : String) -> Bool {
+  match self.heads.get(ws) { Some(h) => publishable_head(h); None => false }
+}
+
+fn Copies::probe_not_lan_peers(self : Copies, w : World, ws : String) -> Unit {
+  self.probe_not_lan_peers_on(ws, fn(peer : String) -> Unit {
+    self.level(w, ws, peer, false, false, probe_lan=true)
+  })
+}
+
+fn Copies::probe_not_lan_peers_on(self : Copies, ws : String, probe : (String) -> Unit) -> Unit {
+  let roster = self.of.get(ws).unwrap_or([])
+  let peers : Array[String] = []
+  for peer in self.not_lan_probing.keys() {
+    if station_common::str_array_contains(roster, peer) { peers.push(peer) }
+  }
+  for peer in peers {
+    if !self.not_lan_probing.contains(peer) { continue }
+    if !self.would_target_if_lan(ws, peer) {
+      let mut wanted_elsewhere = false
+      for other_ws in self.workspaces {
+        if other_ws != ws && self.would_target_if_lan(other_ws, peer) {
+          wanted_elsewhere = true
+          break
+        }
+      }
+      if !wanted_elsewhere { let _ = self.not_lan_probing.remove(peer) }
+      continue
+    }
+    if !self.has_publishable_head(ws) {
+      let mut any_publishable = false
+      for other_ws in self.workspaces {
+        if other_ws != ws && self.has_publishable_head(other_ws) && self.would_target_if_lan(other_ws, peer) {
+          any_publishable = true
+          break
+        }
+      }
+      if !any_publishable { let _ = self.not_lan_probing.remove(peer) }
+      continue
+    }
+    probe(peer)
+    let busy = match self.keeping.get(ws + "\n" + peer) { Some(k) => k.busy; None => false }
+    if self.not_lan_probing.contains(peer) && !busy {
+      let _ = self.not_lan_probing.remove(peer)
+      if !self.not_lan.contains(peer) {
+        self.publish_overview_snapshot()
+      }
+    }
+  }
+}
+
 // `peer` found not reached directly on the local network (copies.ts `#foundNotLan`): left out for NOT_LAN_FIRST_MS,
 // doubled each time it is found so again, up to NOT_LAN_MS.
 fn Copies::found_not_lan(self : Copies, peer : String, now : Int64) -> Unit {
+  let was_probing = self.not_lan_probing.contains(peer)
+  let _ = self.not_lan_probing.remove(peer)
   if self.not_lan.get(peer).unwrap_or(0L) > now { return } // (asks under way at once: one finding)
   let tries = match self.not_lan_tries.get(peer) { Some(t) => t + 1; None => 0 }
   let shift = if tries > 6 { 6 } else { tries }
@@ -1282,17 +1359,23 @@ fn Copies::found_not_lan(self : Copies, peer : String, now : Int64) -> Unit {
   self.not_lan_tries.set(peer, tries)
   self.not_lan.set(peer, now + (if wait > NOT_LAN_MS { NOT_LAN_MS } else { wait }))
   self.save_not_lan()
-  self.publish_overview_snapshot()
+  if !was_probing || self.paths.contains(peer) {
+    self.publish_overview_snapshot()
+  }
 }
 
 // A copy's ask gone to `peer` (on the local network, then): found off it again later, it is left out from
 // NOT_LAN_FIRST_MS again (copies.ts `#asker`).
 fn Copies::lan_went(self : Copies, peer : String) -> Unit {
   let was_not_lan = self.not_lan.contains(peer)
+  let was_probing = self.not_lan_probing.contains(peer)
   let _ = self.not_lan_tries.remove(peer)
   let _ = self.not_lan.remove(peer)
+  let _ = self.not_lan_probing.remove(peer)
   if was_not_lan {
     self.save_not_lan()
+  }
+  if was_not_lan || was_probing {
     self.publish_overview_snapshot()
   }
 }
@@ -1303,23 +1386,29 @@ fn Copies::lan_noted(self : Copies, peer : String, got : Result[host_mesh::PeerA
   got
 }
 
-// The stations whose time out of the places for copies is over let back in (copies.ts `#foundNotLan`'s timer), and
-// the workspaces each is of, to be levelled again (its place's record may be gone: `prune_non_targets`).
+// The stations whose time out of the places for copies is over are moved to `not_lan_probing` for LAN probing
+// without speculatively promoting them into `targets(ws)` or clearing known `direct`/`relay` paths.
 fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
   let over : Array[String] = []
   for s in self.not_lan.keys() { if self.not_lan.get(s).unwrap_or(0L) <= now { over.push(s) } }
   let spaces : Array[String] = []
   for s in over {
     let _ = self.not_lan.remove(s)
-    let _ = self.paths.remove(s)
+    let mut in_any = false
+    let has_path = self.paths.contains(s)
     for ws in self.workspaces {
-      if let Some(k) = self.keeping.get(ws+"\n"+s) { k.known = None; k.again_at = -1L }
-      if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) && !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
+      if !has_path {
+        if let Some(k) = self.keeping.get(ws + "\n" + s) { k.known = None; k.again_at = -1L }
+      }
+      if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) {
+        in_any = true
+        if !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
+      }
     }
+    if in_any { self.not_lan_probing.set(s, true) }
   }
   if over.length() > 0 {
     self.save_not_lan()
-    self.publish_overview_snapshot()
   }
   spaces
 }

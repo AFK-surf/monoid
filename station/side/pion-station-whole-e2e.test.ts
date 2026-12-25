@@ -1754,8 +1754,8 @@ test("W16B.7: BecameRig mode switch triggers handover stop when live presence tr
   await probe.close();
 
   // Local mock cloud presence WS server: on connect, sends a `state` frame promoting the already-rig
-  // joined workspace `ws-rig-only` to home (removing the full workspace) -> `whole_daemon` detects
-  // `is_rig_only` (`BecameRig`) and triggers clean handover stop!
+  // joined workspace `ws-rig-only` to home (removing the full workspace) -> the station sees
+  // it is a rig alone now and stops cleanly for a handover!
   const wsHttp = createHttpServer((_req, res) => {
     res.writeHead(404);
     res.end();

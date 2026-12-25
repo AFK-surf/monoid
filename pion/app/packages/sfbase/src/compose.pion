@@ -229,6 +229,7 @@ fn writing_has(w : Writing, seed : String) -> Bool {
 pub fn writings_reset() -> Unit {
   given_reset()
   suggested_kept.clear()
+  suggest_pref_kept.clear()
   drafts_given.set([])
   writing_stations.clear()
   for cached in writing_cache.v {
@@ -977,7 +978,7 @@ pub fn host_picture(name : String, src : String) -> String {
 pub struct FolderPick {
   pub title : String
   pub note : String
-  pub stations : Array[StationChoice]
+  pub stations : () -> Array[StationChoice]
   pub station : String
   pub at : String
   pub action : (String) -> String

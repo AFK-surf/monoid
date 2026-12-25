@@ -1098,6 +1098,27 @@ pub fn place_of(page : sfbase::Page) -> Option[String] {
   }
 }
 
+///|
+/// Whether `place`, picked on the bar, opens over the place shown rather than in its stead (go_place_by): the built-in
+/// plugin's page. The bar never selects it, nor has its last slot stand for it.
+fn bar_opens_over(place : String) -> Bool {
+  place == "monoid-link"
+}
+
+///|
+/// The place the bar has selected now: the one whose top page is on top, or the one under a page of a place opened over
+/// it (bar_opens_over): that stays selected while the page is open, dragged off and gone.
+fn bar_place_now() -> Option[String] {
+  let page = sfbase::app.nav.top()
+  match place_of(page) {
+    Some(p) if bar_opens_over(p) => ()
+    place => return place
+  }
+  // (at the root, as a wide window made narrow leaves it, it is over none, as a chat's page is)
+  let under = sfbase::app.nav.pages()[0]
+  if under == page { Option::None } else { place_of(under) }
+}
+
 // ── drawing ────────────────────────────────────────────────────────────
 
 ///|
@@ -1514,7 +1535,8 @@ fn BarModel::dismiss_menu(self : BarModel, t : Double) -> Unit {
 
 ///|
 /// Row `i` of the open menu picked at `t`: its page shown, the last slot standing for it from now, the menu folding
-/// back with its indicator landing on that slot as the bar's selection (ShellTabBar.kt pickRow).
+/// back with its indicator landing on that slot as the bar's selection (ShellTabBar.kt pickRow). One that opens over
+/// the place shown (bar_opens_over) leaves the slot and the selection as they were.
 fn BarModel::pick_row(self : BarModel, i : Int, t : Double) -> Unit {
   let menu = bar_menu
   let told = match self.told {
@@ -1527,6 +1549,12 @@ fn BarModel::pick_row(self : BarModel, i : Int, t : Double) -> Unit {
   }
   let place = rows[i]
   menu.picked_row = i
+  if bar_opens_over(place) {
+    menu.anchor_more = menu.active_row >= 0
+    self.close_menu(t)
+    go_place(t, place, [told.flat], 0)
+    return
+  }
   menu.anchor_more = true
   self.close_menu(t)
   sfbase::bar_more_shown(told.ws, place)
@@ -2004,7 +2032,9 @@ fn bar_finger_did(src : sfbase::Source, ws : sfbase::Workspace, how : BarFingerI
         ui::haptic(.TextHandleMove)
         m.ticked = j
       }
-      m.chosen.set(place)
+      if !bar_opens_over(place) {
+        m.chosen.set(place)
+      }
       go_place(t, place, [told.flat], 0)
     } else if again {
       sfdesk::list_back_to_top() |> ignore

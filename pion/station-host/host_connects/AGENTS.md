@@ -38,11 +38,6 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Slack download requests only attach the bot Bearer token to verified HTTPS
   Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
   configured base origin.
-- Drive resolves logical root IDs exclusively through `DriveRootRegistry`
-  (pinned `dirfd`, never trusting raw paths from requests), enforces caller/grant
-  permissions, reserves unique canonical target paths across the whole batch
-  before any mutation, refuses implicit `replace`, and never releases source on
-  premature EOF.
 - The drive's routes and the transfers into it (`drive_http*.pion`, `drive_transfer_*.pion`, `drive_peer.pion`) check
   every path as the member asking reads it (`resolve_drive_target`: a pinned root, links not leading out, the station's
   data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
@@ -98,9 +93,8 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Android screens follow ready USB, explicitly connected network and emulator devices through the machine's adb, with automatic mDNS connections disabled. Use the bundled scrcpy server and a per-view forward over loopback. Only an emulator can be closed through the member door. Only its current driver can change or read media volume through the view.
   A device away from adb keeps its screen and views for `ANDROID_GONE_AFTER_US` and comes back in place by its id: a listed serial is only checked, its look void once it leaves the list (claimed and bound in one step, `AndroidState.looks`). Only a view's cleanup is asked by the serial of a device away (`AndroidScreen::here`), and an event begins a round only where none goes on. The rest is Node's rule (`station/src/screens/AGENTS.md`).
 - Windows screen-service setup runs the bundled installer on a dedicated worker. It binds installation to the station's Windows user and asks through UAC when the user is a limited administrator. Agents' computer control never uses the LocalSystem service.
-- Interactive member PTY sessions are served via `serve_terminal_duplex` (taking
-  an already-authenticated `TerminalViewer` and duplex fd, entering a cancellable
-  `Reactor` before the first byte for async PTY stdout push and idle cancel).
+- A member's terminal is served by `serve_terminal_view`, given an already-authenticated `TerminalViewer` and the duplex
+  fd: it enters a cancellable `Reactor` before the first byte, so an idle client never holds a stop.
 - A terminal view never holds the hub, nor more than its bound beside the last screen given it and one frame (a screen
   is the whole picture anew, never a backlog: one larger than the bound still reaches a view, which then takes output).
   The typing view falling behind is never let go (that would end its typing for output it was too slow to want): its
@@ -120,7 +114,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 
 ```sh
 PIONC=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
-for p in connects_proto group_proto comma_proto browser_proto signin_proto drive_io_proto drive_transfer_proto screens_proto terminals_proto; do
+for p in connects_proto group_proto browser_proto signin_proto terminals_proto; do
   PIONC="$PIONC" "$PIONC" run -p codecgen pion/tools/codecgen -- check --pkg "pion/station-host/host_connects/proto/$p" --out "pion/station-host/host_connects/proto/$p/src/schema_codec_gen.pion"
 done
 "$PIONC" fmt --check pion/station-host/host_connects

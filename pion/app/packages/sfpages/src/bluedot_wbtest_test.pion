@@ -517,3 +517,22 @@ test "comma look: agent_badge_slot and agent_badge_node draw static icons on a c
   sf::set_comma_look(false)
   if err != "" { panic(err) }
 }
+
+///|
+test "切换到其他 station whose stations could not be read says why and opens no pick" {
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base = sfbase::made_source(call=fn(_, _, _) { })
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    if name != "stationMove" { return got }
+    sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("Willow 连不上"))]))), version: 1 }
+  } }
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2)
+  let n = signals::untracked(fn() { sfbase::app.toast.get().n })
+  open_chat_switch_station_pick(src, bluedot_row(""), from=sf::at_point(100.0, 100.0))
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.toast.get().n }) == n || sfbase::toast_words() == "" { panic("said nothing: " + sfbase::toast_words()) }
+  if t.find(sf::t("web-pages.stations.move.to")) is Some(_) || t.query(.MenuItem) is Some(_) { panic("a pick of nothing read") }
+  sf::presenters_reset()
+}

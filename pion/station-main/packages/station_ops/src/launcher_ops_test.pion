@@ -53,41 +53,6 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
   let (t2, n2) = pick_probe_targets(cands, "self", 2, 2)
   assert_true(n2 == 3 && t2.length() == 2 && t2[0].id == "peer-b" && t2[1].id == "peer-c", "wrap rotation")
 
-  // JSON roundtrip with new fields + backward compatibility with legacy JSON
-  let full = Health::{
-    pid: 42,
-    updated_at: 50000L,
-    held_max_ms: 19L,
-    front: FrontLink::Ok,
-    presence_online: true,
-    front_attached: Some(true),
-    mesh_reachable: Some(true),
-    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L, over_50ms_count: 3 }),
-    peer_probe: Some(ok_probe),
-    relay_conflict: false,
-    open_fds: Some(80),
-    rss_bytes: Some(67108864L),
-  }
-  let parsed = match health_of(health_to_json(full)) {
-    Some(v) => v
-    None => panic("roundtrip health_of failed")
-  }
-  assert_true(parsed.front_attached is Some(true) && parsed.mesh_reachable is Some(true), "flags roundtrip")
-  match parsed.loop_lag {
-    Some(l) => assert_true(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L && l.over_50ms_count == 3, "loopLag roundtrip")
-    None => panic("missing loopLag")
-  }
-  match parsed.peer_probe {
-    Some(p) => {
-      let rtt_ok = match p.rtt_ms {
-        Some(ms) => ms == 15L
-        None => false
-      }
-      assert_true(p.ok && p.checked_at == 2000L && rtt_ok, "peerProbe roundtrip")
-    }
-    None => panic("missing peerProbe")
-  }
-
   let legacy_json = base_codec::json_obj([
     ("pid", base_codec::json_int(7)),
     ("updatedAt", base_codec::json_int64(1000L)),

@@ -1117,7 +1117,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
       return
     }
   }
-  let req_fn = transport.request_k
+  let req_fn = self.sending(transport.request_k)
   let send_epoch = self.station_epoch(ov.station)
   self.in_flight_overlays.set(lane_key, (send_epoch, ov.op_id))
   let (headers, body) = match ov.body_json {

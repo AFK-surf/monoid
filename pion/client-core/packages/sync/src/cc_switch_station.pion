@@ -483,6 +483,76 @@ fn without_station_auto(out : base_codec::Json) -> base_codec::Json {
   present::cj_with(out, "agents", base_codec::json_arr(kept))
 }
 
+fn profile_check_fresh(p : base_codec::Json, last_turn_at : Double) -> Bool {
+  let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
+  cj_string(chk, "state") == Some("ok") && present::cj_num(chk, "checkedAt").unwrap_or(0.0) > last_turn_at
+}
+
+fn profile_quota_fresh_or_reset(quota : base_codec::Json, model : String, last_turn_at : Double, now_ms : Double) -> Bool {
+  if cj_string(quota, "state") == Some("ok") && present::cj_num(quota, "checkedAt").unwrap_or(0.0) > last_turn_at {
+    return true
+  }
+  for w in quota_windows_of(quota, model) {
+    match present::cj_num(w, "resetsAt") {
+      Some(ra) if ra > last_turn_at && ra <= now_ms => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Whether `profiles` on the session's current station already contains a usable matching account
+/// verified after `last_turn_at`. Guards against stale overview readings hiding a stuck prompt:
+/// - `rate_limit` / `limit`: requires a fresh `quota` reading or an applicable window reset after `last_turn_at`.
+/// - `auth` (and profile errors): on the session's own account (or when `own_profile` is unknown),
+///   requires a fresh `check` (`state == "ok"`, `checkedAt > last_turn_at`) so a fresh quota poll
+///   never masks an expired login; on another eligible account when unpinned, accepts a fresh quota
+///   reading, window reset, or a fresh check when quota is non-`ok` (e.g. API keys).
+fn local_has_usable_account(
+  profiles : Array[base_codec::Json],
+  own_profile : String,
+  profile_pinned : Bool,
+  kept : Array[String],
+  runtime : String,
+  model : String,
+  ws : String,
+  reason : String,
+  last_turn_at : Double,
+  now_ms : Double,
+) -> Bool {
+  for p in profiles {
+    let id = cj_string(p, "id").unwrap_or("")
+    if profile_pinned && (own_profile == "" || id != own_profile) {
+      continue
+    }
+    if kept.length() > 0 && !kept.contains(id) {
+      continue
+    }
+    if profile_runs_rank(p, runtime, model, ws~) != Some(0) {
+      continue
+    }
+    let quota = present::profile_quota(p)
+    if profile_quota_exhausted(quota, model, now_ms) {
+      continue
+    }
+    if present::team_refuses(p, model) {
+      continue
+    }
+    let fresh = match reason {
+      "rate_limit" | "limit" => profile_quota_fresh_or_reset(quota, model, last_turn_at, now_ms)
+      _ => if own_profile == "" || id == own_profile {
+        profile_check_fresh(p, last_turn_at)
+      } else {
+        profile_quota_fresh_or_reset(quota, model, last_turn_at, now_ms) || (cj_string(quota, "state") != Some("ok") && profile_check_fresh(p, last_turn_at))
+      }
+    }
+    if fresh {
+      return true
+    }
+  }
+  false
+}
+
 /// Derive `ChatView.switchStation` when all preconditions hold (the caller asks only where the station can switch,
 /// `store::station_switches_chats`):
 /// - live, non-archived, non-offline, non-moving native chat
@@ -510,11 +580,25 @@ fn ClientCore::switch_station_view(
     return None
   }
   let mut sess_key = ""
+  let mut own_profile = ""
+  let mut profile_pinned = false
+  let mut kept : Array[String] = []
   let mut runtime = ""
   let mut model = ""
   let mut reason = ""
   let mut last_turn_at = 0.0
   let mut matched = false
+  let first_non_empty = fn(xs : Array[String]) -> String {
+    for x in xs { if x != "" { return x } }
+    ""
+  }
+  let first_kept = fn(a : base_codec::Json, b : base_codec::Json, c : base_codec::Json) -> Array[String] {
+    let k1 = present::ch_strings(present::cj_arr(a, "profiles"))
+    if k1.length() > 0 { return k1 }
+    let k2 = present::ch_strings(present::cj_arr(b, "profiles"))
+    if k2.length() > 0 { return k2 }
+    present::ch_strings(present::cj_arr(c, "profiles"))
+  }
   let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String)] {
     let mut rt = rt_in
     let mut md = md_in
@@ -633,7 +717,15 @@ fn ClientCore::switch_station_view(
       let md0 = cj_string(sess, "model").unwrap_or(cj_string(row_j, "model").unwrap_or(""))
       match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
         Some((r, at, rt, md)) => {
+          let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = a_key
+          own_profile = first_non_empty([
+            cj_string(sess, "profile").unwrap_or(""),
+            cj_string(row_j, "profile").unwrap_or(""),
+            cj_string(fb_j, "profile").unwrap_or(""),
+          ])
+          profile_pinned = present::cj_true(sess, "profilePinned") || present::cj_true(row_j, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          kept = first_kept(sess, row_j, fb_j)
           reason = r
           last_turn_at = at
           runtime = rt
@@ -697,7 +789,14 @@ fn ClientCore::switch_station_view(
       let md0 = cj_string(r, "model").unwrap_or("")
       match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
         Some((rs, at, rt, md)) => {
+          let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = r_key
+          own_profile = first_non_empty([
+            cj_string(r, "profile").unwrap_or(""),
+            cj_string(fb_j, "profile").unwrap_or(""),
+          ])
+          profile_pinned = present::cj_true(r, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          kept = first_kept(r, fb_j, base_codec::Json::Null)
           reason = rs
           last_turn_at = at
           runtime = rt
@@ -718,6 +817,14 @@ fn ClientCore::switch_station_view(
   let ws = choose_scope_of(station)
   let here_id = present::choose_station_id(station)
   let now_ms = host.now_ms.to_double()
+  // Do not suggest another station when this station already has a freshly verified usable account for the session.
+  self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
+  match self.choose_readable_profiles(station) {
+    Some(local_profiles) => if local_has_usable_account(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms) {
+      return None
+    }
+    None => ()
+  }
   let ranked : Array[(String, String, SwitchFit)] = []
   for s in self.choose_ws_stations(ws) {
     let id = cj_string(s, "id").unwrap_or("")

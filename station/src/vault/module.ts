@@ -94,7 +94,8 @@ export const VaultLive = Layer.effectDiscard(
     registerResetLiveCleanup(store.db, {
       beginReset: (ws, sub, gen) => secrets.beginReset(ws, sub, gen),
       endReset: (ws, sub, prev) => secrets.endReset(ws, sub, prev),
-      applyResetCleanup: (ws, sub, ownerEmail, cancelled) => secrets.applyResetCleanup(ws, sub, ownerEmail, cancelled),
+      applyResetCleanup: (ws, sub, cancelled, owners) => secrets.applyResetCleanup(ws, sub, cancelled, owners),
+      requestOwners: (ws) => secrets.requestOwners(ws),
     });
     const offCloud = cloud.listen(() => secrets.recheck());
     yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
@@ -197,7 +198,8 @@ export const VaultLive = Layer.effectDiscard(
           now: () => wall.now(),
           beginReset: (ws, sub, gen) => secrets.beginReset(ws, sub, gen),
           endReset: (ws, sub, prev) => secrets.endReset(ws, sub, prev),
-          applyResetCleanup: (ws, sub, ownerEmail, cancelled) => secrets.applyResetCleanup(ws, sub, ownerEmail, cancelled),
+          applyResetCleanup: (ws, sub, cancelled, owners) => secrets.applyResetCleanup(ws, sub, cancelled, owners),
+          requestOwners: (ws) => secrets.requestOwners(ws),
           tellReset: (rec, hash) => events.tell("vault-reset", { ...rec, hash }, `vault-reset\0${rec.ws}\0${rec.sub}\0${rec.gen}`, { workspace: rec.ws, subs: [rec.sub] }),
           tellGrantsChanged: (ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }),
         }, viewer, rawBody, held),

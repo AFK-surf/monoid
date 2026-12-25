@@ -317,6 +317,15 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
       plugin_views_clear()
     }
   }
+  let ml = settings::feature_from(prefs, "monoidLink") && ui::platform() != 4
+  if ml != monoid_link_told.v {
+    let was_on = monoid_link_told.v
+    monoid_link_told.v = ml
+    monoid_link_feature.set(ml)
+    if was_on && !ml {
+      monoid_link_shutdown()
+    }
+  }
 }
 
 ///|
@@ -867,6 +876,7 @@ fn system_said(json : String) -> Unit {
           Option::None => ()
         }
         (src.call)("client.wake", codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(away, Option::None))])), answer_unread)
+        monoid_link_system_wake()
         update_check(src, false)
       }
       // 检查更新 from the menu bar (menu_bar.mbt)
@@ -881,6 +891,7 @@ fn system_said(json : String) -> Unit {
       .InstallFailed(_, error) => toast_later(sf::t("android-chat.file.installFailed", args=[("error", error)]))
       hostapi::SystemSaid::Network => {
         if on_network.v is Some(f) { f() }
+        monoid_link_system_wake()
         (src.call)(
           "client.wake",
           codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),

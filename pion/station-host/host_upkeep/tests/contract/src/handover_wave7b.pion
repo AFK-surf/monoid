@@ -72,9 +72,9 @@ fn w7b_run_handover(
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes, flushing=flushing)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=flushing)
-    },
+    }),
   )
   ins.release_all_update_holds()
   r
@@ -273,11 +273,11 @@ fn w7b_flush_packed_case(w : World, root : String, n : Int) -> Result[Unit, Stri
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
       if m == "handover.put" { put_count = put_count + 1 }
       ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), flushing=flush1)
-    },
+    }),
   )
   ins1.release_all_update_holds()
   let_go(held1)
@@ -308,9 +308,9 @@ fn w7b_flush_fail_case(w : World, root : String) -> Result[Unit, String] {
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush_fail)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f), flushing=flush_fail)
-    },
+    }),
   )
   ins2.release_all_update_holds()
   debug_assert(fail_flushes == 1, "first placing invoked flush once, got " + fail_flushes.to_string())
@@ -368,9 +368,9 @@ fn w7b_flush_reboot_case(w : World, root : String) -> Result[Unit, String] {
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins3.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f), flushing=flush_reboot)
-    },
+    }),
   )
   ins3.release_all_update_holds()
   debug_assert(reboot_flushes == 1, "reboot handover flushed once before drop, got " + reboot_flushes.to_string())

@@ -42,14 +42,6 @@ fn stored_is_restricted_blocked(stored : Option[base_codec::Json]) -> Bool {
   }
 }
 
-fn protect_restricted_quota(db : sql_db::Db, id : String, incoming : Option[base_codec::Json], stands : Bool) -> Option[base_codec::Json] {
-  if stands {
-    let (_, stored) = status_of(db, id)
-    if stored_is_restricted_blocked(stored) { return None }
-  }
-  incoming
-}
-
 fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64, stands_ms~ : Int64 = QUOTA_STANDS_MS) -> Bool {
   match stored {
     Some(prev) if field(prev, "state") == "ok" && !signed_out && unanswered => {
@@ -395,12 +387,19 @@ fn handle_auth_failure_ended(
   fail_kind : TurnFailKind,
 ) -> Bool {
   let turn_kind = match db.first("SELECT kind FROM turns WHERE id=?", [base_codec::json_str(run.turn)]) { Ok(Some(r)) => text_column(r, "kind"); _ => "input" }
+  let had_read_back = owner.read_back.get(key).unwrap_or(false)
   match auth_failure_outcome(w_opt, db, owner, key, run.profile, turn_kind, error_msg, now_ms, tried=run.tried) {
-    AuthSwitched(_, row, _) => {
+    AuthSwitched(next_id, row, _) => {
       let next_tried : Array[String] = []
       for t in run.tried { next_tried.push(t) }
       if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
-      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(row, run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
+      let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
+      let launch = PendingFailover::{ ..failover_launch(row, run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+      if begin_failover(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
+        return true
+      }
+      restore_profile_if_unchanged(db, owner, key, run.profile, next_id, had_read_back)
+      false
     }
     AuthAwaitCheck => {
       owner.release_slot(key)
@@ -724,11 +723,18 @@ fn settle_auth_recheck_failed_switch(
   let sub_first = can_handoff && !auth_profile_is_billed_api(w_opt, owner.data, wt.run.profile, rt)
   match select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms, only_paid=sub_first, speed=text_column(row, "speed"), refused=refused_for(owner, wt.key, now_ms)) {
     Ok(next) => {
+      let had_read_back = owner.read_back.get(wt.key).unwrap_or(false)
       let (updated, _) = match commit_account_switch_tx(db, owner, wt.key, wt.run.profile, next.id, now_ms) {
         Some(pair) => pair
         None => return false
       }
-      return begin_failover(w_opt, s_opt, engine, db, owner, wt.key, failover_launch(updated, wt.run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
+      let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, wt.run.profile); Err(_) => wt.run.profile }
+      let launch = PendingFailover::{ ..failover_launch(updated, wt.run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+      if begin_failover(w_opt, s_opt, engine, db, owner, wt.key, launch, now_ms) {
+        return true
+      }
+      restore_profile_if_unchanged(db, owner, wt.key, wt.run.profile, next.id, had_read_back)
+      return false
     }
     Err(_) => ()
   }

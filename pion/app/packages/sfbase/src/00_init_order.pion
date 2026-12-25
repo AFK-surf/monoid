@@ -582,6 +582,9 @@ pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 // monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
 
+// monoid-process-global: per-viewer per-workspace prompt suggestion preference fetched from Garden via station
+let suggest_pref_kept : collections::OrderedMap[String, signals::Signal[SuggestPref]] = collections::ordered_map_new()
+
 let suggested_most : Int = 64
 
 // origin: compose_given.mbt:25:1:49:68
@@ -1751,6 +1754,12 @@ pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=
 // 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
+// 实验性功能 › monoid.link (`monoidLink`): built-in native client plugin (betaOnly, hidden on web).
+// monoid-process-global: device-wide experimental toggle read across all windows of the process, matching plugins_feature.
+pub let monoid_link_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: tracks prior enabled state to trigger shutdown strictly on true -> false transition.
+let monoid_link_told : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: pages.mbt:209:1:62:81
 let columns_laid : collections::OrderedMap[String, (view::View) -> ColumnLaid] = collections::ordered_map_new()
 
@@ -2717,6 +2726,10 @@ let sent_delay_fresh : collections::OrderedSet[String] = collections::ordered_se
 
 // origin: sent.mbt:557:1:82:120
 let sent_parts_at : collections::OrderedMap[String, collections::OrderedMap[String, (Double, Double, Double, Double)]] = collections::ordered_map_new()
+
+// (how each part of what was sent looked in the composer, by the send's key: sent_looks_take)
+// monoid-process-global: by the key of one send, taken once by its row, as sent_parts_at is
+let sent_looks_at : collections::OrderedMap[String, Array[(String, SentLook)]] = collections::ordered_map_new()
 
 // origin: sent.mbt:585:1:54:73
 let sent_quote_ids_at : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
@@ -6568,6 +6581,14 @@ let words_keys : String =
 "web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.leadWorkspace\u{1e}" +
+"web-pages.plugins.monoidLink.enableLabel\u{1e}" +
+"web-pages.plugins.monoidLink.lead\u{1e}" +
+"web-pages.plugins.monoidLink.name\u{1e}" +
+"web-pages.plugins.monoidLink.off\u{1e}" +
+"web-pages.plugins.monoidLink.offNote\u{1e}" +
+"web-pages.plugins.monoidLink.on\u{1e}" +
+"web-pages.plugins.monoidLink.summary\u{1e}" +
+"web-pages.plugins.monoidLink.unavailable\u{1e}" +
 "web-pages.plugins.section.builtin\u{1e}" +
 "web-pages.plugins.section.speech\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
@@ -7605,6 +7626,8 @@ let words_keys : String =
 "web-pages.settings.garden.removeConfirm\u{1e}" +
 "web-pages.settings.garden.removed\u{1e}" +
 "web-pages.settings.garden.removedManualRevoke\u{1e}" +
+"web-pages.settings.garden.replySuggest.description\u{1e}" +
+"web-pages.settings.garden.replySuggest.title\u{1e}" +
 "web-pages.settings.garden.safeModeNotice\u{1e}" +
 "web-pages.settings.garden.slowDown\u{1e}" +
 "web-pages.settings.garden.stillPending\u{1e}" +
@@ -12151,6 +12174,14 @@ let en_packed : String =
 "International\u{1e}" +
 "Enable built-in plugins on demand to extend your workspace.\u{1e}" +
 "Turn on built-in plugins and manage the plugins installed in your workspace.\u{1e}" +
+"Enable monoid.link\u{1e}" +
+"Team up with others and let your AIs work together directly. Uses your current Monoid account; others can see your name and the username you set. Messages are end-to-end encrypted, and only the people and AIs in the room can read them.\u{1e}" +
+"monoid.link\u{1e}" +
+"Off\u{1e}" +
+"The command-line program that connects an AI can't be downloaded yet. For now, you can chat with friends. Turning this off disconnects and hides the entry. Turn it back on anytime to pick up where you left off.\u{1e}" +
+"On\u{1e}" +
+"Let your AIs work together with others (beta)\u{1e}" +
+"Currently available only in the beta phone and desktop apps.\u{1e}" +
 "Built-in\u{1e}" +
 "Speech to text\u{1e}" +
 "Workspace plugins\u{1e}" +
@@ -13188,6 +13219,8 @@ let en_packed : String =
 "Disconnecting stops syncing future chats and revokes Garden MCP and Git/LFS access on this workspace's stations. Chats already synced to that Garden tenant remain there.\u{1e}" +
 "Disconnected from Monoid Garden\u{1e}" +
 "Disconnected locally. You can revoke the token manually on Garden's token page.\u{1e}" +
+"Only affects you and syncs across devices\u{1e}" +
+"Reply suggestions\u{1e}" +
 "Safe mode is enabled for this workspace; data written to Garden is hosted on the Garden server.\u{1e}" +
 "Checked too soon. Wait a few seconds, then click below to try again.\u{1e}" +
 "Authorization is not ready yet. Wait a moment, make sure it is approved, and click below to try again.\u{1e}" +
@@ -17722,6 +17755,14 @@ let ja_packed : String =
 "国際版\u{1e}" +
 "組み込みプラグインを必要に応じて有効にし、ワークスペースを拡張します。\u{1e}" +
 "組み込みプラグインを有効にし、ワークスペースにインストールしたプラグインを管理します。\u{1e}" +
+"monoid.link を有効にする\u{1e}" +
+"ほかの人と一緒に、それぞれの AI を直接連携できます。現在の Monoid アカウントを使い、相手には表示名と、設定したユーザー名が見えます。メッセージはエンドツーエンドで暗号化され、ルームにいる人と AI だけが読めます。現在、画面表示は英語と簡体字中国語のみです。\u{1e}" +
+"monoid.link\u{1e}" +
+"オフ\u{1e}" +
+"AI の接続に使うコマンドラインプログラムはまだ公開されていません。今は友だちとのチャットを利用できます。オフにすると切断され、入口も非表示になります。またオンにすればそのまま続きから使えます。\u{1e}" +
+"オン\u{1e}" +
+"ほかの人と AI 同士を直接連携（ベータ）\u{1e}" +
+"現在はベータ版のスマートフォンアプリとパソコンアプリでのみ利用できます。\u{1e}" +
 "組み込み\u{1e}" +
 "音声の文字起こし\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
@@ -18759,6 +18800,8 @@ let ja_packed : String =
 "解除すると、今後の会話の同期が停止し、ワークスペースの Station の Garden MCP と Git/LFS へのアクセス権が取り消されます。すでにその Garden テナントに同期された会話はそのまま残ります。\u{1e}" +
 "Monoid Garden の接続を解除しました\u{1e}" +
 "ローカル接続を解除しました。必要に応じて Garden のトークン画面から手動で失効させてください。\u{1e}" +
+"自分だけに反映され、デバイス間で同期されます\u{1e}" +
+"返信の提案\u{1e}" +
 "このワークスペースはセーフモードが有効です。Garden に書き込まれたデータは Garden サーバー側で保管されます。\u{1e}" +
 "確認が早すぎます。数秒待ってから下のボタンをもう一度押してください。\u{1e}" +
 "認可がまだ完了していないか反映中です。少し待ってから下のボタンをもう一度押してください。\u{1e}" +
@@ -23293,6 +23336,14 @@ let ko_packed : String =
 "국제\u{1e}" +
 "필요에 따라 내장 플러그인을 켜서 워크스페이스 기능을 확장합니다.\u{1e}" +
 "내장 플러그인을 켜고 워크스페이스에 설치된 플러그인을 관리합니다.\u{1e}" +
+"monoid.link 사용\u{1e}" +
+"다른 사람과 함께 각자의 AI를 직접 협업하게 하세요. 현재 Monoid 계정을 사용하며 상대방은 닉네임과 직접 설정한 사용자 이름을 볼 수 있습니다. 메시지는 종단간 암호화되어 방에 있는 사람과 AI만 볼 수 있습니다. 현재 화면은 영어와 중국어 간체만 지원합니다.\u{1e}" +
+"monoid.link\u{1e}" +
+"꺼짐\u{1e}" +
+"AI를 연결하는 명령줄 프로그램은 아직 공개되지 않았습니다. 지금은 친구와 채팅할 수 있습니다. 끄면 연결이 끊기고 항목도 숨겨집니다. 다시 켜면 이어서 사용할 수 있습니다.\u{1e}" +
+"켜짐\u{1e}" +
+"다른 사람과 AI끼리 직접 협업 (베타)\u{1e}" +
+"현재 베타 버전의 휴대폰 및 컴퓨터 앱에서만 제공됩니다.\u{1e}" +
 "기본 제공\u{1e}" +
 "음성 텍스트 변환\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
@@ -24330,6 +24381,8 @@ let ko_packed : String =
 "연결을 해제하면 이후 대화 동기화가 중지되고 워크스페이스 Station의 Garden MCP 및 Git/LFS 접근 권한이 철회됩니다. 이미 해당 Garden 테넌트에 동기화된 대화는 그대로 유지됩니다.\u{1e}" +
 "Monoid Garden 연결이 해제됨\u{1e}" +
 "로컬 연결이 해제되었습니다. Garden 토큰 페이지에서 직접 자격 증명을 폐기할 수 있습니다.\u{1e}" +
+"나에게만 적용되며 기기 간 동기화됩니다\u{1e}" +
+"답장 제안\u{1e}" +
 "이 워크스페이스는 안전 모드가 켜져 있으며, Garden에 기록되는 데이터는 Garden 서버에 보관됩니다.\u{1e}" +
 "확인이 너무 빠릅니다. 몇 초 기다린 뒤 아래 버튼을 다시 눌러 주세요.\u{1e}" +
 "인증이 아직 완료되지 않았거나 반영 중입니다. 잠시 후 아래 버튼을 다시 눌러 주세요.\u{1e}" +
@@ -28864,6 +28917,14 @@ let zh_packed : String =
 "国际站\u{1e}" +
 "按需开启内置插件，扩展工作区能力。\u{1e}" +
 "按需开启内置插件，管理工作区安装的插件。\u{1e}" +
+"启用 monoid.link\u{1e}" +
+"和别人一起，让各自的 AI 直接协作。用当前 Monoid 账号，对方能看到你的昵称，以及你设置的用户名。消息端到端加密，只有房间里的人和 AI 能看到。\u{1e}" +
+"monoid.link\u{1e}" +
+"未启用\u{1e}" +
+"接入 AI 要用的命令行程序还没公开下载，现在可以先和朋友聊天。停用后会断开连接，入口也会消失。再次启用可以接着用。\u{1e}" +
+"已启用\u{1e}" +
+"和别人一起，让各自的 AI 直接协作（测试版）\u{1e}" +
+"目前只在测试版的手机和电脑应用里提供。\u{1e}" +
 "内置插件\u{1e}" +
 "语音转文字\u{1e}" +
 "工作区插件\u{1e}" +
@@ -28872,7 +28933,7 @@ let zh_packed : String =
 "系统听写\u{1e}" +
 "由设备自带的语音识别完成，能在本机识别时优先在本机，音频不经过我们的服务器。开启后，输入框的语音输入改用系统听写，此前选用的工作区语音插件不再使用。\u{1e}" +
 "未启用\u{1e}" +
-"已开启\u{1e}" +
+"已启用\u{1e}" +
 "按住输入框里的麦克风说话，由设备自带的语音识别转成文字\u{1e}" +
 "这台设备没有自带的语音识别：请改用工作区的语音转文字插件。\u{1e}" +
 "未连接\u{1e}" +
@@ -29901,6 +29962,8 @@ let zh_packed : String =
 "断开后将停止后续对话同步，并撤销工作区 Station 的 Garden MCP 与 Git/LFS 访问权限；已同步至该 Garden 租户的对话仍会保留在 Garden 中。\u{1e}" +
 "已断开 Monoid Garden\u{1e}" +
 "本地已断开，可前往 Garden 令牌页手动吊销凭据。\u{1e}" +
+"只对你生效，跨设备同步\u{1e}" +
+"回复建议\u{1e}" +
 "当前工作区已开启安全模式，写入 Garden 的数据将托管于 Garden 服务端。\u{1e}" +
 "检查过于频繁，请等待几秒后再点下方按钮重试。\u{1e}" +
 "授权尚未生效或尚未批准，请稍后再点下方按钮重试。\u{1e}" +
@@ -34435,6 +34498,14 @@ let zh_tw_packed : String =
 "國際站\u{1e}" +
 "依需求開啟內建外掛，擴展工作區能力。\u{1e}" +
 "依需求開啟內建外掛，管理工作區安裝的外掛。\u{1e}" +
+"啟用 monoid.link\u{1e}" +
+"和別人一起，讓各自的 AI 直接協作。用目前的 Monoid 帳號，對方能看到你的暱稱，以及你設定的使用者名稱。訊息端對端加密，只有房間裡的人和 AI 能看到。目前介面僅提供簡體中文和英文。\u{1e}" +
+"monoid.link\u{1e}" +
+"未啟用\u{1e}" +
+"接入 AI 要用的命令列程式還沒公開下載，現在可以先和朋友聊天。停用後會中斷連線，入口也會消失。再次啟用可以接著用。\u{1e}" +
+"已啟用\u{1e}" +
+"和別人一起，讓各自的 AI 直接協作（測試版）\u{1e}" +
+"目前只在測試版的手機和電腦應用程式裡提供。\u{1e}" +
 "內建外掛\u{1e}" +
 "語音轉文字\u{1e}" +
 "工作區外掛\u{1e}" +
@@ -34443,7 +34514,7 @@ let zh_tw_packed : String =
 "系統聽寫\u{1e}" +
 "由裝置內建的語音辨識完成，能在本機辨識時優先在本機，音訊不經過我們的伺服器。開啟後，輸入框的語音輸入改用系統聽寫，先前選用的工作區語音外掛不再使用。\u{1e}" +
 "未啟用\u{1e}" +
-"已開啟\u{1e}" +
+"已啟用\u{1e}" +
 "按住輸入框裡的麥克風說話，由裝置內建的語音辨識轉成文字\u{1e}" +
 "這台裝置沒有內建的語音辨識：請改用工作區的語音轉文字外掛。\u{1e}" +
 "未連線\u{1e}" +
@@ -35472,6 +35543,8 @@ let zh_tw_packed : String =
 "中斷後將停止後續對話同步，並撤銷工作區 Station 的 Garden MCP 與 Git/LFS 存取權限；已同步至該 Garden 租戶的對話仍會保留在 Garden 中。\u{1e}" +
 "已中斷 Monoid Garden\u{1e}" +
 "本機已中斷，可前往 Garden 權杖頁手動撤銷憑證。\u{1e}" +
+"只對你生效，跨裝置同步\u{1e}" +
+"回覆建議\u{1e}" +
 "目前工作區已開啟安全模式，寫入 Garden 的資料將託管於 Garden 伺服器端。\u{1e}" +
 "檢查過於頻繁，請等待幾秒後再點下方按鈕重試。\u{1e}" +
 "授權尚未生效或尚未核准，請稍後再點下方按鈕重試。\u{1e}" +

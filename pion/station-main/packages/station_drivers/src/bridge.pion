@@ -549,16 +549,6 @@ pub fn encode_cursor_steer(seq : Int, text : String) -> String {
   ) + "\n"
 }
 
-/// Cursor `cancel` frame (`cursor.ts:265`).
-pub fn encode_cursor_cancel(seq : Int) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("id", base_codec::json_str("cancel:" + seq.to_string())),
-      ("op", base_codec::json_str("cancel")),
-    ]),
-  ) + "\n"
-}
-
 /// Copilot `compact` frame (`copilot.ts:349`).
 pub fn encode_copilot_compact(req_id : String) -> String {
   base_codec::json_stringify(
@@ -624,16 +614,6 @@ pub fn encode_pi_steer(seq : Int, text : String) -> String {
       ("id", base_codec::json_str("steer:" + seq.to_string())),
       ("type", base_codec::json_str("steer")),
       ("message", base_codec::json_str(text)),
-    ]),
-  ) + "\n"
-}
-
-/// Pi `abort` cancel frame (`pi.ts:264`).
-pub fn encode_pi_cancel(seq : Int) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("id", base_codec::json_str("abort:" + seq.to_string())),
-      ("type", base_codec::json_str("abort")),
     ]),
   ) + "\n"
 }

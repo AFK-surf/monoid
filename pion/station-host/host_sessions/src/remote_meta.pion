@@ -752,26 +752,3 @@ fn remote_meta_enqueue_lookup(
     false
   }
 }
-
-/// Warms remote `userEmail` off-actor on `WaitPool` when an inbound event arrives on a remote connect
-/// (consumed by `session_person` for `slack:<connect>:<user>` starter resolution; honors `STARTER_EMAIL_MISS_TTL_MS`
-/// on `Ok(null)` while never negatively caching `PeerGone`).
-fn remote_meta_warm_inbound(
-  stop : host_runtime::CancelToken,
-  data : String,
-  ws : String,
-  connect : String,
-  author : String,
-  box : host_runtime::Mailbox[Request],
-  now_ms : Int64 = host_shim::wall_ms(),
-) -> Unit {
-  if data == "" || ws == "" || connect == "" || !remote_meta_is_known_route(data, connect) { return }
-  if author != "" && !author.contains("@") && !remote_email_miss_active(connect, author, now_ms) {
-    let _ = remote_meta_enqueue_lookup(stop, data, ws, connect, "userEmail", author, box)
-  }
-}
-
-/// Reads the `userEmail` kept (remote or local connect) for a platform-started session (`slack:<connect>:<user>`). Zero I/O on actor thread.
-fn remote_meta_starter_email_cached(created_by : String) -> Option[String] {
-  station_store::platform_starter_email(created_by)
-}

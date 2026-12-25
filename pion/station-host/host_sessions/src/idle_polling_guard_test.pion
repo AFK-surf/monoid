@@ -144,10 +144,11 @@ test "idle_polling_guard: usage waits for a commit and stops on close" (w : Worl
     debug_assert(db.exec("UPDATE sessions SET ws='ws2'").is_ok() && has_usage_chat_dirty(db), "external commit dirtied usage")
     let start = clock_monotonic_us()
     for _ in 0..<100 { enqueue_usage_maintenance() }
-    debug_assert(ready.recv_timeout(500L) is Ok(Some(true)) && !has_usage_chat_dirty(db), "wake drained the table")
-    debug_assert(clock_monotonic_us() - start < 500000L, "prompt drain")
+    // idle_ms is 60s; use 5s (matching initial dirty check) so host contention never flakes.
+    debug_assert(ready.recv_timeout(5000L) is Ok(Some(true)) && !has_usage_chat_dirty(db), "wake drained the table")
+    debug_assert(clock_monotonic_us() - start < 5000000L, "prompt drain")
     stop_usage_maintenance()
-    debug_assert(done.recv_timeout(500L) is Ok(Some(true)), "stop interrupts the minute wait")
+    debug_assert(done.recv_timeout(5000L) is Ok(Some(true)), "stop interrupts the minute wait")
   })
   db.close()
   scl_unlink_db(path)

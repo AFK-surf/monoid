@@ -88,6 +88,7 @@ fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : Copies
     sent: SentMinutes::new(),
     not_lan: Map::new(),
     not_lan_tries: Map::new(),
+    not_lan_probing: Map::new(),
   }
 }
 
@@ -867,8 +868,13 @@ test "b2(F-13): hand_out_of refusal and lan_went/not_lan_over refresh overview s
   }
   c.not_lan_over(3000L)
   match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
-    Some(Arr(ks)) => debug_assert(ks.length() == 1 && jstr(ks[0], "station") == peer, "not_lan_over restores peer in keepers")
+    Some(Arr(ks)) => debug_assert(ks.length() == 0, "not_lan_over does not speculatively promote peer into keepers")
     _ => panic("expected keepers after not_lan_over")
+  }
+  c.lan_went(peer)
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) => debug_assert(ks.length() == 1 && jstr(ks[0], "station") == peer, "lan_went restores peer in keepers after probe")
+    _ => panic("expected keepers after lan_went")
   }
 
   handle.stop()

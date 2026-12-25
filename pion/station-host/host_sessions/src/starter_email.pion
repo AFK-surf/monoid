@@ -31,17 +31,6 @@ fn platform_starter(created_by : String) -> Option[(String, String)] {
   station_store::parse_platform_starter(created_by)
 }
 
-// The email the platform said of session `created_by`'s starter, as kept here (never asked from here).
-fn known_starter_email(created_by : String) -> Option[String] {
-  match platform_starter(created_by) {
-    Some((connect, user)) => match remote_meta_cache_get(connect, "userEmail", user) {
-      Some(e) if e.trim() != "" => Some(station_common::ascii_lower(e.trim()))
-      _ => None
-    }
-    None => None
-  }
-}
-
 struct StarterEmailJob {
   data : String
   ws : String

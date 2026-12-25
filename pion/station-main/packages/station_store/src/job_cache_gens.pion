@@ -85,11 +85,6 @@ pub fn note_jobs_deleted() -> Unit {
   JOBS_DELETED_LOG.with_lock(fn(l : JobCacheLog) -> Unit { JOBS_DELETED_GEN.store(l.wipe()) })
 }
 
-/// Said after the row of `jobs` with this id is deleted (prune).
-pub fn note_jobs_deleted_id(id : String) -> Unit {
-  note_jobs_deleted_ids([id])
-}
-
 /// Said after the rows of `jobs` with these ids are deleted (prune, a person removing ended jobs, a chat deleted).
 /// More than the log holds is said as a wipe at once, not pushed through the ring.
 pub fn note_jobs_deleted_ids(ids : Array[String]) -> Unit {
@@ -129,11 +124,6 @@ pub fn jobs_deleted_gen() -> Int {
 /// The generation now and the ids of `jobs` deleted after `since_gen`; None when some may not be named (drop all).
 pub fn jobs_deleted_since(since_gen : Int) -> Option[(Int, ImmArray[String])] {
   JOBS_DELETED_LOG.with_lock(fn(l : JobCacheLog) -> Option[(Int, ImmArray[String])] { l.since(since_gen) })
-}
-
-/// Said after rows of `job_notices` of jobs not at hand change: every cache drops all notices it kept.
-pub fn note_job_notices_changed() -> Unit {
-  JOB_NOTICES_LOG.with_lock(fn(l : JobCacheLog) -> Unit { JOB_NOTICES_GEN.store(l.wipe()) })
 }
 
 /// Said after a row of `job_notices` of this job is added (`add_job_notice_in_tx`).

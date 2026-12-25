@@ -75,10 +75,6 @@ fn UserBrowserScreens::sleep_all_changed(self : UserBrowserScreens) -> Bool {
   changed
 }
 
-fn UserBrowserScreens::sleep_all(self : UserBrowserScreens) -> Unit {
-  let _ = self.sleep_all_changed()
-}
-
 fn UserBrowserScreens::save(self : UserBrowserScreens, data : String) -> Result[Unit,String] {
   let rows : Array[base_codec::Json] = []
   self.tabs.with_lock(fn(records) {

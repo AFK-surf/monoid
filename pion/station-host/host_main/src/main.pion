@@ -399,20 +399,7 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
               scope(w, fn(log_scope : Scope) -> Unit {
                 let log_export = host_upkeep::LogExportHandle::start(w, log_scope, data, ver, home, role)
                 host_upkeep::set_station_log(Some(log_export))
-                let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
-                  let pairs = match fields {
-                    base_codec::Json::Obj(kvs) => kvs
-                    _ => []
-                  }
-                  host_upkeep::station_log_emit(w, host_upkeep::log_level_from_str(level), "launcher", kind, pairs)
-                })
-                let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
-                  let pairs = match fields {
-                    base_codec::Json::Obj(kvs) => kvs
-                    _ => []
-                  }
-                  host_upkeep::station_log_error(w, "station", "previous process ended with fatal error", pairs)
-                })
+                say_what_was_left(log_export, data, clock_now_ms(w))
                 let path = dir + "/status.sock"
                 let status = host_status_listener(path.as_cstr())
                 hold.status = status

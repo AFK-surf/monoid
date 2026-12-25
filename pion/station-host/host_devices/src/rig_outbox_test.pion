@@ -334,7 +334,7 @@ fn sign_test_rig_grant(
     ("exp", base_codec::json_int64(exp)),
   ])
   let msg = match rig_signed_bytes("grant", body) { Ok(b) => b; Err(e) => panic("rig_signed_bytes: " + e) }
-  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
+  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
   let sg = base_codec::json_obj([
     ("body", body),
     ("sig", base_codec::json_obj([("key", base_codec::json_str(key_id)), ("sig", base_codec::json_str(sig))])),

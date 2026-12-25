@@ -111,24 +111,15 @@ fn ikbn_tally(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, Int, In
   let mut prefw = 0
   for i in from..<s.ran.length() {
     steps += s.ran_steps[i]
-    if s.ran[i].starts_with("INSERT INTO workspace_pref (") { prefw += 1 }
+    if s.ran[i].starts_with("INSERT INTO inbox_item ") { prefw += 1 }
   }
   (s.ran.length() - from, steps, prefw, ikbn_commits(s, from))
 }
 
 /// The record kept with no station owed (every one carried), outside what is measured.
 fn ikbn_owe_none(core : ClientCore) -> Unit {
-  match store::get_workspace_pref(core.db, OPS_WS, "inboxState") {
-    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-        let next : Array[(String, base_codec::Json)] = []
-        for f in fs {
-          next.push(if f.0 == "owed" { ("owed", base_codec::json_arr([])) } else { f })
-        }
-        let _ = store::put_workspace_pref(core.db, OPS_WS, "inboxState", base_codec::json_stringify(base_codec::json_obj(next)))
-      }
-      _ => panic("inbox_keep_bench: record")
-    }
+  match core.inbox_record(OPS_WS, "u-alice") {
+    Ok(h) if h.state is Some(_) => irk_put(core.db, OPS_WS, irk_doc_of("u-alice", InboxHeld::{ ..h, owed: [] }))
     _ => panic("inbox_keep_bench: no record")
   }
 }

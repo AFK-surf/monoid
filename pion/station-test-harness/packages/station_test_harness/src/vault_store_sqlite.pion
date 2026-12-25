@@ -5,6 +5,7 @@ import "station_vault"
 // transactional `forget_vault`, and `EXPLAIN QUERY PLAN` (0 `TEMP B-TREE`) against `:memory:`.
 
 import "base_codec"
+import "builders_vault"
 import "form"
 import "sql_db"
 
@@ -88,9 +89,9 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
   let mut steps = 0
   let mut done = false
   while !done && steps < 10 {
-    done = match store.backfill_vault_members(ws, limit=16) {
+    done = match builders_vault::backfill_vault_members(db, base_codec::json_str(ws), limit=16) {
       Ok(b) => b
-      Err(e) => return Err("backfill_vault_members failed: " + e)
+      Err(_) => return Err("backfill_vault_members failed")
     }
     steps = steps + 1
   }

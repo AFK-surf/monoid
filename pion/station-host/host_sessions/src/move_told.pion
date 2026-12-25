@@ -94,7 +94,7 @@ fn MoveHandle::heard_told(self : MoveHandle, req : host_mesh::PeerRequest) -> Un
 // with, or a failure as `stop` is cancelled or this part stops (the step goes on there); asked again as it is told nothing
 // for TOLD_SILENT_MS (`step_waited`). `file` asks it instead where the request goes with a file's bytes, sent whole again
 // with each ask.
-fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), file~ : Option[(host_runtime::CancelToken) -> Result[base_codec::Json,(String, Bool)]] = None) -> Result[base_codec::Json,String] {
+fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), file~ : Option[(host_mesh::PlaneInbox, host_runtime::CancelToken) -> Result[base_codec::Json,(String, Bool)]] = None, silent_ms~ : Int64 = TOLD_SILENT_MS) -> Result[base_codec::Json,String] {
   let ch : Channel[String] = Channel::new(16)
   let at = step_at(peer,told)
   self.waiting.with_lock(fn(m) {
@@ -102,12 +102,15 @@ fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : ho
   })
   let forget = fn() -> Unit { self.waiting.with_lock(fn(m) { let _ = m.remove(at) }) }
   let stop = host_runtime::CancelToken::any(stop,self.stop_token)
+  let asks = StepPlane::of(plane)
   let r = step_waited(ch,stop,told,move_words(lang,"station.move.why.stopping",[]),fn() -> Result[base_codec::Json,(String, Bool)] {
-    match file {
-      Some(send) => send(stop)
-      None => ask_station_said(lang,plane,ws,peer,request,stop=stop)
-    }
-  })
+    asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json,(String, Bool)] {
+      match file {
+        Some(send) => send(plane,stop)
+        None => ask_station_said(lang,plane,ws,peer,request,stop=stop)
+      }
+    })
+  },silent_ms=silent_ms)
   forget()
   r
 }

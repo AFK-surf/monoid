@@ -19,16 +19,16 @@ fn member_overview_projection(viewer : host_mesh::Viewer, lang : String) -> Stri
 
 // Two streams may share a document but disagree on the baseline after a reconnect. `view` is what the document is made
 // for (`member_overview_projection`): the document itself, long as it is, is not looked up by.
-fn OverviewCompare::change(self : OverviewCompare, view : String, before : String, after : String) -> OverviewChange {
+fn OverviewCompare::change(self : OverviewCompare, view : String, before : OverviewDoc, after : OverviewDoc) -> OverviewChange {
   let previous = match self.views.get(view) {
     Some(entries) => entries
     None => {
-      let entries : Array[(String, OverviewChange)] = []
+      let entries : Array[(OverviewDoc, OverviewChange)] = []
       self.views.set(view, entries)
       entries
     }
   }
-  for entry in previous { if entry.0 == before { return entry.1 } }
+  for entry in previous { if entry.0.same(before) { return entry.1 } }
   let change = self.compare(before, after)
   previous.push((before, change))
   change
@@ -356,12 +356,19 @@ fn batch_model_facts(data : String, profiles : Array[base_codec::Json], key : St
   (makers, caps)
 }
 
-// The accounts of `key` as they are written, once for every viewer shown the same.
-fn OverviewBatch::table_of(self : OverviewBatch, key : String, profiles : Array[base_codec::Json]) -> String {
-  match self.tables.get(key) { Some(text) => return text; None => () }
-  let text = base_codec::json_stringify(base_codec::json_arr(profiles))
-  self.tables.set(key, text)
-  text
+// Field `name` of the view being made, written once for every viewer of the same `accounts` (`profiles_key`). Only a field
+// that key decides alone may be written here, each by name in `build_overview_fields`: any other is each viewer's own.
+fn OverviewBatch::write_shared(self : OverviewBatch, accounts : String, name : String, value : base_codec::Json) -> Unit {
+  let key = name + "\u{0}" + accounts
+  let text = match self.texts.get(key) {
+    Some(text) => text
+    None => {
+      let text = base_codec::json_stringify(value)
+      self.texts.set(key, text)
+      text
+    }
+  }
+  self.written.set(name, text)
 }
 
 // The copies depend on the workspace and on whether the viewer manages it, never on who they are.

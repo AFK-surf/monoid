@@ -1,6 +1,7 @@
 // Workspace, account, preset and settings view topics.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -1287,7 +1288,7 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
   // (what is kept of every station's pace that none is held of yet, read at once: `pace_preload`)
   let raw = self.pace_preload_overview(ws_scope, stations)
   let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said, raw=Some(raw))
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ProfilesOverview(pools)))
 }
 
 /// The stations the accounts' members name, each once, in the order they name them.
@@ -1319,7 +1320,7 @@ fn ClientCore::evaluate_model_cache_topic(self : ClientCore, id : Int64, topic :
   let stations = self.model_cache_stations(scope_ws)
   let raw = self.pace_preload_cache(scope_ws, stations)
   let rows = present::model_caches(stations, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.rt.now(), span, self.lang, raw=Some(raw))
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ModelCacheView", rows), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ModelCache(rows)))
 }
 
 /// The stations of a scope up now (`#stationsOr`'s, `online`), their addresses.

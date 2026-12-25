@@ -3473,7 +3473,9 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         }
         let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") }, corner=inner)
         sf::tip_node(tips, tile, fn() { if settings::text(v(), "error") != "" { settings::text(v(), "error") } else { name() } }) |> ignore
-        composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile)
+        composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile, look=fn() {
+          sfbase::SentLook::{ corner: inner(), from_start: file_kind(name()) != "video" && tile_start_crop(picture()) is Some(_), mark: "", inside: [] }
+        })
         // (the end of the preview's flight that stays, by the viewer's id of what it opens: drawn nowhere while the
         // viewer shows it, its picture flown from here and back here, View::shared's `stays`, as a message's
         // thumbnail is (message_media_node))
@@ -3500,6 +3502,8 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         // (as wide as a file's card, or the composer where it is narrower)
         at.width(.By(fn() { Some(sf::dmin(sf::file_card_w, stand.at(stand.composer_w))) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
         let card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+        // (its mark, its name and what it says under it, the last made of each: where they stand in it as it is sent)
+        let inside : Array[(sf::FileCardPart, view::View)] = []
         let as_ = fn() { waiting_as(v()) }
         let ref_ = fn() { settings::field(v(), "ref") }
         let error = fn() { settings::text(v(), "error") }
@@ -3556,9 +3560,27 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             WaitingAs::Pasted => waiting_meta(v())
             .AnyFile => name()
           }
-        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
+        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, part_made=fn(part, made) {
+          match collections::arr_search_by(inside, fn(p) { p.0 == part }) {
+            Some(i) => inside[i] = (part, made)
+            Option::None => inside.push((part, made))
+          }
+        }, loc="src/sfpages/composer_node.pion@stillfail"),)
         match card.v {
-          Some(c) => composer_sent_parts_kept(composer_node_key(c, w.key) + "\u{1}" + id, c)
+          Some(c) =>
+          composer_sent_parts_kept(composer_node_key(c, w.key) + "\u{1}" + id, c, look=fn() {
+            let (cx, cy, _, _) = c.rect()
+            sfbase::SentLook::{
+              corner: inner(),
+              from_start: false,
+              mark: if settings::field(ref_(), "dir") is Some(codec::Json::True) { "folder" } else { sf::file_mark(name()) },
+              inside: collections::arr_filter_map(inside, fn(p) {
+                guard p.1.alive() else { return Option::None }
+                let (x, y, pw, ph) = p.1.rect()
+                Some((p.0, (x - cx, y - cy, pw, ph)))
+              }),
+            }
+          })
           Option::None => ()
         }
       }, remove, loc="src/sfpages/composer_node.pion@stillfail")
@@ -3835,13 +3857,20 @@ fn sent_quote_id(card_key : String, sent : Int) -> String {
 // moved to 00_init_order.pion: composer_sent_parts
 
 ///|
-/// Node `v` kept as `key`'s among composer_sent_parts while it is made.
-fn composer_sent_parts_kept(key : String, v : view::View) -> Unit {
+/// Node `v` kept as `key`'s among composer_sent_parts while it is made; `look`: how it looks, asked as it is sent.
+fn composer_sent_parts_kept(key : String, v : view::View, look? : () -> sfbase::SentLook) -> Unit {
   composer_sent_parts.set(key, v)
+  match look {
+    Some(f) => composer_sent_looks.set(key, f)
+    Option::None => ()
+  }
   v.owns(fn() {
     match collections::ordered_map_get_mapkey(composer_sent_parts, key) {
       // (the same node of the same tree alone: a node of another window's tree may carry the same id)
-      Some(k) if k.tree_id() == v.tree_id() && k.id() == v.id() => composer_sent_parts.remove(key)
+      Some(k) if k.tree_id() == v.tree_id() && k.id() == v.id() => {
+        composer_sent_parts.remove(key)
+        composer_sent_looks.remove(key)
+      }
       _ => ()
     }
   })
@@ -3955,6 +3984,14 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     // (each of its files from its tile there, as the old composer's: its picture's or its card's, by what its row keys
     // it by (flying_key); each quote's own picture from its square in its card)
     let parts : Array[(String, (Double, Double, Double, Double))] = []
+    // (and, in Comma's look, how each looked there: its row's sets out just as it was)
+    let looks : Array[(String, sfbase::SentLook)] = []
+    let look_noted = fn(key : String, id : String) {
+      match collections::ordered_map_get_mapkey(composer_sent_looks, box_key + "\u{1}" + id) {
+        Some(f) if comma => looks.push((key, signals::untracked(f)))
+        _ => ()
+      }
+    }
     let going_now = signals::untracked(fn() { going_files(w) })
     let going = collections::arr_map(going_now, fn(f) { settings::text(Some(f), "id") })
     for f in signals::untracked(fn() { w.files.get() }) {
@@ -3963,7 +4000,10 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
       let pictured = waiting_picture(src, w, v) is Some(_)
       let key = flying_key(v, going.contains(id), pictured)
       match composer_sent_part_at(box_key + "\u{1}" + id, keep_bottom=!pictured) {
-        Some(at) if key != "" => parts.push((key, at))
+        Some(at) if key != "" => {
+          parts.push((key, at))
+          look_noted(key, id)
+        }
         _ => ()
       }
     }
@@ -3979,7 +4019,11 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
           continue
         }
         match composer_sent_part_at(box_key + "\u{1}" + settings::text(v, "id"), keep_bottom=true) {
-          Some(at) => parts.push(("up:" + up_i.to_string() + "\u{1}" + name, at))
+          Some(at) => {
+            let key = "up:" + up_i.to_string() + "\u{1}" + name
+            parts.push((key, at))
+            look_noted(key, settings::text(v, "id"))
+          }
           Option::None => ()
         }
         up_i = up_i + 1
@@ -4003,7 +4047,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
         _ => ()
       }
     }
-    Some(sfbase::SentFrom::{ words: words, words_room: words_room, quote_ids: quote_ids, parts: parts, delay: 0.0 })
+    Some(sfbase::SentFrom::{ words: words, words_room: words_room, quote_ids: quote_ids, parts: parts, delay: 0.0, looks: looks })
   }
 }
 

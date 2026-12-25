@@ -206,18 +206,8 @@ pub fn job_scope_nul_workspaces_sql() -> String {
   "SELECT session, instr(session, char(0)) AS nul FROM session_list_rows\n  WHERE kind = 1 AND ws >= (?1 || char(0)) AND ws < (?1 || char(1)) ORDER BY ws, archived, connect, session LIMIT ?2"
 }
 
-pub fn search_job_batch_first_sql() -> String {
-  job_scan([], true).sql
-}
-
 pub fn search_job_batch_next_sql() -> String {
   job_scan([], false).sql
-}
-
-pub fn search_job_session_first_sql(end_expr : String) -> String {
-  "SELECT session_key, CAST(session_key AS BLOB) AS bytes, typeof(session_key) AS storage FROM jobs INDEXED BY jobs_by_session\n              WHERE session_key <= " +
-  end_expr +
-  " ORDER BY session_key LIMIT 1"
 }
 
 pub fn search_job_session_next_sql(after_expr : String, end_expr : String) -> String {

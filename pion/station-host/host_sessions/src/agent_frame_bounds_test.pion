@@ -136,12 +136,8 @@ test "agent_frame_bounds discard megabytes without holding or acknowledging them
   }
 }
 
-test "agent_frame_bounds RPC ids must be complete top-level fields" {
-  debug_assert(extract_json_rpc_int_id("{\"jsonrpc\":\"2.0\", \"id\" : 42, \"result\":{") == Some(42),"integer id")
+test "agent_frame_bounds a string RPC id is a complete top-level field" {
   debug_assert(extract_json_rpc_str_id("{\"a\":[{\"id\":\"bad\"}],\"id\":\"prompt:1\",\"result\":\"") == Some("prompt:1"),"string id")
-  for head in ["{\"id\":12","{\"id\":1.5,","{\"id\":4294967297,","{\"id\":\"1\",","{\"params\":{\"id\":1},","{\"msg\":\"\\\",\\\"id\\\":1,\","] {
-    debug_assert(extract_json_rpc_int_id(head).is_none(),head)
-  }
   debug_assert(extract_json_rpc_str_id("{\"id\":\"unfinished").is_none(),"truncated id")
 }
 

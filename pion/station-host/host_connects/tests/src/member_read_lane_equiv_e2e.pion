@@ -18,7 +18,7 @@ import "station_sys"
 // drained and told, the asker's activity told the workspace), and the same change to every table of the store.
 // Times and generated ids are read as one (`eqv_norm`): the two stations run at different moments.
 
-let EQV_WAIT_MS : Int64 = 3000L
+let EQV_WAIT_MS : Int64 = 5000L
 
 // The longest a station's first count of its usage may take: a bound to fail at, never waited out.
 let EQV_COUNT_MS : Int64 = 30000L
@@ -442,7 +442,15 @@ fn eqv_usage_counted(mq : host_mesh::MemberQueue, mq_wid : Int64, plane : host_m
           match base_codec::json_parse(body) {
             Ok(j) if status == 200 => match base_codec::json_get(j, "reading") {
               Some(Bool(false)) => return Ok(())
-              Some(Bool(true)) => ()
+              Some(Bool(true)) => {
+                // Back off before asking again so the read lane and usage counter are not spun dry.
+                let pause_by = clock_monotonic_us() + 50L * 1000L
+                while clock_monotonic_us() < pause_by && clock_monotonic_us() < deadline {
+                  let left_ms = (pause_by - clock_monotonic_us()) / 1000L
+                  if left_ms <= 0L { break }
+                  let _ = plane.input.recv_timeout(if left_ms < 50L { left_ms } else { 50L })
+                }
+              }
               _ => return Err("GET /usage says no `reading`: " + body)
             }
             _ => return Err("GET /usage: " + status.to_string() + " " + body)

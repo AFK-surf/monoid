@@ -189,6 +189,11 @@ pub fn post_cloud_logs_with(
     Some(base_codec::Json::Str(s)) if s != "" => s
     _ => return LogSendResult::Retryable("cloud origin missing")
   }
+  // (the cloud checks the signature over the origin it is asked at)
+  let to = match spec.provider {
+    station_cloud::Provider::Stillfail => station_cloud::telemetry_origin(origin)
+    _ => strip_trailing_slashes(origin)
+  }
   let secret_raw = match station_sys::read_file_strict(data + "/mesh/secret.key") {
     Ok(b) => b
     Err(_) => return LogSendResult::Retryable("secret.key not found")
@@ -199,7 +204,7 @@ pub fn post_cloud_logs_with(
   }
   let ts = now_ms / 1000L
   let prefix = if tele.prefixes.length() > 0 { tele.prefixes[0] } else { "stillfail" }
-  let hdrs = match station_cloud::signed_post_headers(origin, station, prefix + "-station-telemetry-v1", body, ts, key) {
+  let hdrs = match station_cloud::signed_post_headers(to, station, prefix + "-station-telemetry-v1", body, ts, key) {
     Ok(h) => h
     Err(e) => return LogSendResult::Retryable(e)
   }
@@ -207,7 +212,7 @@ pub fn post_cloud_logs_with(
   for kv in hdrs {
     sb.write_string(kv.0 + ": " + kv.1 + "\n")
   }
-  let url = strip_trailing_slashes(origin) + logs_path
+  let url = to + logs_path
   match send(url, sb.to_string(), body) {
     Ok(status) if status >= 200 && status < 300 => LogSendResult::Sent
     Ok(status) if status >= 400 && status < 500 && status != 429 => {
@@ -379,7 +384,7 @@ pub fn drain_handle_with(
     })
     if batch.length() == 0 {
       // Then what earlier processes could not send; never in a stop's own budget.
-      return mono_deadline_ms > 0L || h.resend_unsent(now_ms, send)
+      return mono_deadline_ms > 0L || h.resend_unsent(station, now_ms, send)
     }
 
     let now = now_ms()

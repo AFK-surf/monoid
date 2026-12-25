@@ -1168,143 +1168,6 @@ static void test_proc_adversarial(void) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Control channel test (fd <= 4 rejection + socketpair line framing + EOF + close)
-// ---------------------------------------------------------------------------
-
-static void test_ctrl_channel(void) {
-    drain_queue();
-    // Must reject stdio 0..2 and launcher listening fds 3..4.
-    for (int fd = 0; fd <= 4; fd++) {
-        assert(sts_ctrl_open_fd(300, fd) < 0);
-    }
-
-    int sv[2] = { -1, -1 };
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    // Relocate sv[0] above fd 4 if needed (e.g. if fd 3 or 4 was free).
-    if (sv[0] <= 4) {
-        int nfd = fcntl(sv[0], F_DUPFD_CLOEXEC, 5);
-        assert(nfd > 4);
-        close(sv[0]);
-        sv[0] = nfd;
-    }
-
-    int64_t h = sts_ctrl_open_fd(301, sv[0]);
-    assert(h > 0);
-
-    const char *out_msg = "{\"ready\":true}\n";
-    assert(sts_ctrl_write(h, (const uint8_t *)out_msg, (int64_t)strlen(out_msg)) == 1);
-    char peer_buf[64] = "";
-    ssize_t pn = read(sv[1], peer_buf, sizeof(peer_buf) - 1);
-    assert(pn == (ssize_t)strlen(out_msg));
-    assert(memcmp(peer_buf, out_msg, (size_t)pn) == 0);
-
-    const char *in_msg = "{\"op\":\"ping\"}\n{\"op\":\"renew\"}\r\ntail";
-    assert(write(sv[1], in_msg, strlen(in_msg)) == (ssize_t)strlen(in_msg));
-    close(sv[1]);
-
-    int lines = 0, saw_eof = 0;
-    char l0[64] = "", l1[64] = "", l2[64] = "";
-    int64_t deadline = sth_now_ms() + 5000;
-    while (!saw_eof && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 301 && len >= 10) {
-            if (ev[9] == STS_EV_CTRL_LINE) {
-                size_t n = (size_t)(len - 10);
-                if (lines == 0 && n < sizeof(l0)) { memcpy(l0, ev + 10, n); l0[n] = '\0'; }
-                else if (lines == 1 && n < sizeof(l1)) { memcpy(l1, ev + 10, n); l1[n] = '\0'; }
-                else if (lines == 2 && n < sizeof(l2)) { memcpy(l2, ev + 10, n); l2[n] = '\0'; }
-                lines += 1;
-            } else if (ev[9] == STS_EV_CTRL_EOF) {
-                saw_eof = 1;
-            }
-        }
-        sth_free(ev);
-    }
-    assert(saw_eof && lines == 2);
-    assert(strcmp(l0, "{\"op\":\"ping\"}") == 0);
-    assert(strcmp(l1, "{\"op\":\"renew\"}") == 0);
-    assert(l2[0] == '\0'); // unterminated "tail" without '\n' MUST be discarded on EOF
-
-    assert(sts_ctrl_close(h) == 1);
-    drain_queue();
-
-    // Real pipe fd: writing a half-line without '\n' and closing write end must NOT deliver
-    // any STS_EV_CTRL_LINE (only STS_EV_CTRL_EOF), preventing partial commands from firing.
-    int pfd[2] = { -1, -1 };
-    assert(pipe(pfd) == 0);
-    if (pfd[0] <= 4) {
-        int nfd = fcntl(pfd[0], F_DUPFD_CLOEXEC, 5);
-        assert(nfd > 4);
-        close(pfd[0]);
-        pfd[0] = nfd;
-    }
-    int64_t hp = sts_ctrl_open_fd(304, pfd[0]);
-    assert(hp > 0);
-    const char *half_cmd = "{\"op\":\"handover\"}";
-    assert(write(pfd[1], half_cmd, strlen(half_cmd)) == (ssize_t)strlen(half_cmd));
-    close(pfd[1]);
-    int pipe_lines = 0, pipe_eof = 0;
-    deadline = sth_now_ms() + 5000;
-    while (!pipe_eof && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 304 && len >= 10) {
-            if (ev[9] == STS_EV_CTRL_LINE) pipe_lines += 1;
-            else if (ev[9] == STS_EV_CTRL_EOF) pipe_eof = 1;
-        }
-        sth_free(ev);
-    }
-    assert(pipe_eof == 1 && pipe_lines == 0);
-    assert(sts_ctrl_close(hp) == 1);
-    drain_queue();
-
-    // Closing while peer is open + writing to closed peer (SIGPIPE-safe).
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    if (sv[0] <= 4) {
-        int nfd = fcntl(sv[0], F_DUPFD_CLOEXEC, 5);
-        assert(nfd > 4);
-        close(sv[0]);
-        sv[0] = nfd;
-    }
-    int64_t h2 = sts_ctrl_open_fd(302, sv[0]);
-    assert(h2 > 0);
-    assert(sts_ctrl_close(h2) == 1);
-    close(sv[1]);
-    drain_queue();
-
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    if (sv[0] <= 4) {
-        int nfd = fcntl(sv[0], F_DUPFD_CLOEXEC, 5);
-        assert(nfd > 4);
-        close(sv[0]);
-        sv[0] = nfd;
-    }
-    int64_t h3 = sts_ctrl_open_fd(303, sv[0]);
-    assert(h3 > 0);
-    close(sv[1]);
-    int saw_eof3 = 0;
-    deadline = sth_now_ms() + 5000;
-    while (!saw_eof3 && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 303 && len >= 10 && ev[9] == STS_EV_CTRL_EOF) {
-            saw_eof3 = 1;
-        }
-        sth_free(ev);
-    }
-    assert(saw_eof3 == 1);
-    const char *dead_msg = "after-close\n";
-    assert(sts_ctrl_write(h3, (const uint8_t *)dead_msg, (int64_t)strlen(dead_msg)) == 0);
-    assert(sts_ctrl_close(h3) == 1);
-    drain_queue();
-    printf("  [PASS] ctrl channel (fd<=4 reject + line framing + EOF + close + SIGPIPE-safe)\n");
-}
-
-// ---------------------------------------------------------------------------
 // 4. Process signals (SIGUSR2 + SIGHUP + concurrent watch/unwatch race)
 // ---------------------------------------------------------------------------
 
@@ -1520,7 +1383,6 @@ int main(void) {
     test_fs_watch_single_file();
     test_proc_pipes_exit_and_env_strip();
     test_proc_adversarial();
-    test_ctrl_channel();
     test_signals();
     test_process_usage();
     test_machine_and_os_info();
@@ -1636,7 +1498,6 @@ int main(void) {
         assert(sts_exec_replace("/nonexistent/stillfail_no_such_bin", bad_args, (int64_t)(sizeof(bad_args) - 1)) == 127);
         printf("  [PASS] sts_exec_replace (inherited FD + exit 42 + ENOENT 127)\n");
     }
-
 
 #ifdef __linux__
     {

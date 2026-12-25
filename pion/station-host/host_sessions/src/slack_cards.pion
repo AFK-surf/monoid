@@ -869,10 +869,6 @@ fn PendingSlackPress::new() -> PendingSlackPress {
   PendingSlackPress::{ items: Mutex::new([]), dropped: AtomicInt::new(0) }
 }
 
-fn PendingSlackPress::dropped_count(self : PendingSlackPress) -> Int {
-  self.dropped.load()
-}
-
 fn PendingSlackPress::len(self : PendingSlackPress) -> Int {
   self.items.with_lock(fn(q) { q.length() })
 }
@@ -1529,10 +1525,6 @@ fn slack_card_ended_opt(
       None => true
     }
   }
-}
-
-fn slack_card_ended(w : World, db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered, thread : Int64, n : Int64) -> Unit {
-  let _ = slack_card_ended_opt(Some(w), db, data, pool, answered, thread, n)
 }
 
 fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {

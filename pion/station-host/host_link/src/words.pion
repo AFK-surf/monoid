@@ -177,6 +177,8 @@ pub enum Answer {
   Refused
   Empty
   Long
+  /// Its `status` is not as it is asked for.
+  BadStatus
   Stopping
   Busy
 }
@@ -197,6 +199,7 @@ pub fn answer_words(lang : String, a : Answer) -> String {
     Refused => "station.link.send.refused"
     Empty => "station.link.send.empty"
     Long => "station.link.send.long"
+    BadStatus => "station.link.send.badStatus"
     Stopping => "station.link.stopping"
     Busy => "station.link.busy"
   })

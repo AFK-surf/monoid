@@ -689,7 +689,3 @@ fn health(
     probe,
   )
 }
-
-fn health_mesh(front : Bool, on_mesh : Bool, conflict : Bool) -> String {
-  ",\"front\":\"" + (if front { "ok" } else { "direct" }) + "\",\"frontAttached\":" + on_mesh.to_string() + ",\"meshReachable\":" + (on_mesh && !conflict).to_string() + ",\"relayConflict\":" + conflict.to_string()
-}

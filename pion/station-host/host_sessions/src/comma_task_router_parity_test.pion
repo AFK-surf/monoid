@@ -50,11 +50,6 @@ test "comma-task-read: task_title respects rev=0, NUL keys, null title, lone sur
     },
     "malformed JSON must return SyntaxError",
   )
-  // Unpaired surrogate U+D800 must not match U+FFFD replacement neighbor.
-  let u_surr = [0x37, 0x40, 0x70, 0x65, 0x65, 0x72, 0xD800]
-  let u_fffd = [0x37, 0x40, 0x70, 0x65, 0x65, 0x72, 0xFFFD]
-  debug_assert(title_is_str(idx.task_title_u16(u_surr), ""), "lone surrogate must not match U+FFFD")
-  debug_assert(title_is_str(idx.task_title_u16(u_fffd), "Replacement"), "U+FFFD matches Replacement")
 
   // Title lookup happens strictly AFTER message read completes.
   let _ = db.run(

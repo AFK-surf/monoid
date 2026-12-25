@@ -1,44 +1,8 @@
 import "json"
 
-extern "C" fn host_admin_http(url : Ptr, bearer : Ptr, payload : Ptr, length : Ptr) -> Ptr
-
-struct Admin {
-  origin : String
-  bearer : String
-  flags : Map[String, String]
-  args : Array[String]
-  now : Int64
-}
-
 fn field_value(j : json::JsonValue, key : String) -> json::JsonValue {
   json::obj_get(j,key).unwrap_or(json::JsonValue::JNull)
 }
 fn string_field(j : json::JsonValue, key : String) -> String { json::as_str(field_value(j,key)).unwrap_or("") }
 fn rows(j : json::JsonValue, key : String) -> Array[json::JsonValue] { json::as_arr(field_value(j,key)).unwrap_or([]) }
 fn obj(fields : Array[json::JsonField]) -> json::JsonValue { json::JsonValue::JObj(fields) }
-
-fn Admin::call(self : Admin, path : String, body : Option[json::JsonValue]) -> Result[json::JsonValue, String] {
-  let url = self.origin + "/v1/admin/" + path
-  let payload = match body { Some(v) => json::stringify(v); None => "" }
-  let size = ptr_alloc(4L)
-  let p = host_admin_http(url.as_cstr(), self.bearer.as_cstr(), payload.as_cstr(), size)
-  let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(size, 0L) }
-  ptr_free(size)
-  if ptr_is_null(p) { return Err("admin request failed") }
-  let raw = bytes_from_ptr(p,n).to_string()
-  ptr_free(p)
-  if n == 0 { Ok(json::JsonValue::JNull) } else { json::parse(raw) }
-}
-
-fn Admin::codes(self : Admin, data : json::JsonValue, as_json : Bool) -> Result[String, String] {
-  let filter = self.flags.get("--filter").unwrap_or("all")
-  let kept : Array[json::JsonValue] = []
-  let text : Array[String] = []
-  for c in rows(data,"codes") {
-    let state = if json::as_int(field_value(c,"used_at")) != None || string_field(field_value(c,"used_by"),"sub") != "" {
-      "used"
-    } else if json::as_int(field_value(c,"revoked_at")) != None { "revoked" } else if json::as_int(field_value(c,"expires_at")).unwrap_or(9223372036854775807L) <= self.now { "expired" } else { "open" }
-    if filter == "all" || filter == state { kept.push(c); text.push(string_field(c,"code") + "\t" + state + "\t" + string_field(c,"note")) }
-  }
-  if as_json { Ok(json::stringify(obj([json::field("codes",json::JsonValue::JArr(kept))]))) } else { Ok(text.join("\n")) }
-}

@@ -441,7 +441,7 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   }
 
   // 1) First overview broadcast emits a filtered baseline `event: overview` without unknown `hermes`.
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
   match inbox.input.try_recv() {
     Ok(Some(More(tok, text, _))) => {
       debug_assert(tok == 11L, "baseline delivered to subscriber 11")
@@ -452,7 +452,7 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   }
 
   // 2) Subsequent overview update over real MemberEvents::tell_member_overviews emits filtered `event: overview-patch`.
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov2) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov2) })
   match inbox.input.try_recv() {
     Ok(Some(More(tok, text, _))) => {
       debug_assert(tok == 11L, "patch delivered to subscriber 11")
@@ -528,18 +528,18 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
     Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 12L && status == 200, "expected Streamed 200")
     _ => panic("expected Streamed 200")
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
   match inbox.input.try_recv() {
     Ok(Some(More(tok, text, _))) => debug_assert(tok == 12L && text.contains("event: overview\n"), "initial baseline overview")
     _ => panic("expected initial overview")
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => panic("checkedAt-only update must not emit SSE frame, got: " + text)
     Ok(Some(_)) => panic("checkedAt-only update must not emit any frame")
     _ => ()
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(p2_changed) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(p2_changed) })
   match inbox.input.try_recv() {
     Ok(Some(More(tok, text, _))) => {
       debug_assert(tok == 12L && text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\"") && text.contains("\"usedPercent\":45") && !text.contains("\"p1\""), "profilePatch=1 stream sends profilesPatch.set, got: " + text)
@@ -587,12 +587,12 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
     Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 13L && status == 200, "expected Streamed 200 for legacy stream")
     _ => panic("expected Streamed 200 for legacy stream")
   }
-  legacy_events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
+  legacy_events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
   match legacy_inbox.input.try_recv() {
     Ok(Some(More(tok, text, _))) => debug_assert(tok == 13L && text.contains("event: overview\n"), "legacy initial overview")
     _ => panic("expected legacy initial overview")
   }
-  legacy_events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
+  legacy_events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(checked_at_only) })
   match legacy_inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => panic("legacy stream must suppress checkedAt-only update, got: " + text)
     Ok(Some(_)) => panic("legacy stream must not emit any frame on checkedAt-only update")
@@ -628,22 +628,22 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   debug_assert(exp_patch.contains("\"profilesPatch\"") && exp_patch.contains("1800000600504"), "expiry crossing patch carries exact new resetsAt: " + exp_patch)
   debug_assert(compute_overview_patch(exp_m29, exp_p29, profile_patch=true, now=Some(1800000600000L)).is_some(), "crossing now (t-29s -> t+29s) must emit profilesPatch")
   // Real MemberEvents stream with now=Some(t) emits SSE frame on expiry crossing.
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(exp_before) }, now=Some(1800000300000L))
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(exp_before) }, now=Some(1800000300000L))
   let _ = inbox.input.try_recv()
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(exp_after) }, now=Some(1800000600000L))
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(exp_after) }, now=Some(1800000600000L))
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("1800000600504"), "SSE delivers expiry crossing patch: " + text)
     _ => panic("expected SSE frame on expiry boundary crossing")
   }
   // Unchanged payload across t3-60s, t3, t3+60.001s emits 0 patches; suppressed jitter at t2-2m still emits at t2.
   let stable_ov = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000600000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000900000}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(stable_ov) }, now=Some(1800000600000L))
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(stable_ov) }, now=Some(1800000600000L))
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("1800000900000"), "stable baseline delivered: " + text)
     _ => panic("expected stable baseline frame")
   }
   for ts in [1800000840000L, 1800000900000L, 1800000960001L] {
-    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(stable_ov) }, now=Some(ts))
+    events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(stable_ov) }, now=Some(ts))
     match inbox.input.try_recv() {
       Ok(Some(_)) => panic("unchanged overview must emit 0 frames at ts=" + ts.to_string())
       _ => ()
@@ -651,17 +651,17 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   }
   let suppressed_base = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000900000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800001499590}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
   let suppressed_jitter = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800001380000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800001500504}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_base) }, now=Some(1800000900000L))
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_base) }, now=Some(1800000900000L))
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("1800001499590"), "suppressed_base baseline delivered: " + text)
     _ => panic("expected suppressed_base baseline frame")
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_jitter) }, now=Some(1800001380000L))
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_jitter) }, now=Some(1800001380000L))
   match inbox.input.try_recv() {
     Ok(Some(_)) => panic("far-future jitter at t2-2m must be suppressed")
     _ => ()
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_jitter) }, now=Some(1800001500000L))
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(suppressed_jitter) }, now=Some(1800001500000L))
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("1800001500504"), "suppressed jitter emits once clock reaches t2: " + text)
     _ => panic("expected SSE frame once suppressed jitter reaches t2")
@@ -684,14 +684,14 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
 
   let m_base = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000300000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000599590}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000300000,\"windows\":[{\"usedPercent\":20,\"resetsAt\":1800004200000}]}}]}"
   let m_p2_and_jitter = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000480000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000600504}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000480000,\"windows\":[{\"usedPercent\":45,\"resetsAt\":1800004200000}]}}]}"
-  ev_partial.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
-  ev_full.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
+  ev_partial.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
+  ev_full.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
   let _ = inbox_partial.input.try_recv()
   let _ = inbox_full.input.try_recv()
 
   // At t-2m: p1 jitters + p2 changes -> partial gets only p2; full gets set.profiles containing p1(t+504).
-  ev_partial.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
-  ev_full.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
+  ev_partial.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
+  ev_full.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
   match inbox_partial.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("\"profilesPatch\"") && text.contains("\"p2\"") && !text.contains("\"p1\""), "partial stream gets only p2 at t-2m: " + text)
     _ => panic("expected partial p2 frame at t-2m")
@@ -702,8 +702,8 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   }
 
   // At t: partial stream still holds p1(t-410) -> must emit p1(t+504) once; full stream already holds p1(t+504) -> 0 frames.
-  ev_partial.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000600000L))
-  ev_full.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000600000L))
+  ev_partial.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000600000L))
+  ev_full.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000600000L))
   match inbox_partial.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("\"profilesPatch\"") && text.contains("\"p1\"") && text.contains("1800000600504"), "partial stream receives p1 expiry fix at t: " + text)
     _ => panic("expected p1 expiry fix frame on partial stream at t")
@@ -726,12 +726,12 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   let _ = inbox_mix.input.try_recv()
   let _ = inbox_mix.input.try_recv()
 
-  ev_mix.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
+  ev_mix.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_base) }, now=Some(1800000300000L))
   let _ = inbox_mix.input.try_recv()
   let _ = inbox_mix.input.try_recv()
 
   // At t-2m: both streams get full set.profiles with p1(t+504).
-  ev_mix.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
+  ev_mix.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_p2_and_jitter) }, now=Some(1800000480000L))
   for _ in 0..<2 {
     match inbox_mix.input.try_recv() {
       Ok(Some(More(_, text, _))) => debug_assert(text.contains("\"profiles\"") && text.contains("1800000600504"), "mixed key sends full set.profiles at t-2m: " + text)
@@ -740,7 +740,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   }
   // At t: p1 bounces back to t-410 -> BOTH streams receive the correction to 1800000599590.
   let m_bounce_back = m_p2_and_jitter.replace("1800000600504", "1800000599590")
-  ev_mix.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_bounce_back) }, now=Some(1800000600000L))
+  ev_mix.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(m_bounce_back) }, now=Some(1800000600000L))
   for _ in 0..<2 {
     match inbox_mix.input.try_recv() {
       Ok(Some(More(_, text, _))) => debug_assert(text.contains("1800000599590"), "mixed key delivers bounce-back t-410 to both streams: " + text)
@@ -762,10 +762,10 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   let _ = inbox_fp.input.try_recv()
   let fp_base = "{\"modelMakers\":[\"claude\"],\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000300000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000599590}]}}]}"
   let fp_next = "{\"modelMakers\":[\"claude\",\"codex\"],\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000480000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000600504}]}}]}"
-  ev_fp.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fp_base) }, now=Some(1800000300000L))
+  ev_fp.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fp_base) }, now=Some(1800000300000L))
   let _ = inbox_fp.input.try_recv()
   let _ = inbox_fp.input.try_recv()
-  ev_fp.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fp_next) }, now=Some(1800000480000L))
+  ev_fp.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fp_next) }, now=Some(1800000480000L))
   let mut saw_full = false
   let mut saw_patch = false
   for _ in 0..<2 {
@@ -827,11 +827,11 @@ test "parity(profilePatch): __quotaNewer only flips for distinct non-empty plans
     let ov1 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"" + tc.1 + ",\"checkedAt\":200},\"quota\":{\"state\":\"ok\"" + tc.2 + ",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
     let ov2 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":300")
     let ov3 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":50")
-    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
+    events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
     let _ = inbox.input.try_recv()
     for next in [ov2, ov3] {
       debug_assert(compute_overview_patch(ov1, next, profile_patch=true).is_none(), tc.0 + ": must not compute patch")
-      events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(next) })
+      events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(next) })
       match inbox.input.try_recv() {
         Ok(Some(More(_, text, _))) => panic(tc.0 + ": unexpected SSE overview-patch: " + text)
         Ok(Some(_)) => panic(tc.0 + ": unexpected SSE frame")
@@ -848,14 +848,14 @@ test "parity(profilePatch): __quotaNewer only flips for distinct non-empty plans
     let ov1 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"" + tc.1 + ",\"checkedAt\":200},\"quota\":{\"state\":\"ok\"" + tc.2 + ",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
     let ov2 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":300")
     let ov3 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":50")
-    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
+    events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
     let _ = inbox.input.try_recv()
-    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov2) })
+    events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov2) })
     match inbox.input.try_recv() {
       Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), tc.0 + ": qa>ca crossing emits overview-patch: " + text)
       _ => panic(tc.0 + ": expected overview-patch on qa>ca crossing")
     }
-    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov3) })
+    events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov3) })
     match inbox.input.try_recv() {
       Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), tc.0 + ": qa<ca crossing emits overview-patch: " + text)
       _ => panic(tc.0 + ": expected overview-patch on qa<ca crossing")
@@ -868,43 +868,43 @@ test "parity(profilePatch): __quotaNewer only flips for distinct non-empty plans
   let fc_200 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":200},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
   let fc_300 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":300},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
   let fc_300_q350 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":300},\"quota\":{\"state\":\"ok\",\"checkedAt\":350}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_absent) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_absent) })
   let _ = inbox.input.try_recv()
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_zero) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_zero) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => panic("absent -> 0 must stay silent, got: " + text)
     Ok(Some(_)) => panic("absent -> 0 emitted unexpected frame")
     _ => ()
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_200) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_200) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), "0 -> 200 emits profilesPatch: " + text)
     _ => panic("expected overview-patch for 0 -> 200")
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_300) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_300) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => panic("200 -> 300 must stay silent, got: " + text)
     Ok(Some(_)) => panic("200 -> 300 emitted unexpected frame")
     _ => ()
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_300_q350) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_300_q350) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => panic("quota 100 -> 350 same hour must stay silent, got: " + text)
     Ok(Some(_)) => panic("quota 100 -> 350 emitted unexpected frame")
     _ => ()
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_zero) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_zero) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), "200 -> 0 emits profilesPatch: " + text)
     _ => panic("expected overview-patch for 200 -> 0")
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_absent) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_absent) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => panic("0 -> absent must stay silent, got: " + text)
     Ok(Some(_)) => panic("0 -> absent emitted unexpected frame")
     _ => ()
   }
-  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_200) })
+  events.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_200) })
   match inbox.input.try_recv() {
     Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), "absent -> 200 emits profilesPatch: " + text)
     _ => panic("expected overview-patch for absent -> 200")

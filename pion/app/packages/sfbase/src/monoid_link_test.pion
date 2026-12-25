@@ -1,0 +1,70 @@
+import "codec"
+import "collections"
+import "signals"
+
+fn ml_acc_row(sub : String, name : String, email : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String(sub)),
+    ("name", codec::Json::String(name)),
+    ("email", codec::Json::String(email)),
+  ]))
+}
+
+fn ml_acc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("monoid_link account test failed: " + msg)
+  }
+}
+
+test "monoid.link account snapshot tracks account_principal_sig across multi-account switches" {
+  let prev = account_principal_sig.untracked()
+  let rows = codec::Json::Array([
+    ml_acc_row("sub-a", "Lin", "lin@example.com"),
+    ml_acc_row("sub-b", "Ming", "ming@example.com"),
+  ])
+  let src = Source::{
+    ..made_source(),
+    topic_read: fn(name, _) {
+      if name == "accounts" {
+        Topic::{ value: Some(rows), error: Option::None, version: 1 }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  account_principal_sig.set("sub-a")
+  let mut runs = 0
+  let mut last = ("", "", "")
+  let stop = signals::effect(fn() {
+    runs += 1
+    last = monoid_link_account_snapshot(src)
+  }, loc="src/sfbase/monoid_link_test.pion@stillfail")
+  ml_acc_must(runs == 1 && last == ("sub-a", "Lin", "Lin"), "initial sub-a")
+
+  // Switching account_principal_sig alone (accounts topic unchanged) must re-run snapshot.
+  account_principal_sig.set("sub-b")
+  ml_acc_must(runs == 2 && last == ("sub-b", "Ming", "Ming"), "switch to sub-b")
+
+  // Active account removed from accounts list must return empty (never fall back to sub-a!).
+  account_principal_sig.set("sub-missing")
+  ml_acc_must(runs == 3 && last == ("", "", ""), "removed principal returns signed-out")
+
+  stop()
+  account_principal_sig.set(prev)
+}
+
+test "monoid.link pick account handles unready principal safely" {
+  let one = Some(codec::Json::Array([ml_acc_row("sub-only", "", "lin@example.com")]))
+  let two = Some(codec::Json::Array([
+    ml_acc_row("sub-a", "Lin", "lin@example.com"),
+    ml_acc_row("sub-b", "Ming", "ming@example.com"),
+  ]))
+  let empty = Some(codec::Json::Array([]))
+
+  ml_acc_must(monoid_link_pick_account(Option::None, "") == ("", "", ""), "none accounts")
+  ml_acc_must(monoid_link_pick_account(empty, "") == ("", "", ""), "empty accounts")
+  ml_acc_must(monoid_link_pick_account(one, "") == ("sub-only", "lin@example.com", ""), "single row allowed when principal unset")
+  ml_acc_must(monoid_link_pick_account(two, "") == ("", "", ""), "multi row with unset principal returns empty")
+  ml_acc_must(monoid_link_pick_account(two, "sub-missing") == ("", "", ""), "missing principal never falls back to row 0")
+  ml_acc_must(monoid_link_pick_account(one, "sub-missing") == ("", "", ""), "missing principal never falls back even with single row")
+}

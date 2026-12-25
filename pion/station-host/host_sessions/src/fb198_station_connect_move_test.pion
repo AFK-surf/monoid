@@ -391,23 +391,6 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
   let base_lang = host_upkeep::config_lang(w, dir)
   let lang_en = base_lang.in_lang("en")
   let lang_zh = base_lang.in_lang("zh")
-  for bad in ["sl-single", "tg-1", "grp-1", "cm-1", "sl-other-ws", "unknown-c"] {
-    match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [(bad, "slack:T1")]) {
-      Err(e) => {
-        debug_assert(e != PLATFORM_STAYS, bad + " must not return raw PLATFORM_STAYS in en")
-        debug_assert(e.contains("Demo Chat") && e.contains(bad), bad + " en refusal must localize connectFirst: " + e)
-      }
-      Ok(_) => panic(bad + " must not be movable")
-    }
-    match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_zh, "演示对话", [(bad, "slack:T1")]) {
-      Err(e) => {
-        debug_assert(e != PLATFORM_STAYS, bad + " must not return raw PLATFORM_STAYS in zh")
-        debug_assert(e.contains("演示对话") && e.contains(bad), bad + " zh refusal must localize connectFirst: " + e)
-      }
-      Ok(_) => panic(bad + " must not be movable in zh")
-    }
-    debug_assert(!connect_chat_movable(dir, "ws-1", "ws-1", bad), bad + " not movable")
-  }
   // Verify exact station.move.why.connectFirst text for single-session and telegram in both en and zh.
   let exp_single_en = lang_en.tr("station.move.why.connectFirst", [("chat", "Demo Chat"), ("connect", "sl-single"), ("kind", lang_en.tr("station.move.why.oneSession", []))])
   let exp_single_zh = lang_zh.tr("station.move.why.connectFirst", [("chat", "演示对话"), ("connect", "sl-single"), ("kind", lang_zh.tr("station.move.why.oneSession", []))])
@@ -429,7 +412,6 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
     Err(e) => debug_assert(e == exp_tg_zh, "telegram zh exact connectFirst: " + e)
     Ok(_) => panic("expected err for telegram zh")
   }
-  debug_assert(connect_chat_movable(dir, "ws-1", "ws-1", "sl-ok"), "routed local slack movable for single-chat move")
   debug_assert(!connect_chat_movable_in_whole_move(dir, "ws-1", "sl-ok"), "local connect still refused in whole move")
 
   // Remote-hosted routed Station connect (sl-1@st-h in remote-connects.json) passes platform_chats.

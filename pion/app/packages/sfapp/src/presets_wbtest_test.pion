@@ -1465,3 +1465,236 @@ test "composer preset control follows the picked model preset mark and autoStati
   if !(t.corner_faults() == []) { panic("unexpected corner faults after preset+auto switch: " + t.corner_faults().join("; ")) }
   if !(t.squeeze_faults() == []) { panic("unexpected squeeze faults after preset+auto switch: " + t.squeeze_faults().join("; ")) }
 }
+
+///|
+/// `mode` with the workspace's stations as `up` says (their ids): the list says each of the others away, and the new
+/// chat's page, made of that list, only those up (and those its preset binds: the fixture's).
+fn preset_stations_src(mode : String, up : signals::Signal[Array[String]], calls : Array[Made]) -> sfbase::Source {
+  let base = preset_calls(mode, calls)
+  let is_up = fn(s : codec::Json) { up.get().contains(settings::text(Some(s), "id")) }
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    match got.value {
+      Some(codec::Json::Array(rows)) if name == "stations" =>
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(rows, fn(s) {
+        match s {
+          codec::Json::Object(o) if !is_up(s) => {
+            let m = o.copy()
+            m.set("online", codec::Json::False)
+            m.set("summary", codec::Json::String("3 分钟前在线"))
+            codec::Json::Object(m)
+          }
+          _ => s
+        }
+      }))), version: got.version + up.get().length() * 1000 }
+      Some(codec::Json::Object(o)) if name == "newChat" => {
+        let m = o.copy()
+        m.set("stations", codec::Json::Array(collections::arr_filter(settings::items(got.value, "stations"), is_up)))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)), version: got.version + up.get().length() * 1000 }
+      }
+      _ => got
+    }
+  } }
+}
+
+///|
+fn press_ok(t : ui::Tester, label : String) -> Unit {
+  match press(t, label) { Ok(v) => v, Err(e) => panic((e).to_string()) }
+}
+
+///|
+/// The station row named `name` of the list open over the dialog: where it stands.
+fn station_row_at(t : ui::Tester, name : String) -> (Double, Double) {
+  let rows = collections::arr_filter(t.semantics(), fn(n) { n.role == view::Role::Button && n.label == name && !n.hidden && n.check is Some(_) })
+  let one = collections::arr_find_first(rows, fn(_) { true })
+  match one {
+    Some(r) => (r.rect.0, r.rect.1)
+    None => match t.query(.Button, label=name) {
+      Some(r) => (r.rect.0, r.rect.1)
+      None => panic("no station row " + name + ": " + runs(t))
+    }
+  }
+}
+
+///|
+test "a new preset offers every station up while the preset picked binds one, or a model that one runs" {
+  for bound in [true, false] {
+    for wide in [true, false] {
+      new_run()
+      sf::presenters_reset()
+      sffixture::new_fix.preset = "p-sf"
+      sffixture::new_fix.bound = bound
+      sffixture::new_fix.model_bound = !bound
+      let t = (match preset_mode("newchat-preset-new", wide=wide) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      press_ok(t, "不限 Station")
+      t.run_for(ui::move_most_ms)
+      if !(shows(t, "Willow") && shows(t, "Maple")) { panic("both stations, whatever the picked preset binds: " + runs(t)) }
+      press_ok(t, "Maple")
+      t.frame()
+      if !(t.audit() == []) { panic("the list keeps every rule") }
+    }
+  }
+}
+
+///|
+test "a station that comes up while a new preset is open joins the end of its list, what was filled kept" {
+  new_run()
+  sf::presenters_reset()
+  let calls : Array[Made] = []
+  let up = signals::signal(["st2"])
+  let t = (match preset_mode("newchat-preset-new", wide=true, src=preset_stations_src("newchat-preset-new", up, calls)) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.tap_text("比如：still.fail 开发")
+  t.type_text("代码审查")
+  t.frame()
+  press_ok(t, "不限 Station")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="Willow") is Some(_) { panic("Willow is away: " + runs(t)) }
+  press_ok(t, "Maple")
+  t.run_for(ui::move_most_ms)
+  let before = station_row_at(t, "Maple")
+  up.set(["st1", "st2"])
+  t.run_for(ui::move_most_ms)
+  let willow = station_row_at(t, "Willow")
+  if !(station_row_at(t, "Maple") == before) { panic("the row under the hand stays where it is") }
+  if !(willow.1 > before.1) { panic("the one come up is last") }
+  // (gone again, and Maple too: both rows where they were, their choice kept)
+  up.set([])
+  t.run_for(ui::move_most_ms)
+  if !(station_row_at(t, "Maple") == before && station_row_at(t, "Willow") == willow) { panic("a station gone down keeps its row") }
+  if !(shows(t, "3 分钟前在线")) { panic("a station gone down says so: " + runs(t)) }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if !(shows(t, "Maple")) { panic("the station picked is kept: " + runs(t)) }
+  press_ok(t, "创建")
+  t.frame()
+  let made = Some(named(calls, "preset.add")[0].params)
+  if !(settings::text(made, "name") == "代码审查") { panic("the name typed is kept") }
+  if !(settings::items(made, "stations") == [codec::Json::String("st2")]) { panic("the station picked is kept") }
+}
+
+///|
+test "添加目录 and 从 Git 克隆 take in a station that comes up while they are open" {
+  new_run()
+  sf::presenters_reset()
+  let up = signals::signal(["st1"])
+  let t = (match preset_mode("newchat-preset-new-add", wide=true, src=preset_stations_src("newchat-preset-new", up, [])) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  if shows(t, "Maple") { panic("Maple is away: " + runs(t)) }
+  up.set(["st1", "st2"])
+  t.run_for(ui::move_most_ms)
+  if !(shows(t, "Maple")) { panic("Maple's folders come under its name: " + runs(t)) }
+  up.set(["st1"])
+  t.run_for(ui::move_most_ms)
+  if !(shows(t, "Maple")) { panic("its folders stay as it goes down: " + runs(t)) }
+  new_run()
+  sf::presenters_reset()
+  let up = signals::signal(["st1"])
+  let t = (match preset_mode("newchat-preset-new-clone", wide=true, src=preset_stations_src("newchat-preset-new", up, [])) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  let where_ = sf::t("android-misc.files.lendOn") + ": Willow"
+  if t.query(.Button, label=where_) is Some(_) { panic("one station alone: nothing to pick") }
+  up.set(["st1", "st2"])
+  t.run_for(ui::move_most_ms)
+  press_ok(t, where_)
+  t.run_for(ui::move_most_ms)
+  if !(shows(t, "Maple")) { panic("the clone may go to Maple: " + runs(t)) }
+}
+
+///|
+test "a preset that names a station gone down shows it by its name, and its list has it" {
+  new_run()
+  sf::presenters_reset()
+  let calls : Array[Made] = []
+  let up = signals::signal(["st1"])
+  let base = preset_stations_src("newchat", up, calls)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    match got.value {
+      Some(codec::Json::Object(o)) if name == "preset" => {
+        let m = o.copy()
+        m.set("station", codec::Json::String("st2"))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+      }
+      _ => got
+    }
+  } }
+  sffixture::new_fix.preset = "p-sf"
+  let t = (match preset_mode("newchat", wide=true, src=src) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  press_ok(t, "still.fail 开发")
+  t.run_for(ui::move_most_ms)
+  (match preset_more_edit(t, "still.fail 开发") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(shows(t, "Maple")) { panic("Maple by its name, never its id: " + runs(t)) }
+  press_ok(t, "Maple")
+  t.run_for(ui::move_most_ms)
+  if !(shows(t, "3 分钟前在线") && shows(t, "Willow")) { panic("its list has it, away: " + runs(t)) }
+  press_ok(t, "Willow")
+  t.frame()
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  press_ok(t, "保存")
+  t.frame()
+  let put = Some(named(calls, "preset.put")[0].params)
+  if !(settings::flag(put, "autoStation") || settings::items(put, "stations").length() == 2) { panic("the one named before is kept beside the one added") }
+}
+
+///|
+test "many stations' table, sorted, takes in one that comes up last, no row moved" {
+  new_run()
+  sf::presenters_reset()
+  let up = signals::signal(["st1", "st2", "st3", "st4", "st5", "st6", "st7"])
+  let src = preset_stations_src("newchat-preset-new", up, [])
+  sffixture::new_fix.station_many = true
+  let t = preset_tester(src, true)
+  open_mode("newchat-preset-new")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  press_ok(t, "不限 Station")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.resources.by", args=[("column", "Station")]))
+  t.run_for(ui::move_most_ms)
+  press_ok(t, "Willow")
+  t.run_for(ui::move_most_ms)
+  let was = (station_row_at(t, "Willow"), station_row_at(t, "Maple"))
+  // (the hand on Willow's row, where it was pressed)
+  up.set(["st1", "st3", "st4", "st5", "st6", "st7", "st8"])
+  t.run_for(ui::move_most_ms)
+  let now = (station_row_at(t, "Willow"), station_row_at(t, "Maple"))
+  if !(now == was) { panic("no row moves as one comes and one goes: Willow \{was.0.1} -> \{now.0.1}, Maple \{was.1.1} -> \{now.1.1}") }
+  // (scrolled to under the hand, the panel no taller)
+  t.wheel(now.0.0 + 40.0, now.0.1 + 10.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  if !(station_row_at(t, "sgp-edge-hyper-worker-04").1 > station_row_at(t, "Willow").1) { panic("the one come up is last") }
+  if !(station_ticked(t, "Willow")) { panic("the one ticked stays ticked") }
+}
+
+///|
+test "on a phone a station that comes up under a preset's stations moves no row of the sheet, few or many" {
+  for many in [false, true] {
+    new_run()
+    sf::presenters_reset()
+    let first = if many { ["st1", "st2", "st3", "st4", "st5", "st6"] } else { ["st1"] }
+    let up = signals::signal(first)
+    let src = preset_stations_src("newchat-preset-new", up, [])
+    sffixture::new_fix.station_many = many
+    let t = preset_tester(src, false)
+    open_mode("newchat-preset-new")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    press_ok(t, "不限 Station")
+    t.run_for(ui::move_most_ms)
+    let was = station_row_at(t, "Willow")
+    up.set(if many { ["st1", "st2", "st3", "st4", "st5", "st6", "st8"] } else { ["st1", "st2"] })
+    t.run_for(ui::move_most_ms)
+    let now = station_row_at(t, "Willow")
+    if !(now == was) { panic("Willow's row moved, many \{many}: \{was.1} -> \{now.1}") }
+    if !(t.audit() == []) { panic("the sheet keeps every rule") }
+    t.wheel(now.0 + 40.0, now.1 + 10.0, 600.0)
+    t.run_for(ui::move_most_ms)
+    let come = if many { "sgp-edge-hyper-worker-04" } else { "Maple" }
+    press_ok(t, come)
+    // (the sheet closed: the preset names the one picked)
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="Willow") is Some(_) { panic("the sheet is closed: " + t.semantics_dump()) }
+    if !(t.query(.Button, label=come) is Some(_)) { panic("the one come up is scrolled to and picked, many \{many}: " + t.semantics_dump()) }
+  }
+}

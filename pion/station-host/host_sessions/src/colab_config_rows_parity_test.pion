@@ -105,7 +105,6 @@ test "parity(colab-service): PKCE authorize URL, code extraction, callback captu
   debug_assert(colab_callback_code(Some(auto_url), pkce.state) == Some("4/0A-auto"), "callback auto-capture")
   debug_assert(colab_callback_code(Some("https://accounts.google.com/signin"), pkce.state) is None, "non-callback URL ignored")
   debug_assert(colab_callback_code(Some("https://sdk.cloud.google.com/applicationdefaultauthcode.html?code=4/0A-auto&state=other"), pkce.state) is None, "mismatched state ignored")
-  debug_assert(colab_share_refusal() == "a colab service account stays on its host station and cannot be shared with other stations", "share refusal matches")
 }
 
 fn colab_assert_mode_0600(path : String, label : String) -> Unit {

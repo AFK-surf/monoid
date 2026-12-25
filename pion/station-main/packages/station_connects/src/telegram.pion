@@ -828,20 +828,6 @@ pub fn tg_address_of(channel : String, thread_ts : String) -> Option[(String, Op
   if tg_digits(rest, 1, 12) { Some((chat, Some(rest))) } else { None }
 }
 
-/// A Telegram thread address `tg_<chat>/tg_<chat>` or `tg_<chat>/tg_<chat>.t<topic>` (`parseThreadAddress`).
-pub fn tg_parse_thread(raw : String) -> Option[ThreadRef] {
-  let v = jscase::trim(raw)
-  let slash = str_index_of(v, "/", 0)
-  if slash < 0 { return None }
-  let b = v.to_bytes()
-  let channel = station_common::slice_bytes_str(b, 0, slash)
-  let ts = station_common::slice_bytes_str(b, slash + 1, b.length())
-  match tg_address_of(channel, ts) {
-    Some(_) => Some(ThreadRef::new(channel, ts))
-    None => None
-  }
-}
-
 // ---------------------------------------------------------------------------
 // JSON as JS reads it
 // ---------------------------------------------------------------------------

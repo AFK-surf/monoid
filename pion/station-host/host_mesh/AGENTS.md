@@ -1,22 +1,10 @@
 # host_mesh
 
 The station's mesh for `pion/station-host`: the presence socket and the one iroh endpoint (`Plane`), requests
-between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFile` actor.
+between stations, and forwarded ports.
 
 ## Architecture
 
-- Single serial OS-thread `MeshActor` (`src/actor.pion`) owning `host_runtime::Mailbox[MeshCmd]`
-  and in-memory authorization/lock state (zero disk I/O in the actor thread).
-  `MeshHandle::stop()` drains and exits the actor cleanly without requiring `CancelToken`.
-- Cryptographic lock verification (`src/lock_crypto.pion`, `src/lock_state.pion`) delegates to
-  `pion/rules/packages/lock` (`lock_chain` + `fold`) over `crypto` (RFC 8032 Ed25519 / SHA-256 /
-  P-256). Unverified `pending_pins` block all non-lock-sync peer capabilities; active pinned
-  locks enforce membership in the cryptographically verified `LockState.stations`.
-- Wire protocol types (`src/protocol.pion`) use `pion/tools/codecgen` to generate
-  `src/protocol_codec_gen.pion` (5 types, `--check` verified, zero hand-rolled JSON).
-- `src/enroll.pion` provides atomic `enroll_join(...)` matching `station/src/cli.ts:89-216`
-  (clone-and-verify before commit, locked-workspace invariant, `kept another` 409 protection,
-  64-hex pin/rig checks, existing rig preservation, and rig-only -> full home promotion).
 - `Plane` (`src/presence.pion`, one OS thread) is the only owner of the endpoint and the only transport between
   stations. Other actors reach it through `PlaneInbox` messages that are `Send`: closures and `Bytes` never cross
   threads (a request's or an answer's bytes travel as a `String`, which keeps every byte). Its shell calls use
@@ -105,9 +93,6 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
 - `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the
   request through the plane's loopback gateway, which carries it as a forwarded connection (`tcp: true`), one request
   a connection; the gateway takes only a door's JSON line, so a web page's request is refused there too.
-- `src/file_transfer.pion` implements off-actor streaming `FileStore` with authenticated caller
-  identity, per-`(workspace, session_id)` root isolation, `O_NOFOLLOW` path walks (zero symlink
-  escape), bounded staging quota, and offset `pread`/`pwrite` I/O.
 
 Screen duplex streams negotiate `istream.mediaDatagrams` through the mesh front or the shell before reading screen input. The successful reply carries `x-screen-dgram`. Previews and requests with pipelined input stay on the stream so datagram acknowledgements start at a known frame boundary.
 
@@ -115,9 +100,6 @@ Screen duplex streams negotiate `istream.mediaDatagrams` through the mesh front 
 
 ```sh
 PIONC=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
-PIONC="$PIONC" "$PIONC" run -p codecgen pion/tools/codecgen -- check \
-  --pkg pion/station-host/host_mesh \
-  --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
 "$PIONC" fmt --check pion/station-host/host_mesh
 "$PIONC" fmt --check pion/station-host/host_mesh/integration
 "$PIONC" check --json pion/station-host/host_mesh

@@ -4,7 +4,6 @@ import "host_mesh"
 import "host_runtime"
 import "station_common"
 
-extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
 extern "C" fn hn_http_bytes_via(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, proxy_mode : Int, proxy : Ptr, status : Ptr, received : Ptr) -> Ptr
 
 // Borrowed GitHub Copilot subscription leases (station/src/share/copilot.ts, share/index.ts):

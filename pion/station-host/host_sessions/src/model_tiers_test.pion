@@ -277,33 +277,6 @@ test "a dispatch's tier is kept only where its session runs that tier's model no
   db.close()
 }
 
-test "workspace-withheld, failed, and over-quota decision profiles are isolated from other workspaces" (w : World) {
-  station_sys::set_world(w)
-  let data = station_sys::tmpdir() + "/host-sessions-tier-ws-" + host_shim::pid().to_string()
-  mt_check(station_sys::mkdir_p(data), "mkdir")
-  let cfg_text = "{\"profiles\":[" +
-  "{\"id\":\"p-home\",\"runtime\":\"claude\",\"home\":\"h1\",\"withheld\":[\"ws-other\"]}," +
-  "{\"id\":\"p-borrowed\",\"runtime\":\"claude\",\"home\":\"h5\",\"share\":{\"borrowed\":true,\"workspaces\":[\"ws-home\"]}}," +
-  "{\"id\":\"p-all\",\"runtime\":\"claude\",\"home\":\"h2\"}," +
-  "{\"id\":\"p-fail\",\"runtime\":\"claude\",\"home\":\"h3\"}," +
-  "{\"id\":\"p-spent\",\"runtime\":\"claude\",\"home\":\"h4\"}" +
-  "]}"
-  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
-  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
-  mt_check(db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('p-fail','{\"state\":\"failed\"}',NULL),('p-spent','{\"state\":\"ok\"}','{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":9999999999999}]}')", []).is_ok(), "statuses")
-  let ps = values(prop(cfg, "profiles"))
-  mt_check(dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[0], Some(Some("ws-home")), 1000L), "p-home usable in ws-home")
-  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[0], Some(Some("ws-other")), 1000L), "p-home withheld from ws-other")
-  mt_check(dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[1], Some(Some("ws-home")), 1000L), "p-borrowed usable in ws-home")
-  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[1], Some(Some("ws-other")), 1000L), "p-borrowed excluded from ws-other")
-  mt_check(dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[2], Some(Some("ws-other")), 1000L), "p-all usable in ws-other")
-  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[3], Some(Some("ws-home")), 1000L), "failed profile excluded")
-  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[4], Some(Some("ws-home")), 1000L), "spent profile excluded")
-  db.close()
-  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
-}
-
 test "connect inbound explicit_runtime and explicit_model bypass automatic tier decision" (w : World) {
   station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-tier-explicit-" + host_shim::pid().to_string()

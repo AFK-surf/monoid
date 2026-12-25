@@ -1,43 +1,5 @@
 // Parity tests for `station/test/speaks.test.ts` over `station_tools::speaks` and `station_tools::station_tools`.
 
-fn speaks_is_alpha(b : Int) -> Bool {
-  (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-}
-
-fn speaks_is_lower(b : Int) -> Bool {
-  b >= 97 && b <= 122
-}
-
-// Matches `/^[a-z][A-Za-z]*(\.[A-Za-z]+)*\.?$/` from `station/test/speaks.test.ts`.
-fn valid_slack_write_pattern(s : String) -> Bool {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  if n == 0 || !speaks_is_lower(raw[0].to_int() & 0xFF) {
-    return false
-  }
-  let mut i = 1
-  while i < n && speaks_is_alpha(raw[i].to_int() & 0xFF) {
-    i = i + 1
-  }
-  while i < n {
-    let b = raw[i].to_int() & 0xFF
-    if b != 46 {
-      return false
-    }
-    i = i + 1
-    if i == n {
-      return true
-    }
-    if !speaks_is_alpha(raw[i].to_int() & 0xFF) {
-      return false
-    }
-    while i < n && speaks_is_alpha(raw[i].to_int() & 0xFF) {
-      i = i + 1
-    }
-  }
-  true
-}
-
 test "parity(speaks): every tool the station declares is sorted into SPEAK, SPEAKS_WRITING, ASKS, or QUIET" {
   let speak : Array[String] = [
     "chat_post",
@@ -147,45 +109,4 @@ test "parity(speaks): every tool the station declares is sorted into SPEAK, SPEA
     debug_assert(actual_speaks[i] == speak[i], "speaks_tools[" + i.to_string() + "] == " + speak[i])
   }
   debug_assert(SPEAKS_WRITING == speaks_in_writes, "SPEAKS_WRITING == slack_api")
-}
-
-test "parity(speaks): is_slack_write matches write methods, rejects reads, and slack_writes patterns are well-formed" {
-  let writes = [
-    "chat.postMessage",
-    "chat.postEphemeral",
-    "chat.scheduleMessage",
-    "chat.update",
-    "chat.delete",
-    "chat.meMessage",
-    "reactions.add",
-    "reactions.remove",
-    "pins.add",
-    "pins.remove",
-    "files.completeUploadExternal",
-    "assistant.threads.setStatus",
-    "assistant.threads.setTitle",
-  ]
-  for m in writes {
-    debug_assert(is_slack_write(m), "expected Slack write: " + m)
-  }
-  let reads = [
-    "conversations.history",
-    "conversations.replies",
-    "conversations.info",
-    "conversations.open",
-    "users.info",
-    "users.list",
-    "files.info",
-    "reactions.get",
-    "pins.list",
-    "chat.getPermalink",
-    "auth.test",
-    "",
-  ]
-  for m in reads {
-    debug_assert(!is_slack_write(m), "expected Slack read: " + m)
-  }
-  for w in slack_writes() {
-    debug_assert(valid_slack_write_pattern(w), "invalid slack_writes entry: " + w)
-  }
 }

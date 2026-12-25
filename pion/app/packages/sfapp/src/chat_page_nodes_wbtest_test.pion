@@ -3387,10 +3387,12 @@ test "小屏, a chat's capsule over the composer: the composer opened under it, 
 ///|
 /// Count rounded skeleton bars drawn inside the chat message area (`top` .. `foot`, right of `left`).
 fn waiting_bone_bars(t : ui::Tester, left : Double, top : Double, foot : Double) -> Int {
+  let bone = sf::skeleton_bone_color()
   let mut count = 0
   for r in t.drawn_rects() {
-    let (x, y, w, h, _) = r
-    if x >= left && y >= top && y + h <= foot && w >= 20.0 && h >= 8.0 && h <= 60.0 {
+    let (x, y, w, h, c) = r
+    let a = c & 0xFFL
+    if x >= left && y >= top && y + h <= foot && w >= 20.0 && h >= 8.0 && h <= 60.0 && (c >> 8) == (bone >> 8) && a > 0L && a <= (bone & 0xFFL) {
       count += 1
     }
   }
