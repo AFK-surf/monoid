@@ -1391,6 +1391,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
     def test_member_routes_run_rows_parity_on_pr(self) -> None:
         for path in (
             "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+            "pion/station-host/tests/e2e/member-routes-by-node.json",
             "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_sessions/src/member_marks.pion",
             "pion/station-host/host_sessions/src/members.pion",
@@ -1400,6 +1401,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station/src/terminals/module.ts",
         ):
             self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
+        # What the Node station answered is read by that one suite: a change of it alone runs no other.
+        plan = planner.plan_paths(["pion/station-host/tests/e2e/member-routes-by-node.json"], pr=True)
+        self.assertFalse(plan["host_unit"])
+        self.assertFalse(plan["host_e2e"])
 
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
         # Regular station-host / station-main edits defer upkeep/e2e/portable/token/engines/rows-parity/c-shims on PR,
