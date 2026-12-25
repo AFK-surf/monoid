@@ -1,0 +1,97 @@
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// The app's own panel of a sign-in a plugin's view asked for (plugin_view_net.pion), in the place of the view's tree:
+// which plugin asks and for which site, the code to type there as the service spells it (copied the same), and a way
+// out. Every word and button of it is the app's, the plugin's name and the site the approved manifest's; the plugin can
+// change none of it. (A plugin can still draw a card like it in its own tree: whom to trust is decided as the workspace
+// approves it.)
+
+///|
+/// `v`'s sign-in under way drawn in `parent`.
+pub fn plugin_view_signin_node(parent : view::View, v : PluginView) -> Unit {
+  parent.pick(at_once=true, fn() { v.signin.get() }, fn(b, shown) {
+    let site = match shown {
+      PluginSigninShown::Asking(s) => s
+      PluginSigninShown::Code(s, _, _) => s
+      PluginSigninShown::Elsewhere(s) => s
+      PluginSigninShown::None => return
+    }
+    let name = match v.manifest {
+      Some(m) => m.name
+      Option::None => v.plugin
+    }
+    // (no wider than a phone's page: on a wide one its code and words stay together)
+    sf::style_node(b, fn() { viz_card_box().then(ui::style(max_w=sf::phone_max)) }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+    sf::read_words_node(b, fn() { sf::t("web-pages.plugins.view.signin.title", args=[("plugin", name), ("site", site)]) }, fn() { sf::body.then(sf::strong) }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+    match shown {
+      PluginSigninShown::Code(_, code, uri) => plugin_signin_code_node(b, v, site, code, uri)
+      _ => {
+        sf::read_words_node(b, fn() {
+          if shown is PluginSigninShown::Elsewhere(_) {
+            sf::t("web-pages.plugins.view.signin.elsewhere")
+          } else {
+            sf::t("web-pages.plugins.view.signin.asking", args=[("site", site)])
+          }
+        }, fn() { sf::caption }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+        |> ignore
+        b.box(fn(acts) {
+          plugin_signin_acts_look(acts)
+          plugin_signin_close_node(acts, v, shown is PluginSigninShown::Elsewhere(_))
+        }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+        |> ignore
+      }
+    }
+  }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+}
+
+///|
+fn plugin_signin_acts_look(acts : view::View) -> Unit {
+  acts.row(.Is(true), loc="src/sfbase/plugin_view_signin_node.pion@stillfail").wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfbase/plugin_view_signin_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfbase/plugin_view_signin_node.pion@stillfail").padding(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+}
+
+///|
+fn plugin_signin_close_node(acts : view::View, v : PluginView, close : Bool) -> Unit {
+  sf::button_node(acts, fn() { sf::t(if close { "common.close" } else { "common.cancel" }) }, fn() { plugin_view_signin_close(v) }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+}
+
+///|
+/// Where `code` may break into two lines: after its dash, or in its middle where it has none.
+fn plugin_signin_code_groups(code : String) -> Array[Int] {
+  let n = utf16::len(code)
+  let k = match utf16::find(code, "-") {
+    Some(i) => i + 1
+    Option::None => n / 2
+  }
+  if k > 0 && k < n { [k, n - k] } else { [] }
+}
+
+///|
+fn plugin_signin_code_node(b : view::View, v : PluginView, site : String, code : String, uri : String) -> Unit {
+  let copied = signals::signal(false)
+  sf::read_words_node(b, fn() { sf::t("web-pages.plugins.view.signin.lead", args=[("site", site)]) }, fn() { sf::body }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+  b.box(fn(c) {
+    c.padding(.Is((0.0, ui::Space::S3.px(), 0.0, ui::Space::S3.px())), loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+    // (as the service spells it on one line, or in two where that is too narrow for it, never cut short)
+    sf::code_display_node(c, fn() { code }, groups=plugin_signin_code_groups(code), loc="src/sfbase/plugin_view_signin_node.pion@stillfail").gap(.Is(0.0), loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+  }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+  |> ignore
+  sf::read_words_node(b, fn() { sf::t("web-pages.plugins.view.signin.note") }, fn() { sf::caption }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+  b.box(fn(acts) {
+    plugin_signin_acts_look(acts)
+    sf::button_node(acts, fn() { sf::t(if copied.get() { "web-pages.plugins.view.signin.openAgain" } else { "web-pages.plugins.view.signin.open" }) }, fn() {
+      copy_then(code, fn() { copied.set(true) })
+      open_link(uri)
+    }, tone=.Primary, icon="external", loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+    |> ignore
+    sf::button_node(acts, fn() { sf::t("web-pages.plugins.view.signin.copy") }, fn() {
+      copy_then(code, fn() { toast_later(sf::t("common.copied")) })
+    }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+    |> ignore
+    plugin_signin_close_node(acts, v, false)
+  }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+  |> ignore
+}

@@ -5815,3 +5815,44 @@ fn an_endpoint_without_discovery_takes_no_dht() {
         }
     });
 }
+
+/// A request to a checked address goes there whatever proxy the environment names; the app's own client takes that proxy
+/// (the control). The environment is the process's, so the test runs itself again with it set.
+#[test]
+fn an_entry_request_takes_no_proxy_of_the_environment() {
+    const PROXY: &str = "STILLFAIL_TEST_ENTRY_PROXY";
+    if std::env::var_os(PROXY).is_none() {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = proxy.local_addr().unwrap().to_string();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "tests::an_entry_request_takes_no_proxy_of_the_environment", "--nocapture"]);
+        for no in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy", "https_proxy"] {
+            again.env_remove(no);
+        }
+        // (what each of the two connections says first: `CONNECT …` to a proxy, TLS's hello to a server)
+        let first = std::thread::spawn(move || {
+            let (mut to, _) = proxy.accept().unwrap();
+            let mut b = [0u8; 7];
+            std::io::Read::read_exact(&mut to, &mut b).unwrap();
+            b
+        });
+        let out = again.env(PROXY, "1").env("HTTPS_PROXY", format!("http://{at}")).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(&first.join().unwrap(), b"CONNECT", "the app's own client goes by the environment's proxy");
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let tls = crate::tls::tls_config();
+        let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = entry.local_addr().unwrap().port();
+        let client = crate::net::entry_http_client(&tls, false, "127.0.0.1".into(), port).unwrap();
+        let asked = tokio::spawn(client.get("https://api.example.test/user").send());
+        let (mut to, _) = entry.accept().await.unwrap();
+        assert_eq!(to.read_u8().await.unwrap(), 0x16, "TLS's hello, at the address itself");
+        drop(to);
+        assert!(asked.await.unwrap().is_err());
+        // (the proxy answers nothing: it closes)
+        assert!(crate::net::http_client(&tls, false).get("https://api.example.test/user").send().await.is_err());
+    });
+}

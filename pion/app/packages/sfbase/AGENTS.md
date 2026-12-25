@@ -15,6 +15,14 @@
   The host (`sfpages::plugin_embed_node`) resolves stations strictly within the current workspace (`<ws>/<stationId>`),
   resolves `uiFiles.root` against the station's configured drive roots, and never exposes raw file bytes or network
   handles back to the Wasm guest.
+- What a view reaches outside itself (`plugin_view_net.pion`: its HTTP requests and its person's sign-in, `v1alpha2`
+  alone) goes through the core's `plugin.view.*` and nothing else: never a request made here, nor a token asked for or
+  held. The panel of a sign-in (`plugin_view_signin_node.pion`) is the app's, in the tree's place, its words and buttons
+  the app's and the approved manifest's alone, nothing the plugin wrote beside it (not its errors either); a manifest
+  changed loads the view anew. The plugin is told only how it ended, never the code. A sign-in begins only from
+  a press. An answer that comes after the view stopped, was loaded again or lost its account reaches nothing.
+- A view is its account's as well as its workspace's (`plugin_view_of`'s key): what it shows may be one person's own, so
+  it goes as they sign out or the workspace becomes another account's.
 - Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, a
   speech-to-text provider the app carries built in, or a workspace's speech-to-text plugin's own page): no microphone is
   offered before, and its settings live there alone, never

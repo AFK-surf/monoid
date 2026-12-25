@@ -1,0 +1,202 @@
+// A plugin's view's requests and sign-ins (`plugin.view.*`, cc_plugin_view_net.pion) through the wire: refused where the
+// host runs none or the app is a browser's, held to the installed entry as the registry names it whatever the app says,
+// answered under what they were asked under, a sign-in's flow its workspace's alone, and what is kept let go of with the
+// account, the workspace and the plugin.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "plugin_registry" as reg
+
+/// A host that keeps what it is asked and answers as the test says.
+struct PvsHost {
+  told : Array[String]
+  asks : Array[PluginNetAsk]
+  reqs : Array[PluginNetRequest]
+  http : Array[(Result[PluginNetAnswer, (String, String)]) -> Unit]
+  begun : Array[(Result[PluginSigninPrompt, (String, String)]) -> Unit]
+  waits : Array[(Result[PluginSigninState, (String, String)]) -> Unit]
+}
+
+fn pvs_host() -> PvsHost {
+  PvsHost::{ told: [], asks: [], reqs: [], http: [], begun: [], waits: [] }
+}
+
+fn pvs_wire(core : ClientCore, h : PvsHost) -> Unit {
+  core.set_plugin_net_host(PluginNetHost::{
+    http_k: fn(a, r, k) { h.asks.push(a); h.reqs.push(r); h.http.push(k) },
+    status_k: fn(a, key, k) { h.asks.push(a); h.told.push("status " + key); k(Ok(PluginSigninState::{ signed_in: true, kept: "device" })) },
+    begin_k: fn(a, key, k) { h.asks.push(a); h.told.push("begin " + key); h.begun.push(k) },
+    wait_k: fn(flow, k) { h.told.push("wait " + flow); h.waits.push(k) },
+    cancel: fn(flow) { h.told.push("cancel " + flow) },
+    out_k: fn(a, key, k) { h.asks.push(a); h.told.push("out " + key); k(Ok(())) },
+    forget: fn(a, ws, p) { h.told.push("forget " + a + "/" + ws + "/" + p) },
+    forget_unlisted: fn(a, ws, epoch, ids) { h.told.push("listed " + a + "/" + ws + "@" + epoch.to_string() + ":" + ids.join(",")) },
+  })
+}
+
+let PVS_SHA_SALT : Int = 7
+
+fn pvs_reg(enabled : Bool) -> reg::PluginRegistry {
+  pmt_reg(pmt_module(PVS_SHA_SALT), enabled, "")
+}
+
+fn pvs_params(more : String) -> String {
+  pmt_params(crypto::sha256_hex(pmt_module(PVS_SHA_SALT))).replace("}", more + "}")
+}
+
+fn pvs_core(rt : effect::Runtime, name : String, st : LwStation, h : PvsHost) -> ClientCore {
+  let core = pmt_core(rt, name, st, KeptSim::new(rt), false)
+  pvs_wire(core, h)
+  core
+}
+
+/// Call `name` asked as `id`, the registry answered where it is read.
+fn pvs_ask(core : ClientCore, st : LwStation, id : Int, name : String, more : String) -> Unit {
+  let _ = lw_call(core, id, name, pvs_params(more))
+  let _ = core.rt.run_ready()
+  if rg_held(st, "GET /plugins ") > 0 {
+    let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pvs_reg(true)))
+  }
+}
+
+fn pvs_code(core : ClientCore, id : Int) -> String {
+  rg_err(rg_frame(core, id)).0
+}
+
+let PVS_HTTP : String = ",\"method\":\"GET\",\"url\":\"https://api.example.com/user\",\"headers\":[[\"accept\",\"application/json\"]],\"body\":\"\",\"bodyEncoding\":\"utf8\",\"secretRef\":\"account\""
+
+fn pvs_prompt(flow : String) -> PluginSigninPrompt {
+  PluginSigninPrompt::{ flow, user_code: "WDJB-MJHT", uri: "https://example.com/login/device", site: "example.com", expires_at: 900_000L }
+}
+
+test "plugin.view: refused as unsupported where the host runs none, and in a browser whatever its host" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = pmt_core(rt, "pvs-none", st, KeptSim::new(rt), false)
+  let names = ["plugin.view.http", "plugin.view.signin.status", "plugin.view.signin.begin", "plugin.view.signin.wait", "plugin.view.signin.cancel", "plugin.view.signin.out"]
+  for i, name in names {
+    pvs_ask(core, st, i + 1, name, PVS_HTTP + ",\"key\":\"account\",\"flow\":\"f\"")
+    rg_must(pvs_code(core, i + 1) == "unsupported", name + " with no host: " + pvs_code(core, i + 1))
+  }
+  let h = pvs_host()
+  pvs_wire(core, h)
+  core.device_app = "web"
+  for i, name in names {
+    pvs_ask(core, st, i + 11, name, PVS_HTTP + ",\"key\":\"account\",\"flow\":\"f\"")
+    rg_must(pvs_code(core, i + 11) == "unsupported", name + " in a browser: " + pvs_code(core, i + 11))
+  }
+  rg_must(h.asks.length() == 0 && h.told.length() == 0 && st.seen.length() == 0, "nothing asked: " + h.told.join(","))
+}
+
+test "plugin.view.http: held to the installed entry the registry names, its answer handed back" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let h = pvs_host()
+  let core = pvs_core(rt, "pvs-http", st, h)
+  // (what the app says of a manifest or grants is nothing)
+  pvs_ask(core, st, 1, "plugin.view.http", PVS_HTTP + ",\"manifest\":\"{}\",\"granted\":\"[]\",\"account\":\"u-bob\"")
+  rg_must(h.asks.length() == 1, "asked: " + rg_s(rg_frame(core, 1)))
+  let e = pvs_reg(true).entries[0]
+  let a = h.asks[0]
+  rg_must(a.account == "u-alice" && a.ws == LW_WS && a.plugin == PMT_PLUGIN && a.manifest == e.manifest_json && a.granted == e.granted_caps && a.epoch == 3L, "who asks: " + a.account + " " + a.plugin)
+  let r = h.reqs[0]
+  rg_must(r.http_method == "GET" && r.url == "https://api.example.com/user" && r.headers.length() == 1 && r.headers[0].0 == "accept" && r.secret_ref == "account" && r.encoding == "utf8", "what: " + r.url)
+  (h.http[0])(Ok(PluginNetAnswer::{ status: 200, headers: [("x-a", "1")], body: "hi".to_bytes() }))
+  let ok = rg_at(rg_frame(core, 1), "ok")
+  rg_must(rg_s(ok) == "{\"status\":200,\"headers\":[[\"x-a\",\"1\"]]}", "answered: " + rg_s(rg_frame(core, 1)))
+  pvs_ask(core, st, 2, "plugin.view.http", PVS_HTTP)
+  (h.http[1])(Err(("signin_required", "sign in")))
+  rg_must(pvs_code(core, 2) == "signin_required", "its code: " + pvs_code(core, 2))
+  // (another module than the one installed)
+  let other = crypto::sha256_hex(pmt_module(9))
+  let _ = lw_call(core, 3, "plugin.view.http", pmt_params(other).replace("}", PVS_HTTP + "}"))
+  let _ = rt.run_ready()
+  while rg_held(st, "GET /plugins ") > 0 {
+    let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pvs_reg(true)))
+  }
+  rg_must(h.asks.length() == 2 && pvs_code(core, 3) != "", "one not installed: " + rg_s(rg_frame(core, 3)))
+}
+
+test "plugin.view: a param missing or misshapen is refused before anything is asked" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let h = pvs_host()
+  let core = pvs_core(rt, "pvs-params", st, h)
+  for i, bad in [
+    ("plugin.view.http", ",\"url\":\"https://api.example.com/\",\"headers\":[[\"a\"]]"),
+    ("plugin.view.http", ",\"method\":\"GET\""),
+    ("plugin.view.http", ",\"method\":\"GET\",\"url\":\"https://api.example.com/\",\"body\":7"),
+    ("plugin.view.signin.begin", ""),
+    ("plugin.view.signin.begin", ",\"key\":\"../account\""),
+    ("plugin.view.signin.status", ",\"key\":7"),
+    ("plugin.view.signin.wait", ""),
+  ] {
+    pvs_ask(core, st, i + 1, bad.0, bad.1)
+    rg_must(pvs_code(core, i + 1) == "invalid_params", bad.0 + bad.1 + ": " + rg_s(rg_frame(core, i + 1)))
+  }
+  rg_must(h.asks.length() == 0 && h.told.length() == 0, "nothing asked")
+}
+
+test "plugin.view.signin: its code, its end and its leaving; a flow is its own workspace's, once" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let h = pvs_host()
+  let core = pvs_core(rt, "pvs-signin", st, h)
+  pvs_ask(core, st, 1, "plugin.view.signin.status", ",\"key\":\"account\"")
+  rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"signedIn\":true,\"kept\":\"device\"}", "status: " + rg_s(rg_frame(core, 1)))
+  pvs_ask(core, st, 2, "plugin.view.signin.begin", ",\"key\":\"account\"")
+  (h.begun[0])(Ok(pvs_prompt("flow-1")))
+  let p = rg_at(rg_frame(core, 2), "ok")
+  rg_must(rg_str(p, "flow") == "flow-1" && rg_str(p, "userCode") == "WDJB-MJHT" && rg_str(p, "verificationUri") == "https://example.com/login/device" && rg_str(p, "site") == "example.com", "the code: " + rg_s(p))
+  // (a flow nobody began here, or another workspace's)
+  pvs_ask(core, st, 3, "plugin.view.signin.wait", ",\"flow\":\"flow-9\"")
+  rg_must(pvs_code(core, 3) == "signin_cancelled", "not begun here: " + pvs_code(core, 3))
+  let _ = lw_call(core, 4, "plugin.view.signin.cancel", "{\"workspace\":\"ws-other\",\"flow\":\"flow-1\"}")
+  rg_must(rg_s(rg_at(rg_frame(core, 4), "ok")) == "null" && !h.told.contains("cancel flow-1"), "another workspace's word: " + rg_s(rg_frame(core, 4)))
+  pvs_ask(core, st, 5, "plugin.view.signin.wait", ",\"flow\":\"flow-1\"")
+  (h.waits[0])(Ok(PluginSigninState::{ signed_in: true, kept: "run" }))
+  rg_must(rg_s(rg_at(rg_frame(core, 5), "ok")) == "{\"signedIn\":true,\"kept\":\"run\"}", "signed in: " + rg_s(rg_frame(core, 5)))
+  pvs_ask(core, st, 6, "plugin.view.signin.wait", ",\"flow\":\"flow-1\"")
+  rg_must(pvs_code(core, 6) == "signin_cancelled", "over: " + pvs_code(core, 6))
+  pvs_ask(core, st, 7, "plugin.view.signin.begin", ",\"key\":\"account\"")
+  (h.begun[1])(Ok(pvs_prompt("flow-2")))
+  pvs_ask(core, st, 8, "plugin.view.signin.cancel", ",\"flow\":\"flow-2\"")
+  rg_must(h.told.contains("cancel flow-2"), "cancelled: " + h.told.join(","))
+  pvs_ask(core, st, 9, "plugin.view.signin.out", ",\"key\":\"account\"")
+  rg_must(rg_s(rg_at(rg_frame(core, 9), "ok")) == "{\"signedIn\":false,\"kept\":\"\"}" && h.told.contains("out account"), "out: " + rg_s(rg_frame(core, 9)))
+}
+
+test "plugin.view: what was asked under another authorization answers as stale, a code come then cancelled" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let h = pvs_host()
+  let core = pvs_core(rt, "pvs-stale", st, h)
+  pvs_ask(core, st, 1, "plugin.view.http", PVS_HTTP)
+  pvs_ask(core, st, 2, "plugin.view.signin.begin", ",\"key\":\"account\"")
+  let _ = core.auth.bump_workspace(LW_WS)
+  (h.http[0])(Ok(PluginNetAnswer::{ status: 200, headers: [], body: "private".to_bytes() }))
+  (h.begun[0])(Ok(pvs_prompt("flow-1")))
+  // (the frames said are taken once)
+  let fs = lw_frames(core)
+  let f1 = lw_frame(fs, 1).unwrap_or(base_codec::Json::Null)
+  let f2 = lw_frame(fs, 2).unwrap_or(base_codec::Json::Null)
+  rg_must(rg_err(f1).0 == "auth_stale" && !rg_s(f1).contains("private"), "http: " + rg_s(f1))
+  rg_must(rg_err(f2).0 == "auth_stale" && !rg_s(f2).contains("WDJB") && h.told.contains("cancel flow-1"), "begin: " + h.told.join(","))
+}
+
+test "plugin.view: sign-ins go with the account's turn, the account, the workspace and a plugin no longer listed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let h = pvs_host()
+  let core = pvs_core(rt, "pvs-gone", st, h)
+  pvs_ask(core, st, 1, "plugin.view.signin.begin", ",\"key\":\"account\"")
+  rg_must(h.told.contains("listed u-alice/" + LW_WS + "@3:" + PMT_PLUGIN), "the registry read says who is listed: " + h.told.join(" | "))
+  (h.begun[0])(Ok(pvs_prompt("flow-1")))
+  core.plugins.clear()
+  rg_must(h.told.contains("cancel flow-1"), "one under way ends with the turn")
+  core.plugin_modules_drop_workspace(LW_WS)
+  rg_must(h.told.contains("forget u-alice/" + LW_WS + "/"), "the workspace's")
+  core.plugin_modules_signed_out("u-alice")
+  rg_must(h.told.contains("forget u-alice//"), "the account's: " + h.told.join(" | "))
+}

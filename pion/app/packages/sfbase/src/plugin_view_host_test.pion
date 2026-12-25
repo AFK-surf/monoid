@@ -141,7 +141,7 @@ test "plugin view: kv, randomness, a station call and a follow-up draft are refu
   pvt_must(pv_import(v, m, i, "now_ms", []) == Ok([(plugin_view_clock.v)()]), "the clock")
   pvt_must(collections::arr_iter(v.refused).any(fn(r) { r.starts_with("kv_put") }), "kept as refused: " + v.refused.join(","))
   let stage = pvt_stage()
-  match pv_take(v, m, stage, [proto::Effect::UiStationRpc(7L, "list", proto::Json::Null), proto::Effect::UiDraftFollowup("hi"), proto::Effect::UiPatchState(proto::obj([("count", proto::ji(9L))]))]) {
+  match pv_take(v, proto::OP_UI_EVENT, m, stage, [proto::Effect::UiStationRpc(7L, "list", proto::Json::Null), proto::Effect::UiDraftFollowup("hi"), proto::Effect::UiPatchState(proto::obj([("count", proto::ji(9L))]))]) {
     Ok(rs) => {
       pvt_must(rs.length() == 1 && proto::json_text(proto::async_result_json(rs[0])).contains("\"code\":\"unsupported\""), "the station call answered unsupported")
       pvt_must(pvt_count(v) == 0, "staged, not shown yet")
@@ -150,13 +150,13 @@ test "plugin view: kv, randomness, a station call and a follow-up draft are refu
     }
     Err(e) => panic(e)
   }
-  pvt_must(pv_take(v, m, pvt_stage(), [proto::Effect::KvGet(1L, "k")]) is Err(_), "kv is no view's effect")
-  pvt_must(pv_take(v, m, pvt_stage(), [proto::Effect::UiPatchState(proto::Json::Int(1L))]) is Err(_), "a patch is an object")
-  pvt_must(pv_take(v, m, pvt_stage(), [proto::Effect::UiSetTree(proto::Json::Int(1L))]) is Err(_), "a tree is an object")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m, pvt_stage(), [proto::Effect::KvGet(1L, "k")]) is Err(_), "kv is no view's effect")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m, pvt_stage(), [proto::Effect::UiPatchState(proto::Json::Int(1L))]) is Err(_), "a patch is an object")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m, pvt_stage(), [proto::Effect::UiSetTree(proto::Json::Int(1L))]) is Err(_), "a tree is an object")
 }
 
 fn pvt_stage() -> PvStage {
-  PvStage::{ root: Option::None, patch: collections::ordered_map_new(), embed: Option::None }
+  pv_stage()
 }
 
 test "plugin view: ui_embed is main_page-only and strictly checked against manifest capabilities" {
@@ -171,8 +171,8 @@ test "plugin view: ui_embed is main_page-only and strictly checked against manif
   }
   let m_side = proto::Manifest::{ ..base_m, capabilities: caps_with_embed }
   // sidebar_applet cannot emit UiEmbed even if manifest declares uiServices/uiFiles
-  pvt_must(pv_take(v, m_side, pvt_stage(), [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Err(_), "sidebar_applet cannot embed service")
-  pvt_must(pv_take(v, m_side, pvt_stage(), [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Err(_), "sidebar_applet cannot embed file")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m_side, pvt_stage(), [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Err(_), "sidebar_applet cannot embed service")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m_side, pvt_stage(), [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Err(_), "sidebar_applet cannot embed file")
 
   // Switch the view slot to main_page
   v.slot = "main_page"
@@ -185,19 +185,19 @@ test "plugin view: ui_embed is main_page-only and strictly checked against manif
   }
   // Granted service embeds cleanly
   let st_svc = pvt_stage()
-  pvt_must(pv_take(v, m_main, st_svc, [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Ok(_), "granted service accepted")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m_main, st_svc, [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Ok(_), "granted service accepted")
   pv_shown(v, st_svc)
   pvt_must(v.embed.untracked() == PluginViewEmbed::Service("winbox", "daily-board"), "service embed committed")
 
   // Granted file embeds cleanly
   let st_file = pvt_stage()
-  pvt_must(pv_take(v, m_main, st_file, [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Ok(_), "granted file accepted")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m_main, st_file, [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Ok(_), "granted file accepted")
   pv_shown(v, st_file)
   pvt_must(v.embed.untracked() == PluginViewEmbed::File("winbox", "docs", "boards/today.html"), "file embed committed")
 
   // Out-of-scope targets are rejected
-  pvt_must(pv_take(v, m_main, pvt_stage(), [proto::Effect::UiEmbed("service", "winbox", "other-job", "")]) is Err(_), "wrong job rejected")
-  pvt_must(pv_take(v, m_main, pvt_stage(), [proto::Effect::UiEmbed("file", "winbox", "../secret.html", "docs")]) is Err(_), "traversal file rejected")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m_main, pvt_stage(), [proto::Effect::UiEmbed("service", "winbox", "other-job", "")]) is Err(_), "wrong job rejected")
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m_main, pvt_stage(), [proto::Effect::UiEmbed("file", "winbox", "../secret.html", "docs")]) is Err(_), "traversal file rejected")
 }
 
 test "plugin view: fuel run out fails it open, in place, its tree kept; the view beside it goes on" {

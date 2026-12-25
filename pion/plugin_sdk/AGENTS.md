@@ -56,6 +56,11 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
 - A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
   at the last gate), and parses what a plugin hands it with `parse_json_limited`; guests use `parse_json`.
+- A person's own sign-in is a `signin` secret (`secret.signin`), told apart from a workspace's `inject` one: the host
+  runs its flow and holds its token, and a plugin learns only whether someone is signed in and how a sign-in ended. Its
+  addresses are held to its `site`, its client id is public (no field takes a client secret), and one begins only from a
+  person's press (`check_signin_press`). Only a view of `v1alpha2` or later reaches out (`view_reaches_out`), on the
+  person's own device; no station runs one.
 - A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
   can refuse impure imports only for plugins that schedule and do nothing else.
 
@@ -79,6 +84,9 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - The loopback is out of every plugin's reach on a station (`NetOpts::station()`, whatever a manifest says); only an
   app running a speech-to-text provider for its own person passes `NetOpts::local` with the ports that person named,
   and a name resolving to the loopback stays refused there too (`check_resolved_for`).
+- On the person's own device alone (`NetOpts::local`), a name reached over TLS may resolve into 198.18.0.0/15: a proxy
+  there makes up every name's address, and nothing would reach out otherwise. Never a literal address, never beside
+  another private one, never `fc00::/18` by itself (no different from a real private network's), never on a station.
 - A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
   view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`
   (`event.state`), and may begin its instance again between them.

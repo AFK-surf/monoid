@@ -44,10 +44,14 @@ struct PluginsStore {
   mut stt_device : Option[SttDeviceHost]
   /// Each device session's last audio piece (`seq`), each piece after the one before it.
   stt_device_seq : Map[String, Int64]
+  /// What makes a view's own requests and signs its person in, where the host gives one, and the sign-ins begun here by
+  /// their id, each with its workspace (cc_plugin_view_net.pion).
+  mut net : Option[PluginNetHost]
+  net_flows : Map[String, String]
 }
 
 fn PluginsStore::new() -> PluginsStore {
-  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new() }
+  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new(), net: None, net_flows: Map::new() }
 }
 
 fn PluginsStore::clear(self : PluginsStore) -> Unit {
@@ -66,6 +70,7 @@ fn PluginsStore::clear(self : PluginsStore) -> Unit {
     None => ()
   }
   self.stt_device_seq.clear()
+  self.net_clear()
   self.held.clear()
   self.reading.clear()
   self.again.clear()
@@ -150,8 +155,9 @@ fn ClientCore::read_plugins(self : ClientCore, st : String) -> Unit {
 fn ClientCore::plugins_held_now(self : ClientCore, st : String, ws : String, read : Option[PluginsRead], gen : Int) -> Unit {
   self.plugins.held.set(st, PlHeld::{ read, gen })
   self.push_plugins(st)
-  if read.is_none() {
-    return
+  match read {
+    Some(r) => self.plugin_signins_settle(ws, r)
+    None => return
   }
   let shas : Map[String, Bool] = Map::new()
   for at in self.plugins.held.keys() {

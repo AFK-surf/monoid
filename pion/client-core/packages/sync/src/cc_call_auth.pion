@@ -257,7 +257,11 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
   if name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
-  if name == "plugin.inspectAsk" || name == "plugin.module" || name == "plugin.stt.device.secretStatus" {
+  // (a plugin's view's own requests, and this person's sign-ins it asks for: `cc_plugin_view_net.pion`)
+  if name == "plugin.view.http" || name == "plugin.view.signin.begin" || name == "plugin.view.signin.cancel" || name == "plugin.view.signin.out" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
+  if name == "plugin.inspectAsk" || name == "plugin.module" || name == "plugin.stt.device.secretStatus" || name == "plugin.view.signin.status" || name == "plugin.view.signin.wait" {
     return call_target(false, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   if name == "auth.signOut" || name == "auth.deleteAccount" {

@@ -144,6 +144,7 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
 /// Follows what the `plugin` topic says of the view's plugin (`read`): stops it where it may not run, asks its module
 /// where it is another than the one running (or none runs), and loads it as it comes, if it is still the one named.
 pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : String, read : TopicState) -> Unit {
+  v.src = Some(src)
   let stop = fn(why : String) {
     if !(v.state.untracked() == PluginViewState::Stopped(why)) {
       plugin_view_stop(v, why)
@@ -164,18 +165,18 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   if sha == "" {
     return stop("invalid")
   }
-  // (an entry refused for its API: not asked for again, nor its words said otherwise; another manifest of the same
-  // module is another installed epoch)
+  // (another manifest of the same module is another installed epoch, loaded anew: what a sign-in's panel names is the
+  // manifest's. An entry refused for its API is not asked for again, nor its words said otherwise)
   let entry = sha + ":" + pv_epoch_of(read.value)
-  if sha == v.sha || sha == v.asked || entry == v.api_refused {
+  if entry == v.entry || entry == v.asked || entry == v.api_refused {
     return
   }
-  // (another module named: the one running stops before the next is asked)
+  // (another module named, or another manifest of it: the one running stops before the next is asked)
   if v.sha != "" {
     plugin_view_stop(v, "")
   }
   v.state.set(PluginViewState::Loading)
-  v.asked = sha
+  v.asked = entry
   let params = codec::Json::Object(collections::ordered_map_from_array([
     ("workspace", codec::Json::String(ws)),
     ("station", codec::Json::String(station)),
@@ -185,7 +186,7 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   ]))
   (src.read_bytes)("plugin.module", params, fn(r) {
     // (stopped, or another asked meanwhile: what came is not what is wanted)
-    guard v.asked == sha else { return }
+    guard v.asked == entry else { return }
     v.asked = ""
     // (shown by no page any longer: nothing begun, asked again as it is next shown)
     guard v.mounts > 0 else { return }
@@ -193,7 +194,8 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
       Ok((said, bytes)) =>
       match plugin_view_load(v, sha, settings::text(Some(said), "manifest"), settings::text(Some(said), "granted"), bytes) {
         Err(code) if code == "api_host_too_old" || code == "api_plugin_too_old" => v.api_refused = entry
-        _ => ()
+        // (begun, though it did not open: `common.retry` is the person's)
+        _ => if v.sha != "" { v.entry = entry }
       }
       Err(e) => plugin_view_stop(v, "refused:" + settings::text(Some(e), "message"))
     }
@@ -257,15 +259,16 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
   }
   parent.switch_by(fn() {
     let w = if plugins_feature.get() { ws() } else { "" }
-    if w == "" { ("", "", false) } else {
+    if w == "" { ("", "", false, "") } else {
       let st = station(w)
-      (w, st, st != "" || station_rows(src, w).value is Some(_))
+      // (whose it is: another account's view is another one, plugin_view_of)
+      (w, st, st != "" || station_rows(src, w).value is Some(_), plugin_view_owner(w))
     }
   }, fn(p, now) {
     if embed is Some(_) {
       p.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
     }
-    let (w, st, known) = now
+    let (w, st, known, _) = now
     if w == "" || st == "" {
       sf::read_words_node(p, fn() {
         if w == "" {
@@ -289,7 +292,8 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       if embed is Some(_) {
         root.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
       }
-      root.show(fn() { plugin_view_words(v) != "" }, fn(note) {
+      // (not beside a sign-in's panel: its words may be the plugin's own, and the panel says the app's alone)
+      root.show(fn() { v.signin.get() is PluginSigninShown::None && plugin_view_words(v) != "" }, fn(note) {
         sf::style_node(note, fn() { viz_card_box() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
         sf::read_words_node(note, fn() { plugin_view_words(v) }, fn() {
           if v.state.get() is PluginViewState::Failed(_) || v.state.get() is PluginViewState::Unopened(_) { sf::body.then(sf::bad) } else { sf::caption }
@@ -300,7 +304,8 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           sf::button_node(again, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(at_once=true, fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
+      root.show(at_once=true, fn() { !(v.signin.get() is PluginSigninShown::None) }, fn(panel) { plugin_view_signin_node(panel, v) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      root.show(at_once=true, fn() { v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_)) }, fn(t) {
         match embed {
           Some(draw_embed) => {
             t.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore

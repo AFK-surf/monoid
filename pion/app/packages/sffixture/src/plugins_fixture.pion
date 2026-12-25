@@ -50,6 +50,10 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_view_plugin, name: w("计数视图", "Counter view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("在侧边条里数按了几下。", "A sidebar view that counts presses of its own button."), why: "", grants: [("ui.view", ["sidebar_applet", "Counter"], "Tier1PureWorkspace")], traps: 0, views: ["counter"] })
   }
+  if fix_signin_view(mode) {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: fix_signin_plugin, name: w("登录示例", "Sign-in view"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("用自己的账号登录，看自己是谁。", "Signs its person in with their own account and says who they are."), why: "", grants: [("net.http", ["https://api.example.com/*"], "Tier2Networked"), ("secret.signin", ["account", "Example", "example.com", "api.example.com"], "Tier2Networked"), ("ui.view", ["main_page", "Who am I"], "Tier1PureWorkspace")], traps: 0, views: [] })
+  }
   // (STILLFAIL_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, 实验性功能's `plugins` on: the pictures of
   // 设置 › 插件 and a speech-to-text plugin's voice input)
   if fix_speech_plugins() {
@@ -96,16 +100,58 @@ fn fix_plugins_on(mode : String) -> Bool {
 let fix_view_plugin : String = "monoid.example.view-counter"
 
 ///|
-/// Whether fixture `mode` shows a plugin's view (plugin-view-…, settings-plugin-view…, or names the counter's plugin): the
+/// Whether fixture `mode` shows a plugin's view (plugin-view-…, settings-plugin-view…, or names one of the examples'): the
 /// counter among the plugins, 实验性功能's `plugins` on.
 pub fn fix_plugin_views(mode : String) -> Bool {
-  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin)
+  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin)
 }
 
 ///|
-/// The SHA-256 the counter's manifest names.
-fn fix_view_sha() -> String {
-  let m = pfx::view_counter_manifest
+/// The plugin whose page signs its person in with their own account (`pion/plugin_sdk/examples/view_signin_demo`).
+let fix_signin_plugin : String = "monoid.example.view-signin"
+
+///|
+let fix_signin_granted : String = "[{\"key\":\"net.http\",\"params\":[\"https://api.example.com/*\"]},{\"key\":\"secret.signin\",\"params\":[\"account\",\"Example\",\"example.com\",\"api.example.com\"]},{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Who am I\"]}]"
+
+///|
+/// Whether fixture `mode` has it: plugin-view-signin (its page as its rail's place, on a wide frame), or one naming it.
+fn fix_signin_view(mode : String) -> Bool {
+  mode.starts_with("plugin-view-signin") || mode.contains(fix_signin_plugin)
+}
+
+///|
+/// A view's sign-in calls of the made-up core, its person signed out: a code that nobody confirms (plugin-view-signin-web:
+/// refused, as in a browser). Whether `name` is one.
+pub fn fix_view_signin_call(mode : String, name : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
+  if !name.starts_with("plugin.view.signin.") {
+    return false
+  }
+  if mode == "plugin-view-signin-web" {
+    done(Err(settings::obj([("code", settings::str("unsupported")), ("message", settings::str("not in a browser"))])))
+    return true
+  }
+  match name {
+    "plugin.view.signin.begin" =>
+    done(Ok(settings::obj([("flow", settings::str("flow-1")), ("userCode", settings::str("WDJB-MJHT")), ("verificationUri", settings::str("https://example.com/login/device")), ("site", settings::str("example.com")), ("expiresAt", fix_num(1796600900))])))
+    "plugin.view.signin.wait" => ()
+    _ => done(Ok(settings::obj([("signedIn", codec::Json::False), ("kept", settings::str(""))])))
+  }
+  true
+}
+
+///|
+/// The pages plugin `id` adds (`mainPages`).
+fn fix_main_pages(id : String) -> Option[codec::Json] {
+  if id == fix_signin_plugin {
+    Some(codec::Json::Array([settings::obj([("id", settings::str("who")), ("title", settings::str("Who am I")), ("icon", settings::str("chart"))])]))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The SHA-256 manifest `m` names.
+fn fix_view_sha(m : String) -> String {
   match utf16::find(m, "\"sha256\": \"") {
     Some(i) => utf16::substr(m, start=i + 11, end=i + 75)
     None => ""
@@ -117,12 +163,19 @@ fn fix_view_sha() -> String {
 /// (`bytes: true`); refused for any other.
 fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::Json, Bytes), codec::Json] {
   let p = Some(params)
-  if !fix_plugin_views(mode) || settings::text(p, "id") != fix_view_plugin || settings::text(p, "sha256") != fix_view_sha() {
+  let (manifest, wasm, granted) = if settings::text(p, "id") == fix_signin_plugin && fix_signin_view(mode) {
+    (pfx::view_signin_manifest, pfx::view_signin_wasm_b64, fix_signin_granted)
+  } else if settings::text(p, "id") == fix_view_plugin && fix_plugin_views(mode) {
+    (pfx::view_counter_manifest, pfx::view_counter_wasm_b64, pfx::view_counter_granted)
+  } else {
+    ("", "", "")
+  }
+  if manifest == "" || settings::text(p, "sha256") != fix_view_sha(manifest) {
     return Err(settings::obj([("code", settings::str("plugin_stale")), ("message", settings::str("插件已更新，请重试"))]))
   }
-  match sfbase::viz_base64_decode(pfx::view_counter_wasm_b64) {
+  match sfbase::viz_base64_decode(wasm) {
     Some(b) =>
-    Ok((settings::obj([("path", codec::Json::Null), ("sha256", settings::str(fix_view_sha())), ("size", fix_num(b.length())), ("cached", codec::Json::False), ("manifest", settings::str(pfx::view_counter_manifest)), ("granted", settings::str(pfx::view_counter_granted))]), b))
+    Ok((settings::obj([("path", codec::Json::Null), ("sha256", settings::str(fix_view_sha(manifest))), ("size", fix_num(b.length())), ("cached", codec::Json::False), ("manifest", settings::str(manifest)), ("granted", settings::str(granted))]), b))
     None => Err(settings::obj([("code", settings::str("plugin_tampered")), ("message", settings::str("module"))]))
   }
 }
@@ -190,6 +243,10 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
   for i, x in all {
     if i >= page * 64 && i < (page + 1) * 64 {
       let r : Array[(String, codec::Json)] = [("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x))), ("views", codec::Json::Array(collections::arr_map(x.views, settings::str)))]
+      match fix_main_pages(x.id) {
+        Some(ps) => r.push(("mainPages", ps))
+        Option::None => ()
+      }
       match fix_plugin_stt(x.id) {
         Some(st) => r.push(("stt", st))
         Option::None => ()
@@ -216,6 +273,10 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
   for x in fix_plugins_of(mode) {
     if x.id == id {
       let o : Array[(String, codec::Json)] = [("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x))), ("views", codec::Json::Array(collections::arr_map(x.views, settings::str)))]
+      match fix_main_pages(x.id) {
+        Some(ps) => o.push(("mainPages", ps))
+        Option::None => ()
+      }
       match fix_plugin_stt(x.id) {
         Some(st) => o.push(("stt", st))
         Option::None => ()
@@ -223,7 +284,7 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       o.extend(fix_plugin_viewer(mode))
       o.push(("summary", settings::str(x.summary)))
       o.push(("why", settings::str(x.why)))
-      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha() } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
+      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
       o.push(("wasmSize", fix_num(48213)))
       // (the account who installed it, as the registry keeps it: a member's sub, 林's)
       o.push(("installedBy", settings::str("u1")))

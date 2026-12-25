@@ -88,6 +88,7 @@ fn plugin_grant_words(key : String) -> String {
     "net.ws" => sf::t("web-pages.plugins.ws.perm.netWs")
     "net.private_ip" => sf::t("web-pages.plugins.ws.perm.netPrivate")
     "secret.inject" => sf::t("web-pages.plugins.ws.perm.secretInject")
+    "secret.signin" => sf::t("web-pages.plugins.ws.perm.secretSignin")
     "secret.raw" => sf::t("web-pages.plugins.ws.perm.secretRaw")
     "connect" => sf::t("web-pages.plugins.ws.perm.connect")
     "connect.identity_claim" => sf::t("web-pages.plugins.ws.perm.connectClaim")
@@ -120,6 +121,8 @@ fn plugin_grant_note(key : String, params : Array[String]) -> String {
     // ([key, label, hosts joined by commas])
     "secret.inject" if params.length() >= 3 =>
     sf::t("web-pages.plugins.ws.perm.secretInjectNote", args=[("label", if params[1] != "" { params[1] } else { params[0] }), ("hosts", params[2].split(",").join(sep))])
+    // ([key, label, site, hosts joined by commas])
+    "secret.signin" if params.length() >= 4 => sf::t("web-pages.plugins.ws.perm.secretSigninNote", args=[("site", params[2]), ("hosts", params[3].split(",").join(sep))])
     // ([key, label])
     "secret.raw" if params.length() >= 2 => if params[1] != "" { params[1] } else { params[0] }
     // ([slot, title])

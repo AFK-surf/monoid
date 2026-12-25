@@ -231,15 +231,18 @@ fn ClientCore::plugin_modules_prune(self : ClientCore, ws : String, shas : Map[S
   }
 }
 
-/// What is kept of this account's workspace `ws` let go (it left it, or it is gone: `forgetWorkspace`).
+/// What is kept of this account's workspace `ws` let go (it left it, or it is gone: `forgetWorkspace`), its sign-ins to
+/// plugins with it.
 pub fn ClientCore::plugin_modules_drop_workspace(self : ClientCore, ws : String) -> Unit {
   self.plugin_modules_prune(ws, Map::new())
+  self.plugin_signins_forget(self.db_account_sub.unwrap_or(""), ws)
 }
 
-/// What is kept of account `sub` let go (signed out: `forgetAccount`).
+/// What is kept of account `sub` let go (signed out: `forgetAccount`), its sign-ins to plugins with it.
 pub fn ClientCore::plugin_modules_signed_out(self : ClientCore, sub : String) -> Unit {
   if sub.length() > 0 {
     self.plugin_modules_forget(plugin_kept_from(sub, None), Map::new())
+    self.plugin_signins_forget(sub, "")
   }
 }
 
