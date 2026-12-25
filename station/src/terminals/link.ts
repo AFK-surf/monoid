@@ -3,6 +3,7 @@
 // it is). Its output is acknowledged as it comes, nothing kept: the runner's copy of the screen (`screen`) is what one
 // who opens the terminal, or opens it again, is given, not the bytes since it began.
 import { createConnection, type Socket } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import type { RunnerInfo } from "../agents/runner.ts";
 import { platform } from "../platform/index.ts";
 
@@ -23,14 +24,20 @@ export type Wire = {
 /// A runner's socket, read as lines of JSON, coalescing contiguous `out` chunks that arrive in one read.
 export function runnerWire(info: RunnerInfo): Wire {
   const socket: Socket = createConnection(info.socket);
+  const decoder = new StringDecoder("utf8");
   let carry = "";
   const lines: ((m: any) => void)[] = [];
   const closes: (() => void)[] = [];
-  socket.on("data", (chunk) => {
-    carry += chunk.toString("utf8");
-    const emit = (m: any) => {
-      for (const f of lines) f(m);
-    };
+  const emit = (m: any) => {
+    for (const f of [...lines]) {
+      try {
+        f(m);
+      } catch {}
+    }
+  };
+  const drain = (text: string) => {
+    if (text === "") return;
+    carry += text;
     let outAt = -1;
     let outEnd = -1;
     let outParts: Buffer[] = [];
@@ -68,10 +75,17 @@ export function runnerWire(info: RunnerInfo): Wire {
       emit(message);
     }
     flushOut();
-  });
+  };
+  socket.on("data", (chunk: Buffer) => drain(decoder.write(chunk)));
+  socket.on("end", () => drain(decoder.end()));
   socket.on("error", () => undefined);
   socket.on("close", () => {
-    for (const f of closes) f();
+    carry = "";
+    for (const f of [...closes]) {
+      try {
+        f();
+      } catch {}
+    }
   });
   return {
     write: (line) => void (socket.writable && socket.write(line)),
@@ -109,14 +123,21 @@ export class TerminalLink {
         this.#at = m.at + bytes.length;
         // Nothing kept: what is shown again comes from the screen.
         this.#send({ op: "ack", out: this.#at, err: 0 });
-        for (const f of this.#listeners) f({ at: m.at, bytes });
+        for (const f of [...this.#listeners]) {
+          try {
+            f({ at: m.at, bytes });
+          } catch {}
+        }
         return;
       }
       case "screen": {
         const ask = this.#asked.shift();
-        if (ask && typeof m.at === "number" && typeof m.data === "string") {
+        if (!ask) return;
+        if (typeof m.at === "number" && typeof m.data === "string") {
           const size = typeof m.cols === "number" && typeof m.rows === "number" ? { cols: m.cols, rows: m.rows } : {};
           ask({ at: m.at, data: Buffer.from(m.data, "base64"), ...size });
+        } else {
+          ask(new Error("malformed screen reply"));
         }
         return;
       }
@@ -136,7 +157,11 @@ export class TerminalLink {
     if (this.#ended !== undefined) return;
     this.#ended = ended;
     for (const ask of this.#asked.splice(0)) ask(new Error("the terminal ended"));
-    for (const f of this.#ends) f(ended);
+    for (const f of [...this.#ends]) {
+      try {
+        f(ended);
+      } catch {}
+    }
   }
 
   #send(message: unknown) {
@@ -167,8 +192,15 @@ export class TerminalLink {
   screen(): Promise<Shown> {
     if (this.#ended !== undefined) return Promise.reject(new Error("the terminal ended"));
     return new Promise((resolve, reject) => {
-      this.#asked.push((shown) => (shown instanceof Error ? reject(shown) : resolve(shown)));
-      this.#send({ op: "screen" });
+      const waiter = (shown: Shown | Error) => (shown instanceof Error ? reject(shown) : resolve(shown));
+      this.#asked.push(waiter);
+      try {
+        this.#send({ op: "screen" });
+      } catch (err) {
+        const idx = this.#asked.lastIndexOf(waiter);
+        if (idx >= 0) this.#asked.splice(idx, 1);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 

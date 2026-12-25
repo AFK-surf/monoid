@@ -117,6 +117,7 @@ export class Terminals {
   readonly #deps: TerminalDeps;
   readonly #terminals = new Map<string, Terminal>();
   #views = 0;
+  #opening = 0;
 
   constructor(deps: TerminalDeps) {
     this.#deps = deps;
@@ -162,16 +163,23 @@ export class Terminals {
   }
 
   async open(o: Opening): Promise<Terminal> {
-    if ([...this.#terminals.values()].filter((t) => !t.link.over).length >= MOST) throw new TerminalRefused(429, `a station keeps ${MOST} terminals at most: end one first`, code("station.refused.terminal.limit", { limit: MOST }));
-    const cwd = o.cwd ?? (o.chat ? this.#deps.chatDir(o.chat) : undefined) ?? this.#deps.home;
-    const id = this.#deps.newId();
-    const at = wall.now();
-    const link = await this.#deps.start(id, { ...o, cwd }, { by: o.by, ...(o.byEmail ? { byEmail: o.byEmail } : {}), at, cwd, ...(o.chat ? { chat: o.chat } : {}), workspace: o.workspace });
-    const t = new Terminal(id, link, o.by, at, cwd, o.chat, o.workspace, o.byEmail);
-    t.size = { cols: o.cols, rows: o.rows };
-    log.info("terminal", "opened", { id, by: o.by, cwd, ...(o.chat ? { chat: o.chat } : {}) });
-    this.#add(t);
-    return t;
+    if ([...this.#terminals.values()].filter((t) => !t.link.over).length + this.#opening >= MOST) {
+      throw new TerminalRefused(429, `a station keeps ${MOST} terminals at most: end one first`, code("station.refused.terminal.limit", { limit: MOST }));
+    }
+    this.#opening++;
+    try {
+      const cwd = o.cwd ?? (o.chat ? this.#deps.chatDir(o.chat) : undefined) ?? this.#deps.home;
+      const id = this.#deps.newId();
+      const at = wall.now();
+      const link = await this.#deps.start(id, { ...o, cwd }, { by: o.by, ...(o.byEmail ? { byEmail: o.byEmail } : {}), at, cwd, ...(o.chat ? { chat: o.chat } : {}), workspace: o.workspace });
+      const t = new Terminal(id, link, o.by, at, cwd, o.chat, o.workspace, o.byEmail);
+      t.size = { cols: o.cols, rows: o.rows };
+      log.info("terminal", "opened", { id, by: o.by, cwd, ...(o.chat ? { chat: o.chat } : {}) });
+      this.#add(t);
+      return t;
+    } finally {
+      this.#opening--;
+    }
   }
 
   /// Ends it (its program and what it started), whoever asks.
@@ -229,7 +237,13 @@ export class Terminals {
         return error instanceof TerminalRefused ? refuse(error.status, error.message, error.errorCode) : refuse(503, (error as Error).message);
       }
     } else {
-      t = this.#terminals.get(decodeURIComponent(found[1]!));
+      let decodedId: string | null = null;
+      try {
+        decodedId = decodeURIComponent(found[1]!);
+      } catch {
+        decodedId = null;
+      }
+      t = decodedId === null ? undefined : this.#terminals.get(decodedId);
       if (t !== undefined && t.workspace !== viewer.workspace) t = undefined;
       if (t === undefined) return refuse(404, "no such terminal: it ended, or the station was set up anew", code("station.refused.terminal.gone"));
     }
@@ -237,12 +251,12 @@ export class Terminals {
     // Whether it types: asked and let (not read-only); it takes the terminal from another only when asked to (接管), or
     // where none types now.
     const types = ask.control && !looksOnly && (ask.taken || terminal.typing === null);
-    const writes: Promise<void>[] = [];
     let chain: Promise<void> = Promise.resolve();
     let broken = false;
+    let closed = false;
     const send = (kind: number, payload: Buffer) => {
-      chain = chain.then(() => (broken ? undefined : stream.write(frame(kind, payload)))).catch(() => void (broken = true));
-      writes.push(chain);
+      if (closed || broken) return;
+      chain = chain.then(() => (closed || broken ? undefined : stream.write(frame(kind, payload)))).catch(() => void (broken = true));
     };
     const view: View = { id: ++this.#views, name, device: viewer.device, types, tell: (state) => send(KIND.state, Buffer.from(JSON.stringify(state))), again: async () => {} };
     try {
@@ -253,7 +267,9 @@ export class Terminals {
     // What comes before the screen is answered is kept, and given past where the screen is.
     let pending: Out[] | null = [];
     let shownAt = 0;
+    let screenGen = 0;
     const unlisten = terminal.link.listen((out) => {
+      if (closed || broken) return;
       if (pending !== null) pending.push(out);
       else {
         const past = pastScreen(out, shownAt);
@@ -261,9 +277,12 @@ export class Terminals {
       }
     });
     const giveScreen = async () => {
+      if (closed || broken) return;
+      const gen = ++screenGen;
       pending = pending ?? [];
       try {
         const shown = await terminal.link.screen();
+        if (closed || broken || gen !== screenGen) return;
         if (terminal.typing === null && within(shown.cols, SIZE.cols) && within(shown.rows, SIZE.rows) && (terminal.size.cols !== shown.cols || terminal.size.rows !== shown.rows)) {
           terminal.size = { cols: shown.cols, rows: shown.rows };
           this.#tellAll(terminal);
@@ -271,13 +290,17 @@ export class Terminals {
         shownAt = shown.at;
         send(KIND.screen, shown.data);
       } catch {
+        if (closed || broken || gen !== screenGen) return;
         // Ended meanwhile: its state says so.
       }
-      for (const out of pending.splice(0)) {
-        const past = pastScreen(out, shownAt);
-        if (past) send(KIND.out, past);
-      }
+      const buffered = pending;
       pending = null;
+      if (buffered !== null) {
+        for (const out of buffered) {
+          const past = pastScreen(out, shownAt);
+          if (past) send(KIND.out, past);
+        }
+      }
     };
     view.again = giveScreen;
     const took = types && terminal.typing !== null && terminal.typing !== view.id ? terminal.views.get(terminal.typing) : undefined;
@@ -342,13 +365,15 @@ export class Terminals {
     } catch {
       // A frame too large, the stream broken: the view ends.
     } finally {
+      closed = true;
+      pending = null;
       unlisten();
       ended();
       terminal.views.delete(view.id);
       if (terminal.typing === view.id) terminal.typing = null;
       if (terminal.link.over && terminal.views.size === 0) this.#drop(terminal);
       this.#tellAll(terminal);
-      await Promise.allSettled(writes);
+      await chain;
       await stream.finish().catch(() => undefined);
     }
   }
