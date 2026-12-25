@@ -52,6 +52,7 @@ type Storage = {
 type Args = Record<string, unknown>;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const MAX_TIMEOUT_MS = 0x7fffffffn;
 
 function param(v: unknown): Value {
   if (v === null || typeof v === "number" || typeof v === "string") return v;
@@ -185,7 +186,10 @@ export function pionShell(
       if (op === "sql.delete") {
         const result = deleteDatabase!(mem, dir, name);
         if (!(result instanceof Promise)) return { value: null };
-        if (!mem.suspending) throw new Error("Asynchronous database deletes require JSPI");
+        if (!mem.suspending) {
+          void result.catch(() => {});
+          throw new Error("Asynchronous database deletes require JSPI");
+        }
         const ticket = generation;
         opening = true;
         return result.then(() => {
@@ -203,14 +207,16 @@ export function pionShell(
       const result = open(name);
       if (!(result instanceof Promise)) return keep(result);
       if (!mem.suspending) {
-        void result.then(db => db.close(), () => {});
+        void result.then(db => {
+          try { db.close() } catch { if (deleteDatabase) failedCloses.add(name) }
+        }, () => {});
         throw new Error("Asynchronous database opens require JSPI");
       }
       const ticket = generation;
       opening = true;
       return result.then(db => {
         if (ticket !== generation) {
-          db.close();
+          try { db.close() } catch { if (deleteDatabase) failedCloses.add(name) }
           return;
         }
         opening = false;
@@ -359,9 +365,12 @@ export function pionShell(
     network.shutdown();
     opening = false;
     const errors: unknown[] = [];
-    for (const [id, { db }] of dbs) {
+    for (const [id, { name, db }] of dbs) {
       dbs.delete(id);
-      try { db.close() } catch (e) { errors.push(e) }
+      try { db.close() } catch (e) {
+        if (deleteDatabase) failedCloses.add(name);
+        errors.push(e);
+      }
     }
     checkShutdown(errors);
   }
@@ -424,21 +433,40 @@ export function pionShell(
     bsh_wait(ms: bigint, out: bigint) {
       if (answers.length || ms === 0n) return take(out);
       if (!pendingStorage || ms < 0n) throw new Error("A worker cannot block for a pending shell reply");
+      if (!started) return take(out);
       if (waitingForAnswer) throw new Error("Concurrent shell wait");
       const ticket = generation;
       return new Promise<bigint>((resolve, rejectWait) => {
-        const timer = setTimeout(finish, Number(ms));
-        waitingForAnswer = finish;
-        function finish() {
-          clearTimeout(timer);
-          waitingForAnswer = undefined;
+        let left = ms;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          if (waitingForAnswer === finish) waitingForAnswer = undefined;
           try {
             // Memory may have grown while suspended. Never touch a prior generation's output.
             resolve(ticket === generation ? take(out) : 0n);
           } catch (e) {
             rejectWait(e);
           }
-        }
+        };
+        const arm = () => {
+          const step = left > MAX_TIMEOUT_MS ? MAX_TIMEOUT_MS : left;
+          left -= step;
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (done) return;
+            if (left > 0n) arm();
+            else finish();
+          }, Number(step));
+        };
+        waitingForAnswer = finish;
+        arm();
       });
     },
   };
