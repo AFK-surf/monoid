@@ -9,6 +9,8 @@
 #    - 4b': A new build macOS refuses to open is asked for again; refused every time, it is given back, never
 #           quarantined, recorded with a longer hold each time, and the old build is opened. One that crashes is quarantined,
 #           also where it was refused before or nobody saw it run, and is never recorded as opened
+#    - 4b'': (macOS) An update from an archive marked as downloaded is cleared of the mark, read-only files too, and put in
+#           place; one that keeps the mark is not swapped, not quarantined, and holds every build
 #    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
 #    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
 #    - 4d': A slot that crashes once is launched again within its attempts and committed, not quarantined
@@ -25,6 +27,7 @@
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
 #    - 4m': (macOS) a build that crashes as it starts is quarantined, one ended as the system ends an app it refuses (SIGKILL) is only given back
+#    - 4n-3': (macOS) `station-apply` leaves the installed station alone when the staged one keeps its quarantine mark
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -42,6 +45,7 @@ echo "=== [1/3] pionc fmt / check / test ==="
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-test.XXXXXX")"
 cleanup() {
+  chflags -R nouchg "$work" 2>/dev/null || true
   chmod -R u+rwx "$work" 2>/dev/null || true
   rm -rf "$work"
 }
@@ -259,6 +263,41 @@ grep -q '"phase":"committed"' "$T2R/state/state.json"
 [ "$(grep -c NEW-211 "$T2R/launched.log")" = 1 ]
 [ "$(record_field build) $(record_field opened) $(record_field tries) $(record_field retryAt)" = "211 true 3 0" ]
 echo "E2E 4b' PASS: a refused build is asked for again, given back without quarantine and held longer each time; a crash still quarantines"
+
+# 4b''. (macOS) An update's archive some other program marked, with a file its owner may not write: the mark is taken off
+# and the update goes on. A mark that cannot be taken off (a file locked in the Finder): not swapped, the app not told to
+# end, the build not called bad, every build held for a day.
+if [ "$(uname -s)" = Darwin ]; then
+  T2M="$work/e2e-swap-marked"
+  marked_update() { # <flags of the file macOS marked>
+    rm -rf "$T2M/target" "$T2M/out" "$T2M/accepted"
+    mkdir -p "$T2M/target" "$T2M/state" "$T2M/New.app"
+    printf 'OLD-220' > "$T2M/target/version.txt"
+    printf 'NEW-221' > "$T2M/New.app/version.txt"
+    chmod 444 "$T2M/New.app/version.txt"
+    ditto -c -k --keepParent "$T2M/New.app" "$T2M/a.zip"
+    chmod 644 "$T2M/New.app/version.txt"
+    xattr -w com.apple.quarantine '0081;00000000;Test;' "$T2M/a.zip"
+    ditto -x -k "$T2M/a.zip" "$T2M/out"
+    xattr -p com.apple.quarantine "$T2M/out/New.app/version.txt" >/dev/null
+    chflags "$1" "$T2M/out/New.app/version.txt"
+    "$BIN" apply-mac --target "$T2M/target" --staged "$T2M/out/New.app" --state-dir "$T2M/state" \
+      --build 221 --prev-build 220 --reopen 0 --skip-mac-bundle-check 1 --accept-file "$T2M/accepted"
+  }
+  marked_rc=0
+  marked_update uchg || marked_rc=$?
+  [ "$marked_rc" = 3 ] || { echo "FAIL: a build that keeps its quarantine mark: status $marked_rc, not 3" >&2; exit 1; }
+  [ "$(cat "$T2M/target/version.txt")" = OLD-220 ]
+  [ ! -e "$T2M/accepted" ] || { echo "FAIL: the app was told to end" >&2; exit 1; }
+  ! grep -q 221 "$T2M/state/state.json" 2>/dev/null || { echo "FAIL: held against the build" >&2; exit 1; }
+  grep -q '"build":221,"from":220,"opened":false,"count":1,"tries":0,"reason":"quarantine mark left errno=1",' "$T2M/state/open-failures.json"
+  grep -q '"anyBuild":true' "$T2M/state/open-failures.json"
+  chflags nouchg "$T2M/out/New.app/version.txt"
+  marked_update nouchg
+  [ "$(cat "$T2M/target/version.txt")" = NEW-221 ]
+  ! xattr -p com.apple.quarantine "$T2M/target/version.txt" 2>/dev/null
+  echo "E2E 4b'' PASS: a marked archive's build is cleared and put in place; one that keeps the mark is refused before the app ends"
+fi
 
 # 4c. Full TS release-sign.ts -> verify-manifest (desktop + station) -> stage --slot-root -> launch-slot -> commit-health + GC
 # NOTE: releases/301 is NOT pre-created; `stage --slot-root` itself verifies the signed tar.gz and extracts it atomically!
@@ -1858,6 +1897,32 @@ EOF
       [ ! -e "$T24/stillfail-handed.sha" ] || { echo "FAIL 4n-3: fail_hard must clean handed archive dir" >&2; exit 1; }
       sa_assert_clean "$T24/data"
       echo "E2E 4n-3 PASS: station-apply SHA-256 mismatch fail-closed verified"
+
+      # 4n-3': (macOS) a release that keeps its quarantine mark: given up before the installed station is touched
+      if [ "$(uname -s)" = Darwin ]; then
+        T24Q="$sa_work/e2e-sa-marked"
+        mkdir -p "$T24Q/data/app" "$T24Q/data/run"
+        make_fake_rescue "$T24Q/data"
+        printf '0.1.100\n' > "$T24Q/data/app/VERSION"
+        make_station_tar "$T24Q/src" "$T24Q/release.tar" "0.1.101"
+        chmod +a 'everyone deny writeextattr' "$T24Q/src/stillfail/station/stillfail-station-pion"
+        tar -cf "$T24Q/release.tar" -C "$T24Q/src" stillfail
+        xattr -w com.apple.quarantine '0081;00000000;Test;' "$T24Q/release.tar"
+        start_fake_launcher "$T24Q/launcher.c" "$T24Q/data" "$T24Q/data/run" 3100 "ok" "$T24Q/sig"
+        rc3q=0
+        "$BIN" station-apply \
+          --data "$T24Q/data" --app "$T24Q/data/app" \
+          --archive "$T24Q/release.tar" --sha256 "$(sa_sha256 "$T24Q/release.tar")" \
+          --channel stable --run 1031 --log "$T24Q/data/run/update.log" --write-exit || rc3q=$?
+        sa_cleanup
+        [ "$rc3q" = "1" ] || { echo "FAIL 4n-3': expected rc=1, got $rc3q" >&2; exit 1; }
+        [ "$(cat "$T24Q/data/run/update.exit")" = "1" ]
+        [ "$(cat "$T24Q/data/app/VERSION")" = "0.1.100" ]
+        [ ! -e "$T24Q/sig" ] || { echo "FAIL 4n-3': the running station was told to go" >&2; exit 1; }
+        grep -q 'quarantine mark left on the staged station' "$T24Q/data/run/update.log"
+        sa_assert_clean "$T24Q/data"
+        echo "E2E 4n-3' PASS: station-apply gives up a release that keeps its quarantine mark"
+      fi
 
       # 4n-4: Clean exit 75 fallback (OVERRIDE without/with --write-exit, missing Node, handoff=0, missing rescue)
       T25="$sa_work/e2e-sa-fb"
