@@ -1342,11 +1342,11 @@ test "L3(Rank 1): places_changed and backup_changed skip export on empty idle st
 
 // The rosters as the plane says them: `home` and each of `ins` with `peer` in it. Whatever else the plane was asked (a
 // hello of the turn before) is let go of unanswered; `Stop` is this turn's end, sent once `rosters_changed` came back.
-fn cof_told(w : World, c : Copies, plane : host_mesh::PlaneInbox, here : String, home : String, ins : Array[String], peer : String) -> Unit {
+fn cof_told(w : World, c : Copies, plane : host_mesh::PlaneInbox, here : String, home : String, ins : Array[String], peer : String, current~ : Bool = true) -> Unit {
   let list : Array[base_codec::Json] = []
   for ws in ins { list.push(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("stations", base_codec::json_arr([base_codec::json_str(peer)]))])) }
   let said = base_codec::json_stringify(base_codec::json_obj([
-    ("current", base_codec::json_bool(true)), ("station", base_codec::json_str(here)), ("home", base_codec::json_str(home)), ("workspaces", base_codec::json_arr(list)),
+    ("current", base_codec::json_bool(current)), ("station", base_codec::json_str(here)), ("home", base_codec::json_str(home)), ("workspaces", base_codec::json_arr(list)),
   ]))
   let input = plane.input
   let answered = AtomicInt::new(0)
