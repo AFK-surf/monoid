@@ -127,7 +127,8 @@ async function place() {
     /// Whether run/'s lock is free: it is a `flock` of the directory.
     lockFree: () => spawnSync("flock", ["-n", join(data, "run"), "true"]).status === 0,
     async close() {
-      for (const s of stations) { if (s.pid > 1) try { process.kill(-s.pid, "SIGKILL"); } catch {} }
+      // (a stuck part's child is in a group of its own: one of a station killed here is killed here too)
+      for (const s of stations) if (s.pid > 1) for (const pid of [running(s.pid) ? stuckChild(s.pid) : 0, s.pid]) if (pid > 1) try { process.kill(-pid, "SIGKILL"); } catch {}
       for (const s of stations) await s.ended;
       this.leave();
       await rm(data, { recursive: true, force: true });
@@ -246,7 +247,7 @@ const cases = {
   async owners(p) {
     const s = p.start("owners");
     await s.next("serving");
-    await seen(10000, "the stuck part's child", () => stuckChild(s.pid));
+    const child = await seen(10000, "the stuck part's child", () => stuckChild(s.pid));
     s.send({ op: "handover" });
     await seen(15000, "the sessions actor's end", () => /step="?owner:sessions\b/.test(s.log()));
     const ended = await Promise.race([s.ended, delay(3000, "waits", { ref: false })]);
@@ -257,6 +258,7 @@ const cases = {
     const [code] = await within(25000, "the watch ending the process", s.ended);
     assert.equal(code, 1);
     assert.match(s.log(), /parts not stopped in time.*test_stuck_owner/);
+    await seen(3000, "the stuck part's child ended with the station", () => !running(child));
   },
 };
 
