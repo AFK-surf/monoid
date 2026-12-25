@@ -137,7 +137,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let _ = handle_turn_read(db, owner, key, "turn-wp")
 
   // 6. Mid-turn wait handover across restart (`waiting-progress.test.ts:139-182`):
-  // snapshot_mid_turn_waits -> left_running -> write_handover_file -> claim_handover_file -> restore_handed.
+  // owner.retries.mid_waits.snapshot -> left_running -> write_handover_file -> claim_handover_file -> restore_handed.
   let data_dir = owner.data
   debug_assert(station_sys::mkdir_p(data_dir + "/run"), "mkdir run")
   let runners_dir = data_dir + "/run/runners"
@@ -146,7 +146,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
   debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner file")
   let _ = post_state_at(db, owner, key, wait_args, false, 1700000000000L, now_mono_ms=1000000L)
-  let snap_mid = snapshot_mid_turn_waits(data_slot_of(data_dir), 1025000L)
+  let snap_mid = owner.retries.mid_waits.snapshot(1025000L)
   match snap_mid.get(key) {
     Some((left_ms, secs, dseq)) => debug_assert(left_ms == 35000L && secs == 60L && dseq > 0L, "midWaitingMs=35000, midWaitingSeconds=60, decl_seq>0")
     None => panic("missing mid-turn snapshot")
@@ -182,7 +182,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
 test "parity(waiting-progress): active runner first waiting crossing handover preserves reply and fires waitOver once" (w : World) {
   station_sys::set_world(w)
   // Part A: Active runner's first `waiting` committed off-actor and its `StateWriteDone` is still queued
-  // in the actor mailbox when `settle_for_handover_at` runs -> must apply `MID_TURN_WAITS`, send the
+  // in the actor mailbox when `settle_for_handover_at` runs -> must apply `mid_waits`, send the
   // committed HTTP 200 reply, capture `midWaitingMs` in `handover.json`, and steer exactly once after expiry.
   let dir = scratch("wp-handover-first-wait")
   let run_dir = dir + "/run"
@@ -222,7 +222,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
   owner.warm.set(key, WarmRunner::{ id: rid, stamp: "st-1", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
 
-  // Enqueue queued StateWriteDone with NO prior MID_TURN_WAITS entry for this turn.
+  // Enqueue queued StateWriteDone with NO prior mid_waits entry for this turn.
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let rep_ch : Channel[host_http::Reply] = Channel::new(1)
@@ -233,9 +233,9 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   debug_assert(got_rep.status == 200 && got_rep.body == "{\"ok\":\"queued\"}", "queued waiting reply delivered: " + got_rep.body)
 
   // Snapshot into handover.json at mono=510000ms (10s elapsed -> 50s left) and restore on successor actor.
-  let snap_mid = snapshot_mid_turn_waits(data_slot_of(dir), 510000L)
+  let snap_mid = owner.retries.mid_waits.snapshot(510000L)
   match snap_mid.get(key) {
-    Some((left_ms, secs, dseq)) => debug_assert(left_ms == 50000L && secs == 60L && dseq == 1L, "queued StateWriteDone armed MID_TURN_WAITS with decl_seq=1 before snapshot")
+    Some((left_ms, secs, dseq)) => debug_assert(left_ms == 50000L && secs == 60L && dseq == 1L, "queued StateWriteDone armed mid_waits with decl_seq=1 before snapshot")
     None => panic("missing mid-turn snapshot after settle_for_handover_at")
   }
   let exported = left_running(db, dir, 1700000010000L, runner_keys(owner, told), handed, now_mono=510000L, waiting=Some(owner.waiting), mid_waiting=Some(snap_mid))
@@ -267,7 +267,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
 
   // Part B: Off-actor StateWriteRetryJob commits `waiting(45s)` AFTER `handover.json` snapshotted an
-  // empty `MID_TURN_WAITS` and actor mailbox is already stopped -> worker delivers HTTP 200 via
+  // empty `mid_waits` and actor mailbox is already stopped -> worker delivers HTTP 200 via
   // direct fallback AND successor `restore_mid_turn_waits` recovers persisted `waiting(45s)` from SQLite.
   let empty_mid : Map[String, (Int64, Int64, Int64)] = Map::new()
   let exported_b = left_running(db, dir, 1700000100000L, [(key, rid, "")], handed, now_mono=600000L, waiting=Some(owner.waiting), mid_waiting=Some(empty_mid))

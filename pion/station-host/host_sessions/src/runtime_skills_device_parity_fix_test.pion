@@ -504,7 +504,7 @@ test "F-33: claude_prompt_with_resume_lost preserves delivery header, attachment
   f33_seed_chat_db(data, cwd, home, 21)
 
   let base_in = warm_input("sess-missing")
-  let input = RunnerInput::{ ..base_in, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
+  let input = RunnerInput::{ ..base_in, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home }
   let delivered = "[Delivered at 2026-12-22T12:00:00.000Z (UTC)]\n"
   let delivered_json = "[Delivered at 2026-12-22T12:00:00.000Z (UTC)]\\n"
   // non-ui: test fixture user message
@@ -613,7 +613,7 @@ test "F-33: claude_prompt_with_resume_lost preserves delivery header, attachment
   // Short-chat output is also idempotent; terminal clause matches only when key and threads match.
   let short_data = root + "/short-data"
   f33_seed_chat_db(short_data, cwd, home, 0)
-  let short_in = RunnerInput::{ ..input, data: short_data , data_slot: data_slot_of(short_data)}
+  let short_in = RunnerInput::{ ..input, data: short_data, mid_turn_waits: None}
   let out_short = claude_prompt_with_resume_lost(raw_prompt, short_in, true)
   debug_assert(rsd_count_substr(out_short, "Your earlier conversation could not be restored") == 1, "short chat injects note once")
   debug_assert(!out_short.contains("This chat is long"), "short chat omits long-chat note")
@@ -649,7 +649,7 @@ test "F-33: resolve_claude_resume_spec returns false for Found and deterministic
   rsd_write(err_home + "/projects", "not-a-directory\n")
 
   let base_in = warm_input("sess-missing")
-  let input = RunnerInput::{ ..base_in, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: err_home }
+  let input = RunnerInput::{ ..base_in, data: data, mid_turn_waits: None, key: "s-f33", profile_home: err_home }
   // non-ui: test fixture user message
   let prompt = user_line("继续")
 
@@ -685,7 +685,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let writes1 : Array[String] = []
   let offsets1 : Array[Int64] = []
   let base_in1 = warm_input("sess-missing")
-  let input1 = RunnerInput::{ ..base_in1, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
+  let input1 = RunnerInput::{ ..base_in1, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home }
   let spec_missing = station_drivers::DriverLaunchSpec::{
     ..warm_spec(station_drivers::RuntimeKind::Claude),
     cwd: cwd,
@@ -717,7 +717,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let leave_calls = [0]
   let close_calls = [0]
   let leave_base = warm_input("sess-missing")
-  let leave_in = RunnerInput::{ ..leave_base, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
+  let leave_in = RunnerInput::{ ..leave_base, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home }
   let (_, left_on_stop, exited_on_stop) = warm_session_run(
     stop_tok,
     leave_tok,
@@ -750,7 +750,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let offsets2 : Array[Int64] = []
   let writes2 : Array[String] = []
   let base_in2 = warm_input("sess-missing")
-  let input2 = RunnerInput::{ ..base_in2, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
+  let input2 = RunnerInput::{ ..base_in2, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home }
   let agent2 = claude_agent(w, frame_io(chunks2, offsets2, writes2), None, true, fresh_uuid, profile_id="", resume_lost=lost2)
   debug_assert(!(agent2.leavable)(), "rebuilt agent starts non-leavable while resume_lost is pending")
   let first_in = RunnerInput::{ ..input2, turn: "t-1" }
@@ -785,7 +785,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let writes3 : Array[String] = []
   let offsets3 : Array[Int64] = []
   let base_in3 = warm_input("sess-moved")
-  let input3 = RunnerInput::{ ..base_in3, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
+  let input3 = RunnerInput::{ ..base_in3, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home }
   let agent3 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"ok\"}\n".to_bytes()], offsets3, writes3), None, true, "sess-moved", profile_id="", resume_lost=false)
   // non-ui: test fixture user message
   debug_assert((agent3.turn)(WarmTurn::{ mar: None, input: input3, prompt: user_line("继续"), warm_only: false }, []).is_ok(), "non-lost turn")
@@ -831,7 +831,7 @@ test "F-33: warm claude_agent clears resume_lost only after first write succeeds
     pid: 0,
   }
   let fail_base = warm_input("sess-missing")
-  let fail_in = RunnerInput::{ ..fail_base, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home, compact: false, turn: "t-write-fail" }
+  let fail_in = RunnerInput::{ ..fail_base, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home, compact: false, turn: "t-write-fail" }
   let fail_agent = claude_agent(w, fail_io, None, true, fresh_uuid, profile_id="", resume_lost=true)
   let leave_calls = [0]
   let close_calls = [0]
@@ -886,7 +886,7 @@ test "F-33: warm claude_agent clears resume_lost only after first write succeeds
     pid: 0,
   }
   let rf_base = warm_input("sess-missing")
-  let rf_in = RunnerInput::{ ..rf_base, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home, compact: false, turn: "t-read-fail" }
+  let rf_in = RunnerInput::{ ..rf_base, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home, compact: false, turn: "t-read-fail" }
   let rf_agent = claude_agent(w, rf_io, None, true, fresh_uuid, profile_id="", resume_lost=true)
   // non-ui: test fixture user message
   debug_assert((rf_agent.turn)(WarmTurn::{ mar: None, input: rf_in, prompt: user_line("继续"), warm_only: false }, []).is_err(), "read failure must return Err on turn 1")
@@ -948,7 +948,7 @@ test "F-33: direct run_child_typed injects resume-lost only when transcript is m
     "printf '{\"type\":\"result\",\"result\":\"ok\"}\\n'\n"
     debug_assert(station_sys::write_file_mode(script_path, script.to_bytes(), 493, false), "write fake claude script " + tag)
     let base_in = warm_input(resume_id)
-    let input = RunnerInput::{ ..base_in, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
+    let input = RunnerInput::{ ..base_in, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home }
     let spec = station_drivers::DriverLaunchSpec::{
       ..warm_spec(station_drivers::RuntimeKind::Claude),
       program: script_path,
@@ -976,7 +976,7 @@ test "F-33: direct run_child_typed injects resume-lost only when transcript is m
   let compact_script = root + "/compact.sh"
   debug_assert(station_sys::write_file_mode(compact_script, ("#!/bin/sh\necho spawned > '" + compact_marker + "'\n").to_bytes(), 493, false), "write compact marker script")
   let cbase_in = warm_input("sess-missing")
-  let cinput = RunnerInput::{ ..cbase_in, compact: true, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: missing_home }
+  let cinput = RunnerInput::{ ..cbase_in, compact: true, data: data, mid_turn_waits: None, key: "s-f33", profile_home: missing_home }
   let cspec = station_drivers::DriverLaunchSpec::{
     ..warm_spec(station_drivers::RuntimeKind::Claude),
     program: compact_script,
@@ -1073,7 +1073,7 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
 
   // 1. owner1 warm_only prewarm on missing transcript must skip spawn, leave nothing behind, and emit only WarmClosed.
   let wbase = warm_input("sess-missing")
-  let win = RunnerInput::{ ..wbase, compact: false, data: data, data_slot: data_slot_of(data), key: "s-f33", turn: "", profile_home: missing_home }
+  let win = RunnerInput::{ ..wbase, compact: false, data: data, mid_turn_waits: None, key: "s-f33", turn: "", profile_home: missing_home }
   scope(w, fn(s : Scope) -> Unit {
     match warm_start(w, s, owner1, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: win, prompt: "", warm_only: true }) {
       Ok(_) => ()
@@ -1106,7 +1106,7 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
   let owner2 = wt_test_owner(data)
   debug_assert(read_left_runner(runners, runner_id, true) is Ok(None), "owner2 sees no left runner after restart")
   let cbase = warm_input("sess-missing")
-  let cin = RunnerInput::{ ..cbase, compact: true, data: data, data_slot: data_slot_of(data), key: "s-f33", turn: "t-ws-compact", profile_home: missing_home }
+  let cin = RunnerInput::{ ..cbase, compact: true, data: data, mid_turn_waits: None, key: "s-f33", turn: "t-ws-compact", profile_home: missing_home }
   scope(w, fn(s : Scope) -> Unit {
     match warm_start(w, s, owner2, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: cin, prompt: user_line("/compact"), warm_only: false }) {
       Ok(_) => ()
@@ -1150,7 +1150,7 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
   debug_assert(station_sys::write_file_mode(d_script, d_body.to_bytes(), 493, false), "write post-restart direct script")
   let d_spec = station_drivers::DriverLaunchSpec::{ ..spec, program: d_script }
   let dbase = warm_input("sess-missing")
-  let din = RunnerInput::{ ..dbase, compact: false, data: data, data_slot: data_slot_of(data), key: "s-f33", turn: "t-ws-direct-real", profile_home: missing_home }
+  let din = RunnerInput::{ ..dbase, compact: false, data: data, mid_turn_waits: None, key: "s-f33", turn: "t-ws-direct-real", profile_home: missing_home }
   // non-ui: test fixture user message
   debug_assert(run_child_typed(w, d_spec, user_line("继续"), host_runtime::CancelToken::new(), din).is_ok(), "post-restart direct real turn")
   let d_arg_lines = (match station_sys::read_file_strict(d_args) { Ok(b) => b.to_string(); Err(_) => panic("read direct args") }).trim().split("\n")
@@ -1177,7 +1177,7 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
     None => ()
     Some(bin) => {
       let base2 = warm_input("sess-missing")
-      let in2 = RunnerInput::{ ..base2, compact: false, data: data, data_slot: data_slot_of(data), key: "s-f33", turn: "t-ws-real", profile_home: missing_home }
+      let in2 = RunnerInput::{ ..base2, compact: false, data: data, mid_turn_waits: None, key: "s-f33", turn: "t-ws-real", profile_home: missing_home }
       let mut saw_end = false
       let mut saw_rid = ""
       scope(w, fn(s : Scope) -> Unit {
@@ -1250,9 +1250,9 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
     lease: None,
   })
   let rw_base = warm_input("sess-missing")
-  let rw_in = RunnerInput::{ ..rw_base, compact: false, data: data, data_slot: data_slot_of(data), key: "s-f33", turn: "", profile_home: missing_home }
+  let rw_in = RunnerInput::{ ..rw_base, compact: false, data: data, mid_turn_waits: None, key: "s-f33", turn: "", profile_home: missing_home }
   let rc_base = warm_input("sess-missing")
-  let rc_in = RunnerInput::{ ..rc_base, compact: true, data: data, data_slot: data_slot_of(data), key: "s-f33", turn: "t-race-compact", profile_home: missing_home }
+  let rc_in = RunnerInput::{ ..rc_base, compact: true, data: data, mid_turn_waits: None, key: "s-f33", turn: "t-race-compact", profile_home: missing_home }
   scope(w, fn(s : Scope) -> Unit {
     match warm_start(w, s, owner3, Map::new(), "", race_spec, false, WarmTurn::{ mar: None, input: rw_in, prompt: "", warm_only: true }) {
       Ok(_) => ()

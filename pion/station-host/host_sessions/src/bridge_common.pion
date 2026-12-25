@@ -209,7 +209,7 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
 }
 
 fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Unit {
-  let _ = slide_mid_turn_wait_at(input.data_slot, input.key)
+  let _ = slide_mid_turn_wait_input(input)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"

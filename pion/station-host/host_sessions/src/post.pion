@@ -169,7 +169,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
           let decl_seq = if seq_out.length() > 0 { seq_out[0] } else { 0L }
           let prog_seq = if seq_out.length() > 1 { seq_out[1] } else { 0L }
           // Deliver the HTTP 200 strictly through the actor after `apply_state_write_post_commit`
-          // arms/cancels `MID_TURN_WAITS` and updates `progress_post`, falling back to direct send
+          // arms/cancels `owner.retries.mid_waits` and updates `progress_post`, falling back to direct send
           // only if the actor mailbox has already stopped.
           let is_posted = self.post && field(args, "withdraw") == ""
           let held_id = if is_posted { self.held_id } else { "" }

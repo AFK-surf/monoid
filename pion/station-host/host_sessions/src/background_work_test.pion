@@ -45,7 +45,7 @@ fn bgw_pump(owner : TurnOwner, box : host_runtime::Mailbox[Request], closed : Bo
 }
 
 fn bgw_turn(owner : TurnOwner, key : String, id : String, said : String) -> WarmTurn {
-  WarmTurn::{ mar: None, input: RunnerInput::{ ..warm_input("11111111-1111-4111-8111-111111111111"), data: owner.data, data_slot: owner.data_slot, key, turn: id, sessions: owner.box, events: owner.events }, prompt: user_line(said), warm_only: false }
+  WarmTurn::{ mar: None, input: RunnerInput::{ ..warm_input("11111111-1111-4111-8111-111111111111"), data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), key, turn: id, sessions: owner.box, events: owner.events }, prompt: user_line(said), warm_only: false }
 }
 
 fn bgw_spec(dir : String, model : String) -> station_drivers::DriverLaunchSpec {

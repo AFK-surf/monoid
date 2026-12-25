@@ -1,14 +1,12 @@
-// Per-session runtime retry and wait state owned exclusively by the sessions actor (`TurnOwner.retries`).
-// Consolidates the 12 actor-thread-only maps that previously lived as process-global `Mutex[Map[String, ...]]`
-// statics in `net_retry.pion` and `borrow_retry.pion` behind `owner.slot_key(key)` prefix isolation:
+// Per-session runtime retry and wait state owned by the sessions actor (`TurnOwner.retries`).
+// Consolidates all 13 maps that previously lived as process-global `Mutex[Map[String, ...]]` statics
+// behind the former owner-prefix isolation:
 //   - `net_retry.pion`: `NET_RETRIES`, `SILENT_RETRIES`, `SILENT_WAITING`, `NET_STARTS`, `NET_PROBES`, `NET_REDELIVER`
 //   - `borrow_retry.pion`: `BORROW_RETRIES`, `BORROW_STARTS`, `BORROW_AUTO_RESUMES`, `BORROW_TRIED`,
 //     `BORROW_REDELIVER`, `BORROW_AUTO_RESUME_QUEUE`
-//
-// `MID_TURN_WAITS` (`waiting_timers.pion`) intentionally remains a separate cross-thread
-// `Mutex[Map[String, MidTurnWait]]` because runner threads mutate it via `slide_mid_turn_wait_at(input.data_slot, input.key)`
-// at `runner.pion:369`, `runner.pion:410`, and `bridge_common.pion:212` without holding `TurnOwner`.
-// `forget_session_retries(owner, key)` and `retry_handover_snapshot(owner)` compose both at a single boundary.
+//   - `waiting_timers.pion`: the former process-global mid-turn waits map (now `mid_waits : MidTurnWaits`,
+//     a lock-wrapped handle shared with runner threads through `RunnerInput.mid_turn_waits` so runners
+//     slide waits without touching `TurnOwner` or any process-global map)
 
 struct NetRedeliver {
   key : String
@@ -95,12 +93,15 @@ struct SessionRetries {
   sessions : Map[String, SessionRetryState]
   // Runtime -> session key holding the active model-reachability probe ("" when waiting with no active probe).
   net_probes : Map[String, String]
+  // Per-owner mid-turn waiting timers shared with runner threads via `RunnerInput.mid_turn_waits`.
+  mid_waits : MidTurnWaits
 }
 
 fn SessionRetries::new() -> SessionRetries {
   SessionRetries::{
     sessions: Map::new(),
     net_probes: Map::new(),
+    mid_waits: MidTurnWaits::new(),
   }
 }
 
@@ -309,13 +310,15 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
   self.clear_net_probe_holder(key)
 }
 
-// Single-shot cleanup for deleting/archiving a session: removes every retry/wait entry and releases any held probe.
+// Single-shot cleanup for deleting/archiving/handing off a session: removes every retry/wait entry,
+// releases any held probe, and cancels any active mid-turn wait.
 fn SessionRetries::forget_session(self : SessionRetries, key : String) -> Unit {
   let _ = self.sessions.remove(key)
   self.clear_net_probe_holder(key)
+  self.mid_waits.cancel(key)
 }
 
-fn SessionRetries::handover_snapshot(self : SessionRetries, mid_waiting~ : Map[String, (Int64, Int64, Int64)] = Map::new()) -> RetryHandoverSnapshot {
+fn SessionRetries::handover_snapshot(self : SessionRetries, now_mono_ms : Int64) -> RetryHandoverSnapshot {
   let silent_retries : Map[String, Int] = Map::new()
   let silent_waiting : Map[String, Bool] = Map::new()
   let net_retries : Map[String, Int] = Map::new()
@@ -325,13 +328,13 @@ fn SessionRetries::handover_snapshot(self : SessionRetries, mid_waiting~ : Map[S
     if s.silent_waiting { silent_waiting.set(key, true) }
     if s.net_retries > 0 { net_retries.set(key, s.net_retries) }
   }
+  let mid_waiting = self.mid_waits.snapshot(now_mono_ms)
   RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, mid_waiting }
 }
 
-// Terminal session cleanup spanning both actor-owned `TurnOwner.retries` and cross-thread `MID_TURN_WAITS`.
+// Terminal session cleanup on `TurnOwner.retries` (including `mid_waits`).
 fn forget_session_retries(owner : TurnOwner, key : String) -> Unit {
   owner.retries.forget_session(key)
-  cancel_mid_turn_wait(owner, key)
 }
 
 // Archive cleanup: release `failed_input` only when a discarded redeliver timer was holding it
@@ -344,7 +347,7 @@ fn abandon_session_retries(owner : TurnOwner, key : String) -> Unit {
   forget_session_retries(owner, key)
 }
 
-// Single typed projection for `handover_file.pion` spanning both `TurnOwner.retries` and `MID_TURN_WAITS`.
+// Single typed projection for `handover_file.pion` from `TurnOwner.retries` (including `mid_waits`).
 fn retry_handover_snapshot(owner : TurnOwner) -> RetryHandoverSnapshot {
-  owner.retries.handover_snapshot(mid_waiting=snapshot_mid_turn_waits(owner.data_slot, owner.mono_ms()))
+  owner.retries.handover_snapshot(owner.mono_ms())
 }
