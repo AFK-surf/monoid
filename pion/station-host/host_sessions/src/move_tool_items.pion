@@ -878,14 +878,19 @@ fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : 
       // (stop checked before every item, Node scheduler.ts:813)
       if self.stopping() { return Ok(false) }
       let told = "back:chats:" + ck + ":" + host_upkeep::random_hex(6)
-      let req = base_codec::json_obj([
+      let bfields : Array[(String, base_codec::Json)] = [
         ("method", base_codec::json_str("move.back")),
         ("workspace", base_codec::json_str(ws)),
         ("module", base_codec::json_str("chats")),
         ("id", base_codec::json_str(ck)),
         ("to", base_codec::json_str(here)),
         ("told", base_codec::json_str(told)),
-      ])
+      ]
+      match host_upkeep::back_chat_stopped_for(data, here, ws, from, ck) {
+        Some(sf) => bfields.push(("stoppedFor", sf))
+        None => ()
+      }
+      let req = base_codec::json_obj(bfields)
       let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(_) => chat_back_shown(data, lang, plane, ws, from, ck); Err(e) => Err(e) }
       match came {
         Ok(_) => {

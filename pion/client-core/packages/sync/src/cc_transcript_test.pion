@@ -446,6 +446,9 @@ fn tr_value(core : ClientCore, topic : String, key : String) -> base_codec::Json
   if topic == "session" {
     return match core.session_value(tr_st(), key) { Some(Ok(d)) => d; _ => base_codec::Json::Null }
   }
+  if topic == "history" {
+    return core.history_value(tr_st(), key)
+  }
   let t = protocol::Topic::{ name: topic, params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str(key))] }
   match core.evaluate_view_topic(0L, t) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v

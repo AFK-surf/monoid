@@ -42,6 +42,12 @@ pub fn serverless_starting(core : settings::Core, here : settings::Here) -> Opti
 }
 
 ///|
+/// Whether the workspace has an L4ES workspace bound.
+fn l4es_bound(core : settings::Core, here : settings::Here) -> Bool {
+  settings::text(settings::field(settings::workspace_view(core, here).value, "l4es"), "org_name") != ""
+}
+
+///|
 /// All serverless stations in the workspace that have not joined yet (starting or failed).
 fn serverless_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
   collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" })
@@ -485,8 +491,9 @@ fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> set
 ///|
 /// First-station onboarding L4ES card: connects L4ES, creates a serverless station inline once connected, or shows
 /// starting/failed serverless stations (read-only for non-managers).
-pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
-  let bound = fn() { settings::text(settings::field(settings::workspace_view(core, here()).value, "l4es"), "org_name") != "" }
+pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () -> settings::Here, connect_ink? : () -> Bool) -> Unit {
+  let connect_ink = connect_ink.unwrap_or(fn() { true })
+  let bound = fn() { l4es_bound(core, here()) }
   let manager = fn() { l4es_manager(core, here()) }
   let pending = fn() { serverless_pending(core, here()) }
   let mode = fn() {
@@ -528,9 +535,16 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
                 sf::words_node(words, fn() { sf::t("web-pages.settings.l4es.firstLead") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
             }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            sf::button_node(inner, fn() { sf::t("web-pages.settings.l4es.connect") }, fn() {
-              l4es_connect(core, signals::untracked(here))
-            }, tone=.Ink, busy=connect_busy, disabled=connect_busy, across=narrow, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            inner.pick(connect_ink, at_once=true, fn(slot, ink) {
+              if narrow {
+                slot.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              } else {
+                slot.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              }
+              sf::button_node(slot, fn() { sf::t("web-pages.settings.l4es.connect") }, fn() {
+                l4es_connect(core, signals::untracked(here))
+              }, tone=if ink { .Ink } else { .Plain }, busy=connect_busy, disabled=connect_busy, across=narrow, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            }, loc="src/sfpages/workspace_l4es.pion@stillfail")
           }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }

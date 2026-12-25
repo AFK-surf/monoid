@@ -166,9 +166,9 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
 
 /// Whether off-bus `CoreEvent::View` for `topic_name` should normalize to `CoreEvent::Value`
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
-/// `chats`, `search`, `chatSearch` and `station` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
+/// `chats`, `search`, `chatSearch`, `station` and `history` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
 pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
-  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "history" {
     true
   } else {
     keyed && spec_for_topic(topic_name).is_some()

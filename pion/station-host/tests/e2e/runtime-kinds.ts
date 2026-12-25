@@ -7,7 +7,9 @@ const source = readFileSync(new URL("../../../station-main/packages/station_driv
 const bodyOf = (fn: string) => {
   const at = source.indexOf(`pub fn ${fn}(`);
   assert.ok(at >= 0, `types.pion has no ${fn}`);
-  return source.slice(at, source.indexOf("\n}\n", at));
+  const end = source.indexOf("\n}\n", at);
+  assert.ok(end > at, `types.pion's ${fn} has no end`);
+  return source.slice(at, end);
 };
 const names = new Map([...bodyOf("runtime_kind_to_str").matchAll(/RuntimeKind::(\w+) => "([^"]+)"/g)].map((m) => [m[1]!, m[2]!]));
 

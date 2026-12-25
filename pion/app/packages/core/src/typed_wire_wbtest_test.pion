@@ -481,22 +481,20 @@ test "a chat's letters are found by their typed head, which keeps its title and 
   client.reset()
 }
 
-test "an agent's history is found by its typed head, which keeps all but its items" {
+test "an agent's history is found by its typed view_mark head" {
   serve(fn(_) { }) |> ignore
   tw_on()
   tw_auth()
   let s = client.subscribe("history")
-  let item = base_codec::json_obj([("key", base_codec::json_str("k1")), ("body", base_codec::json_obj([("kind", base_codec::json_str("text"))]))])
-  let snap = core_bus::typed_history_from_base(base_codec::json_obj([("loaded", base_codec::json_bool(true)), ("items", base_codec::json_arr([item])), ("more", base_codec::json_bool(true))]), None)
+  guard core_bus::view_read("history", "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"more\":true,\"live\":[],\"items\":[{\"key\":\"k1\",\"entries\":[0,0],\"body\":{\"kind\":\"text\",\"content\":{\"text\":\"hi\",\"md\":null,\"line\":\"hi\",\"subagent\":false}}}]}") is Some(core_bus::TypedView::History(snap)) else { panic("bad history view") }
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::History(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
   if !receive_said(mark, Option::None) { panic("not taken") }
   guard s.value is Some(head) else { panic("no value") }
-  if tw_rows(s.value) != "history;{\"loaded\":true,\"more\":true}" { panic("its head: " + head.stringify()) }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
   match typed_of(head) {
-    Some(core_bus::TypedView::History(v)) => if !physical_equal(v, snap) || v.items[0].key != "k1" || v.items[0].body_kind != "text" { panic("another history") }
+    Some(core_bus::TypedView::History(v)) => if !physical_equal(v, snap) || v.items.items[0].key != "k1" || !(v.items.items[0].body is core_bus::TypedHistoryBody::Text(_)) { panic("another history") }
     _ => panic("its items not found by its value")
   }
-  if bus_json_to_codec(snap.items[0].raw).stringify() != "{\"key\":\"k1\",\"body\":{\"kind\":\"text\"}}" { panic("an item read") }
   tw_off()
   serve_end()
   client.reset()

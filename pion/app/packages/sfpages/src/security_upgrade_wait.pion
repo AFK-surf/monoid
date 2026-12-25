@@ -428,31 +428,28 @@ fn upgrade_wait_row_node(
         sf::style_node(acts, fn() { sf::beside }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
         acts.wraps(.Is(Some(su_lines_gap)), loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
         acts.show(auto_shown, fn(a) {
-          sf::style_node(a, fn() { sf::beside }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
-          a.show(auto_busy, fn(spin) { sf::spinner_node(spin, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+          let off = fn() { update_busy() || protect_busy() || remove_busy() }
           sf::text_action_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() {
             if signals::untracked(any_busy) {
               return
             }
             station_auto_call(core, station)
-          }, style=fn() { if update_busy() || auto_busy() || protect_busy() || remove_busy() { su_version } else { su_auto } }, disabled=fn() { update_busy() || auto_busy() || protect_busy() || remove_busy() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+          }, style=fn() { if off() { su_version } else { su_auto } }, disabled=off, busy=auto_busy, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
         }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
         acts.show(auto_on, fn(a) {
           sf::words_node(a, fn() { sf::t("web-pages.security.returnLinearAutoOn") }, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
         }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
         acts.show(remove_secondary_shown, fn(a) {
-          sf::style_node(a, fn() { sf::beside }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
-          a.show(remove_busy, fn(spin) { sf::spinner_node(spin, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
           let drop_disabled = fn() { update_busy() || auto_busy() || protect_busy() || remove_busy() }
           let drop_label = fn() { sf::t("web-pages.security.returnLinearDropAction") }
           headless::button(made_for="src/sfpages/security_upgrade_wait.pion@stillfail", a, drop_label, fn(_) { on_remove() }, disabled=drop_disabled, fn(b, st) {
             sf::focus_ring_node(b)
-            sf::words_node(b, drop_label, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+            let words = sf::words_node(b, drop_label, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
             .ink(view::Live::By(fn() {
               let p = sf::theme().p
               if !drop_disabled() && (st.hovered() || st.pressed()) { p.text } else { p.muted }
             }))
-            |> ignore
+            sf::words_at_work_node(b, words, remove_busy, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
           }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")

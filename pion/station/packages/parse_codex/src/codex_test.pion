@@ -205,10 +205,10 @@ test "parse_codex: lone surrogate round-trip preserves distinct \\ud800 and \\ud
   )
   assert_eq_codex(
     cstr(js_json::JValue::Arr(end1)),
-    "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m\\ud800\"}},{\"type\":\"item\",\"id\":\"m\\ud800\",\"open\":false}]",
+    "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"responding\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m\\ud800\"}},{\"type\":\"item\",\"id\":\"m\\ud800\",\"open\":false}]",
     "end ud800 only",
   )
-  assert_eq_codex(cstr(again.state()), "{\"open\":[\"m\\ud801\"],\"phase\":\"requesting\",\"model\":[\"m\\ud801\"]}", "ud801 still open")
+  assert_eq_codex(cstr(again.state()), "{\"open\":[\"m\\ud801\"],\"phase\":\"responding\",\"model\":[\"m\\ud801\"]}", "ud801 still open")
 
   // turn/completed failure message preserves lone surrogate
   let fail_ev = events_with(

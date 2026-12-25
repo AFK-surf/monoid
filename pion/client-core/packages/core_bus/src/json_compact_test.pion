@@ -1,3 +1,5 @@
+// Pure string-scanning `strip_null_fields` / `strip_null_fields_keeping` unit tests.
+
 test "strip_null_fields omits nulls, preserves keep_null_keys at root, keep_null_objects values, arrays, numbers, and escapes" {
   let src = "{\"a\":null,\"b\":1,\"note\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"s\",\"text\":\"e\",\"message\":null}]},\"nested\":{\"note\":null,\"a\":null,\"x\":true},\"arr\":[1,null,{\"k\":null,\"v\":\"hi:null\"}],\"makers\":{\"m1\":null,\"m2\":{\"id\":\"x\",\"extra\":null}},\"big\":9007199254740993,\"neg\":-0.0,\"exp\":1e5,\"u\":\"中文\\\"\\\\\\n\"}"
   let got = strip_null_fields_keeping(src, ["note", "makers"], ["a", "note"])
@@ -7,4 +9,30 @@ test "strip_null_fields omits nulls, preserves keep_null_keys at root, keep_null
   if strip_null_fields_keeping("{\"\\u006eote\":null,\"x\":null}", [], ["note"]) != "{\"\\u006eote\":null}" { panic("escaped key") }
   let bad = "{\"a\":null"
   if strip_null_fields_keeping(bad, [], []) != bad { panic("malformed should fail open") }
+}
+
+test "strip_null_fields strips object nulls, keeps array nulls and makers nulls, ignores literals" {
+  let raw = "{\"a\":null,\"b\":1,\"c\":{\"d\":null,\"e\":[1,null,{\"f\":null,\"g\":\"x:null\"}],\"h\":{}},\"makers\":{\"m1\":{\"ok\":true},\"m2\":null},\"lit\":\"\\\"a\\\":null\\\\\"}"
+  let got = strip_null_fields(raw)
+  let want = "{\"b\":1,\"c\":{\"e\":[1,null,{\"g\":\"x:null\"}],\"h\":{}},\"makers\":{\"m1\":{\"ok\":true},\"m2\":null},\"lit\":\"\\\"a\\\":null\\\\\"}"
+  if got != want { panic("got: " + got + " want: " + want) }
+  if strip_null_fields("{}") != "{}" || strip_null_fields("[]") != "[]" { panic("empty") }
+  if strip_null_fields("{\"emoji\":\"中文😀\",\"esc\":\"\\\\\"}") != "{\"emoji\":\"中文😀\",\"esc\":\"\\\\\"}" { panic("utf8/esc") }
+}
+
+test "strip_null_fields keep_md_in_content preserves md verbatim and required null md" {
+  let raw = "{\"items\":[{\"body\":{\"kind\":\"thought\",\"content\":{\"text\":\"t\",\"md\":null}}},{\"body\":{\"kind\":\"text\",\"content\":{\"text\":\"t\",\"md\":[[\"p\",[{\"k\":null}]]]}}},{\"body\":{\"kind\":\"post\",\"content\":{\"text\":\"p\",\"md\":null,\"ends\":null}}},{\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[{\"text\":\"m\",\"md\":null}],\"tasks\":[{\"text\":\"k\",\"md\":null}]}}}]}"
+  let got = strip_null_fields(raw, keep_md_in_content=true)
+  let want = "{\"items\":[{\"body\":{\"kind\":\"thought\",\"content\":{\"text\":\"t\",\"md\":null}}},{\"body\":{\"kind\":\"text\",\"content\":{\"text\":\"t\",\"md\":[[\"p\",[{\"k\":null}]]]}}},{\"body\":{\"kind\":\"post\",\"content\":{\"text\":\"p\",\"md\":null}}},{\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[{\"text\":\"m\"}],\"tasks\":[{\"text\":\"k\"}]}}}]}"
+  if got != want { panic("md mode got: " + got) }
+}
+
+test "strip_null_fields falls back to raw on malformed or deeply nested input" {
+  let bads = ["", "{", "{\"a\":null,\"b\":nullx}", "{\"a\":\"unterminated\\", "{\"a\":1} trailing", "{\"a\":01}", "{\"a\":1.}"]
+  for b in bads {
+    if strip_null_fields(b) != b { panic("malformed altered: " + b) }
+  }
+  let mut deep = "0"
+  for _ in 0..<140 { deep = "{\"a\":" + deep + "}" }
+  if strip_null_fields(deep) != deep { panic("deep altered") }
 }

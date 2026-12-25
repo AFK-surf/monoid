@@ -262,7 +262,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       match collections::arr_get(loaded, 0) {
         // (the pages before asked below, as near its top)
         // (the pages before asked below, as near its top)
-        Some(i) if settings::flag(signals::untracked(fn() { src.topic("history", params).get().value }), "more") && e < collections::opt_map(i.entries(), fn(x) { x.0 }).unwrap_or(0) => ()
+        Some(i) if (match sfbase::history_view_of(signals::untracked(fn() { src.topic("history", params).get().value })) { Some(hv) => hv.more; Option::None => false }) && e < collections::opt_map(i.entries(), fn(x) { x.0 }).unwrap_or(0) => ()
         // not there: where it opens
         // not there: where it opens
         _ => steps_own.focus.remove(fk, loc="src/sfpages/history_steps_node.mbt:225:16-225:42@stillfail")
@@ -430,10 +430,10 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
             .Live(l, rail) =>
             steps_main_node(r, fn(m) {
               ev_node(m, "think", "", "", rail_last=rail, fn(b) {
-                steps_box_node(b, h_one(), fn(o) { steps_words(o, fn() { settings::text(Some(l), "text") }, live_words) })
+                steps_box_node(b, h_one(), fn(o) { steps_words(o, fn() { l }, live_words) })
               })
             })
-            .Phase(ph) => phase_line_node(r, src, Some(ph))
+            .Phase(ph) => phase_line_node(r, src, ph)
           }
         })
       }
@@ -2578,7 +2578,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
         if base == 22 {
           let live_words_sig = signals::computed(fn(_) {
             match picked.get().row {
-              Some(Live(l, _)) => settings::text(Some(l), "text")
+              Some(Live(l, _)) => l
               _ => ""
             }
           }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2677:34-2685:14@stillfail")
@@ -4606,13 +4606,13 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
 ///|
 /// Where the turn stands with the model in `v`: its pulse in the gutter, the core's words, a clock
 /// running each second.
-fn phase_line_node(v : view::View, src : sfbase::Source, p : Option[codec::Json]) -> Unit {
-  let since = settings::number(p, "since")
+fn phase_line_node(v : view::View, src : sfbase::Source, p : core_bus::TypedHistoryPhase) -> Unit {
+  let since = p.since.to_double()
   steps_main_node(v, fn(m) {
     let tick = steps_seconds(m, src, since)
     ev_node(m, "pulse", "", "", fn(b) {
       steps_box_node(b, h_state_line(), fn(l) {
-        timed_line_node(l, fn() { settings::text(p, "text") }, fn() {
+        timed_line_node(l, fn() { p.text }, fn() {
           tick() |> ignore
           sfbase::elapsed((src.now)() - since)
         }, fn() { h_phase_now })
@@ -4744,19 +4744,19 @@ fn steps_holding(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
 enum StepsRow {
   Edge
   Item(sfbase::HistoryItem, Bool)
-  Live(codec::Json, Bool)
-  Phase(codec::Json)
+  Live(String, Bool)
+  Phase(core_bus::TypedHistoryPhase)
 }
 
 ///|
-/// The same row: its kind and what it was made of, the one JSON or equal (a row the core's delta kept is the one it was).
+/// The same row: its kind and what it was made of, the one value or equal (a row the core's delta kept is the one it was).
 impl Eq for StepsRow {
   fn equal(a : StepsRow, b : StepsRow) -> Bool {
     match (a, b) {
       (Edge, Edge) => true
       (StepsRow::Item(j, x), StepsRow::Item(k, y)) => x == y && j == k
-      (Live(j, x), Live(k, y)) => x == y && signals::same_value(j, k)
-      (Phase(j), Phase(k)) => signals::same_value(j, k)
+      (Live(j, x), Live(k, y)) => x == y && j == k
+      (Phase(j), Phase(k)) => j == k
       _ => false
     }
   }
@@ -4794,17 +4794,17 @@ fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, 
       Some(prev) if st.value is None && st.error is None => return prev
       _ => ()
     }
-    let h = st.value
-    let empty = settings::flag(h, "empty")
-    let waiting = !(h is Some(.Object(_))) || (empty && !settings::flag(h, "loaded"))
+    let hv = sfbase::history_view_of(st.value)
+    let empty = match hv { Some(x) => x.empty; Option::None => false }
+    let waiting = match hv { Some(x) => empty && !x.loaded; Option::None => true }
     let (all, rows) = if waiting || empty { ([], []) } else { steps_rows_of_topic(src, params, lkey) }
     StepsHead::{
       waiting: waiting,
-      failed: settings::text(h, "failed"),
+      failed: match hv { Some(x) => x.failed; Option::None => "" },
       empty: empty,
-      edge: settings::text(h, "edge"),
-      more: settings::flag(h, "more"),
-      older: settings::text(h, "older"),
+      edge: match hv { Some(x) => x.edge; Option::None => "" },
+      more: match hv { Some(x) => x.more; Option::None => false },
+      older: match hv { Some(x) => x.older; Option::None => "" },
       rows: rows.length(),
       first: match collections::arr_get(all, 0) {
         Option::Some(i) => i.key()
@@ -4836,8 +4836,8 @@ fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
   match (a, b) {
     (None, None) | (Some(Edge), Some(Edge)) => true
     (Some(StepsRow::Item(x, r)), Some(StepsRow::Item(y, s))) => x.same_ref(y) && r == s
-    (Some(Live(x, r)), Some(Live(y, s))) => physical_equal(x, y) && r == s
-    (Some(Phase(x)), Some(Phase(y))) => physical_equal(x, y)
+    (Some(Live(x, r)), Some(Live(y, s))) => x == y && r == s
+    (Some(Phase(x)), Some(Phase(y))) => x == y
     _ => false
   }
 }
@@ -4846,10 +4846,11 @@ fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
 /// An agent's history's rows (`h`, its items `loaded`), 只看收发 (`io`) or not: the items shown, and the rows (the edge's,
 /// each item's, what is in flight, the phase it is in).
 fn steps_rows_of(h : Option[codec::Json], loaded : Array[sfbase::HistoryItem], io : Bool) -> (Array[sfbase::HistoryItem], Array[StepsRow]) {
+  let hv = sfbase::history_view_of(h)
   let all = collections::arr_filter(loaded, fn(i) { !io || !i.work() })
-  let live = if io { [] } else { settings::items(h, "live") }
-  let phase = settings::field(h, "phase")
-  let going = live.length() > 0 || phase is Some(codec::Json::Object(_))
+  let live = match (io, hv) { (false, Some(x)) => x.live; _ => [] }
+  let phase = match hv { Some(x) => x.phase; Option::None => Option::None }
+  let going = live.length() > 0 || phase.is_some()
   let rows : Array[StepsRow] = [.Edge]
   for i, item in all {
     // the turn's rail runs on from an item to the next unless the next begins a turn of its own; from the last, to what
@@ -4861,11 +4862,11 @@ fn steps_rows_of(h : Option[codec::Json], loaded : Array[sfbase::HistoryItem], i
     rows.push(StepsRow::Item(item, rail))
   }
   for i, l in live {
-    rows.push(.Live(l, i < live.length() - 1 || phase is Some(codec::Json::Object(_))))
+    rows.push(.Live(l.text, i < live.length() - 1 || phase.is_some()))
   }
   match phase {
-    p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => rows.push(StepsRow::Phase(collections::opt_unwrap(p)))
-    _ => ()
+    Some(p) => rows.push(StepsRow::Phase(p))
+    Option::None => ()
   }
   (all, rows)
 }
@@ -5595,24 +5596,21 @@ pub fn history_details_open(src : sfbase::Source, asks : Array[(String, collecti
 /// line changes, not as the rest of the history does (what streams in as the agent works: history_steps_node).
 pub fn history_usage_line(src : sfbase::Source, station : String, key : String) -> String {
   let (name, params) = history_ask(station, key)
-  steps_usage_line.read(src, station + "\u{1}" + key, fn(_) { settings::text(src.topic(name, params).get().value, "usageLine") }, same=fn(a, b) { a == b })
+  steps_usage_line.read(src, station + "\u{1}" + key, fn(_) { match sfbase::history_view_of(src.topic(name, params).get().value) { Some(hv) => hv.usage_line; Option::None => "" } }, same=fn(a, b) { a == b })
 }
 
 ///|
 /// What agent `key`'s history on `station` says it used, each figure (its `usage`): told only as they change.
-pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Array[codec::Json] {
+pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Array[core_bus::TypedUsageLine] {
   let (name, params) = history_ask(station, key)
-  let usage = steps_usage.read(src, station + "\u{1}" + key, fn(_) { settings::field(src.topic(name, params).get().value, "usage") }, same=fn(a, b) {
+  let usage = steps_usage.read(src, station + "\u{1}" + key, fn(_) { match sfbase::history_view_of(src.topic(name, params).get().value) { Some(hv) => match hv.usage { Some(u) => Some(u.items); Option::None => Option::None }; Option::None => Option::None } }, same=fn(a, b) {
     match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
+      (Some(x), Some(y)) => physical_equal(x, y) || x == y
       (None, None) => true
       _ => false
     }
   })
-  match usage {
-    Some(codec::Json::Array(a)) => a
-    _ => []
-  }
+  match usage { Some(u) => u.to_array(); Option::None => [] }
 }
 
 ///|

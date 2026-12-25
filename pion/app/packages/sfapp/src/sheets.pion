@@ -1312,13 +1312,7 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
         sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
       }
     }, sf::word_key_corner(agent_stop_h), fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
-    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
-      if busy {
-        sf::spinner_node(i, size=agent_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(i, "stop", agent_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
-      }
-    }, loc="src/sfapp/sheets.pion@stillfail")
+    stop_mark_node(b, fn() { "stop" }, agent_stop_icon, fn() { sfbase::doing(skey) }, fn() { sf::theme().p.red })
     sf::words_node(b, fn() { sfbase::tr("android-chat.agent.stop") }, fn() { agent_stop_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
@@ -1338,9 +1332,6 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
 
 ///|
 // moved to 00_init_order.pion: agent_stop_ink
-
-///|
-// moved to 00_init_order.pion: agent_stop_spin
 
 ///|
 // moved to 00_init_order.pion: agent_stop_icon
@@ -2963,8 +2954,7 @@ fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
     }, disabled=fn() { sfbase::chat_moving(src, r) }, fn(b) {
       sf::style_node(b, fn() { job_schedule_key().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, job_schedule_key_ink)))) }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       b.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
-      b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
-      b.show(fn() { !busy() }, fn(s) { sf::icon_node(s, "", job_stop_icon, .By(fn() { sf::theme().p.text }), name_now=icon, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
+      stop_mark_node(b, icon, job_stop_icon, busy, fn() { sf::theme().p.text })
       job_words_node(b, words, fn() { job_words(sf::theme().t.ui, weight=500, wrap=false) }, fn() { sf::theme().p.text })
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
@@ -2974,6 +2964,28 @@ fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
   key(fn() { if paused() { "job.resume" } else { "job.pause" } }, fn() { if paused() { "play" } else { "pause" } }, fn() { if paused() { sfbase::tr("web-main.jobs.resume") } else { sfbase::tr("web-main.jobs.pause") } }, fn() {
     if paused() { sfbase::fill("web-main.jobs.resumeWhat", name()) } else { sfbase::fill("web-main.jobs.pauseWhat", name()) }
   })
+}
+
+///|
+/// The mark before the words of a key that stops, runs or holds something, in `b`, in the words' `ink`: icon `name`, `side`
+/// across, a spinner in its place while it is asked (`busy`); the two in one square, so the words stay where they are.
+fn stop_mark_node(b : view::View, name : () -> String, side : Double, busy : () -> Bool, ink : () -> Int64) -> Unit {
+  b.box(fn(m) {
+    m
+    .width(.Is(Some(side)), loc="src/sfapp/sheets.pion@stillfail")
+    .height(.Is(Some(side)), loc="src/sfapp/sheets.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfapp/sheets.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfapp/sheets.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfapp/sheets.pion@stillfail")
+    .pick(busy, fn(x, turns) {
+      if turns {
+        sf::words_spinner_node(x, fn() { sf::theme().t.ui }, ink, most=side, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      } else {
+        sf::icon_node(x, "", side, .By(ink), name_now=name, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfapp/sheets.pion@stillfail")
+  }, loc="src/sfapp/sheets.pion@stillfail")
+  |> ignore
 }
 
 ///|
@@ -2991,8 +3003,7 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
     }
   }, disabled=fn() { sfbase::chat_moving(src, r) }, fn(b) {
     sf::style_node(b, fn() { job_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, job_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
-    b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
-    b.show(fn() { !busy() }, fn(s) { sf::icon_node(s, "stop", job_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
+    stop_mark_node(b, fn() { "stop" }, job_stop_icon, busy, fn() { sf::theme().p.red })
     job_words_node(b, fn() { sfbase::tr("android-misc.jobs.stop") }, fn() { job_words(sf::theme().t.ui, weight=500, wrap=false) }, fn() {
       sf::theme().p.red
     })
@@ -3078,9 +3089,6 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
 
 ///|
 // moved to 00_init_order.pion: job_stop_ink
-
-///|
-// moved to 00_init_order.pion: job_stop_spin
 
 ///|
 // moved to 00_init_order.pion: job_stop_icon

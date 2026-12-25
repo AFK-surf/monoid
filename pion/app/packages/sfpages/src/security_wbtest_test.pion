@@ -924,10 +924,11 @@ test "安全, at each width and with either hand: let in by its person's own loc
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:953: " + at + ": " + faults.join(" | ")) }
     scrolled_to(t, w, "验证")
-    (match tap_words(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    let (x, y) = (match words_middle(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.frame()
-    // (pressed again while asked: nothing more sent)
-    (match tap_words(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    // (pressed again where it was while asked: nothing more sent)
+    t.tap(x, y)
     t.run_for(ui::move_most_ms)
     if !(asked.length() == 1) { panic("assert_eq failed at security_wbtest.mbt:960: " + at) }
     if !(asked[0].0 == "lock.confirmSigner") { panic("assert_eq failed at security_wbtest.mbt:961: " + at) }
@@ -1051,9 +1052,10 @@ test "安全, at each width and with either hand: off by this person, 重新开�
     if drawn_whole(t, "开启安全模式") { panic("assertion failed at security_wbtest.mbt:1006: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1008: " + at + ": " + faults.join(" | ")) }
-    (match tap_words(t, "重新开启安全模式") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    let (x, y) = (match words_middle(t, "重新开启安全模式") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.frame()
-    (match tap_words(t, "重新开启安全模式") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.run_for(ui::move_most_ms)
     if !(asked.length() == 1) { panic("assert_eq failed at security_wbtest.mbt:1013: " + at) }
     if !(asked[0].0 == "lock.open") { panic("assert_eq failed at security_wbtest.mbt:1014: " + at) }

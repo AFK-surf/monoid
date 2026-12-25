@@ -1,34 +1,86 @@
 import "codec"
 import "core_bus"
 
-// An agent's history read typed (history_typed.pion) as its JSON reads: each item's key, work, turn, entries and body's
-// kind the same, none of them read into JSON till one is asked for (`HistoryItem::json`), that one alone.
+// An agent's history read typed (`history_typed.pion`) as its JSON reads: each item's key, work, turn, entries and
+// body's kind the same, none of them converted to JSON till asked for (`HistoryItem::json`), and `history_view_of`
+// reads real `view_mark()` string heads.
 
 ///|
-fn ht_text() -> String {
-  "{\"loaded\":true,\"more\":true,\"items\":[],\"items\":[" +
-  "{\"key\":\"a\",\"key\":\"k1\",\"work\":true,\"turn\":{\"time\":\"10:00\",\"time\":\"10:01\"},\"entries\":[3,7],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[1]}}}," +
-  "{\"key\":5,\"work\":\"yes\",\"turn\":null,\"entries\":[1],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[]}}}," +
-  "{\"key\":\"k3\",\"work\":true,\"work\":false,\"turn\":{},\"entries\":[1,\"2\"],\"body\":7}," +
-  "{\"key\":\"k4\",\"turn\":{\"time\":3},\"entries\":[1,2,3],\"entries\":[4.9,8],\"body\":{\"kind\":\"group\",\"content\":{\"rows\":[{\"a\":[1,{\"b\":null}]}]}}}," +
-  "{\"key\":\"k5\",\"turn\":\"t\",\"turn\":{\"time\":\"T\"},\"entries\":[1,2],\"entries\":null}," +
-  "{\"key\":\"k6\",\"entries\":[-2.5,1e3],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":{}}}}," +
-  "5,null,[1,2],\"s\"],\"phase\":{\"state\":\"x\"}}"
+fn ht_sample_view() -> core_bus::TypedHistoryView {
+  core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "k1",
+        entries: core_bus::Rows::of([3L, 7L]),
+        body: core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{
+          note: Option::None,
+          tasks: core_bus::Rows::of([]),
+          messages: core_bus::Rows::of([
+            core_bus::TypedHistoryMessage::{
+              from: core_bus::TypedHistoryFrom::{ name: "Lin", slack_user: Option::None, bound: false },
+              text: "hi",
+              md: Option::None,
+              place: Option::None,
+              notice: Option::None,
+            },
+          ]),
+        }),
+        turn: Some(core_bus::TypedHistoryTurn::{ time: Some("10:01") }),
+        work: Some(true),
+      },
+      core_bus::TypedHistoryItem::{
+        key: "k2",
+        entries: core_bus::Rows::of([8L, 9L]),
+        body: core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+          summary: "s",
+          title: "t",
+          failures: 0L,
+          pending: 0L,
+          rows: core_bus::Rows::of([]),
+        }),
+        turn: Some(core_bus::TypedHistoryTurn::{ time: Option::None }),
+        work: Option::None,
+      },
+      core_bus::TypedHistoryItem::{
+        key: "k3",
+        entries: core_bus::Rows::of([10L, 10L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+          text: "hello",
+          md: core_bus::TypedMd::{ raw: "null" },
+          line: "hello",
+          subagent: false,
+        }),
+        turn: Option::None,
+        work: Option::None,
+      },
+    ]),
+    live: core_bus::Rows::of([core_bus::TypedHistoryLive::{ text: "running" }]),
+    phase: Some(core_bus::TypedHistoryPhase::{ phase: "requesting", text: "Thinking", since: 42L }),
+    usage: Some(core_bus::Rows::of([core_bus::TypedUsageLine::{ label: "In", value: "5" }])),
+    usage_line: Some("5 in"),
+    edge: "start",
+    empty: false,
+    loaded: true,
+    more: Some(true),
+    failed: Option::None,
+    older: Option::None,
+  }
 }
 
 ///|
-test "history items read typed agree with JSON for every field the steps read, each read into JSON alone as asked for" {
-  let text = ht_text()
-  let snap = core_bus::typed_history_from_base(tt_base(text), Option::None)
-  let head = tt_codec("{\"loaded\":true,\"more\":true,\"phase\":{\"state\":\"x\"}}")
+test "history_view_of and history_items_of read typed view_mark heads lazily and agree with JSON" {
+  let snap = ht_sample_view()
+  let text = core_bus::view_text(core_bus::TypedView::History(snap)).1
+  let head = codec::Json::String("view 7")
   let was = chats_typed_lookup.v
-  let was_decode = chat_typed_decode.v
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::History(snap)) } else { Option::None } }
-  chat_typed_decode.v = ctw_codec
   let decoded0 = chat_typed_decoded.v
-  let typed = history_items_of(Some(head))
-  let plain = history_items_of(Some(tt_codec(text)))
-  if typed.length() != 10 || plain.length() != 10 { panic("items") }
+  guard history_view_of(Some(head)) is Some(hvt) else { panic("typed view_mark head not read") }
+  guard history_view_of(Some(tt_codec(text))) is Some(hvj) else { panic("json head not read") }
+  if hvt.usage_line != "5 in" || hvt.usage_line != hvj.usage_line || hvt.edge != "start" || !hvt.loaded || !hvt.more || hvt.live.length() != 1 || hvt.phase != hvj.phase || hvt.usage != hvj.usage { panic("head fields mismatch") }
+  let typed = hvt.items
+  let plain = hvj.items
+  if typed.length() != 3 || plain.length() != 3 { panic("items") }
   for i in 0..<typed.length() {
     let a = typed[i]
     let b = plain[i]
@@ -37,8 +89,6 @@ test "history items read typed agree with JSON for every field the steps read, e
     a.entries() != b.entries() || a.body_kind() != b.body_kind() { panic("item " + i.to_string()) }
   }
   if chat_typed_decoded.v != decoded0 { panic("read into JSON: " + (chat_typed_decoded.v - decoded0).to_string()) }
-  if typed[0].key() != "k1" || !typed[0].work() || typed[0].turn_time() != "10:01" || typed[0].entries() != Some((3, 7)) || typed[0].body_kind() != ("received", true) { panic("first") }
-  if typed[3].entries() != Some((4, 8)) || typed[2].has_turn() != true || typed[4].turn_time() != "T" || typed[4].entries() != Option::None || typed[5].entries() != Some((-2, 1000)) { panic("odd fields") }
   for i in 0..<typed.length() {
     let before = chat_typed_decoded.v
     let x = typed[i].json()
@@ -46,13 +96,11 @@ test "history items read typed agree with JSON for every field the steps read, e
     let y = plain[i].json()
     if chat_typed_decoded.v - before != 1 || x.stringify() != y.stringify() { panic("item json " + i.to_string()) }
   }
-  // (the same view read again: the same items, as a page's reading of them tells; never the JSON's)
   let again = history_items_of(Some(head))
   for i in 0..<typed.length() {
     if !(again[i] == typed[i]) || !again[i].same_ref(typed[i]) || again[i] == plain[i] || again[i].same_ref(plain[i]) { panic("same item " + i.to_string()) }
   }
   if !plain[0].same_ref(plain[0]) || !(plain[0] == plain[0]) { panic("same JSON") }
   chats_typed_lookup.v = was
-  chat_typed_decode.v = was_decode
   if history_items_of(Some(head)).length() != 0 || history_items_of(Option::None).length() != 0 { panic("no items") }
 }

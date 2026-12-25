@@ -453,7 +453,8 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
                 }
               }, sf::Tone::Ghost, denying_save, save_busy)]
             }
-            .Filling => [button(fn() { sf::t("android-misc.signin.filling") }, fn() { }, sf::Tone::Primary, fn() { true }, fn() { true })]
+            // (its words how it goes: kept beside its spinner)
+            .Filling => [fn(at, across) { sf::button_node(at, fn() { sf::t("android-misc.signin.filling") }, fn() { }, tone=.Primary, busy=fn() { true }, busy_words=true, across=across, card_words=!across && !comma, pad_x?=cpx, min_width?=cmw, loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore }]
             SignInButtons::Code =>
             [button(fn() { sf::t("android-misc.signin.codeSend") }, fn() { send(field.commit_composing()) }, sf::Tone::Primary, sending, fn() { utf16::trim(field.composed_said(), chars=" ") == "" || busy_end() }), button(fn() { sf::t("android-misc.signin.openScreen") }, screen, sf::Tone::Ghost, never, denying)]
             SignInButtons::Person =>

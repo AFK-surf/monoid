@@ -284,3 +284,131 @@ test "a drive error body keeps code, error, errorCode, have in that order" {
     _ => panic("not an object")
   }
 }
+
+test "parity(drive-transfers): empty read before EOF fails immediately and unblocks queued transfers" (w : World) {
+  station_sys::set_world(w)
+  let (base, root, data, prot) = mk_transfer_station("drv-tr-zero-read")
+  let mut bad_reads = 0
+  let mut now = 1000000L
+  let trs = DriveTransfers::open(data + "/drive-transfers", now)
+  let t1 = match trs.start(TransferSpec::{
+    by: "a@x", workspace: "ws", home: true, anywhere: true, move_files: false,
+    from_station: Some("A"), from_station_name: Some("A"), from_grant: Some("g"),
+    from_root: "/", from_path: "", from_names: ["short.bin"],
+    to_root: root, to_path: "", conflicts: [],
+  }, now) { Ok(x) => x; Err(e) => panic("start t1: " + e.message) }
+  now = now + 10L
+  let t2 = match trs.start(TransferSpec::{
+    by: "a@x", workspace: "ws", home: true, anywhere: true, move_files: false,
+    from_station: Some("B"), from_station_name: Some("B"), from_grant: Some("g"),
+    from_root: "/", from_path: "", from_names: ["ok.txt", "empty.txt"],
+    to_root: root, to_path: "", conflicts: [],
+  }, now) { Ok(x) => x; Err(e) => panic("start t2: " + e.message) }
+  let place = TransferPlace::{
+    data: data,
+    list: fn(v : DriveViewer, any : Bool) -> DriveLister { drive_lister_with_prot(data, prot, v, any) },
+    remote: fn(t : DriveTransfer) -> TransferSource {
+      if t.from_station == Some("A") {
+        TransferSource::{
+          station: Some("A"),
+          part: 4,
+          walk: fn(_names : Array[String]) -> Result[Array[TransferItem], TransferFail] {
+            Ok([TransferItem::{ path: "short.bin", dir: false, size: 1024L }])
+          },
+          read: fn(_p : String, _offset : Int64, _len : Int) -> Result[(Bytes, Int64, Int64), String] {
+            bad_reads = bad_reads + 1
+            if bad_reads > 3 { return Err("sentinel: transfer spun without progress") }
+            Ok((Bytes::new(0), 1024L, 1000L))
+          },
+          release: fn(_names : Array[String]) -> Result[Unit, String] { Ok(()) },
+        }
+      } else {
+        TransferSource::{
+          station: Some("B"),
+          part: 8,
+          walk: fn(_names : Array[String]) -> Result[Array[TransferItem], TransferFail] {
+            Ok([
+              TransferItem::{ path: "ok.txt", dir: false, size: 5L },
+              TransferItem::{ path: "empty.txt", dir: false, size: 0L },
+            ])
+          },
+          read: fn(p : String, _offset : Int64, _len : Int) -> Result[(Bytes, Int64, Int64), String] {
+            if p == "empty.txt" { Ok((Bytes::new(0), 0L, 1000L)) } else { Ok(("hello".to_bytes(), 5L, 1000L)) }
+          },
+          release: fn(_names : Array[String]) -> Result[Unit, String] { Ok(()) },
+        }
+      }
+    },
+    now: fn() -> Int64 { now = now + 10L; now },
+  }
+  let th = TrashHome::{ home: base, data_home: base + "/.local/share" }
+  trs.run_pending_with_prot(prot, th, place)
+  let r1 = match trs.get(t1.id) { Some(d) => d; None => panic("missing t1") }
+  let r2 = match trs.get(t2.id) { Some(d) => d; None => panic("missing t2") }
+  debug_assert(bad_reads == 1, "expected 1 read before failing, got " + bad_reads.to_string())
+  debug_assert(r1.state == "failed", "expected t1 failed, got " + r1.state)
+  debug_assert(r1.error.unwrap_or("").contains("ended before the file was complete"), "expected early-EOF error, got: " + r1.error.unwrap_or(""))
+  debug_assert(r2.state == "done", "expected queued t2 done, got " + r2.state + ": " + r2.error.unwrap_or(""))
+  debug_assert(read_text_file(root + "/ok.txt") == "hello", "queued transfer wrote ok.txt")
+  debug_assert(read_text_file(root + "/empty.txt") == "", "queued transfer still writes 0-byte empty.txt")
+  trs.close()
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "parity(drive-transfers): invalid base64 in peer_source drive.part fails cleanly instead of returning empty bytes" (w : World) {
+  station_sys::set_world(w)
+  let (base, root, data, prot) = mk_transfer_station("drv-tr-bad-b64")
+  let mut part_asks = 0
+  let mut now = 1000000L
+  let trs = DriveTransfers::open(data + "/drive-transfers", now)
+  let t1 = match trs.start(TransferSpec::{
+    by: "a@x", workspace: "ws", home: true, anywhere: true, move_files: false,
+    from_station: Some("A"), from_station_name: Some("A"), from_grant: Some("g"),
+    from_root: "/", from_path: "", from_names: ["corrupt.bin"],
+    to_root: root, to_path: "", conflicts: [],
+  }, now) { Ok(x) => x; Err(e) => panic("start t1: " + e.message) }
+  now = now + 10L
+  let t2 = match trs.start(TransferSpec::{
+    by: "a@x", workspace: "ws", home: true, anywhere: true, move_files: false,
+    from_station: Some("B"), from_station_name: Some("B"), from_grant: Some("g"),
+    from_root: "/", from_path: "", from_names: ["good.txt"],
+    to_root: root, to_path: "", conflicts: [],
+  }, now) { Ok(x) => x; Err(e) => panic("start t2: " + e.message) }
+  let place = TransferPlace::{
+    data: data,
+    list: fn(v : DriveViewer, any : Bool) -> DriveLister { drive_lister_with_prot(data, prot, v, any) },
+    remote: fn(t : DriveTransfer) -> TransferSource {
+      if t.from_station == Some("A") {
+        peer_source(t, fn(_st : String, _ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+          let m = station_common::json_str_field(req, "method").unwrap_or("")
+          if m == "drive.walk" {
+            return Ok(base_codec::json_obj([("items", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("corrupt.bin")), ("dir", base_codec::json_bool(false)), ("size", base_codec::json_int(10))])]))]))
+          }
+          part_asks = part_asks + 1
+          if part_asks > 3 { return Err("sentinel: peer_source spun on invalid base64") }
+          Ok(base_codec::json_obj([("size", base_codec::json_int(10)), ("data", base_codec::json_str("!!!not-base64!!!")), ("mtime", base_codec::json_int(1))]))
+        })
+      } else {
+        peer_source(t, fn(_st : String, _ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+          let m = station_common::json_str_field(req, "method").unwrap_or("")
+          if m == "drive.walk" {
+            return Ok(base_codec::json_obj([("items", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("good.txt")), ("dir", base_codec::json_bool(false)), ("size", base_codec::json_int(4))])]))]))
+          }
+          Ok(base_codec::json_obj([("size", base_codec::json_int(4)), ("data", base_codec::json_str(base_codec::base64_encode("good".to_bytes()))), ("mtime", base_codec::json_int(1))]))
+        })
+      }
+    },
+    now: fn() -> Int64 { now = now + 10L; now },
+  }
+  let th = TrashHome::{ home: base, data_home: base + "/.local/share" }
+  trs.run_pending_with_prot(prot, th, place)
+  let r1 = match trs.get(t1.id) { Some(d) => d; None => panic("missing t1") }
+  let r2 = match trs.get(t2.id) { Some(d) => d; None => panic("missing t2") }
+  debug_assert(part_asks == 1, "expected 1 drive.part ask before failing, got " + part_asks.to_string())
+  debug_assert(r1.state == "failed", "expected t1 failed, got " + r1.state)
+  debug_assert(r1.error.unwrap_or("").contains("invalid data"), "expected invalid data error, got: " + r1.error.unwrap_or(""))
+  debug_assert(r2.state == "done", "expected queued t2 done, got " + r2.state + ": " + r2.error.unwrap_or(""))
+  debug_assert(read_text_file(root + "/good.txt") == "good", "queued transfer wrote good.txt")
+  trs.close()
+  let _ = remove_path_tree_strict(base, [])
+}

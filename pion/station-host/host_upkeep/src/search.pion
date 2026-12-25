@@ -511,7 +511,7 @@ fn scan_index_val(
   wall_override~ : Option[() -> Int64] = None,
 ) -> Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
   let client = builders_core::ShellClient::new(stopped=fn() -> Bool { host_runtime::cancelled(t) })
-  let finder = locate::Finder::new(client,"/")
+  let finder = locate::Finder::new(client,"/",cache_dirs=true)
   let query = builders_search::ActiveQuery::new(
     base_codec::json_int(1),
     data,

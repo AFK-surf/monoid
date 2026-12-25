@@ -451,7 +451,7 @@ fn stories_wave2(_tips : sf::TipLayer) -> Array[Story] {
         sf::way_in_note_node(col, fn() { "创建工作区后，随时可以邀请成员或接入新的工作站。" }, loc="src/sfstorybook/stories_wave2.mbt:656:15-656:77@stillfail") |> ignore
         sf::way_in_button_node(col, fn() { if loading.get() { "正在创建" } else { "创建新工作区" } }, fn() {
           loading.set(!loading.get())
-        }, solid=true, busy=fn() { loading.get() }, loc="src/sfstorybook/stories_wave2.mbt:657:15-659:58@stillfail")
+        }, solid=true, busy=fn() { loading.get() }, busy_words=true, loc="src/sfstorybook/stories_wave2.mbt:657:15-659:58@stillfail")
         |> ignore
         sf::way_in_button_node(col, fn() { "使用已有邀请码" }, fn() { loading.set(false) }, solid=false, loc="src/sfstorybook/stories_wave2.mbt:661:15-661:104@stillfail")
         |> ignore

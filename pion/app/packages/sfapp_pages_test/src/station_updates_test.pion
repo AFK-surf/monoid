@@ -520,6 +520,11 @@ test "开启自动更新 beside the version turns that station's auto-update on 
     if !(settings::text(Some(asked[0].params), "station") == "ws1/st1") { panic("\{at}: station \{asked[0].params.stringify()}") }
     if !(settings::field(Some(asked[0].params), "on") is Some(codec::Json::True)) { panic("\{at}: on \{asked[0].params.stringify()}") }
     if !su_auto_button(t, "Willow", at).disabled { panic("auto action still active") }
+    // (a spinner where its words were, the row's line as it was)
+    t.run_for(ui::move_most_ms)
+    if su_auto_button(t, "Willow", at).rect != first.rect { panic("\{at}: 自动更新 moved as it was asked") }
+    if collections::arr_any(t.glyphs_shown(), fn(g) { (g.0 + g.2) / 2.0 > bx && (g.0 + g.2) / 2.0 < bx + bw && (g.1 + g.3) / 2.0 > by && (g.1 + g.3) / 2.0 < by + bh }) { panic("\{at}: asked, its words still show") }
+    if !collections::arr_any(t.drawn_arcs(), fn(a) { (a.0 - bx - bw / 2.0).abs() <= 0.5 && (a.1 - by - bh / 2.0).abs() <= 0.5 }) { panic("\{at}: no spinner where its words were") }
     // (while asked: that row's 更新 held, the others' not)
     if !(!su_auto_button(t, "Cedar", at).disabled) { panic("\{at}: another row's 自动更新 not held") }
     if !(su_row_button(t, "Willow", "更新", at).disabled) { panic("\{at}: its 更新 held while auto is asked") }

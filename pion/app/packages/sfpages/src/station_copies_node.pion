@@ -1249,7 +1249,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
       })
       "history" =>
       st_section_node(b, fn() { sf::t("web-pages.backup.station.history") }, ends=(fn() { true }, fn(e) {
-        sf::action_node(e, fn() { sf::t("web-pages.backup.station.historyRefresh") }, load_history, disabled=fn() { history_loading.get() }, loc="src/sfpages/station_copies_node.pion@stillfail")
+        sf::action_node(e, fn() { sf::t("web-pages.backup.station.historyRefresh") }, load_history, busy=fn() { history_loading.get() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       }), fn(sec) {
         sec.reacts(online, fn(is_on) {
           if is_on && !history_loaded.untracked() && !history_loading.untracked() {
