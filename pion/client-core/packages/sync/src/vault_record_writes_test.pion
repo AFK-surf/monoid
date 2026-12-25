@@ -176,8 +176,12 @@ test "vault_record_writes: what is said after a receipt stands over it, and take
   w.bring([0])
   w.answer(5)
   // the station tells a later version of one received
+  let receipts = match w.core.vault.copied.get(LW_WS) { Some(xs) => xs; None => [] }
+  vt_must(receipts.length() == 5, "five receipts waiting: " + receipts.length().to_string())
+  let got_id = match base_codec::json_get(receipts[0].item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   let mut got = -1
-  for n in 0..<20 { if w.b.items.contains(vss_vid(1) + "/" + vrw_iid(n)) { got = n } }
+  for n in 0..<20 { if vrw_iid(n) == got_id { got = n } }
+  vt_must(got >= 0, "received item matched: " + got_id)
   w.core.station_memory_told(LW_WS + "/" + v2s_second(), "vault-item", vrw_item(got, 2L))
   let said = w.said()
   vt_must(vrw_count(said, "on") == 1 && vrw_count(said, "on:copy") == 1 && vrw_count(said, "on:event") == 1, "one write: " + said)
