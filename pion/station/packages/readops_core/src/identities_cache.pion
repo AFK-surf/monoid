@@ -22,6 +22,8 @@ struct IdentitiesCacheEntry {
   dv : Int64
   overflow : Bool
   by_viewer : Map[String, Array[String]]
+  // Reverse map `slack_user -> unique lower(viewer)` member emails (excluding `UNCLAIMED`/`account:` sentinels).
+  by_slack : Map[String, Array[String]]
 }
 
 let IDENTITIES_CACHE : Mutex[Map[String, IdentitiesCacheEntry]] = Mutex::new(Map::new())
@@ -73,6 +75,24 @@ fn id_lookup_copy(by_viewer : Map[String, Array[String]], key : String) -> Array
   }
 }
 
+fn id_slack_unique_member_email(raw : String) -> Option[String] {
+  if raw == "" || !raw.contains("@") || raw.starts_with(UNCLAIMED) || raw.starts_with("account:") {
+    return None
+  }
+  Some(id_own_str(raw))
+}
+
+fn id_reverse_lookup_copy(by_slack : Map[String, Array[String]], users : Array[String]) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  for u in users {
+    match by_slack.get(u) {
+      Some(arr) if arr.length() > 0 => out.set(id_own_str(u), id_copy_strings(arr))
+      _ => ()
+    }
+  }
+  out
+}
+
 fn id_direct_sql(db : sql_db::Db, viewer : String) -> Result[Array[String], sql_db::SqlError] {
   let out : Array[String] = []
   db.each_row(
@@ -80,6 +100,34 @@ fn id_direct_sql(db : sql_db::Db, viewer : String) -> Result[Array[String], sql_
     [base_codec::json_str(viewer)],
     fn(cur : sql_db::RowCursor) -> Unit {
       out.push(cur.str(0))
+    },
+  )?
+  Ok(out)
+}
+
+fn id_reverse_direct_sql(db : sql_db::Db, users : Array[String]) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  let out : Map[String, Array[String]] = Map::new()
+  if users.length() == 0 {
+    return Ok(out)
+  }
+  let arr : Array[base_codec::Json] = []
+  for u in users {
+    arr.push(base_codec::json_str(u))
+  }
+  db.each_row(
+    "SELECT DISTINCT slack_user, lower(viewer) FROM identities WHERE slack_user IN (SELECT value FROM json_each(?1)) AND instr(viewer, '@') > 0 AND lower(viewer) NOT LIKE 'unclaimed:%' AND lower(viewer) NOT LIKE 'account:%'",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match id_slack_unique_member_email(cur.str(1)) {
+        Some(em) => {
+          let su = id_own_str(cur.str(0))
+          match out.get(su) {
+            Some(existing) => if !existing.contains(em) { existing.push(em) }
+            None => out.set(su, [em])
+          }
+        }
+        None => ()
+      }
     },
   )?
   Ok(out)
@@ -147,25 +195,22 @@ fn id_cache_renew(
   })
 }
 
-/// Returns `slack_user` values linked to `viewer` (ASCII case-insensitive), ordered by `at`.
-/// Uses the process-level cache keyed by `db.path()` when `db` is in autocommit mode or inside a
-/// `sql_db` read snapshot (`read_snapshot_err` / `read_snapshot_within`) on a plain file database
-/// and no write to `identities` is committing. Falls back directly to SQL for write transactions,
-/// `:memory:`/URI stores, closed/dirty handles, committing writers, or tables with more than 4096 rows.
-pub fn viewer_slack_users_at(
+/// Looks up (or populates) the process-level `identities` snapshot, applying `on_hit` under the cache
+/// lock so callers copy only the keys they need. Returns `Ok(true)` on a cache hit (non-overflow),
+/// `Ok(false)` when callers must fall back to direct SQL (non-cacheable handle, committing writer, or >4096 rows).
+fn identities_cache_with[T](
   db : sql_db::Db,
-  viewer : String,
   now_ms : Int64,
-) -> Result[Array[String], sql_db::SqlError] {
+  on_hit : (Map[String, Array[String]], Map[String, Array[String]]) -> T,
+) -> Result[Option[T], sql_db::SqlError] {
   let g0 = match db.identities_cache_gen() {
     Some(g) => g
-    None => return id_direct_sql(db, viewer)
+    None => return Ok(None)
   }
   let path = db.path()
   let file_key = db.opened_file_key()
-  let viewer_key = identities_ascii_lower(viewer)
   let mut expired : Option[IdentitiesCacheEntry] = None
-  let mut fast_hit : Option[Array[String]] = None
+  let mut fast_hit : Option[T] = None
   let mut fast_overflow = false
   IDENTITIES_CACHE.with_lock(fn(m : Map[String, IdentitiesCacheEntry]) -> Unit {
     match m.get(path) {
@@ -181,7 +226,7 @@ pub fn viewer_slack_users_at(
           if e.overflow {
             fast_overflow = true
           } else {
-            fast_hit = Some(id_lookup_copy(e.by_viewer, viewer_key))
+            fast_hit = Some(on_hit(e.by_viewer, e.by_slack))
           }
         } else {
           expired = Some(e)
@@ -191,10 +236,10 @@ pub fn viewer_slack_users_at(
     }
   })
   if fast_overflow {
-    return id_direct_sql(db, viewer)
+    return Ok(None)
   }
   match fast_hit {
-    Some(rows) => return Ok(rows)
+    Some(hit) => return Ok(Some(hit))
     None => ()
   }
   let conn_tok = db.conn_token()
@@ -223,9 +268,9 @@ pub fn viewer_slack_users_at(
       if valid {
         id_cache_renew(path, e.file_key, e.gen, e.seq, now_ms, next_ext)
         if e.overflow {
-          return id_direct_sql(db, viewer)
+          return Ok(None)
         }
-        return Ok(id_lookup_copy(e.by_viewer, viewer_key))
+        return Ok(Some(on_hit(e.by_viewer, e.by_slack)))
       }
     }
     None => ()
@@ -238,6 +283,7 @@ pub fn viewer_slack_users_at(
     None => db.data_version()?
   }
   let by_viewer : Map[String, Array[String]] = Map::new()
+  let by_slack : Map[String, Array[String]] = Map::new()
   let mut count = 0
   db.each_row(
     "SELECT lower(viewer), slack_user FROM identities ORDER BY at LIMIT 4097",
@@ -250,6 +296,17 @@ pub fn viewer_slack_users_at(
         match by_viewer.get(lv) {
           Some(arr) => arr.push(su)
           None => by_viewer.set(lv, [su])
+        }
+        match id_slack_unique_member_email(lv) {
+          Some(em) => match by_slack.get(su) {
+            None => by_slack.set(id_own_str(su), [em])
+            Some(arr) => {
+              if !arr.contains(em) {
+                arr.push(em)
+              }
+            }
+          }
+          None => ()
         }
       }
     },
@@ -275,13 +332,31 @@ pub fn viewer_slack_users_at(
         dv: dv_fill,
         overflow,
         by_viewer: if overflow { Map::new() } else { by_viewer },
+        by_slack: if overflow { Map::new() } else { by_slack },
       },
     )
   }
   if overflow {
-    return id_direct_sql(db, viewer)
+    return Ok(None)
   }
-  Ok(id_lookup_copy(by_viewer, viewer_key))
+  Ok(Some(on_hit(by_viewer, by_slack)))
+}
+
+/// Returns `slack_user` values linked to `viewer` (ASCII case-insensitive), ordered by `at`.
+/// Uses the process-level cache keyed by `db.path()` when `db` is in autocommit mode or inside a
+/// `sql_db` read snapshot (`read_snapshot_err` / `read_snapshot_within`) on a plain file database
+/// and no write to `identities` is committing. Falls back directly to SQL for write transactions,
+/// `:memory:`/URI stores, closed/dirty handles, committing writers, or tables with more than 4096 rows.
+pub fn viewer_slack_users_at(
+  db : sql_db::Db,
+  viewer : String,
+  now_ms : Int64,
+) -> Result[Array[String], sql_db::SqlError] {
+  let viewer_key = identities_ascii_lower(viewer)
+  match identities_cache_with(db, now_ms, fn(by_viewer, _by_slack) { id_lookup_copy(by_viewer, viewer_key) })? {
+    Some(rows) => Ok(rows)
+    None => id_direct_sql(db, viewer)
+  }
 }
 
 /// Returns `slack_user` values linked to `viewer` (ASCII case-insensitive), ordered by `at`.
@@ -290,4 +365,28 @@ pub fn viewer_slack_users(
   viewer : String,
 ) -> Result[Array[String], sql_db::SqlError] {
   viewer_slack_users_at(db, viewer, host_shim::now_ms())
+}
+
+/// Returns all unique lower-cased member emails bound to each platform user id in `identities`.
+/// `UNCLAIMED`/`account:` and non-email rows are omitted. Callers resolve canonical ownership via `accounts`.
+pub fn slack_users_bound_viewers_at(
+  db : sql_db::Db,
+  users : Array[String],
+  now_ms : Int64,
+) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  if users.length() == 0 {
+    return Ok(Map::new())
+  }
+  match identities_cache_with(db, now_ms, fn(_by_viewer, by_slack) { id_reverse_lookup_copy(by_slack, users) })? {
+    Some(hits) => Ok(hits)
+    None => id_reverse_direct_sql(db, users)
+  }
+}
+
+/// Returns all unique lower-cased member emails bound to each platform user id in `identities`.
+pub fn slack_users_bound_viewers(
+  db : sql_db::Db,
+  users : Array[String],
+) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  slack_users_bound_viewers_at(db, users, host_shim::now_ms())
 }
