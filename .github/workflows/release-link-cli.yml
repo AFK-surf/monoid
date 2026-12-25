@@ -179,7 +179,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The one program neither builder can start.
+  # The two programs neither builder can start get a machine of their own: this one and darwin-x64.
   linux-arm64:
     needs: build
     if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
@@ -271,8 +271,46 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # (as it goes out: under the hardened runtime, on an Intel Mac)
+  darwin-x64:
+    needs: sign
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: macos-26-intel
+    timeout-minutes: 5
+    steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the encrypted signed macOS programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-darwin-signed-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Decrypt
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py unpack --archive "$RUNNER_TEMP/in/cli-darwin-signed.tar.gpg" \
+            --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Start the program
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py run --dir "$RUNNER_TEMP/cli" --version "$VERSION" --report "$RUNNER_TEMP/run"
+
   trial:
-    needs: [build, linux-arm64, sign]
+    needs: [build, linux-arm64, sign, darwin-x64]
     if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && inputs.trial
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -325,7 +363,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, linux-arm64, sign]
+    needs: [build, linux-arm64, sign, darwin-x64]
     if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && !inputs.trial
     runs-on: ubuntu-24.04
     timeout-minutes: 5
