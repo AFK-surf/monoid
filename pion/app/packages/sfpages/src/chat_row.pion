@@ -157,7 +157,7 @@ pub fn opened_icon(o : sfbase::OpenedChat) -> String {
 pub fn sample_chat(i : Int) -> sfbase::ChatItem {
   let title = sample_titles[i % sample_titles.length()]
   let line = sample_lines[i % sample_lines.length()]
-  sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample/" + i.to_string())), ("session", codec::Json::String("sample/" + i.to_string())), ("title", codec::Json::String(sf::sample_words(title))), ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String(sf::sample_words(line)))]))), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("sample")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))])))]))]))])))
+  sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample/" + i.to_string())), ("session", codec::Json::String("sample/" + i.to_string())), ("title", codec::Json::String(sf::sample_words(title))), ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String(sf::sample_words(line)))]))), ("agents", codec::Json::Array([]))])))
 }
 
 ///|
