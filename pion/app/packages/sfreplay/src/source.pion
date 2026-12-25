@@ -425,6 +425,26 @@ fn made_once(name : String, params : collections::OrderedMap[String, codec::Json
 }
 
 ///|
+/// Older recordings of `stations` predate `host.uptimeText` and `host.madeOf` (`shared/shapes/station.ts`).
+/// Fill absent fields with `""` when adapting a recorded row into `station` so strict `view_read` accepts it.
+fn station_replay_host_fill(o : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+  match collections::ordered_map_get_mapkey(o, "host") {
+    Some(codec::Json::Object(h)) => {
+      let need_up = !collections::ordered_map_contains_mapkey(h, "uptimeText")
+      let need_made = !collections::ordered_map_contains_mapkey(h, "madeOf")
+      if !need_up && !need_made { return codec::Json::Object(o) }
+      let h2 = h.copy()
+      if need_up { h2.set("uptimeText", settings::str("")) }
+      if need_made { h2.set("madeOf", settings::str("")) }
+      let o2 = o.copy()
+      o2.set("host", codec::Json::Object(h2))
+      codec::Json::Object(o2)
+    }
+    _ => codec::Json::Object(o)
+  }
+}
+
+///|
 /// The app's topic `name` with `params` as the core makes it of the scope's stations whole (`stations`, in such a run)
 /// and, for with_stations, of the run's own value (`own`): the settings' fixture_stations.mbt, as the made-up cores do.
 fn stations_made(name : String, params : collections::OrderedMap[String, codec::Json], stations : core::Sub, own : Option[core::Sub]) -> sfbase::Topic {
@@ -436,7 +456,11 @@ fn stations_made(name : String, params : collections::OrderedMap[String, codec::
         Some(codec::Json::Array(a)) => Some(codec::Json::Array(collections::arr_map(a, settings::station_row)))
         v => v
       }
-      "station" => settings::station_said(all, settings::text(p, "station"), "")
+      "station" =>
+      match settings::station_said(all, settings::text(p, "station"), "") {
+        Some(codec::Json::Object(o)) => Some(station_replay_host_fill(o))
+        v => v
+      }
       "stationPart" => settings::station_said(all, settings::text(p, "station"), settings::text(p, "part"))
       "connects" =>
       match own_value {
