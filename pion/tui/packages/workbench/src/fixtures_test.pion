@@ -245,6 +245,24 @@ test "composer routes editor, real chat send, matching outbox, and mouse scroll 
   need(!ui.scroll.locked && ui.scroll.unseen == 0, "G follows tail")
 }
 
+test "switching workspaces saves the pasted draft for the chat being left" {
+  let ui = zh_demo()
+  let text = "one\ntwo\nthree\nfour\nfive\nsix 🌱"
+  let _ = ui.handle(input::Event::Paste(text.to_bytes()))
+  need(key(ui, 49, mods=2).length() == 0 && ui.composer.text() == text, "selecting the current workspace keeps editing")
+  let actions = key(ui, 50, mods=2)
+  need(ui.workspace == "sandbox" && ui.composer.text() == "", "the new workspace starts empty")
+  let mut saves = 0
+  for action in actions {
+    if let Action::CallOp("draft.put", params) = action {
+      need(words(params, "station") == "team/maple" && words(params, "chat") == "layout", "draft belongs to the previous chat")
+      need(words(params, "text") == text, "save the complete paste")
+      saves = saves + 1
+    }
+  }
+  need(saves == 1, "Alt+2 must save the previous chat draft once")
+}
+
 test "workspace selection ignores stale chat topics and changes subscriptions" {
   let ui = zh_demo()
   let actions = key(ui, 50, mods=2)
