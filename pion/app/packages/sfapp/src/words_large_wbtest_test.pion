@@ -1,5 +1,6 @@
 import "collections"
 import "dmath"
+import "ui"
 
 // The system's size of words turned up (Android's fontScale): every screen sffix opens (corner_modes) in a phone's
 // window with its words at words_large_scale, in both of the app's languages, held to what fits (Tester::squeeze_faults)
@@ -59,4 +60,15 @@ test "words at 1.3: every screen in a phone's window fits and shows no words ove
 ///|
 test "words at 1.3: every screen in a phone's window fits and shows no words over words, in English" {
   words_large_check("en")
+}
+
+///|
+test "phone general settings show the full browser data action at large system text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("settings-general", phone, "en", font_scale=1.6, loc="src/sfapp/words_large_wbtest_test.pion@stillfail")
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("Clear") && f.contains("Browser") })
+  if !faults.is_empty() { panic("browser data action is clipped: " + faults.join("\n")) }
+  t.tap_text("Clear Browser Data")
+  t.run_for(ui::move_most_ms)
+  if t.find("Clear built-in browser data?") is Option::None { panic("browser data confirmation is missing") }
 }
