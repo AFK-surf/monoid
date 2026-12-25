@@ -26,10 +26,7 @@ export const comingWs = (ws: string) => `coming:${ws}`;
 /// A chat handed from here to another station (store `handOff`): where it went, the workspace it was of here (null:
 /// the home one), its thread here and there, when.
 export type HandedChat = { session: string; station: string; ws: string | null; thread: number | null; there: number | null; at: number };
-/// Archived by a person.
-export const MANUAL = "manual";
-/// Archived by the station, for idling (or brought back by something said).
-export const AUTO = "auto";
+export { AUTO, MANUAL } from "./archived.ts";
 /// SQLite's and Rust's i64::MAX, for "no bound".
 export const I64_MAX = 9223372036854775807n;
 
