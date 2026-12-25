@@ -154,7 +154,10 @@ fn propagate_union_peers_silent(
     if vp == "" || vp == src || vp.starts_with("cli_") { continue }
     if platform_user_bound_any(db, vp) { continue }
     match auto_bind_platform_identity_silent(w, db, data, events, ws, vp, bound_email, now_ms, extra_live_emails=extra_live_emails) {
-      Some(em) => out.push(em)
+      Some(em) => {
+        note_union_only_bind(w, ws, connect_id)
+        out.push(em)
+      }
       None => ()
     }
   }

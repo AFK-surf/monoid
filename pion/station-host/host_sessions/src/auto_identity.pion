@@ -398,13 +398,29 @@ fn auto_bind_platform_identity_detail_with(
 
 // Removes `user` from `viewer_email` and any unambiguous historical/current alias owned solely by
 // the same account (`account_emails`), so opting out after an email rename does not leave an old row
-// behind that reverse resolution would map back to the current email. Never touches reused emails.
-fn unclaim_platform_user(db : sql_db::Db, viewer_email : String, user : String) -> Result[Int, sql_db::SqlError] {
+// behind that reverse resolution would map back to the current email. Uses verified `viewer_sub` when
+// available (never deleting a reassigned email now owned by another account); never touches reused emails.
+fn unclaim_platform_user(
+  db : sql_db::Db,
+  viewer_email : String,
+  user : String,
+  viewer_sub~ : String = "",
+) -> Result[Int, sql_db::SqlError] {
   let me_low = station_common::ascii_lower(viewer_email.trim())
-  if me_low == "" { return Ok(0) }
-  let viewers : Array[String] = [me_low]
+  let clean_sub = viewer_sub.trim()
+  let has_sub = clean_sub != "" && !clean_sub.contains("@")
   let pairs = account_pairs(db)?
-  let sub = pairs.holder(me_low)
+  let viewers : Array[String] = []
+  let sub = if has_sub { clean_sub } else { pairs.holder(me_low) }
+  if has_sub {
+    let holder = pairs.holder(me_low)
+    if me_low != "" && (holder == "" || holder == clean_sub) {
+      viewers.push(me_low)
+    }
+  } else {
+    if me_low == "" { return Ok(0) }
+    viewers.push(me_low)
+  }
   if sub != "" {
     for p in pairs.all {
       if p.sub == sub && pairs.holder(p.email) == sub && pairs.of(p.email).length() == 1 {
@@ -413,6 +429,7 @@ fn unclaim_platform_user(db : sql_db::Db, viewer_email : String, user : String) 
       }
     }
   }
+  if viewers.length() == 0 { return Ok(0) }
   let arr : Array[base_codec::Json] = []
   for v in viewers { arr.push(base_codec::json_str(v)) }
   db.run(

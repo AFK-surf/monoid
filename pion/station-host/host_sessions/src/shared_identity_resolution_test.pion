@@ -369,6 +369,26 @@ test "shared_identity: bound viewers overflow SQL filters sentinels, log dedupe 
   }
   debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'shared@example.com' AND slack_user = 'ou_sh_unclaim'", []) is Ok(Some(_)), "shared email row kept")
 
+  // Stale JWT whose old email has been reassigned to another account must delete only the caller's own account alias.
+  debug_assert(db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-sir-ov', 'sub-lin', 'lin-old@example.com', 100, 150, 100, 1, 'lin-old@example.com')," +
+    "('ws-sir-ov', 'sub-lin', 'lin-new@example.com', 200, 250, 200, 1, 'lin-new@example.com')," +
+    "('ws-sir-ov', 'sub-mei', 'lin-old@example.com', 300, 350, 300, 1, 'lin-old@example.com')," +
+    "('ws-sir-ov', 'sub-mei', 'mei-other@example.com', 310, 360, 310, 1, 'mei-other@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('lin-new@example.com', 'ou_stale', 210)," +
+    "('lin-old@example.com', 'ou_stale', 320)," +
+    "('mei-other@example.com', 'ou_stale', 330);",
+  ).is_ok(), "seed stale jwt unclaim")
+  match unclaim_platform_user(db, "lin-old@example.com", "ou_stale", viewer_sub="sub-lin") {
+    Ok(n) => debug_assert(n == 1, "stale jwt unclaim deletes only lin-new, got " + n.to_string())
+    Err(e) => panic("stale jwt unclaim: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'lin-new@example.com' AND slack_user = 'ou_stale'", []) is Ok(None), "lin-new deleted")
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'lin-old@example.com' AND slack_user = 'ou_stale'", []) is Ok(Some(_)), "reassigned email kept for mei")
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'mei-other@example.com' AND slack_user = 'ou_stale'", []) is Ok(Some(_)), "mei-other kept")
+
   // In-memory log dedupe suppresses duplicates inside 30 min and allows after window.
   debug_assert(should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1000L), "first log allowed")
   debug_assert(!should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1001L), "duplicate suppressed")
