@@ -67,9 +67,9 @@ test "网络与同步: the DHT switch is on every platform, off till turned on, 
       } }
     })
     t.wheel(195.0, 450.0, 3000.0)
-    t.tap_text("通过 DHT 查找 Station")
+    t.click(.Switch, label="通过 DHT 查找 Station")
     t.run_for(ui::move_most_ms)
-    t.tap_text("通过 DHT 查找 Station")
+    t.click(.Switch, label="通过 DHT 查找 Station")
     t.run_for(ui::move_most_ms)
     if asked.length() != 2 || asked[0] != "on" || asked[1] != "" {
       panic("the DHT switch on platform " + platform.to_string() + " wrote: " + asked.join(","))
