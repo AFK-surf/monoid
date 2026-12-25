@@ -520,7 +520,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
       return
     }
     let plan = match fetched { Some(v) => pin_npm_version(asked, kind_package(kind), v, false); None => asked }
-    let watch_stop = host_runtime::CancelToken::new()
+    let watch_stop = host_runtime::CancelToken::child(task_stop)
     let home = station_sys::env_homedir()
     if kind == "agy" && !removal {
       spawn(loose, fn() -> Unit { host_mesh::loose_thread("updates_agy_download", fn() -> Unit { watch_agy_download(w, task_stop, watch_stop, door, works, gen, home) }) })

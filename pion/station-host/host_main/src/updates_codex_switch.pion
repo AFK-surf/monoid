@@ -71,6 +71,21 @@ fn codex_host_runs(w : World, stop : host_runtime::CancelToken, launcher : Strin
 // one knows by it what to take away. One with no note is never touched: a command may lead to it.
 let CODEX_REPAIR_NOTE : String = ".part"
 
+/// `dir` with no separator at its end: `<dir>/x` is then a path as `remove_tree_under_root` takes one.
+fn dir_unended(dir : String) -> String {
+  let windows = station_sys::os_name() == "win32"
+  let mut end = dir.length()
+  while end > 0 && (dir.code_unit_at(end - 1) == 47 || (windows && dir.code_unit_at(end - 1) == 92)) { end = end - 1 }
+  dir.slice(0, end)
+}
+
+/// Whether the command or link `at` leads to `launcher`: by its words, or by where both end, as the data directory may be
+/// given in other words from one start to the next (a link to it, a separator at its end).
+fn leads_to(at : String, launcher : String) -> Bool {
+  if station_sys::readlink(at) == Some(launcher) { return true }
+  match (station_sys::realpath(launcher), station_sys::realpath(at)) { (Some(a), Some(b)) => a == b; _ => false }
+}
+
 fn note_codex_repair(data : String, prefix : String, on_path : String) -> Unit {
   let _ = station_sys::mkdir_p(data + "/runtimes/codex")
   let _ = station_sys::write_file_atomic(prefix + CODEX_REPAIR_NOTE, on_path.to_bytes())
@@ -80,26 +95,27 @@ fn codex_repair_done(prefix : String) -> Unit { let _ = station_sys::unlink(pref
 
 /// A repair's directory taken away, its note only once it is gone.
 fn drop_codex_repair(data : String, prefix : String) -> Unit {
-  let _ = host_upkeep::remove_tree_under_root(data + "/runtimes/codex", prefix)
+  let root = dir_unended(data) + "/runtimes/codex"
+  let _ = host_upkeep::remove_tree_under_root(root, root + "/" + basename_of(prefix))
   if station_sys::lstat_raw(prefix) is None { codex_repair_done(prefix) }
 }
 
 /// The directories of the repairs the process before was ended in, to be taken away. One the command leads to already
 /// stays, its note gone. Looked at before any repair of this process: a later one keeps the command as it is then.
 fn codex_repairs_left(data : String) -> Array[String] {
-  let root = data + "/runtimes/codex/"
+  let root = dir_unended(data) + "/runtimes/codex/"
   let out : Array[String] = []
   for name in station_sys::read_dir(root).unwrap_or([]) {
     if !name.starts_with("npm-") || !name.ends_with(CODEX_REPAIR_NOTE) { continue }
     let prefix = root + name.slice(0, name.length() - CODEX_REPAIR_NOTE.length())
     let on_path = match station_sys::read_file_strict(prefix + CODEX_REPAIR_NOTE) { Ok(b) if b.length() > 0 => b.to_string(); _ => continue }
     let launcher = prefix + "/bin/codex"
-    if station_sys::readlink(on_path) == Some(launcher) { codex_repair_done(prefix); continue }
+    if leads_to(on_path, launcher) { codex_repair_done(prefix); continue }
     // (ended before the two were exchanged, or as they were put back: a link beside the command leads to the new one)
     let links = basename_of(on_path) + ".stillfail-"
     for x in station_sys::read_dir(dirname_of(on_path)).unwrap_or([]) {
       let at = dirname_of(on_path) + "/" + x
-      if x.starts_with(links) && station_sys::readlink(at) == Some(launcher) { let _ = station_sys::unlink(at) }
+      if x.starts_with(links) && leads_to(at, launcher) { let _ = station_sys::unlink(at) }
     }
     out.push(prefix)
   }

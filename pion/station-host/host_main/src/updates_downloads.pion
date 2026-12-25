@@ -230,9 +230,10 @@ fn range_total(head : String) -> Int64 {
 /// The directories of a package's builds, in `tmp`, that a process ended before it was done with them left there, older
 /// than `age` (one still used is made or written to since), taken away.
 fn sweep_npm_builds(w : World, tmp : String, age : Int64) -> Unit {
+  let root = dir_unended(tmp)
   for name in station_sys::read_dir(tmp).unwrap_or([]) {
-    let at = tmp + "/" + name
-    if name.starts_with(NPM_BUILDS) && station_sys::lstat_raw(at).unwrap_or("").starts_with("dir|") && older_than(w, at, age) { let _ = host_upkeep::remove_tree_under_root(tmp, at) }
+    let at = root + "/" + name
+    if name.starts_with(NPM_BUILDS) && station_sys::lstat_raw(at).unwrap_or("").starts_with("dir|") && older_than(w, at, age) { let _ = host_upkeep::remove_tree_under_root(root, at) }
   }
 }
 

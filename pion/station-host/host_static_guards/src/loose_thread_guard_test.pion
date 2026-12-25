@@ -71,7 +71,12 @@ let LOOSE_GIVEN_TO : Array[(String, String, String)] = [
 
 // Its other uses: the scope made and handed on (loose.pion), kept by the updates (`reads_in`), told and named as left.
 let LOOSE_ELSEWHERE : Array[String] = [
-  "given.send(loose)", "u.loose = Some(loose)", "self.loose.unwrap_or(s)", "loose: None", "loose: Some(loose)", "loose.told()",
+  "given.send(loose)", "u.loose = Some(loose)", "loose: None", "loose: Some(loose)", "loose.told()",
+]
+
+// The lines, whole, that take it back from where it is kept: under its own name alone, never as another scope's.
+let LOOSE_TAKEN : Array[String] = [
+  "let loose = self.loose.unwrap_or(s)", "fn Updates::reads_in(self : Updates, s : Scope) -> Scope { self.loose.unwrap_or(s) }",
 ]
 
 // The programs started where the end of a process that joins no thread does not end them (`host_runtime::spawn_held`
@@ -119,6 +124,44 @@ fn times_loose(line : String) -> Int {
 }
 
 fn names_loose(line : String) -> Bool { times_loose(line) > 0 }
+
+// `line` without the comment at its end.
+fn code_of(line : String) -> String {
+  let mut quoted = false
+  let mut at = 0
+  while at < line.length() {
+    let c = line.code_unit_at(at)
+    if quoted && c == 92 { at = at + 2; continue }
+    if c == 34 { quoted = !quoted }
+    if !quoted && c == 47 && at + 1 < line.length() && line.code_unit_at(at + 1) == 47 { return line.slice(0, at) }
+    at = at + 1
+  }
+  line
+}
+
+// What stands between the commas of `text`, from after a `(` to the `)` that ends it.
+fn between_commas(text : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut quoted = false
+  let mut deep = 0
+  let mut from = 0
+  let mut at = 0
+  while at < text.length() {
+    let c = text.code_unit_at(at)
+    if quoted && c == 92 { at = at + 2; continue }
+    if c == 34 { quoted = !quoted }
+    if !quoted {
+      if c == 40 || c == 91 || c == 123 { deep = deep + 1 }
+      if c == 41 || c == 93 || c == 125 {
+        if deep == 0 { out.push(text.slice(from, at).trim()); return out }
+        deep = deep - 1
+      }
+      if c == 44 && deep == 0 { out.push(text.slice(from, at).trim()); from = at + 1 }
+    }
+    at = at + 1
+  }
+  out
+}
 
 fn started_loose(line : String) -> Bool { line.contains("spawn(loose") || line.contains("spawn(self.reads_in(") }
 
@@ -176,29 +219,40 @@ test "the leavable scope is given only to the starts listed, each calling it `lo
   let wrong : Array[String] = []
   let given : Map[String, Bool] = Map::new()
   let takers : Map[String, Bool] = Map::new()
+  let places : Map[String, Int] = Map::new()
   for x in LOOSE_GIVEN_TO {
     let (call, package, name) = x
     takers.set(package + "/" + name, true)
     // (its parameters: from its name to its result)
     let from = guard_station_source(w, root, package, name).split("fn " + call)
-    let params = if from.length() == 2 { from[1].split(") ->")[0] } else { "" }
-    if !params.contains("loose : Scope") && !params.contains("loose : LooseParts") { wrong.push(package + "/" + name + ": " + call + ") takes no `loose`") }
+    let params = if from.length() == 2 { between_commas(from[1]) } else { [] }
+    for i in 0..<params.length() { if params[i] == "loose : Scope" || params[i] == "loose : LooseParts" { places.set(call, i) } }
+    if !places.contains(call) { wrong.push(package + "/" + name + ": " + call + ") takes no `loose`") }
   }
   for p in guard_host_packages(w, root) {
     for name in p.1 {
       let file = p.0 + "/" + name
       let text = guard_station_source(w, root, p.0, name)
-      let lines = text.split("\n")
+      let lines : Array[String] = []
+      for line in text.split("\n") { lines.push(code_of(line)) }
       for at in 0..<lines.length() {
         let line = lines[at]
-        if line.trim().starts_with("//") || !names_loose(line) { continue }
-        let mut known = started_loose(line) || line.contains("loose : ")
+        // (what the updates answer it by is a scope to start a thread in at once, never kept as another)
+        if line.split("reads_in(").length() != line.split("spawn(self.reads_in(").length() && !LOOSE_TAKEN.contains(line.trim()) { wrong.push(file + ":" + (at + 1).to_string() + " kept under another name: " + line.trim()) }
+        if !names_loose(line) { continue }
+        let mut known = started_loose(line) || line.contains("loose : ") || LOOSE_TAKEN.contains(line.trim())
         for x in LOOSE_ELSEWHERE { if line.contains(x) { known = true } }
         for x in LOOSE_GIVEN_TO { if line.contains(x.0) && !line.contains("fn " + x.0) {
           known = true
           given.set(x.0, true)
-          // (one given `owners` too starts there what a stop must wait for)
-          if times_loose(line.split(x.0)[1]) > 1 { wrong.push(file + ":" + (at + 1).to_string() + " given in the place of `owners` too: " + line.trim()) }
+          // (in its own place alone: in the place of `owners`, what a stop must wait for would start in it)
+          let mut call = line.split(x.0)[1]
+          for next in at + 1..<(if at + 20 < lines.length() { at + 20 } else { lines.length() }) { call = call + "\n" + lines[next] }
+          let args = between_commas(call)
+          let place = places.get(x.0).unwrap_or(-1)
+          let mut right = place >= 0 && place < args.length()
+          for i in 0..<args.length() { if names_loose(args[i]) != (i == place) { right = false } }
+          if !right { wrong.push(file + ":" + (at + 1).to_string() + " not given in the place of `loose` alone: " + line.trim()) }
         } }
         if !known { wrong.push(file + ":" + (at + 1).to_string() + " given to a start not listed: " + line.trim()) }
       }
