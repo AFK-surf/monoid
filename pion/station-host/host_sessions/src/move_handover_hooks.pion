@@ -153,18 +153,12 @@ fn handle_moved_keys(
   engine : SessionEngine,
   db : sql_db::Db,
   data : String,
-  connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
-  admin : host_runtime::Mailbox[host_http::Publication],
-  events : host_runtime::Mailbox[host_http::Publication],
   remoting : Remoting,
   passwords : Option[host_passwords::PasswordsService],
   vault : Option[host_vault::VaultDoor],
-  profile_logins : ProfileLogins,
-  machine_logins : Option[host_upkeep::MachineLogins],
   keys : String,
   take : (host_connects::ConnectInboundEvent) -> Bool,
-  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   let mut any = false
   for key in keys.split("\n") {
@@ -192,7 +186,8 @@ fn handle_moved_keys(
   if any {
     let _ = return_moved_sessions_to_pool(Some(w), db, owner, owner.wall_ms(w), keys)
   }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=elevation)
+  // (each batch of a move, and a delivery that found its chat gone, tells one: paced as any other change)
+  remoting.events.overviews.asked(overview_now())
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
   for key in keys.split("\n") {
     if key != "" { restore_moved_wait(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }

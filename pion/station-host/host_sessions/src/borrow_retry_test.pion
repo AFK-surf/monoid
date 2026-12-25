@@ -507,18 +507,17 @@ test "borrow retry: rollback delivers before or after the temporary handover rea
       }
       jno_must_run(db, "DELETE FROM handed_over WHERE session='s1'", [])
       let admin = publication_slot()
-      let events = publication_slot()
       let dir = owner.data
       let remote = open_remoting(w, engine, dir, dir, 0, db, waiting_jobs(dir), owner.notices, None, owner.box, admin, None)
       br_ready(owner)
-      handle_moved_keys(w, s, engine, db, dir, None, owner, admin, events, remote, None, None, open_profile_logins(dir), None, "s1\ns2", fn(_) { false })
+      handle_moved_keys(w, s, engine, db, dir, owner, remote, None, None, "s1\ns2", fn(_) { false })
+      debug_assert(remote.events.overviews.due >= 0L, "the overview is asked for, not made here")
       debug_assert(borrow_items(owner, BORROW_REDELIVER).length() == 0)
       let restarts = borrow_items(owner, BORROW_AUTO_RESUME_QUEUE)
       debug_assert(restarts.length() == 1 && restarts[0].turn == "t-s2", "restart preserved on rollback")
       br_received(w, db, owner, told)
       borrow_forget(owner, "s2")
       admin.release(w)
-      events.release(w)
     })
   }
 }

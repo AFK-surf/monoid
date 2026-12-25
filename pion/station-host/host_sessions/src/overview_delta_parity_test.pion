@@ -1,0 +1,324 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+// The streams' frames and baselines, byte for byte what the comparison of the whole parsed overviews made
+// (`whole_compare`, as it was before the rows' own bytes were compared).
+
+struct WholeChange {
+  equal : Bool
+  before : Array[(String, base_codec::Json)]
+  set : Array[(String, base_codec::Json)]
+  removed : Array[base_codec::Json]
+  raw_profiles : Option[(base_codec::Json, base_codec::Json)]
+  items : Array[base_codec::Json]
+  raw_items : Array[base_codec::Json]
+  patches : Map[Int, (String, String)]
+}
+fn WholeChange::none(equal : Bool) -> WholeChange {
+  WholeChange::{ equal, before: [], set: [], removed: [], raw_profiles: None, items: [], raw_items: [], patches: Map::new() }
+}
+
+fn whole_compare(before : String, after : String, now : Option[Int64]) -> WholeChange {
+  let invalid = WholeChange::none(false)
+  let b = match base_codec::json_parse(before) { Ok(Obj(fs)) => fs; _ => return invalid }
+  let a = match base_codec::json_parse(after) { Ok(Obj(fs)) => fs; _ => return invalid }
+  let previous : Map[String, base_codec::Json] = Map::new()
+  for kv in b { previous.set(kv.0, kv.1) }
+  let fields : Array[(String, base_codec::Json)] = []
+  let removed : Array[base_codec::Json] = []
+  let mut raw_profiles : Option[(base_codec::Json, base_codec::Json)] = None
+  let mut items : Array[base_codec::Json] = []
+  let mut raw_items : Array[base_codec::Json] = []
+  for kv in a {
+    let old = previous.get(kv.0)
+    let _ = previous.remove(kv.0)
+    match old {
+      Some(prev) if kv.0 == "profiles" => {
+        let (changed, partial, raw) = whole_profiles(prev, kv.1, now)
+        raw_items = raw
+        if changed {
+          fields.push(kv)
+          items = partial
+        } else {
+          raw_profiles = Some((prev, kv.1))
+        }
+      }
+      Some(prev) if overview_value_comparable(kv.0, prev, old) == overview_value_comparable(kv.0, kv.1, old) => ()
+      _ => fields.push(kv)
+    }
+  }
+  for kv in b { if previous.contains(kv.0) { removed.push(base_codec::json_str(kv.0)) } }
+  WholeChange::{
+    equal: fields.length() == 0 && removed.length() == 0,
+    before: b, set: fields, removed, raw_profiles, items, raw_items, patches: Map::new(),
+  }
+}
+
+fn whole_profiles(before : base_codec::Json, after : base_codec::Json, now : Option[Int64]) -> (Bool, Array[base_codec::Json], Array[base_codec::Json]) {
+  match (before, after) {
+    (Arr(old), Arr(fresh)) if old.length() == fresh.length() => {
+      let seen : Map[String, Bool] = Map::new()
+      let changed : Array[base_codec::Json] = []
+      let raw : Array[base_codec::Json] = []
+      let mut partial = true
+      for i in 0..<fresh.length() {
+        let left = old[i]
+        let right = fresh[i]
+        let id = field(right, "id")
+        if id == "" || seen.contains(id) || id != field(left, "id") { partial = false }
+        seen.set(id, true)
+        let moved = base_codec::json_stringify(left) != base_codec::json_stringify(right)
+        if moved { raw.push(right) }
+        if moved && base_codec::json_stringify(normalize_profile_comparable(left, now=now)) !=
+        base_codec::json_stringify(normalize_profile_comparable(right, now=now)) {
+          if profile_visibility_sig(left) != profile_visibility_sig(right) { partial = false }
+          changed.push(right)
+        }
+      }
+      (changed.length() > 0, if partial && changed.length() < fresh.length() { changed } else { [] }, if partial && raw.length() < fresh.length() { raw } else { [] })
+    }
+    _ => (base_codec::json_stringify(before) != base_codec::json_stringify(after), [], [])
+  }
+}
+fn whole_stabilized(before_profiles : base_codec::Json, fresh_profiles : base_codec::Json, now : Option[Int64]) -> base_codec::Json {
+  match (before_profiles, fresh_profiles) {
+    (Arr(old), Arr(rows)) => {
+      let previous : Map[String, Option[base_codec::Json]] = Map::new()
+      for item in old {
+        let id = field(item, "id")
+        if id != "" { previous.set(id, if previous.contains(id) { None } else { Some(item) }) }
+      }
+      let seen : Map[String, Bool] = Map::new()
+      for row in rows {
+        let id = field(row, "id")
+        if id != "" {
+          if seen.contains(id) { let _ = previous.remove(id) }
+          seen.set(id, true)
+        }
+      }
+      let out : Array[base_codec::Json] = []
+      for fresh in rows {
+        match previous.get(field(fresh, "id")) {
+          Some(Some(prev)) => {
+            if base_codec::json_stringify(prev) == base_codec::json_stringify(fresh) ||
+            (base_codec::json_stringify(normalize_profile_comparable(prev, now=now)) ==
+              base_codec::json_stringify(normalize_profile_comparable(fresh, now=now)) &&
+              profile_visibility_sig(prev) == profile_visibility_sig(fresh)) {
+              out.push(prev)
+            } else { out.push(fresh) }
+          }
+          _ => out.push(fresh)
+        }
+      }
+      base_codec::json_arr(out)
+    }
+    _ => fresh_profiles
+  }
+}
+
+fn WholeChange::stabilized_after(self : WholeChange, now : Option[Int64]) -> Option[String] {
+  if self.equal || (self.set.length() == 0 && self.removed.length() == 0) || self.before.length() == 0 { return None }
+  if !self.raw_profiles.is_some() && self.items.length() == 0 {
+    let prior = base_codec::json_get(base_codec::json_obj(self.before), "profiles")
+    let fresh = base_codec::json_get(base_codec::json_obj(self.set), "profiles")
+    if let (Some(old), Some(rows)) = (prior, fresh) {
+      let fields : Array[(String, base_codec::Json)] = []
+      for kv in self.set {
+        if kv.0 == "profiles" {
+          fields.push(("profiles", whole_stabilized(old, rows, now)))
+        } else { fields.push(kv) }
+      }
+      let wire = base_codec::json_obj([("set", base_codec::json_obj(fields)), ("del", base_codec::json_arr(self.removed))])
+      return Some(whole_applied(self.before, wire))
+    }
+  }
+  match self.patch(true, false) { Some((_, merged)) => Some(merged); None => None }
+}
+
+fn WholeChange::patch(self : WholeChange, profiles : Bool, mixed : Bool) -> Option[(String, String)] {
+  if self.equal || (self.set.length() == 0 && self.removed.length() == 0) { return None }
+  let key = (if profiles { 1 } else { 0 }) + (if mixed { 2 } else { 0 })
+  if let Some(pair) = self.patches.get(key) { return Some(pair) }
+  let rows = if mixed { self.raw_items } else { self.items }
+  let partial = profiles && rows.length() > 0
+  let fields : Array[(String, base_codec::Json)] = []
+  for kv in self.set { if kv.0 != "profiles" || !partial { fields.push(kv) } }
+  if mixed && !partial {
+    if let Some((old, rows)) = self.raw_profiles {
+      if base_codec::json_stringify(old) != base_codec::json_stringify(rows) { fields.push(("profiles", rows)) }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  if fields.length() > 0 { out.push(("set", base_codec::json_obj(fields))) }
+  if self.removed.length() > 0 { out.push(("del", base_codec::json_arr(self.removed))) }
+  if partial { out.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(rows))]))) }
+  let wire = base_codec::json_obj(out)
+  let pair = (base_codec::json_stringify(wire), whole_applied(self.before, wire))
+  self.patches.set(key, pair)
+  Some(pair)
+}
+fn whole_applied(b : Array[(String, base_codec::Json)], p : base_codec::Json) -> String {
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in b { out.push(kv) }
+  match prop(p, "set") {
+    Obj(fs) => {
+      for kv in fs { base_codec::json_obj_set(out, kv.0, kv.1) }
+    }
+    _ => ()
+  }
+  let pp = prop(p, "profilesPatch")
+  if is_obj(pp) {
+    match prop(pp, "set") {
+      Arr(items) => {
+        let updates : Map[String, base_codec::Json] = Map::new()
+        for item in items {
+          let id = field(item, "id")
+          if id != "" { updates.set(id, item) }
+        }
+        if updates.length() > 0 {
+          for i in 0..<out.length() {
+            if out[i].0 == "profiles" {
+              match out[i].1 {
+                Arr(existing) => {
+                  let replaced : Array[base_codec::Json] = []
+                  for cur in existing {
+                    let cid = field(cur, "id")
+                    match updates.get(cid) {
+                      Some(upd) => replaced.push(upd)
+                      None => replaced.push(cur)
+                    }
+                  }
+                  out[i] = ("profiles", base_codec::json_arr(replaced))
+                }
+                _ => ()
+              }
+              break
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  match prop(p, "del") {
+    Arr(ds) => {
+      let drop : Map[String, Bool] = Map::new()
+      for d in ds { match d { Str(s) => drop.set(s, true); _ => () } }
+      if drop.length() > 0 {
+        let kept : Array[(String, base_codec::Json)] = []
+        for kv in out { if !drop.contains(kv.0) { kept.push(kv) } }
+        return base_codec::json_stringify(base_codec::json_obj(kept))
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+fn odp_row(i : Int, checked : Int, reset : Int64, used : Int, enabled : Bool, runtime : String) -> String {
+  "{\"id\":\"p" + i.to_string() + "\",\"name\":\"q\\\"},{[\\\\ é " + i.to_string() + "\",\"runtime\":\"" + runtime + "\",\"enabled\":" + enabled.to_string() +
+  ",\"check\":{\"state\":\"usable\",\"checkedAt\":" + checked.to_string() + ",\"models\":[\"a\",\"b\"]},\"quota\":{\"checkedAt\":" + checked.to_string() +
+  ",\"windows\":[{\"resetsAt\":" + reset.to_string() + ",\"usedPercent\":" + used.to_string() + ".5}]}}"
+}
+
+// Every kind of move an overview makes, picked by `roll`.
+fn odp_overview(roll : (Int) -> Int) -> String {
+  let rows : Array[String] = []
+  let n = 5 + (if roll(8) == 0 { 1 } else { 0 })
+  for i in 0..<n {
+    let id = if roll(40) == 0 { 0 } else { i }
+    rows.push(odp_row(id, 7200000 + roll(3) * 1000, 90000000L + (roll(3) * 1000).to_int64(), if roll(12) == 0 { 9 } else { 4 }, roll(20) != 0, if roll(25) == 0 { "codex" } else { "agy" }))
+  }
+  if roll(12) == 0 { let first = rows[0]; rows[0] = rows[1]; rows[1] = first }
+  let table = if roll(30) == 0 { "null" } else { "[" + rows.join(",") + "]" }
+  let fields = [
+    "\"connects\":[{\"id\":\"c\"}]",
+    "\"counts\":{\"sessions\":" + (if roll(3) == 0 { 2 } else { 1 }).to_string() + "}",
+    "\"processes\":[{\"pid\":1,\"rssMb\":" + roll(5).to_string() + "}]",
+    "\"disk\":{\"freeBytes\":" + (if roll(6) == 0 { "5000000000" } else { "49000000000" + roll(9).to_string() }) + ",\"totalBytes\":651000000000}",
+    "\"machine\":{\"cpu\":" + roll(9).to_string() + "}",
+  ]
+  if roll(15) != 0 { fields.insert(1 + roll(3), "\"profiles\":" + table) }
+  if roll(6) == 0 { fields.push("\"interrupted\":[1,2]") }
+  if roll(6) == 0 { fields.push("\"feedback\":true") }
+  "{" + fields.join(",") + "}"
+}
+
+test "overview delta: every frame and baseline is the whole comparison's, byte for byte" {
+  let mut seed = 20261225L
+  let roll = fn(n : Int) -> Int {
+    seed = (seed * 1103515245L + 12345L) % 2147483648L
+    ((seed / 65536L) % n.to_int64()).to_int()
+  }
+  let mut patched = 0
+  let mut by_row = 0
+  let mut stood = 0
+  for round in 0..<60 {
+    let now = Some(if round % 2 == 0 { 12L } else { 90000500L })
+    // One publication: several views, each told to devices that hold different ones, all through what they share.
+    let shared = OverviewCompare::new(now)
+    let told : Array[String] = []
+    for _ in 0..<4 { told.push(odp_overview(roll)) }
+    for view in 0..<3 {
+      let after = if round % 5 == 0 { told[view] } else { odp_overview(roll) }
+      for before in told {
+        let want = whole_compare(before, after, now)
+        let got = shared.change(view.to_string(), before, after)
+        let why = before + "\n" + after
+        debug_assert(got.equal == want.equal, why)
+        if want.equal { stood += 1 }
+        for profiles in [true, false] {
+          for mixed in [true, false] {
+            let (w, g) = (want.patch(profiles, mixed), got.patch(profiles, mixed))
+            debug_assert(w.is_some() == g.is_some(), why)
+            if let (Some(a), Some(b)) = (w, g) {
+              debug_assert(a.0 == b.0, a.0 + "\n" + b.0 + "\n" + why)
+              debug_assert(a.1 == b.1, a.1 + "\n" + b.1 + "\n" + why)
+              patched += 1
+              if a.0.contains("profilesPatch") { by_row += 1 }
+            }
+          }
+        }
+        debug_assert(got.stabilized_after(now).unwrap_or("none") == want.stabilized_after(now).unwrap_or("none"), why)
+      }
+    }
+  }
+  debug_assert(patched > 500 && by_row > 100 && stood > 10, "each kind seen: " + patched.to_string() + " " + by_row.to_string() + " " + stood.to_string())
+}
+
+test "overview delta: viewers shown the same accounts share their models' facts and their writing, each still told their own view" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, cfg) = ob_setup_fixture(w, "ov-facts")
+  let batch = overview_batch(w, db, data, cfg, None, Map::new())
+  let texts : Map[String, Bool] = Map::new()
+  for i in 0..<12 {
+    let ws = if i % 4 == 3 { "w2" } else { "w1" }
+    let viewer = ob_viewer("u" + i.to_string(), "person" + i.to_string() + "@example.com", "Person", if i % 2 == 0 { "admin" } else { "member" }, ws, ws == "w1", "d" + i.to_string())
+    let view = fn(b : OverviewBatch) -> base_codec::Json {
+      match build_overview_json(w, db, data, Some(ws), None, owner, viewer=Some(viewer), batch=Some(b)) { Ready(j) => j; _ => panic("not ready") }
+    }
+    let ov = view(batch)
+    let text = overview_text(ov, batch.table)
+    debug_assert(batch.table.is_some() && text == base_codec::json_stringify(ov), "as written whole")
+    let alone = view(overview_batch(w, db, data, cfg, None, Map::new()))
+    for key in ["profiles", "modelMakers", "contextCaps"] {
+      debug_assert(base_codec::json_stringify(prop(ov, key)) == base_codec::json_stringify(prop(alone, key)), "as made for them alone: " + key)
+    }
+    texts.set(text, true)
+  }
+  debug_assert(field(prop(batch.model_facts[batch.model_facts.keys()[0]].0, "claude-sonnet-4-5"), "maker") == "anthropic", "a model's maker")
+  debug_assert(texts.length() == 12, "each their own")
+  debug_assert(batch.model_facts.length() == 3 && batch.tables.length() == 3, "made once for each kind of viewer")
+  db.close()
+  lw_rm(data)
+}
+
+test "overview segments: each part's time and processor time, counted anew once said" {
+  let spent = OverviewSegments::new()
+  spent.add("views", 40000L, 30000000L)
+  spent.add("told", 9000L, 1000000L)
+  spent.add("views", 60000L, 10000000L)
+  debug_assert(base_codec::json_stringify(spent.take()) == "[\"views count=2 totalMs=100 cpuMs=40 longestMs=60\",\"told count=1 totalMs=9 cpuMs=1 longestMs=9\"]", "in the order they came")
+  debug_assert(base_codec::json_stringify(spent.take()) == "[]", "counted anew")
+}
